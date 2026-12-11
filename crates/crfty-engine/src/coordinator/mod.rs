@@ -443,8 +443,11 @@ impl UserCommandSender {
         self.analysis.begin(roots)
     }
 
-    pub fn cancel_analysis(&self) -> Result<(), crate::analysis::AnalysisError> {
-        self.analysis.cancel()
+    pub fn cancel_analysis(
+        &self,
+        generation: AnalysisGenerationId,
+    ) -> Result<(), crate::analysis::AnalysisError> {
+        self.analysis.cancel(generation)
     }
 
     pub fn begin_analysis_basic_scan(
