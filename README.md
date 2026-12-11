@@ -11,6 +11,8 @@ Download your platform's archive from the [desktop artifact workflow](https://gi
 - Windows: open `crfty.exe`. Keep the included `crfty-media-relay.exe` next to it so ab-av1 uses the configured FFmpeg and ffprobe.
 - Linux: run `./crfty` from the extracted folder. The build targets Ubuntu 24.04 and uses a Wayland or X11 desktop with OpenGL. Native file pickers use the system’s desktop portal. With Mesa, `LIBGL_ALWAYS_SOFTWARE=1 ./crfty` selects software OpenGL if the hardware path fails. The archive includes a desktop entry and icon for application menus. Install the executable on your PATH, put the entry in `~/.local/share/applications`, and put the icon in `~/.local/share/icons/hicolor/256x256/apps`.
 
+To see your installed version or open the GitHub releases page in your browser, go to **Settings → About**.
+
 Settings, the queue, and History use the OS application data directory under `io.github.loufe.crfty`. Set `CRFTY_DATA_DIR` to an absolute directory to exercise a fresh instance with separate data. The engine locks each data directory to a single instance.
 
 This preview stores the queue and terminal History in `history.db`. If you have a data directory from the file-journal preview, settle pending work in that build, then point `CRFTY_DATA_DIR` at a fresh directory. CRFty preserves the earlier directory and refuses to start over its journal.

@@ -7,7 +7,6 @@ use crfty_core::{AnalysisGenerationId, SessionState, ToolsCommand};
 use crfty_engine::{
     coordinator::{EngineRuntime, UserCommandSender},
     os_actions::OsActionError,
-    release::ReleaseCheck,
 };
 use eframe::egui;
 
@@ -54,7 +53,6 @@ pub(crate) enum Completion {
     Done,
     Message(String),
     Path(PathField, Option<PathBuf>),
-    Release(ReleaseCheck),
     Queued(crfty_core::QueueAddSummary),
     Statistics(Box<crfty_core::StatisticsPayload>),
 }
@@ -222,7 +220,6 @@ impl Actions {
                     }
                     model.notice("Queue", NoticeSeverity::Info, message);
                 }
-                Ok(Completion::Release(release)) => settings.release = Some(release),
                 Ok(Completion::Statistics(statistics)) => model.statistics = Some(*statistics),
                 Err(error) => show_result(Err(error)),
             }

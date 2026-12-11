@@ -48,9 +48,9 @@ Located tools are only pending. Each session start runs a bounded, cancellable c
 
 ## Release boundary
 
-V3 targets packaged Windows and Linux desktop use. The following stay outside this release:
+V3 targets packaged Windows and Linux desktop use. Settings shows the installed version and opens the GitHub releases page in the system browser. The following stay outside this release:
 
-- automatic installation updates (the manual release check remains),
+- automatic installation updates,
 - portable mode,
 - tray behaviour and native notifications,
 - pause as a first-class state, and the resource automation behind it (user, low-disk, and low-battery triggers), since Stop covers the need,

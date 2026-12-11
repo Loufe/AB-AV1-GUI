@@ -4,7 +4,6 @@ use crfty_core::{
     DefaultOutputMode, MediaTool, Settings, SettingsCommand, ToolAvailability, ToolVerification,
     VideoExtension,
 };
-use crfty_engine::release::ReleaseCheck;
 use eframe::egui;
 
 use crate::{
@@ -15,13 +14,14 @@ use crate::{
 
 const TOOL_GUIDE: &str = "https://github.com/Loufe/AB-AV1-GUI/blob/rewrite/README.md#media-tools";
 
+const RELEASES_URL: &str = "https://github.com/Loufe/AB-AV1-GUI/releases";
+
 #[derive(Default)]
 pub(crate) struct SettingsView {
     committed: Option<Settings>,
     draft: Settings,
     tool_edit: Option<ToolEdit>,
     confirm_scrub: bool,
-    pub(crate) release: Option<ReleaseCheck>,
 }
 
 struct ToolEdit {
@@ -209,27 +209,7 @@ impl SettingsView {
             ui.separator();
             ui.heading("About");
             ui.label(format!("CRFty {}", env!("CARGO_PKG_VERSION")));
-            if ui
-                .add_enabled(actions.can_use_files(), egui::Button::new("Check for updates"))
-                .clicked()
-            {
-                actions.files(ui.ctx(), View::Settings, "check for updates", |_| {
-                    crfty_engine::release::check_latest_release(env!("CARGO_PKG_VERSION"))
-                        .map(Completion::Release)
-                });
-            }
-            if let Some(release) = &self.release {
-                if release.update_available {
-                    open_link(
-                        ui,
-                        actions,
-                        format!("Open release {}", release.latest),
-                        &release.html_url,
-                    );
-                } else {
-                    ui.label(format!("Current release · {}", release.current));
-                }
-            }
+            open_link(ui, actions, "View releases on GitHub", RELEASES_URL);
         });
 
         if self.confirm_scrub {

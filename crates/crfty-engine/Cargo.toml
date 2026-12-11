@@ -34,13 +34,6 @@ keepawake = { version = "0.6.0", default-features = false }
 # Linux, shell item selection on Windows) alongside the default-program open.
 opener = { version = "0.8.5", features = ["reveal"] }
 regex = "1.13.1"
-# The only network client: the manual release check (ADR-023 keeps media
-# tools off the network entirely). rustls-no-provider + an explicit ring
-# provider: reqwest 0.13 dropped bundled webpki roots, and the default rustls
-# feature would pull aws-lc-rs (cmake + nasm on Windows). Trust roots come
-# from the OS verifier.
-reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "rustls-no-provider"] }
-rustls = { version = "0.23.42", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
