@@ -45,7 +45,7 @@ const HD_720_MIN_PIXELS: u64 = 921_600;
 
 /// Resolution class by pixel count, so anamorphic and cropped variants group
 /// with the class they cost like. The product is rotation-invariant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum ResolutionBucket {
     Sd,
     Hd720,
@@ -93,14 +93,14 @@ fn median(values: &[f64]) -> Option<f64> {
 }
 
 /// Which ladder tier answered a historical estimate, most specific first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum HistoricalTier {
     CodecResolution,
     Codec,
     Global,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum EstimateBasis {
     /// ab-av1's own prediction from a completed CRF search of this content.
     AnalysisPrediction,
@@ -112,15 +112,14 @@ pub enum EstimateBasis {
 /// `Estimated` is historical and shown with the tilde prefix. There is no
 /// third grade — the sample count behind a historical rate is a detail of
 /// how it was computed, not a distinction a user acts on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum EstimateConfidence {
     Precise,
     Estimated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct TimeEstimate {
-    #[specta(type = crate::JsNumber)]
     pub duration_ms: u64,
     pub basis: EstimateBasis,
 }
@@ -296,9 +295,11 @@ mod tests {
             claim_id: ClaimId(run),
             run_id: RunId(run),
             input: PathBuf::from(format!("input-{run}.mkv")),
-            source: Some(crate::SourceFacts::from_media(
-                content_key.clone(),
-                &meta(VideoCodec::Hevc, 1920, 1080, 600_000),
+            source: Some(crate::test_support::prepared_source(
+                crate::SourceFacts::from_media(
+                    content_key.clone(),
+                    &meta(VideoCodec::Hevc, 1920, 1080, 600_000),
+                ),
             )),
             operation,
             intent: crate::AnalysisIntent::ReuseIfFresh,
@@ -331,6 +332,7 @@ mod tests {
 
     fn run_shell(run: u64, content_key: &ContentKey, operation: Operation) -> ConversionRun {
         ConversionRun {
+            search_assessment: None,
             spec: spec(run, content_key, operation),
             analysis: None,
             output_content_key: None,
@@ -367,7 +369,7 @@ mod tests {
         });
         state.records.insert(content_key.clone(), record);
         let mut conversion = run_shell(run, &content_key, Operation::Convert);
-        conversion.spec.source = Some(frozen_source);
+        conversion.spec.source = Some(crate::test_support::prepared_source(frozen_source));
         conversion.analysis = Some(analysis_with_prediction(60_000));
         conversion.outcome = Some(ItemOutcome::Converted(CompletionEvidence::LiveEncode {
             input_size: 1_000_000,
@@ -385,7 +387,7 @@ mod tests {
             .records
             .insert(content_key.clone(), FileRecord::new(source));
         let mut analyzed = run_shell(run, &content_key, Operation::Analyze);
-        analyzed.spec.source = Some(frozen_source);
+        analyzed.spec.source = Some(crate::test_support::prepared_source(frozen_source));
         analyzed.analysis = Some(analysis_with_prediction(60_000));
         analyzed.outcome = Some(ItemOutcome::Analyzed);
         analyzed.phase_spans = spans(analyzing_ms, 0);
@@ -412,8 +414,9 @@ mod tests {
         });
         state.records.insert(content_key.clone(), record);
         let mut declined = run_shell(run, &content_key, Operation::Convert);
-        declined.spec.source = Some(frozen_source);
+        declined.spec.source = Some(crate::test_support::prepared_source(frozen_source));
         declined.outcome = Some(ItemOutcome::NotWorthwhile {
+            assessment: crate::SourceAssessment::Matched,
             attempts: Vec::new(),
         });
         declined.phase_spans = spans(analyzing_ms, 0);
@@ -786,6 +789,7 @@ mod tests {
         for outcome in [
             crate::ObservedOutcome::Failed {
                 kind: crate::FailureKind::EncodeRun,
+                unqualified_search: None,
             },
             crate::ObservedOutcome::Stopped,
             crate::ObservedOutcome::Incomplete,

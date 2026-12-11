@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use crfty_core::{
@@ -11,7 +12,7 @@ use crfty_core::{
 use crate::lock::DataLock;
 
 use super::{
-    Candidate, Page, PageRequest, Result, StoreError,
+    Page, PageRequest, Result, StoreError,
     database::{Database, Value},
     mapping::{self, Children, Facts},
     number,
@@ -19,12 +20,62 @@ use super::{
     schema,
 };
 
-/// A candidate owns its connection and the exclusive data-directory lock.
+/// The store owns its connection and the exclusive data-directory lock.
 /// Connection fields drop before the lock, including on failed startup.
 pub struct HistoryStore {
     pub(super) database: Database,
-    _lock: DataLock,
+    pub(super) operations: Option<Box<crfty_core::JournalReplay>>,
+    _lock: Arc<DataLock>,
 }
+
+/// Access to the active database. The calling worker owns its connection.
+pub struct HistoryReader {
+    database_path: PathBuf,
+    _lock: Arc<DataLock>,
+}
+
+impl HistoryReader {
+    pub(crate) fn new(directory: &Path, lock: Arc<DataLock>) -> Self {
+        Self {
+            database_path: directory.join(DATABASE_FILE),
+            _lock: lock,
+        }
+    }
+
+    /// The rows and their path details must agree with the page revision,
+    /// including when a scrub commits while the page is being read.
+    pub fn browse(&self, request: PageRequest<'_>) -> Result<BrowsePage> {
+        let mut database = Database::open_reader(&self.database_path)?;
+        let transaction = database.transaction(false)?;
+        let page = select_page(transaction.database, request)?;
+        let entries = page
+            .ids
+            .iter()
+            .map(|id| {
+                detail(transaction.database, id)?.ok_or_else(|| {
+                    StoreError("History page references a missing observation".to_owned())
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        transaction.commit()?;
+        Ok(BrowsePage {
+            entries,
+            matched: page.matched,
+            revision: page.revision,
+            next: page.next,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct BrowsePage {
+    pub entries: Vec<Entry>,
+    pub matched: u64,
+    pub revision: u64,
+    pub next: Option<super::Cursor>,
+}
+
+const DATABASE_FILE: &str = "history.db";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -52,13 +103,18 @@ pub struct PairPage {
 }
 
 impl HistoryStore {
-    pub fn open(candidate: Candidate, directory: &Path) -> Result<Self> {
+    pub fn open(directory: &Path) -> Result<Self> {
         let lock = DataLock::acquire(directory)
             .map_err(|error| StoreError::context("acquire History data lock", error))?;
-        let mut database = Database::open(candidate, &directory.join("history.db"))?;
+        Self::open_locked(directory, Arc::new(lock))
+    }
+
+    pub(crate) fn open_locked(directory: &Path, lock: Arc<DataLock>) -> Result<Self> {
+        let mut database = Database::open(&directory.join(DATABASE_FILE))?;
         schema::initialize(&mut database)?;
         Ok(Self {
             database,
+            operations: None,
             _lock: lock,
         })
     }
@@ -79,6 +135,20 @@ impl HistoryStore {
             transaction.commit()?;
         }
         Ok(())
+    }
+
+    #[cfg(feature = "contract-test-fixture")]
+    pub fn seed_workload(
+        &mut self,
+        records: impl IntoIterator<Item = (Observation, Option<ObservationPaths>)>,
+    ) -> Result<()> {
+        let transaction = self.database.transaction(true)?;
+        for (observation, paths) in records {
+            let packed = mapping::pack(&observation)?;
+            insert(transaction.database, &observation, paths.as_ref(), packed)?;
+            advance_revision(transaction.database)?;
+        }
+        transaction.commit()
     }
 
     pub fn import(
@@ -153,51 +223,14 @@ impl HistoryStore {
     }
 
     pub fn detail(&mut self, id: &ObservationId) -> Result<Option<Entry>> {
-        let transaction = self.database.transaction(false)?;
-        let entry = detail(transaction.database, id)?;
-        transaction.commit()?;
-        Ok(entry)
+        read_detail(&mut self.database, id)
     }
 
     pub fn page(&mut self, request: PageRequest<'_>) -> Result<Page> {
-        let query = SqlQuery::build(&request)?;
         let transaction = self.database.transaction(false)?;
-        let revision = metadata(transaction.database, "revision")?;
-        let count = transaction.database.query(&format!(
-            "SELECT COUNT(*) FROM observations o LEFT JOIN observation_paths p ON p.owner=o.seq WHERE {}",query.filter), &query.parameters)?;
-        let matched = match count.first().and_then(|row| row.first()) {
-            Some(Value::Integer(count)) => u64::try_from(*count)
-                .map_err(|error| StoreError::context("History count", error))?,
-            _ => return Err(StoreError("missing History count".to_owned())),
-        };
-        let mut parameters = query.following_parameters.clone();
-        parameters.push(Value::Integer(
-            i64::try_from(request.limit + 1)
-                .map_err(|error| StoreError::context("page limit", error))?,
-        ));
-        let mut rows = transaction.database.query(&format!(
-            "SELECT o.identity,o.seq,{} FROM observations o LEFT JOIN observation_paths p ON p.owner=o.seq
-             WHERE ({}) AND ({}) ORDER BY {} LIMIT ?", query.column,query.filter,query.following,query.ordering), &parameters)?;
-        let more = rows.len() > request.limit;
-        rows.truncate(request.limit);
-        let mut ids = Vec::new();
-        let mut next = None;
-        for row in rows {
-            let [Value::Text(identity), Value::Blob(seq), value] = row.as_slice() else {
-                return Err(StoreError("invalid History page row".to_owned()));
-            };
-            ids.push(parse_identity(identity)?);
-            let seq = number::read_unsigned(seq)?;
-            next = more.then(|| query.cursor(value.clone(), seq));
-        }
+        let page = select_page(transaction.database, request)?;
         transaction.commit()?;
-        Ok(Page {
-            ids,
-            matched,
-            more,
-            revision,
-            next,
-        })
+        Ok(page)
     }
 
     pub fn pairs(&mut self, after: Option<u64>, limit: usize) -> Result<PairPage> {
@@ -314,6 +347,74 @@ fn insert_facts(database: &Database, table: &str, facts: &Facts) -> Result<()> {
         &facts.values().cloned().collect::<Vec<_>>(),
     )?;
     Ok(())
+}
+
+fn read_detail(database: &mut Database, id: &ObservationId) -> Result<Option<Entry>> {
+    let transaction = database.transaction(false)?;
+    let entry = detail(transaction.database, id)?;
+    transaction.commit()?;
+    Ok(entry)
+}
+
+fn select_page(database: &Database, request: PageRequest<'_>) -> Result<Page> {
+    let query = SqlQuery::build(&request)?;
+    let revision = metadata(database, "revision")?;
+    let path_join = "LEFT JOIN observation_paths p ON p.owner=o.seq";
+    let count_join = if query.searches_files() {
+        path_join
+    } else {
+        ""
+    };
+    let count = database.query(
+        &format!(
+            "SELECT COUNT(*) FROM observations o {count_join} WHERE {}",
+            query.filter
+        ),
+        &query.parameters,
+    )?;
+    let matched = match count.first().and_then(|row| row.first()) {
+        Some(Value::Integer(count)) => {
+            u64::try_from(*count).map_err(|error| StoreError::context("History count", error))?
+        }
+        _ => return Err(StoreError("missing History count".to_owned())),
+    };
+    let mut parameters = query.following_parameters.clone();
+    parameters.push(Value::Integer(
+        i64::try_from(request.limit + 1)
+            .map_err(|error| StoreError::context("page limit", error))?,
+    ));
+    let row_join = if query.searches_files() || request.order == super::Order::File {
+        path_join
+    } else {
+        ""
+    };
+    let mut rows = database.query(
+        &format!(
+            "SELECT o.identity,o.seq,{} FROM observations o {row_join}
+             WHERE ({}) AND ({}) ORDER BY {} LIMIT ?",
+            query.column, query.filter, query.following, query.ordering
+        ),
+        &parameters,
+    )?;
+    let more = rows.len() > request.limit;
+    rows.truncate(request.limit);
+    let mut ids = Vec::new();
+    let mut next = None;
+    for row in rows {
+        let [Value::Text(identity), Value::Blob(seq), value] = row.as_slice() else {
+            return Err(StoreError("invalid History page row".to_owned()));
+        };
+        ids.push(parse_identity(identity)?);
+        let seq = number::read_unsigned(seq)?;
+        next = more.then(|| query.cursor(value.clone(), seq));
+    }
+    Ok(Page {
+        ids,
+        matched,
+        more,
+        revision,
+        next,
+    })
 }
 
 pub(super) fn metadata(database: &Database, column: &str) -> Result<u64> {

@@ -298,7 +298,7 @@ fn config(directory: &Path, ffmpeg: PathBuf, ffprobe: PathBuf) -> EngineConfig {
     };
     let profile = AnalysisProfile::production();
     EngineConfig {
-        journal_path: directory.join("journal.jsonl"),
+        data_dir: directory.to_path_buf(),
         config_path: directory.join("config.json"),
         tools: ToolsConfig::Fixed(FixedTools {
             tools: LocatedTools {

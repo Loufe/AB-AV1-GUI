@@ -1,27 +1,19 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize, Serializer};
-
 use crate::{
     AnalysisRowStatus, ContentKey, DestructiveIdentity, ImportPath, MediaObservation, PathHash,
     VideoMeta,
 };
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type,
-)]
-pub struct AnalysisGenerationId(#[specta(type = crate::JsNumber)] pub u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AnalysisGenerationId(pub u64);
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type,
-)]
-pub struct AnalysisRowId(#[specta(type = crate::JsNumber)] pub u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AnalysisRowId(pub u64);
 
 /// The complete public identity of an Analysis row. Row ids are allocated
 /// only within one generation and must never be accepted on their own.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AnalysisRowRef {
     pub generation: AnalysisGenerationId,
     pub row_id: AnalysisRowId,
@@ -29,7 +21,7 @@ pub struct AnalysisRowRef {
 
 /// Presentation text derived from a native path. `lossy` is explicit so the
 /// UI never mistakes a replacement-character rendering for a reversible path.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisDisplayText {
     pub text: String,
     pub lossy: bool,
@@ -37,7 +29,7 @@ pub struct AnalysisDisplayText {
 
 /// A directory-local Level-0 failure. The generation continues after every
 /// variant: this is standing row state, not a generation-wide terminal error.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisDirectoryFailure {
     Missing,
     PermissionDenied,
@@ -48,7 +40,7 @@ pub enum AnalysisDirectoryFailure {
 }
 
 /// Bounded, path-scrubbed diagnostic output from one ffprobe invocation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisDiagnosticTail {
     pub text: String,
     pub truncated: bool,
@@ -57,7 +49,7 @@ pub struct AnalysisDiagnosticTail {
 /// A file-local Basic Scan failure. One row failing never aborts its
 /// generation; infrastructure failures that prevent the pool from making
 /// progress remain generation-wide failures.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisScanFailure {
     Missing,
     Unavailable {
@@ -84,7 +76,7 @@ pub enum AnalysisScanFailure {
 /// Standing Level-1 result for a discovered file. Imported analyses remain
 /// durable provenance on the selected `FileRecord`; they are intentionally
 /// not copied into this ephemeral row as reusable evidence.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisFileScan {
     Discovered,
     Scanned {
@@ -105,7 +97,7 @@ pub enum AnalysisFileScan {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisRowEntry {
     Folder {
         failure: Option<AnalysisDirectoryFailure>,
@@ -117,7 +109,7 @@ pub enum AnalysisRowEntry {
 
 /// Generation-scoped row facts. Mutually exclusive folder and file state is
 /// represented by a tagged enum rather than nullable cross-variant fields.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisRow {
     pub id: AnalysisRowId,
     pub parent: Option<AnalysisRowId>,
@@ -126,7 +118,7 @@ pub struct AnalysisRow {
     pub display_path: AnalysisDisplayText,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisActivity {
     Discovering,
     Discovered,
@@ -150,33 +142,22 @@ impl AnalysisActivity {
 
 /// One generation's standing public state. Native paths and execution
 /// handles deliberately live in the engine's generation registry instead.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisGeneration {
     pub id: AnalysisGenerationId,
     pub roots: Vec<AnalysisDisplayText>,
     pub activity: AnalysisActivity,
-    #[serde(serialize_with = "serialize_rows")]
-    #[specta(type = Vec<AnalysisRow>)]
     pub rows: BTreeMap<AnalysisRowId, AnalysisRow>,
 }
 
-fn serialize_rows<S: Serializer>(
-    rows: &BTreeMap<AnalysisRowId, AnalysisRow>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(rows.values())
-}
-
-/// Standing Analysis state. It is reducer-owned and replayed on subscribe,
-/// but never enters the durable application snapshot or journal.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
+/// Reducer-owned Analysis state scoped to the current process.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AnalysisSnapshot {
     pub current: Option<AnalysisGeneration>,
 }
 
-/// Bounded live changes plus the complete replacement used at generation
-/// start and reconnect. Consumers apply this through [`fold_analysis`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+/// Live Analysis updates, folded with [`fold_analysis`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisDelta {
     Reset {
         snapshot: Box<AnalysisSnapshot>,
@@ -466,10 +447,10 @@ pub enum ObservationStability {
 }
 
 #[must_use]
-pub fn observation_stability(
-    before_probe: &DestructiveIdentity,
-    after_probe: &DestructiveIdentity,
-    after_sampling: &DestructiveIdentity,
+pub fn observation_stability<T: PartialEq>(
+    before_probe: &T,
+    after_probe: &T,
+    after_sampling: &T,
 ) -> ObservationStability {
     if before_probe != after_probe {
         ObservationStability::ChangedAfterProbe

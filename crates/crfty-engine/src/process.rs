@@ -65,10 +65,6 @@ impl ContainedChild {
         }
     }
 
-    pub(crate) fn terminate_and_wait(&mut self) -> io::Result<ExitStatus> {
-        self.terminate_group_and_wait()
-    }
-
     /// Terminates the process group even when its leader's exit status was
     /// already observed. On Unix, an orphaned descendant can outlive that
     /// status while still holding the group's output pipes open.

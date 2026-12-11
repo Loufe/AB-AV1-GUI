@@ -1,5 +1,3 @@
-#![cfg(feature = "history-storage-spike")]
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
@@ -11,7 +9,7 @@ use crfty_core::{
     ImportCandidate, ImportReport, NativeObservation, Observation, ObservationId, ObservationPaths,
 };
 use crfty_engine::history_store::{
-    Candidate, Cursor, Direction, HistoryStore, ImportError, Order, OutcomeClass, PageRequest,
+    Cursor, Direction, HistoryStore, ImportError, Order, OutcomeClass, PageRequest,
 };
 use serde::Deserialize;
 
@@ -98,16 +96,16 @@ enum DetailExpectation {
     NotFound,
 }
 
-fn run(candidate: Candidate, path: &Path) -> Result<()> {
+fn run(path: &Path) -> Result<()> {
     let scenario: Scenario = serde_json::from_slice(&fs::read(path)?)?;
     assert!(!scenario.description.trim().is_empty());
     let directory = tempfile::tempdir()?;
-    let mut store = HistoryStore::open(candidate, directory.path())?;
+    let mut store = HistoryStore::open(directory.path())?;
     let mut committed = BTreeMap::new();
     let mut record_paths = true;
     let mut cursor: Option<Cursor> = None;
     for (index, step) in scenario.steps.into_iter().enumerate() {
-        let at = format!("{candidate:?} {} step {index}", path.display());
+        let at = format!("{} step {index}", path.display());
         match step {
             Step::Record { observation, paths } => {
                 let observation = Observation::Native(Box::new(observation));
@@ -154,7 +152,7 @@ fn run(candidate: Candidate, path: &Path) -> Result<()> {
             Step::Scrub => store.scrub()?,
             Step::Restart => {
                 drop(store);
-                store = HistoryStore::open(candidate, directory.path())?;
+                store = HistoryStore::open(directory.path())?;
             }
             Step::SetPathRecording { enabled } => record_paths = enabled,
             Step::Page {
@@ -228,14 +226,14 @@ fn run(candidate: Candidate, path: &Path) -> Result<()> {
         assert_eq!(
             entry.observation,
             observation,
-            "{candidate:?} {} final detail",
+            "{} final detail",
             path.display()
         );
     }
     Ok(())
 }
 
-fn scenarios(candidate: Candidate) -> Result<()> {
+fn scenarios() -> Result<()> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../crfty-core/tests/fixtures/history/scenarios");
     let mut files = fs::read_dir(directory)?
@@ -248,29 +246,23 @@ fn scenarios(candidate: Candidate) -> Result<()> {
     files.sort();
     assert!(!files.is_empty());
     for path in files {
-        run(candidate, &path)?;
+        run(&path)?;
     }
     Ok(())
 }
 
 #[test]
 fn rusqlite_reproduces_all_history_scenarios() -> Result<()> {
-    scenarios(Candidate::Rusqlite)
-}
-
-#[test]
-fn turso_reproduces_all_history_scenarios() -> Result<()> {
-    scenarios(Candidate::Turso)
+    scenarios()
 }
 
 #[test]
 fn data_lock_precedes_database_access() -> Result<()> {
-    for candidate in [Candidate::Rusqlite, Candidate::Turso] {
-        let directory = tempfile::tempdir()?;
-        let held = HistoryStore::open(candidate, directory.path())?;
-        assert!(HistoryStore::open(candidate, directory.path()).is_err());
-        drop(held);
-        HistoryStore::open(candidate, directory.path())?;
-    }
+    let directory = tempfile::tempdir()?;
+    let held = HistoryStore::open(directory.path())?;
+    assert!(HistoryStore::open(directory.path()).is_err());
+    drop(held);
+    HistoryStore::open(directory.path())?;
+
     Ok(())
 }

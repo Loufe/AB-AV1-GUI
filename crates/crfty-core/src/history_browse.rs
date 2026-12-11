@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use crate::{Observation, ObservedOutcome, TranslatedOutcome};
+use crate::{FailureKind, Observation, ObservedOutcome, TranslatedOutcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 pub enum HistoryOutcome {
@@ -70,13 +70,14 @@ impl HistoryBrowseFacts {
                     }
                     _ => None,
                 };
-                (
-                    measured,
-                    native.source.as_ref().map(|source| source.size_bytes),
-                    quality,
-                    took,
-                    None,
-                )
+                let inspected = match native.outcome {
+                    ObservedOutcome::Failed {
+                        kind: FailureKind::SourceConflict { .. },
+                        ..
+                    } => None,
+                    _ => native.source.as_ref().map(|source| source.size_bytes),
+                };
+                (measured, inspected, quality, took, None)
             }
             Observation::Translated(translated) => {
                 let (quality, output, took) = match &translated.outcome {
@@ -207,6 +208,20 @@ mod tests {
         let facts = HistoryBrowseFacts::of(&Observation::Native(Box::new(recovered)));
         assert_eq!(facts.before, inspected);
         assert_eq!((facts.after, facts.change, facts.took), (None, None, None));
+        Ok(())
+    }
+
+    #[test]
+    fn source_conflict_keeps_both_browse_sizes_absent() -> Result<(), Box<dyn std::error::Error>> {
+        let native: crate::NativeObservation = serde_json::from_str(include_str!(
+            "../tests/fixtures/observations/native/valid/failed_source_changed_during_search.json"
+        ))?;
+        assert!(native.source.is_some());
+        let facts = HistoryBrowseFacts::of(&Observation::Native(Box::new(native)));
+        assert_eq!(
+            (facts.before, facts.after, facts.change),
+            (None, None, None)
+        );
         Ok(())
     }
 }

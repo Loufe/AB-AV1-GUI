@@ -8,7 +8,7 @@ Choose folders opens the native multi-folder picker and starts discovery. The fl
 
 Basic Scan and Cancel scan submit engine commands; activity and row changes arrive through the single production stream consumer. Analyze and Convert submit either selected generation-local row IDs or all published files. All actions include files outside the current search. The returned enqueue summary shows added counts and every exclusion reason; rejected and uncertain commits remain visible beside the action. Added jobs run when the user starts Queue, and subsequent stream updates expose completed search predictions in Analysis.
 
-Selection survives streamed updates, filtering, and navigation within the same generation. Replacing a generation or reconnecting clears selection, inspection, and pending action feedback; an old response cannot update the replacement view even if a restarted engine reuses the same generation ID. Focus returns to Choose folders when the replaced view owned focus, without taking focus from another view. Cancelled and failed generations remain inspectable and require a new folder choice for further work.
+Selection uses stable row identities through streamed updates, filtering, and navigation. A replacement generation clears the table selection, and results from a superseded generation cannot update its feedback. Cancelled and failed generations remain inspectable and require a new folder choice for further work.
 
 The table renders a bounded window with the existing virtualizer and retains the focused row when scrolling would otherwise remove it. Arrow keys, Home, End, Page Up, and Page Down move between file selection controls and folder-error inspection controls. Inspection exposes complete display paths, lossy-path warnings, typed failure diagnostics, and prediction details. Closing details returns focus to the invoking row, or Search if filtering removed that row. Display paths never enter queue commands. A 10,000-file browser fixture covers bounded rendering, keyboard traversal, search, and selected IDs outside the rendered window.
 
@@ -51,7 +51,7 @@ The status is a projection, never a stored fact. It is computed by `project_row_
 
 Statuses are refreshed inside `apply`, after every delta of a command has folded, so a published row always reflects the facts it was published after. A media observation, an adopted import, a recorded analysis, or a finished job refreshes the rows observing that content; a tool change, a base execution change, or a hardware decode setting change refreshes every row. Only rows whose status changed are published, in batches of at most 128 rows, and a row the same command already published is patched in that delta rather than sent twice. New row ids are accepted only while the generation is discovering or scanning; a `Discovered` or `Ready` generation refreshes the rows it has, and a cancelled or failed generation is left exactly as it ended.
 
-`cargo test -p crfty-core --test export_analysis_fixtures` regenerates `ui/src/lib/store/analysis-fixtures.json` from these reducer paths; the frontend fold replays it to prove the mirror and to document the wire shapes.
+The desktop folds Analysis updates with `crfty_core::fold_analysis`. The native table uses the generation and row identities to keep selection tied to discovered files.
 
 ## Queue actions
 

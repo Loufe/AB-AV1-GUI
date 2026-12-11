@@ -2,7 +2,7 @@
 //!
 //! One dedicated worker owns traversal order. New requests replace any
 //! pending request and cancel the active one, while the core reducer remains
-//! the final stale-generation gate. Native paths never cross the IPC model.
+//! the final stale-generation gate. The desktop receives path display text for Analysis rows.
 
 mod basic_scan;
 mod discovery;

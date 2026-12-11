@@ -10,4 +10,4 @@ style = "consistent"
 unknown-language-action = "error"
 
 [MD044]
-names = ["GitHub", "JavaScript", "VMAF", "SVT-AV1", "ab-av1", "Tokio", "Linux"]
+names = ["GitHub", "VMAF", "SVT-AV1", "ab-av1", "Tokio", "Linux"]

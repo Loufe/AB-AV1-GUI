@@ -7,7 +7,6 @@ exceptions:
   - CRFty UI
   - FFmpeg/SVT lifecycle fixture
   - HandBrake
-  - Event stream and IPC
   - Package and CLI boundary
   - Selected public API family
   - The seam with History
@@ -22,10 +21,7 @@ exceptions:
   - GitHub
   - JSON
   - Linux
-  - React
   - Rust
   - SVT-AV1
-  - Tauri
-  - TypeScript
   - VMAF
   - Windows

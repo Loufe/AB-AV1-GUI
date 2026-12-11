@@ -1,35 +1,60 @@
-//! Startup crash recovery: reconciling a journal whose last session died
+//! Interrupted output recovery: reconciling a journal whose last session died
 //! mid-job against what the filesystem actually holds.
 
+use std::path::PathBuf;
+
 use crfty_core::{
-    Command, CompletionEvidence, ConflictKind, DurableDelta, DurableState, FailureFacts,
-    FailureKind, ItemOutcome, JobAction, OutputDelta, OutputState, QueueItemState, RunId,
-    WorkerCommand, fold,
+    Command, CompletionEvidence, DurableDelta, DurableState, FailureFacts, FailureKind,
+    ItemOutcome, JobAction, OutputDelta, OutputState, QueueItemState, RunId, WorkerCommand, fold,
 };
 
 use crate::{
     driver::CommandSender,
     output::{MediaArtifactInspector, OutputManager},
     process_supervisor::ProcessCancellation,
-    tools::MediaTools,
 };
 
-use super::require_accepted;
+use super::{require_accepted, source::source_failure};
 use crate::clock::now_millis;
+
+pub(super) struct RecoveryWorker {
+    pub(super) ffprobe: Option<PathBuf>,
+    cancellation: ProcessCancellation,
+}
+
+impl RecoveryWorker {
+    pub(super) fn new(ffprobe: Option<PathBuf>, cancellation: ProcessCancellation) -> Self {
+        Self {
+            ffprobe,
+            cancellation,
+        }
+    }
+
+    pub(super) fn settle(&self, commands: &CommandSender) {
+        if self.cancellation.is_cancelled() {
+            return;
+        }
+        match commands.recovery_snapshot() {
+            Ok(Some(state)) => {
+                recover_startup(commands, self.ffprobe.clone(), &self.cancellation, state);
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "could not read work pending recovery"),
+        }
+    }
+}
 
 pub(super) fn recover_startup(
     commands: &CommandSender,
-    tools: Option<&MediaTools>,
+    ffprobe: Option<PathBuf>,
+    cancellation: &ProcessCancellation,
     mut state: DurableState,
 ) -> DurableState {
-    // Startup recovery runs before the job supervisor exists, so nothing can
-    // force-stop it; each verification probe is bounded by its deadline only.
-    let manager = tools.map(|tools| {
-        OutputManager::new(MediaArtifactInspector::new(
-            tools.ffprobe.clone(),
-            ProcessCancellation::new(),
-        ))
-    });
+    let can_probe = ffprobe.is_some();
+    let manager = OutputManager::new(MediaArtifactInspector::for_recovery(
+        ffprobe,
+        cancellation.clone(),
+    ));
     let active: Vec<_> = state
         .queue
         .iter()
@@ -69,25 +94,31 @@ pub(super) fn recover_startup(
             if transaction.is_settled() {
                 break;
             }
-            // Without ffprobe an unsettled transaction cannot be inspected.
-            // Settling it blind could retire the ledger path to a possibly
-            // complete staging artifact, so leave the item active and the
-            // transaction untouched; the next startup with tools completes
-            // this recovery identically.
-            let Some(manager) = manager.as_ref() else {
+            if cancellation.is_cancelled() {
+                return state;
+            }
+            if !can_probe
+                && matches!(
+                    transaction.state,
+                    OutputState::Ready { .. }
+                        | OutputState::Committed { .. }
+                        | OutputState::RetireIntent { .. }
+                )
+            {
                 break;
-            };
+            }
             let delta = match manager.recover_once(&transaction) {
                 Ok(Some(delta)) => delta,
                 Ok(None) => break,
+                Err(error) if error.is_cancelled() => return state,
                 Err(error) => OutputDelta::Conflict {
                     run_id,
-                    kind: ConflictKind::InspectionFailed,
+                    kind: error.conflict_kind(),
                     detail: format!("startup output recovery failed: {error}"),
                 },
             };
             if !accepted(commands.submit(Command::Worker(WorkerCommand::Output(delta.clone())))) {
-                break;
+                return state;
             }
             fold(&mut state, &DurableDelta::Output(delta));
         }
@@ -156,7 +187,12 @@ fn recovered_outcome(state: &DurableState, run_id: RunId) -> Result<ItemOutcome,
             _ => Err("successfully settled output belongs to a non-output action"),
         };
     }
-    match transaction.state {
+    match &transaction.state {
+        OutputState::Retained { artifact } => {
+            source_failure(artifact.assessment, "during output recovery")
+                .map(ItemOutcome::Failed)
+                .ok_or("retained output has a matching source assessment")
+        }
         OutputState::Conflict { .. } => Ok(ItemOutcome::Failed(FailureFacts::new(
             FailureKind::OutputConflict,
             "output transaction settled as a conflict",

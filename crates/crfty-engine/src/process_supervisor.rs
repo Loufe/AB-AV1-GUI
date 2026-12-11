@@ -100,6 +100,31 @@ impl BoundedOutput {
     }
 }
 
+pub(crate) struct BoundedTail {
+    bytes: VecDeque<u8>,
+    limit: usize,
+}
+
+impl BoundedTail {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            bytes: VecDeque::with_capacity(limit.min(READ_BUFFER_BYTES)),
+            limit,
+        }
+    }
+
+    pub(crate) fn extend(&mut self, bytes: &[u8]) {
+        let retained = bytes.len().min(self.limit);
+        let discard = self.bytes.len().saturating_sub(self.limit - retained);
+        self.bytes.drain(..discard);
+        self.bytes.extend(bytes.iter().skip(bytes.len() - retained));
+    }
+
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.bytes.into()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessFailureStage {
     Spawn,
@@ -475,7 +500,7 @@ fn read_tail_redacted(
     stop: ProcessCancellation,
 ) -> ReaderResult {
     let mut redactor = redact::Redactor::new(redactions);
-    let mut output = VecDeque::with_capacity(limit.min(READ_BUFFER_BYTES));
+    let mut output = BoundedTail::new(limit);
     let mut total_bytes = 0_usize;
     let mut buffer = [0_u8; READ_BUFFER_BYTES];
     loop {
@@ -484,16 +509,14 @@ fn read_tail_redacted(
             Ok(count) => {
                 total_bytes = total_bytes.saturating_add(count);
                 if let Some(chunk) = buffer.get(..count) {
-                    output.extend(redactor.push(chunk, false));
-                    let excess = output.len().saturating_sub(limit);
-                    output.drain(..excess);
+                    output.extend(&redactor.push(chunk, false));
                 }
             }
             Err(error) => {
                 stop.cancel();
                 return ReaderResult {
                     output: BoundedOutput {
-                        bytes: output.into(),
+                        bytes: output.into_bytes(),
                         total_bytes,
                     },
                     failure: Some(failure(ProcessFailureStage::ReadStderr, error)),
@@ -501,13 +524,10 @@ fn read_tail_redacted(
             }
         }
     }
-    output.extend(redactor.push(&[], true));
-    while output.len() > limit {
-        output.pop_front();
-    }
+    output.extend(&redactor.push(&[], true));
     ReaderResult {
         output: BoundedOutput {
-            bytes: output.into(),
+            bytes: output.into_bytes(),
             total_bytes,
         },
         failure: None,

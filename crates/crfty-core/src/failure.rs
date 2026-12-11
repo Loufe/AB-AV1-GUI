@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::{AnalysisAttempt, DecodeMode, QualityMetric, SourceAssessment};
+
 /// Durable byte bound for diagnostic tails. Enforced by the only constructor
 /// and re-enforced during journal replay validation, so a hand-edited journal
 /// cannot smuggle an unbounded blob into durable state.
@@ -11,7 +13,7 @@ pub const DIAGNOSTIC_TAIL_MAX_BYTES: usize = 4096;
 ///
 /// Deliberately no `Display` impl: the tail is payload for inspection surfaces,
 /// not prose to be interpolated into messages.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct DiagnosticTail(String);
 
@@ -53,7 +55,7 @@ impl DiagnosticTail {
 /// Which class of work failed. One variant per production failure site class
 /// in the engine coordinator; `Internal` covers protocol and channel errors —
 /// there is no open-ended escape variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FailureKind {
     SearchStart,
     SearchRun,
@@ -65,16 +67,68 @@ pub enum FailureKind {
     OutputPrepare,
     OutputPromote,
     OutputConflict,
+    SourceConflict { assessment: crate::SourceAssessment },
     Internal,
+}
+
+impl FailureKind {
+    pub(crate) fn validate_search(
+        self,
+        unqualified_search: Option<&UnqualifiedSearch>,
+    ) -> Result<(), &'static str> {
+        match self {
+            Self::SourceConflict {
+                assessment: SourceAssessment::Matched,
+            } => {
+                return Err("source-conflict failure requires a failed assessment");
+            }
+            Self::SourceConflict { .. } => {}
+            _ if unqualified_search.is_some() => {
+                return Err("unqualified search requires a source conflict");
+            }
+            _ => {}
+        }
+        unqualified_search.map_or(Ok(()), UnqualifiedSearch::validate)
+    }
+}
+
+/// Attempt evidence from a search interval that failed source assessment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnqualifiedSearch {
+    pub metric: QualityMetric,
+    pub decode: DecodeMode,
+    pub attempts: Vec<AnalysisAttempt>,
+}
+
+impl UnqualifiedSearch {
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.attempts.is_empty()
+            || self
+                .attempts
+                .windows(2)
+                .any(|pair| matches!(pair, [earlier, later] if earlier.target <= later.target))
+        {
+            return Err("unqualified search requires descending attempt targets");
+        }
+        for attempt in &self.attempts {
+            self.metric.validate_target(attempt.target)?;
+            if let Some(measurement) = &attempt.last_measurement {
+                measurement.validate(self.metric)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The durable description of a failed run: a stable kind for policy and
 /// display grouping, a user-facing message, and a bounded diagnostic tail.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailureFacts {
     pub kind: FailureKind,
     pub message: String,
     pub diagnostic: DiagnosticTail,
+    pub unqualified_search: Option<Box<UnqualifiedSearch>>,
 }
 
 impl FailureFacts {
@@ -84,7 +138,14 @@ impl FailureFacts {
             kind,
             message: message.into(),
             diagnostic: DiagnosticTail::empty(),
+            unqualified_search: None,
         }
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        self.diagnostic.validate()?;
+        self.kind
+            .validate_search(self.unqualified_search.as_deref())
     }
 
     #[must_use]

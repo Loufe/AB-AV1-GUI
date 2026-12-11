@@ -3,10 +3,8 @@ use crfty_core::{
     UnixMillis, apply_durable_batch, compaction_quiescent, encode_record, encode_snapshot, replay,
 };
 
-use crate::journal::DurabilityToken;
-
 use super::{
-    HistoryStore, Result, StoreError,
+    DurabilityToken, HistoryStore, Result, StoreError,
     database::{Database, Value},
     mapping, number, store,
 };
@@ -22,14 +20,34 @@ pub enum OperationalState {
 
 impl HistoryStore {
     pub fn operations(&mut self) -> Result<OperationalState> {
+        // An explicit inspection revalidates the rows on disk before any
+        // subsequent append resumes from that generation.
+        self.operations = None;
         let transaction = self.database.transaction(false)?;
         let state = load(transaction.database)?;
         transaction.commit()?;
+        if let OperationalState::Ready(replay) = &state {
+            self.operations = Some(replay.clone());
+        }
         Ok(state)
     }
 
-    /// The candidate replays on request rather than owning a second mutable
-    /// application state. Only COMMIT can mint the publication token.
+    pub(crate) fn operational_tail_bytes(&mut self) -> Result<u64> {
+        if self.operations.is_none() {
+            match self.operations()? {
+                OperationalState::Ready(_) => {}
+                OperationalState::Unavailable { reason, .. } => {
+                    return Err(StoreError::context("measure operational log", reason));
+                }
+            }
+        }
+        Ok(self.operations.as_ref().map_or(0, |replay| {
+            u64::try_from(replay.delta_bytes).unwrap_or(u64::MAX)
+        }))
+    }
+
+    /// The writer replays once, then advances the in-memory fold after commit.
+    /// A storage error discards that fold so the next append must replay.
     pub fn append_operations(
         &mut self,
         deltas: &[DurableDelta],
@@ -38,7 +56,7 @@ impl HistoryStore {
         self.append_operations_at(deltas, record_paths, |_| Ok(()))
     }
 
-    #[cfg(feature = "contract-test-fixture")]
+    #[cfg(any(test, feature = "contract-test-fixture"))]
     pub fn append_operations_with_commit_hook(
         &mut self,
         deltas: &[DurableDelta],
@@ -57,14 +75,19 @@ impl HistoryStore {
         record_paths: bool,
         before_commit: impl FnOnce(&Database) -> Result<()>,
     ) -> Result<DurabilityToken> {
+        let prior = self.operations.take();
         let transaction = self.database.transaction(true)?;
-        let OperationalState::Ready(previous) = load(transaction.database)? else {
+        let OperationalState::Ready(mut previous) = (match prior {
+            Some(previous) => OperationalState::Ready(previous),
+            None => load(transaction.database)?,
+        }) else {
             return Err(StoreError(
                 "operational payload is unavailable; writes are stopped".to_owned(),
             ));
         };
         if deltas.is_empty() {
             transaction.commit()?;
+            self.operations = Some(previous);
             return Ok(DurabilityToken::new());
         }
         let record = encode_record(&JournalEnvelope {
@@ -72,13 +95,14 @@ impl HistoryStore {
             deltas: deltas.to_vec(),
         })
         .map_err(|error| StoreError::context("encode operational batch", error))?;
-        previous
+        let next_sequence = previous
             .next_sequence
             .0
             .checked_add(1)
             .ok_or_else(|| StoreError("operational sequence exhausted".to_owned()))?;
         let after = apply_durable_batch(&previous.state, deltas)
             .map_err(|reason| StoreError::context("invalid operational batch", reason))?;
+        let record_len = record.len();
         transaction.database.execute(
             "INSERT INTO operational_log(seq,record) VALUES(?,?)",
             &[
@@ -104,6 +128,11 @@ impl HistoryStore {
         )?;
         before_commit(transaction.database)?;
         transaction.commit()?;
+        previous.next_sequence = crfty_core::JournalSequence(next_sequence);
+        previous.state = after.state;
+        previous.valid_prefix_len = previous.valid_prefix_len.saturating_add(record_len);
+        previous.delta_bytes = previous.delta_bytes.saturating_add(record_len);
+        self.operations = Some(previous);
         Ok(DurabilityToken::new())
     }
 
@@ -133,8 +162,12 @@ impl HistoryStore {
         at: UnixMillis,
         before_commit: impl FnOnce(),
     ) -> Result<()> {
+        let prior = self.operations.take();
         let transaction = self.database.transaction(true)?;
-        let OperationalState::Ready(current) = load(transaction.database)? else {
+        let OperationalState::Ready(mut current) = (match prior {
+            Some(current) => OperationalState::Ready(current),
+            None => load(transaction.database)?,
+        }) else {
             return Err(StoreError(
                 "cannot compact unavailable operations".to_owned(),
             ));
@@ -156,12 +189,18 @@ impl HistoryStore {
             &state.durable,
         )
         .map_err(|error| StoreError::context("encode operational snapshot", error))?;
+        let record_len = record.len();
         transaction.database.execute("INSERT INTO operational_snapshot(singleton,record) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET record=excluded.record",&[Value::Blob(record)])?;
         transaction
             .database
             .execute("DELETE FROM operational_log", &[])?;
         before_commit();
-        transaction.commit()
+        transaction.commit()?;
+        current.state = state.durable;
+        current.valid_prefix_len = record_len;
+        current.delta_bytes = 0;
+        self.operations = Some(current);
+        Ok(())
     }
 }
 
@@ -243,7 +282,7 @@ fn read_records(database: &Database) -> Result<Vec<u8>> {
 }
 
 // SQL row boundaries are authoritative: concatenation must not repair a
-// partial row or admit several file-journal records as one committed batch.
+// partial row or admit several records as one committed batch.
 fn record_body(record: &[u8]) -> Result<serde_json::Value> {
     let line = record
         .strip_suffix(b"\n")

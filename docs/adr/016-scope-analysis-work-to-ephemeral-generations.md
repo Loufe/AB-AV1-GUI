@@ -7,14 +7,13 @@ date: 2026-07-21
 
 ## Context and problem statement
 
-The Analysis view must stream a large directory tree before probing finishes, cancel obsolete work when the selected roots change, reject late worker results, and recover coherently when the webview reconnects. Its rows are a working view over filesystem observations and durable content facts, not new durable facts themselves. Putting the tree in the journal would persist stale filesystem topology; keeping it only in React would let engine work and UI state diverge.
+The Analysis view must stream a large directory tree before probing finishes, cancel obsolete work when the selected roots change, reject late worker results. Its rows are a working view over filesystem observations and durable content facts, not new durable facts themselves. Putting the tree in the journal would persist stale filesystem topology; keeping it only in the desktop would let engine work and UI state diverge.
 
 The application already has one ordered stream and reducer-owned standing ephemeral state for the conversion session, tools, aggregates, and telemetry. Analysis needs the same ownership discipline without sending the complete tree after every incremental batch.
 
 ## Decision drivers
 
 * Obsolete discovery and probe workers must be unable to mutate a newer view
-* Reconnect must restore one coherent current tree without replaying missed transient batches
 * Incremental batches must remain bounded; full-tree replacement per batch is unacceptable
 * Durable observations and their Analysis presentation must appear in causal order on the stream
 * Filesystem paths, cancellation handles, workers, and child processes must remain outside pure core state
@@ -25,23 +24,22 @@ The application already has one ordered stream and reducer-owned standing epheme
 * Persist the Analysis tree in `DurableState`
 * Keep the tree and generation entirely in the frontend
 * Keep the generation in the engine and trust workers to check cancellation
-* Own a foldable ephemeral Analysis model in core and mirror it in the shell
+* Own a foldable ephemeral Analysis model in core and consume it in the desktop
 * Publish a complete Analysis snapshot after every batch
 
 ## Decision outcome
 
-Chosen option: **own a foldable ephemeral Analysis model in core, scoped by a reducer-allocated generation, and mirror it in the shell**, because this keeps the reducer as the final stale-result guard while allowing the engine and UI to consume bounded incremental deltas.
+Chosen option: **own a foldable ephemeral Analysis model in core, scoped by a reducer-allocated generation, and consume it in the desktop**, because this keeps the reducer as the final stale-result guard while allowing the engine and UI to consume bounded incremental deltas.
 
 The complete ownership split is:
 
-| State | Authority | Lifetime | Contents | Reconnect behaviour |
+| State | Authority | Lifetime | Contents | Startup behaviour |
 | --- | --- | --- | --- | --- |
 | Durable facts | Core `DurableState` | Journaled across restarts | Stable media observations, full path bindings, content records, native analyses, verdicts, runs, outputs, imported provenance | Included in `AppSnapshot` |
-| Analysis standing model | Core `AppState.analysis` | Process-local, not journaled | Current generation id, activity, public row facts, projected row statuses | Shell sends one complete `AnalysisDelta::Reset` immediately after `AppSnapshot` |
+| Analysis standing model | Core `AppState.analysis` | Process-local, not journaled | Current generation id, activity, public row facts, projected row statuses | A fresh engine starts without a generation |
 | Analysis execution | Engine generation registry | Current generation only | Untouched native `PathBuf`s, row allocation, cancellation source, pending work, permits, child processes | Not replayed; a process restart has no generation |
-| Analysis reconnect mirror | Shell `StreamState.analysis` | Shell process | Exact fold of core Analysis deltas | Source of the complete Reset; never independently mutated |
-| Analysis presentation | UI Analysis store | Webview lifetime | Normalized generated rows plus current activity | Snapshot clears it; the following Reset replaces it |
-| Interaction state | UI components/store | Webview lifetime | Expansion, selection, sorting, columns, scroll | Reconciled by `(generation, row_id)`; never sent to core |
+| Analysis presentation | Desktop read model | Window lifetime | Core fold of row updates and activity | Defaults to an empty generation |
+| Interaction state | UI components | Window lifetime | Expansion, selection, sorting, columns, scroll | Reconciled by `(generation, row_id)`; never sent to core |
 
 No projection or renderer performs filesystem access. Durable facts enter only through durable commands; a row is a projection, not another durable fact.
 
@@ -57,10 +55,9 @@ The reducer allocates a monotonically increasing `AnalysisGenerationId` with `be
 | Scan complete | `BasicScanning` to `Ready` | Release permits and child handles | Prior-generation completion is rejected |
 | Tool, execution, or content fact | Re-project affected row statuses after the fold; publish changed rows in bounded batches | None | An ended generation is left as it ended; a `Discovered` or `Ready` generation accepts only existing row ids |
 | Cancel | Current activity to `Cancelled` | Signal generation cancellation and terminate supervised children | A later batch cannot change the cancelled/new generation |
-| Webview reconnect | No core transition | None | Shell replays durable Snapshot, then complete Analysis Reset under one lock |
 | Process restart | `AnalysisSnapshot::default()` | Registry starts empty | Durable facts survive; the directory tree is intentionally rediscovered |
 
-Normal operation uses bounded `AnalysisDelta` batches. The driver and shell fold those deltas into standing Analysis state. On subscription, the shell emits the durable `AppSnapshot` first and then one Analysis replacement delta containing the complete current ephemeral snapshot. No live delta can interleave with that replay because subscription already holds the stream lock. A process restart starts with no Analysis generation and discovers again; journal replay never reconstructs the tree.
+The driver and desktop apply the shared Analysis fold to bounded deltas. Journal replay restores durable facts. A fresh desktop starts discovery when the user selects folders.
 
 All Analysis deltas use the driver's post-durable position. Discovery-only updates have no durable deltas, so the same ordering is harmless there. This extends the existing `SessionAggregates` rule: a consumer never receives a fact's projection before the fact itself.
 
@@ -106,12 +103,10 @@ Statuses refresh inside `apply` after a command's deltas fold. Content facts (ob
 ### Consequences
 
 * Good: Cancellation races cannot leak stale rows across generations
-* Good: Reconnect receives a complete current view without journaling it
 * Good: Discovery and probing remain incremental and bounded
 * Good: The UI never owns domain freshness or level decisions
 * Good: Durable observations precede the rows that summarize them
-* Bad: Core, shell, and frontend each need a small pure Analysis fold
-* Bad: The shell retains another standing ephemeral model for reconnect
+* Bad: The desktop retains one process-local read model
 * Bad: Restart intentionally discards in-progress discovery and scanning
 
 ## More information

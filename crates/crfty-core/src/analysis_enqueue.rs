@@ -6,28 +6,26 @@ use std::{
     path::PathBuf,
 };
 
-use serde::{Deserialize, Serialize};
-
 use crate::{
     AnalysisFileScan, AnalysisGenerationId, AnalysisIntent, AnalysisRowEntry, AnalysisRowId,
     AppState, Operation, OverwriteDecision, QueueAddRequest, RowEligibility, SkipReason,
     TimestampReliability,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisQueueSelection {
     AllFiles,
     Selected { row_ids: Vec<AnalysisRowId> },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisQueueRequest {
     pub generation: AnalysisGenerationId,
     pub selection: AnalysisQueueSelection,
     pub operation: Operation,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisQueueExclusion {
     Folder,
     DuplicateIdentity,
@@ -35,7 +33,7 @@ pub enum AnalysisQueueExclusion {
     Policy { reason: SkipReason },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AnalysisQueueSummary {
     pub added: u32,
     pub excluded: Vec<(AnalysisQueueExclusion, u32)>,
@@ -178,9 +176,9 @@ mod tests {
     use crate::{
         AnalysisActivity, AnalysisCommand, AnalysisDisplayText, AnalysisGeneration, AnalysisRow,
         AnalysisRowStatus, AnalysisScanFailure, AnalysisSnapshot, ApplicableLevel, Command,
-        ContentKey, EphemeralDelta, HistoricalLevel, JournalSequence, QueueCommand, QueueItemId,
-        Rejection, ReuseStanding, SettingsCommand, SuccessReply, UnixMillis, VideoCodec,
-        encode_record, encode_snapshot, replay,
+        ContentKey, HistoricalLevel, JournalSequence, QueueCommand, QueueItemId, Rejection,
+        ReuseStanding, SettingsCommand, SuccessReply, UnixMillis, VideoCodec, encode_record,
+        encode_snapshot, replay,
     };
     use crate::{DefaultOutputMode, OutputTarget};
 
@@ -650,17 +648,17 @@ mod tests {
         let mut state = state(vec![row(1, AnalysisFileScan::Discovered)]);
         let added = enqueue(&mut state, AnalysisQueueSelection::AllFiles, vec![file(1)]);
         apply_ok(&mut state, Command::Queue(QueueCommand::Clear));
-        let Some(crate::DurableDelta::QueueAdded { item }) = added.durable.first() else {
+        let Some(crate::DurableDelta::QueueAdded { items }) = added.durable.first() else {
             return Err("expected an added item".into());
         };
         let snapshot = encode_snapshot("test", UnixMillis(0), JournalSequence(0), &state.durable)?;
         for id in [0, 1, 3, crate::DurableState::MAX_RUNTIME_ID + 1] {
-            let mut item = item.clone();
+            let mut item = items.first().ok_or("expected an added item")?.clone();
             item.id = QueueItemId(id);
             let mut bytes = snapshot.clone();
             bytes.extend(encode_record(&crate::JournalEnvelope {
                 sequence: JournalSequence(0),
-                deltas: vec![crate::DurableDelta::QueueAdded { item }],
+                deltas: vec![crate::DurableDelta::QueueAdded { items: vec![item] }],
             })?);
             let recovered = replay(&bytes);
             assert!(recovered.corruption.is_some(), "accepted invalid ID {id}");
@@ -787,11 +785,6 @@ mod tests {
         let mut state = state(vec![row(1, AnalysisFileScan::Discovered)]);
         let applied = enqueue(&mut state, AnalysisQueueSelection::AllFiles, vec![file(1)]);
         assert!(matches!(applied.reply, SuccessReply::AnalysisQueued(_)));
-        assert!(
-            !applied
-                .ephemeral
-                .iter()
-                .any(|delta| matches!(delta, EphemeralDelta::QueueAddSummary { .. }))
-        );
+        assert!(applied.ephemeral.is_empty());
     }
 }

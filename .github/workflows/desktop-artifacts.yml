@@ -1,0 +1,142 @@
+name: Desktop artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rewrite]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - ".github/workflows/desktop-artifacts.yml"
+  pull_request:
+    branches: [rewrite]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - ".github/workflows/desktop-artifacts.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - name: Install native Linux build and smoke test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libgl1-mesa-dri xvfb xauth xdotool
+      - name: Select stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build the desktop
+        run: cargo +stable build --release --locked -p crfty-desktop --bin crfty
+      - name: Build the Windows media relay
+        if: runner.os == 'Windows'
+        run: cargo +stable build --release --locked -p crfty-engine --bin crfty-media-relay
+      - name: Collect notices for embedded fonts and interface assets
+        shell: pwsh
+        run: |
+          $platform = @{ Linux = "x86_64-unknown-linux-gnu"; Windows = "x86_64-pc-windows-msvc" }
+          $target = $platform[$env:RUNNER_OS]
+          $metadata = cargo +stable metadata --locked --format-version 1 --filter-platform $target | ConvertFrom-Json
+          $sources = @{}
+          foreach ($package in $metadata.packages) {
+            $sources[$package.name] = Split-Path $package.manifest_path
+          }
+          $noticeDir = Join-Path $env:RUNNER_TEMP "third-party-notices"
+          $egui = Join-Path $noticeDir "egui"
+          $fastframe = Join-Path $noticeDir "fastframe"
+          New-Item -ItemType Directory -Path $egui, $fastframe -Force | Out-Null
+          Copy-Item -Path (Join-Path $sources["epaint_default_fonts"] "fonts/*.txt") -Destination $egui
+          $ui = $sources["fastframe-ui"]
+          Copy-Item -Path (Join-Path $ui "NOTICE"), (Join-Path $ui "../../LICENSE") -Destination $fastframe
+          Copy-Item -Path (Join-Path $ui "src/icon/lucide/LICENSE.txt") -Destination (Join-Path $fastframe "Lucide-LICENSE.txt")
+      - name: Package and open the Linux desktop
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          stage="$RUNNER_TEMP/crfty-linux"
+          mkdir -p "$stage" dist
+          cp target/release/crfty README.md LICENSE "$stage/"
+          cp -r "$RUNNER_TEMP/third-party-notices" "$stage/"
+          cp crates/crfty-desktop/io.github.loufe.crfty.desktop "$stage/"
+          cp crates/crfty-desktop/icons/icon.png "$stage/io.github.loufe.crfty.png"
+          (
+            cd "$stage"
+            export CRFTY_DATA_DIR="$RUNNER_TEMP/smoke-data"
+            export CRFTY_AB_AV1="$RUNNER_TEMP/absent-ab-av1"
+            export CRFTY_FFMPEG="$RUNNER_TEMP/absent-ffmpeg"
+            export CRFTY_FFPROBE="$RUNNER_TEMP/absent-ffprobe"
+            export LIBGL_ALWAYS_SOFTWARE=1
+            timeout 30s xvfb-run -a bash -e -c '
+              for pass in 1 2; do
+                ./crfty &
+                app=$!
+                trap "kill $app 2>/dev/null || true" EXIT
+                window=$(xdotool search --all --sync --onlyvisible --pid "$app" --name CRFty | head -n1)
+                test -n "$window"
+                until test -f "$CRFTY_DATA_DIR/crfty.sentinel" && test -f "$CRFTY_DATA_DIR/history.db"; do
+                  kill -0 "$app"
+                  sleep 0.1
+                done
+                xdotool windowfocus "$window" key ctrl+q
+                wait "$app"
+                test -f "$CRFTY_DATA_DIR/history.db"
+                test ! -e "$CRFTY_DATA_DIR/crfty.sentinel"
+                trap - EXIT
+              done
+            '
+          )
+          tar -C "$RUNNER_TEMP" -czf dist/CRFty-linux-x86_64.tar.gz crfty-linux
+      - name: Package and open the Windows desktop
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "crfty-windows"
+          New-Item -ItemType Directory -Path $stage, dist -Force | Out-Null
+          Copy-Item -Path target/release/crfty.exe, target/release/crfty-media-relay.exe, README.md, LICENSE -Destination $stage
+          Copy-Item -Recurse -Path (Join-Path $env:RUNNER_TEMP "third-party-notices") -Destination $stage
+          $env:CRFTY_DATA_DIR = Join-Path $env:RUNNER_TEMP "smoke-data"
+          $env:CRFTY_AB_AV1 = Join-Path $env:RUNNER_TEMP "absent-ab-av1.exe"
+          $env:CRFTY_FFMPEG = Join-Path $env:RUNNER_TEMP "absent-ffmpeg.exe"
+          $env:CRFTY_FFPROBE = Join-Path $env:RUNNER_TEMP "absent-ffprobe.exe"
+          $sentinel = Join-Path $env:CRFTY_DATA_DIR "crfty.sentinel"
+          $database = Join-Path $env:CRFTY_DATA_DIR "history.db"
+          foreach ($pass in 1, 2) {
+            $app = Start-Process (Join-Path $stage "crfty.exe") -WorkingDirectory $stage -PassThru
+            try {
+              $timer = [System.Diagnostics.Stopwatch]::StartNew()
+              while ($app.MainWindowHandle -eq 0 -or !(Test-Path $sentinel) -or !(Test-Path $database)) {
+                $app.Refresh()
+                if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 30) {
+                  throw "CRFty did not open its window and data directory on run $pass"
+                }
+                Start-Sleep -Milliseconds 100
+              }
+              if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000) -or $app.ExitCode -ne 0) {
+                throw "CRFty did not exit cleanly on run $pass"
+              }
+              if (!(Test-Path $database) -or (Test-Path $sentinel)) {
+                throw "CRFty did not close the database cleanly on run $pass"
+              }
+            } finally {
+              if (!$app.HasExited) { $app.Kill() }
+            }
+          }
+          Compress-Archive -Path $stage -DestinationPath dist/CRFty-windows-x86_64.zip
+      - name: Upload the desktop archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: CRFty-${{ runner.os }}-x86_64
+          path: dist/*
+          if-no-files-found: error

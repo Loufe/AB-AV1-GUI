@@ -20,11 +20,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-      - name: Install Tauri Linux prerequisites
+      - name: Install native Linux prerequisites
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y build-essential pkg-config libclang-dev libssl-dev libwayland-dev libxkbcommon-dev libegl-dev libgl-dev
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - name: Select stable Rust
@@ -45,8 +45,6 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Run tests
         run: cargo test --workspace --all-features --locked
-      - name: Check generated artifact freshness
-        run: git diff --exit-code -- ui/src/lib/bindings.ts ui/src/lib/store/fold-fixtures.json ui/src/lib/store/analysis-fixtures.json ui/src/lib/projection/projection-fixtures.json
 
   supply-chain:
     name: Supply chain

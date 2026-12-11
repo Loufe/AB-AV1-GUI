@@ -9,6 +9,7 @@ mod output_flow;
 mod output_path;
 mod recovery;
 mod session;
+mod source;
 mod supervision;
 mod telemetry;
 
@@ -21,35 +22,29 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisGenerationId, AppSnapshot, Command, CorruptionSignature, ExecutionSettings,
-    HardwareDecoder, HistoryCommand, LocatedTools, ProjectionCommand, QueueCommand, Reply,
-    SessionCommand, SettingsCommand, SystemCommand, ToolAvailability, ToolRevisions,
-    ToolVerification, ToolsCommand,
+    AnalysisGenerationId, AppSnapshot, Command, ExecutionSettings, HardwareDecoder, HistoryCommand,
+    LocatedTools, ProjectionCommand, QueueCommand, Reply, SessionCommand, SettingsCommand,
+    SystemCommand, ToolAvailability, ToolRevisions, ToolVerification, ToolsCommand,
 };
 
 use crate::{
     ab_av1::AbAv1Runtime,
     driver::{CommandSender, DriverEvent, DriverHandle, DriverStartError},
-    tools::{
-        MediaTools,
-        discovery::{self, DiscoveryEnvironment},
-    },
+    history_store::HistoryReader,
+    tools::discovery::{self, DiscoveryEnvironment},
 };
 
 use self::recovery::recover_startup;
 use self::supervision::supervise;
 use crate::clock::now_millis;
 
-/// Depth of the public event channel. A healthy consumer drains continuously,
-/// so occupancy stays near zero; the bound only bites once the consumer has
-/// stopped, and must comfortably exceed the startup burst (snapshot plus
-/// drained ephemerals) that is buffered before any consumer exists. Public so
-/// the overflow test can size its event flood relative to it.
+/// Bound on queued events for a stalled consumer. A bulk queue addition
+/// publishes one event for the whole command.
 pub const PUBLIC_EVENT_CHANNEL_CAPACITY: usize = 1024;
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
-    pub journal_path: PathBuf,
+    pub data_dir: PathBuf,
     pub config_path: PathBuf,
     pub tools: ToolsConfig,
     /// Base execution settings, handed to the reducer at start
@@ -111,10 +106,24 @@ pub struct EngineRuntime {
     event_forwarder: Option<thread::JoinHandle<()>>,
     analysis: Option<Arc<crate::analysis::AnalysisRuntime>>,
     runtime: Option<Arc<AbAv1Runtime>>,
+    reconnect: Arc<Mutex<Option<mpsc::SyncSender<DriverEvent>>>>,
+    recovery_cancellation: crate::process_supervisor::ProcessCancellation,
+    data_dir: PathBuf,
+    lock: Arc<crate::lock::DataLock>,
 }
 
 impl EngineRuntime {
     pub fn start(config: EngineConfig) -> Result<Self, EngineStartError> {
+        Self::start_with_event_waker(config, None, || {})
+    }
+
+    /// Wake a consumer after live event delivery or disconnection.
+    /// The callback runs on the event forwarder and must return promptly.
+    pub fn start_with_event_waker(
+        config: EngineConfig,
+        log_directory: Option<&Path>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Self, EngineStartError> {
         config.execution.validate_base().map_err(|reason| {
             EngineStartError::Failed(format!("invalid engine execution settings: {reason}"))
         })?;
@@ -128,9 +137,13 @@ impl EngineRuntime {
         // reducer, which serializes work through the session state and
         // dedups effects per batch, never by event rate.
         let (effect_tx, effect_rx) = mpsc::channel();
-        let mut driver =
-            DriverHandle::start_with_effects(&config.journal_path, &config.config_path, effect_tx)
-                .map_err(map_driver_start)?;
+        let mut driver = DriverHandle::start_with_effects(
+            &config.data_dir,
+            &config.config_path,
+            effect_tx,
+            log_directory,
+        )
+        .map_err(map_driver_start)?;
         let driver_events = driver.take_events().ok_or_else(|| {
             EngineStartError::Failed("driver event receiver is missing".to_owned())
         })?;
@@ -160,17 +173,20 @@ impl EngineRuntime {
                 "execution configuration was not accepted: {configured:?}"
             )));
         }
-        let availability = match &config.tools {
+        let (availability, recovery_probe) = match &config.tools {
             ToolsConfig::Discover(environment) => {
-                discovery::discover(environment, &initial.settings.tools)
+                discovery::discover_with_probe(environment, &initial.settings.tools)
             }
-            ToolsConfig::Fixed(fixed) => ToolAvailability::Located {
-                tools: fixed.tools.clone(),
-                verification: ToolVerification::Verified {
-                    revisions: fixed.revisions.clone(),
-                    hardware_decoders: fixed.hardware_decoders.clone(),
+            ToolsConfig::Fixed(fixed) => (
+                ToolAvailability::Located {
+                    tools: fixed.tools.clone(),
+                    verification: ToolVerification::Verified {
+                        revisions: fixed.revisions.clone(),
+                        hardware_decoders: fixed.hardware_decoders.clone(),
+                    },
                 },
-            },
+                Some(fixed.tools.ffprobe.path.clone()),
+            ),
         };
         let located = located_tools(&availability);
         // Availability is reported before recovery so the reducer's fail-closed
@@ -190,15 +206,22 @@ impl EngineRuntime {
                 "tool availability report was not accepted: {discovered:?}"
             )));
         }
-        let media_tools = located.as_ref().map(MediaTools::from);
-        let recovered = recover_startup(&driver.commands, media_tools.as_ref(), initial.durable);
-        // Bounded: telemetry can outrun a stalled consumer for hours, and an
-        // unbounded buffer would turn that stall into unbounded memory. On
-        // overflow the forwarder below severs the stream instead of blocking
-        // or dropping individual events — a gap-riddled stream would silently
-        // corrupt every downstream fold, while a severed one is observable.
-        // The journal, not the stream, holds the truth, so the recovery is a
-        // reconnect that folds from a fresh snapshot.
+        // The driver reports corruption before accepting startup commands.
+        let startup_events: Vec<_> = driver_events.try_iter().collect();
+        let degraded = startup_events
+            .iter()
+            .any(|event| matches!(event, DriverEvent::Degraded(_)));
+        let recovery_cancellation = crate::process_supervisor::ProcessCancellation::new();
+        let recovered = if degraded {
+            initial.durable
+        } else {
+            recover_startup(
+                &driver.commands,
+                recovery_probe.clone(),
+                &recovery_cancellation,
+                initial.durable,
+            )
+        };
         let (public_event_tx, public_event_rx) = mpsc::sync_channel(PUBLIC_EVENT_CHANNEL_CAPACITY);
         public_event_tx
             .try_send(DriverEvent::Snapshot(AppSnapshot {
@@ -208,34 +231,42 @@ impl EngineRuntime {
             .map_err(|error| {
                 EngineStartError::Failed(format!("failed to emit startup snapshot: {error}"))
             })?;
-        for pending in driver_events.try_iter() {
+        for pending in startup_events.into_iter().chain(driver_events.try_iter()) {
             if !matches!(pending, DriverEvent::Durable(_)) {
                 public_event_tx.try_send(pending).map_err(|error| {
                     EngineStartError::Failed(format!("failed to emit startup event: {error}"))
                 })?;
             }
         }
+        let reconnect = Arc::new(Mutex::new(None));
+        let pending_subscriber = Arc::clone(&reconnect);
         let event_forwarder = thread::Builder::new()
             .name("crfty-event-forwarder".to_owned())
             .spawn(move || {
+                let mut subscriber = Some(public_event_tx);
                 while let Ok(event) = driver_events.recv() {
-                    match public_event_tx.try_send(event) {
-                        Ok(()) => {}
-                        // The consumer stopped draining. Dropping the sender
-                        // keeps the driver unblocked and memory bounded; the
-                        // consumer observes the disconnect once it drains the
-                        // buffered tail and recovers by reconnecting.
-                        Err(mpsc::TrySendError::Full(_)) => {
-                            tracing::error!(
-                                "public event channel overflowed \
-                                 ({PUBLIC_EVENT_CHANNEL_CAPACITY} events buffered, consumer \
-                                 not draining); severing the event stream"
-                            );
-                            break;
+                    if matches!(event, DriverEvent::ViewSnapshot(_))
+                        && let Some(sender) = take_subscriber(&pending_subscriber)
+                    {
+                        subscriber = Some(sender);
+                    }
+                    if let Some(sender) = &subscriber {
+                        match sender.try_send(event) {
+                            Ok(()) => {}
+                            Err(mpsc::TrySendError::Full(_)) => {
+                                tracing::warn!(
+                                    "desktop event buffer filled; awaiting a fresh snapshot"
+                                );
+                                subscriber = None;
+                            }
+                            Err(mpsc::TrySendError::Disconnected(_)) => subscriber = None,
                         }
-                        Err(mpsc::TrySendError::Disconnected(_)) => break,
+                        wake();
                     }
                 }
+                drop(subscriber);
+                drop(take_subscriber(&pending_subscriber));
+                wake();
             })
             .map_err(|error| {
                 EngineStartError::Failed(format!("failed to start event bridge: {error}"))
@@ -248,15 +279,21 @@ impl EngineRuntime {
         let supervisor_commands = internal_commands.clone();
         let supervisor_runtime = Arc::clone(&runtime);
         let supervisor_tools = Arc::clone(&tools_slot);
+        let supervisor_recovery = recovery_cancellation.clone();
+        let lock = Arc::clone(&driver.lock);
+        let supervisor_lock = Arc::clone(&lock);
+        let data_dir = config.data_dir.clone();
         let supervisor = thread::Builder::new()
             .name("crfty-job-supervisor".to_owned())
             .spawn(move || {
+                let _lock = supervisor_lock;
                 supervise(
                     effect_rx,
                     supervisor_commands,
                     supervisor_runtime,
                     config,
                     supervisor_tools,
+                    recovery::RecoveryWorker::new(recovery_probe, supervisor_recovery),
                 );
             })
             .map_err(|error| {
@@ -280,7 +317,40 @@ impl EngineRuntime {
             event_forwarder: Some(event_forwarder),
             analysis: Some(analysis),
             runtime: Some(runtime),
+            reconnect,
+            recovery_cancellation,
+            data_dir,
+            lock,
         })
+    }
+
+    /// Allow a worker to browse History, including in degraded mode.
+    pub fn history_reader(&self) -> HistoryReader {
+        HistoryReader::new(&self.data_dir, Arc::clone(&self.lock))
+    }
+
+    /// Replace a disconnected UI stream at a committed driver boundary.
+    /// An occupied command queue leaves the caller free to retry on a later frame.
+    pub fn reconnect_events(&mut self) -> Result<bool, crate::driver::SubmitError> {
+        let (sender, receiver) = mpsc::sync_channel(PUBLIC_EVENT_CHANNEL_CAPACITY);
+        let mut pending = self
+            .reconnect
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.is_some() {
+            return Ok(false);
+        }
+        *pending = Some(sender);
+        match self.commands.inner.request_view_snapshot() {
+            Ok(true) => {
+                self.events = receiver;
+                Ok(true)
+            }
+            result => {
+                *pending = None;
+                result
+            }
+        }
     }
 
     pub fn shutdown(mut self) -> Result<(), EngineStartError> {
@@ -288,33 +358,59 @@ impl EngineRuntime {
     }
 
     fn stop_and_join(&mut self) -> Result<(), EngineStartError> {
-        if let Some(analysis) = self.analysis.take() {
-            analysis.shutdown().map_err(|_| {
-                EngineStartError::Failed("Analysis discovery worker panicked".to_owned())
-            })?;
+        fn collect(errors: &mut Vec<String>, result: Result<(), impl fmt::Display>) {
+            if let Err(error) = result {
+                errors.push(error.to_string());
+            }
         }
-        if let Some(driver) = self.driver.take() {
-            driver.shutdown().map_err(map_driver_start)?;
+
+        let mut errors = Vec::new();
+        self.recovery_cancellation.cancel();
+        if let Some(driver) = &self.driver {
+            // The driver can already be gone after a fatal commit failure. Its
+            // disconnected effect channel also shuts the supervisor down.
+            if let Ok(reply) = driver
+                .commands
+                .submit(Command::System(SystemCommand::BeginShutdown))
+                && !matches!(reply, Reply::Accepted)
+            {
+                tracing::error!(?reply, "engine did not accept shutdown");
+            }
+        }
+        if let Some(analysis) = self.analysis.take() {
+            collect(
+                &mut errors,
+                analysis.shutdown().map_err(|_| "Analysis worker panicked"),
+            );
         }
         if let Some(supervisor) = self.supervisor.take() {
-            supervisor
-                .join()
-                .map_err(|_| EngineStartError::Failed("job supervisor panicked".to_owned()))?;
+            collect(
+                &mut errors,
+                supervisor.join().map_err(|_| "job supervisor panicked"),
+            );
+        }
+        if let Some(driver) = self.driver.take() {
+            collect(&mut errors, driver.shutdown());
         }
         if let Some(forwarder) = self.event_forwarder.take() {
-            forwarder
-                .join()
-                .map_err(|_| EngineStartError::Failed("event forwarder panicked".to_owned()))?;
+            collect(
+                &mut errors,
+                forwarder.join().map_err(|_| "event forwarder panicked"),
+            );
         }
         if let Some(runtime) = self.runtime.take() {
-            let runtime = Arc::try_unwrap(runtime).map_err(|_| {
-                EngineStartError::Failed("encoder runtime still has active owners".to_owned())
-            })?;
-            runtime.shutdown().map_err(|error| {
-                EngineStartError::Failed(format!("encoder shutdown failed: {error}"))
-            })?;
+            collect(
+                &mut errors,
+                Arc::try_unwrap(runtime)
+                    .map_err(|_| "encoder runtime still has active owners".to_owned())
+                    .and_then(|runtime| runtime.shutdown().map_err(|error| error.to_string())),
+            );
         }
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(EngineStartError::Failed(errors.join("\n")))
+        }
     }
 }
 
@@ -370,10 +466,27 @@ impl UserCommandSender {
         inputs: Vec<PathBuf>,
         operation: crfty_core::Operation,
         intent: crfty_core::AnalysisIntent,
-    ) -> Result<Reply, crate::driver::SubmitError> {
-        let settings = self.inner.committed_settings()?;
+    ) -> Result<crfty_core::QueueAddSummary, String> {
+        let settings = self
+            .inner
+            .committed_settings()
+            .map_err(|error| error.to_string())?;
         let files = crate::scan::expand_inputs(&inputs, &settings.scan_extensions);
-        self.inner.enqueue_paths(files, operation, intent)
+        match self
+            .inner
+            .enqueue_paths(files, operation, intent)
+            .map_err(|error| error.to_string())?
+        {
+            Reply::QueueAdded(summary) => Ok(summary),
+            Reply::Rejected { reason } => Err(reason),
+            Reply::DurabilityUnknown { reason } => {
+                Err(format!("Commit could not be verified. {reason}"))
+            }
+            other => {
+                tracing::error!(?other, "unexpected queue-add reply");
+                Err("Queue addition returned an unexpected reply".to_owned())
+            }
+        }
     }
 
     pub fn submit_session(
@@ -394,11 +507,24 @@ impl UserCommandSender {
         self.inner.submit(Command::Tools(command))
     }
 
-    pub fn submit_projection(
+    pub fn read_statistics(
         &self,
-        command: ProjectionCommand,
-    ) -> Result<Reply, crate::driver::SubmitError> {
-        self.inner.submit(Command::Projection(command))
+        utc_offset_minutes: i32,
+    ) -> Result<Box<crfty_core::StatisticsPayload>, String> {
+        match self
+            .inner
+            .submit(Command::Projection(ProjectionCommand::RequestStatistics {
+                utc_offset_minutes,
+            }))
+            .map_err(|error| error.to_string())?
+        {
+            Reply::Statistics(payload) => Ok(payload),
+            Reply::Rejected { reason } | Reply::DurabilityUnknown { reason } => Err(reason),
+            other => {
+                tracing::error!(?other, "unexpected Statistics reply");
+                Err("Statistics request returned an unexpected reply".to_owned())
+            }
+        }
     }
 
     /// Read, strictly parse, and submit a history import file (see
@@ -416,6 +542,8 @@ impl UserCommandSender {
             Reply::Imported { parked, skipped } => Ok(ImportSummary { parked, skipped }),
             Reply::Rejected { reason } | Reply::DurabilityUnknown { reason } => Err(reason),
             Reply::Accepted
+            | Reply::QueueAdded(_)
+            | Reply::Statistics(_)
             | Reply::AnalysisStarted { .. }
             | Reply::AnalysisQueued(_)
             | Reply::BasicScan(_)
@@ -423,25 +551,23 @@ impl UserCommandSender {
             | Reply::Claimed(_) => Err("import command returned an invalid reply".to_owned()),
         }
     }
-
-    /// Operator consent to discard the corrupt journal tail identified by
-    /// `signature`. The only `System` command a user surface may submit; the
-    /// driver intercepts it, so it never reaches the reducer.
-    pub fn acknowledge_corruption(
-        &self,
-        signature: CorruptionSignature,
-    ) -> Result<Reply, crate::driver::SubmitError> {
-        self.inner
-            .submit(Command::System(SystemCommand::AcknowledgeCorruption {
-                signature,
-            }))
-    }
 }
 
 impl Drop for EngineRuntime {
     fn drop(&mut self) {
-        let _result = self.stop_and_join();
+        if let Err(error) = self.stop_and_join() {
+            tracing::error!(%error, "Engine shutdown failed");
+        }
     }
+}
+
+fn take_subscriber(
+    pending: &Mutex<Option<mpsc::SyncSender<DriverEvent>>>,
+) -> Option<mpsc::SyncSender<DriverEvent>> {
+    pending
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
 }
 
 fn map_driver_start(error: DriverStartError) -> EngineStartError {
@@ -473,5 +599,30 @@ fn require_accepted(
         }
         Ok(other) => Err(format!("{context}: invalid driver reply {other:?}")),
         Err(error) => Err(format!("{context}: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_retains_the_lock_after_the_driver_exits() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let config = EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+            execution: ExecutionSettings::default(),
+        };
+        let mut engine = EngineRuntime::start(config.clone())?;
+        engine.driver.take().ok_or("missing driver")?.shutdown()?;
+        assert!(matches!(
+            DriverHandle::start(&config.data_dir, &config.config_path),
+            Err(DriverStartError::AlreadyRunning { .. })
+        ));
+        engine.shutdown()?;
+        DriverHandle::start(&config.data_dir, &config.config_path)?.shutdown()?;
+        Ok(())
     }
 }

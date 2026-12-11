@@ -348,7 +348,8 @@
           },
           "outcome": {
             "Failed": {
-              "kind": "EncodeRun"
+              "kind": "EncodeRun",
+              "unqualified_search": null
             }
           },
           "started_at": null,

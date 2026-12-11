@@ -8,7 +8,6 @@ publish.workspace = true
 
 [features]
 contract-test-fixture = []
-history-storage-spike = ["dep:rusqlite", "dep:turso"]
 
 [[bin]]
 name = "crfty-contract-fixture"
@@ -23,12 +22,13 @@ required-features = ["contract-test-fixture"]
 [[bin]]
 name = "crfty-history-fixture"
 path = "tests/support/history_fixture.rs"
-required-features = ["contract-test-fixture", "history-storage-spike"]
+required-features = ["contract-test-fixture"]
 
 [dependencies]
 blake2 = { version = "0.10.6", default-features = false }
 process-wrap = { version = "10.0.1", default-features = false, features = ["std", "tokio1", "creation-flags", "job-object", "kill-on-drop", "process-group"] }
 crfty-core = { path = "../crfty-core" }
+getrandom = "0.4.3"
 keepawake = { version = "0.6.0", default-features = false }
 # The `reveal` feature adds select-in-file-manager (D-Bus FileManager1 on
 # Linux, shell item selection on Windows) alongside the default-program open.
@@ -41,14 +41,13 @@ regex = "1.13.1"
 # from the OS verifier.
 reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "rustls-no-provider"] }
 rustls = { version = "0.23.42", default-features = false, features = ["ring", "std", "tls12"] }
-rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"], optional = true }
+rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { version = "3.27.0", default-features = false }
 tokio = { version = "1.49.0", features = ["rt", "sync"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
-turso = { version = "0.8.1", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", default-features = false, features = ["Win32_System_Threading"] }

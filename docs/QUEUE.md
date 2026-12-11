@@ -8,7 +8,7 @@ The synchronous driver owns application state. The pure reducer decides queue me
 
 The boundaries follow [ADR-002, centralize mutation in a driver reducer](adr/002-centralize-mutation-in-a-driver-reducer.md). Enqueue and item-administration decisions follow [ADR-013, filter queue adds at enqueue](adr/013-filter-queue-adds-at-enqueue.md). The [event-stream contract](design/event-stream.md) owns delivery and resubscription.
 
-Queue membership and order survive restart through the current file journal. The driver persists durable changes before publishing them or replying successfully. Session state, progress, and session aggregates are ephemeral. The selected database replacement in [ADR-004, persist state in an append-only journal](adr/004-persist-state-in-an-append-only-journal.md) and the observation model in [History](HISTORY.md) do not describe shipped queue storage yet.
+Queue membership and order survive restart through the operational journal in SQLite. The driver commits durable changes before publishing them or replying successfully. A reportable terminal commits with its [History observation](HISTORY.md#atomic-terminal-recording). Session state, progress, and session aggregates are ephemeral. [ADR-004](adr/004-persist-state-in-an-append-only-journal.md) describes the shared transaction.
 
 ## Shape and identities
 
@@ -28,11 +28,11 @@ The reducer validates every output target and rejects the whole batch on an inva
 
 For a path not already unfinished, the reducer invokes `evaluate_enqueue` over the supplied identity and cached content facts. [Policy's verdict and freshness rules](POLICY.md#verdicts-and-freshness) own the evaluation order, exclusions, and `Refresh` bypass; [media eligibility](POLICY.md#media-eligibility) owns resolution and container decisions. Missing facts or unreliable timestamps leave the request queueable. Analyze adds remain available even when an analysis is cached, because qualifying reuse is selected at preparation.
 
-Accepted requests append `Queued` rows in request order. Exclusions create no row and no terminal outcome. One ephemeral `QueueAddSummary` contains the added count and counts by typed `SkipReason`; the frontend renders it as neutral action feedback. A request accepted with weaker facts can still become a visible skip after preparation observes the source.
+Accepted requests append `Queued` rows in request order. Exclusions create no row and no terminal outcome. The command returns added and skipped counts grouped by `SkipReason` after commit. The desktop shows the summary in Notices. A request accepted with weaker facts can still become a visible skip after preparation observes the source.
 
 Enqueue uses filesystem facts supplied by the engine and performs no media probing in core.
 
-Analysis actions enqueue selected rows or all published files from one current generation through the same path and ID rules. The engine supplies native paths, and the reducer uses committed output Settings and each scanned row's operational eligibility. Discovered files can enqueue before Basic Scan finishes. This action returns an `AnalysisQueueSummary` with typed selection, scan, and policy exclusions; it emits no `QueueAddSummary` on the stream. The [Analysis queue-action contract](ANALYSIS.md#queue-actions) owns generation checks, discovery order, identity deduplication, and exclusion details.
+Analysis actions enqueue selected rows or all published files from one current generation through the same path and ID rules. The engine supplies native paths, and the reducer uses committed output Settings and each scanned row's operational eligibility. Discovered files can enqueue before Basic Scan finishes. This action returns an `AnalysisQueueSummary` with typed selection, scan, and policy exclusions. The [Analysis queue-action contract](ANALYSIS.md#queue-actions) owns generation checks, discovery order, identity deduplication, and exclusion details.
 
 ## Item administration and reorder
 
@@ -113,6 +113,6 @@ When unsettled output requires unavailable media tools, recovery leaves the item
 | Output and restart | [Output flow](../crates/crfty-engine/src/coordinator/output_flow.rs), [startup recovery](../crates/crfty-engine/src/coordinator/recovery.rs), and [durability contracts](../crates/crfty-engine/tests/durability.rs) |
 | Cancellation and process containment | [Supervisor](../crates/crfty-engine/src/coordinator/supervision.rs), [process supervision contracts](../crates/crfty-engine/tests/process_supervisor.rs), and [remux process contracts](../crates/crfty-engine/tests/remux_process.rs) |
 | Path-add boundary | [Engine command surface](../crates/crfty-engine/src/coordinator/mod.rs), [engine input expansion](../crates/crfty-engine/src/scan.rs), and [writer settings boundary](../crates/crfty-engine/src/driver.rs) |
-| Frontend reorder | [Interaction planner](../ui/src/features/queue/queue-interaction-planner.ts), [drag adapter](../ui/src/features/queue/queue-dnd-adapter.ts), and [queue interaction tests](../ui/src/features/queue/queue-view-interactions.browser.test.tsx) |
+| Desktop reorder | [Native Queue view and reorder tests](../crates/crfty-desktop/src/queue.rs) |
 
 The [testing strategy](TESTING.md) owns commands and broader suite coverage. Passing those suites does not establish the pending lifecycle fixes or installed alpha acceptance.

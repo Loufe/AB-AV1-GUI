@@ -9,14 +9,13 @@ use std::{
 
 use crfty_core::{
     AnalysisSnapshot, AppSnapshot, AppState, Applied, COMPACTION_IDLE_MIN_JOURNAL_BYTES, Command,
-    ConfigDelta, CorruptionReport, CorruptionSignature, DurableDelta, DurableState, Effect,
-    EphemeralDelta, QueueItemState, Rejection, Reply, RunId, Settings, SuccessReply, SystemCommand,
-    Telemetry, apply, compaction_due, compaction_quiescent,
+    ConfigDelta, DurableDelta, DurableState, Effect, EphemeralDelta, QueueItemState, Rejection,
+    Reply, RunId, Settings, SystemCommand, Telemetry, apply, compaction_due, compaction_quiescent,
 };
 
 use crate::{
     config::ConfigStore,
-    journal::{DurabilityToken, JournalError, JournalWriter},
+    history_store::{DurabilityToken, HistoryStore, OperationalState, StoreError},
     lock::{DataLock, DataLockError},
     sentinel::CrashSentinel,
 };
@@ -31,21 +30,29 @@ const COMPACTION_RETRY_TICKS: u32 = 500;
 #[derive(Debug, Clone, PartialEq)]
 pub enum DriverEvent {
     Snapshot(AppSnapshot),
+    ViewSnapshot(Box<DesktopSnapshot>),
     Durable(DurableDelta),
     Config(ConfigDelta),
     Ephemeral(EphemeralDelta),
     Effect(Effect),
-    Degraded(CorruptionReport),
-    /// An acknowledged corruption was archived and compacted away; the
-    /// journal is a fresh healthy generation and mutation is accepted again.
-    Recovered,
+    Degraded(String),
     /// The previous run left the crash sentinel behind: it died without a
-    /// clean driver shutdown. Durable state was already restored by the
-    /// journal replay; this is the boot-scoped report of that fact.
+    /// clean driver shutdown. This report applies to the current boot.
     AbnormalShutdown,
     Fatal {
         message: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesktopSnapshot {
+    pub app: AppSnapshot,
+    pub analysis: crfty_core::AnalysisSnapshot,
+    pub tools: crfty_core::ToolAvailability,
+    pub session: crfty_core::SessionState,
+    pub aggregates: crfty_core::SessionAggregates,
+    pub telemetry: Option<Telemetry>,
+    pub degraded: Option<String>,
 }
 
 #[derive(Debug)]
@@ -98,6 +105,10 @@ struct Envelope {
 /// larger than the driver's own variants.
 enum DriverCommand {
     Core(Box<Command>),
+    PublishViewSnapshot,
+    RecoverySnapshot {
+        reply: mpsc::SyncSender<Option<crfty_core::DurableState>>,
+    },
     ReadSettings {
         reply: mpsc::SyncSender<Settings>,
     },
@@ -126,7 +137,9 @@ impl DriverCommand {
     fn into_core(self, state: &AppState) -> Result<Command, &'static str> {
         match self {
             Self::Core(command) => Ok(*command),
-            Self::ReadSettings { .. } => Err("settings reads must be handled by the driver"),
+            Self::ReadSettings { .. }
+            | Self::RecoverySnapshot { .. }
+            | Self::PublishViewSnapshot => Err("reads must be handled by the driver"),
             Self::QueuePaths {
                 files,
                 operation,
@@ -185,11 +198,8 @@ impl DriverCommand {
 }
 
 struct DriverPersistence {
-    journal: JournalWriter,
+    store: HistoryStore,
     config: ConfigStore,
-    /// Held for the driver's lifetime; releasing it is what allows the next
-    /// instance to start (ADR-008).
-    _lock: DataLock,
     /// Armed for the driver's lifetime and disarmed only on clean exit; a
     /// leftover sentinel is what the next boot reports as an abnormal
     /// shutdown.
@@ -207,8 +217,27 @@ impl CommandSender {
         self.submit_driver(command.into())
     }
 
-    /// Read at the writer's command boundary, after preceding Settings writes
-    /// have either persisted or rolled back. No event consumer is involved.
+    pub(crate) fn request_view_snapshot(&self) -> Result<bool, SubmitError> {
+        let (reply, _receiver) = mpsc::sync_channel(1);
+        match self.sender.try_send(Envelope {
+            command: DriverCommand::PublishViewSnapshot,
+            reply,
+        }) {
+            Ok(()) => Ok(true),
+            Err(mpsc::TrySendError::Full(_)) => Ok(false),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err(SubmitError::Disconnected),
+        }
+    }
+
+    pub(crate) fn recovery_snapshot(
+        &self,
+    ) -> Result<Option<crfty_core::DurableState>, SubmitError> {
+        let (reply, receiver) = mpsc::sync_channel(1);
+        self.submit_driver(DriverCommand::RecoverySnapshot { reply })?;
+        receiver.recv().map_err(|_| SubmitError::ReplyDisconnected)
+    }
+
+    /// Read settings at the writer boundary after preceding writes commit or roll back.
     pub(crate) fn committed_settings(&self) -> Result<Settings, SubmitError> {
         let (reply, receiver) = mpsc::sync_channel(1);
         self.submit_driver(DriverCommand::ReadSettings { reply })?;
@@ -265,42 +294,54 @@ pub struct DriverHandle {
     pub commands: CommandSender,
     events: Option<mpsc::Receiver<DriverEvent>>,
     worker: Option<thread::JoinHandle<()>>,
+    pub(crate) lock: Arc<DataLock>,
 }
 
 impl DriverHandle {
     pub fn start(
-        journal_path: impl AsRef<Path>,
+        data_dir: impl AsRef<Path>,
         config_path: impl AsRef<Path>,
     ) -> Result<Self, DriverStartError> {
-        Self::start_inner(journal_path, config_path, None)
+        Self::start_inner(data_dir, config_path, None, None)
     }
 
     pub(crate) fn start_with_effects(
-        journal_path: impl AsRef<Path>,
+        data_dir: impl AsRef<Path>,
         config_path: impl AsRef<Path>,
         effects: mpsc::Sender<Effect>,
+        log_directory: Option<&Path>,
     ) -> Result<Self, DriverStartError> {
-        Self::start_inner(journal_path, config_path, Some(effects))
+        Self::start_inner(data_dir, config_path, Some(effects), log_directory)
     }
 
     fn start_inner(
-        journal_path: impl AsRef<Path>,
+        data_dir: impl AsRef<Path>,
         config_path: impl AsRef<Path>,
         effect_sink: Option<mpsc::Sender<Effect>>,
+        log_directory: Option<&Path>,
     ) -> Result<Self, DriverStartError> {
-        let journal_path = journal_path.as_ref();
-        // The data directory is the journal's directory; the lock is taken
-        // before settings load or journal fold so a second instance never
-        // reads (let alone writes) shared durable state.
-        let data_dir = journal_path.parent().unwrap_or(Path::new("."));
-        let lock = DataLock::acquire(data_dir).map_err(|error| match error {
-            DataLockError::AlreadyHeld { path } => {
-                DriverStartError::AlreadyRunning { lock_path: path }
-            }
-            DataLockError::Io { .. } => {
-                DriverStartError::Failed(format!("failed to lock data directory: {error}"))
-            }
-        })?;
+        let data_dir = data_dir.as_ref();
+        let lock = DataLock::acquire(data_dir)
+            .map_err(|error| match error {
+                DataLockError::AlreadyHeld { path } => {
+                    DriverStartError::AlreadyRunning { lock_path: path }
+                }
+                DataLockError::Io { .. } => {
+                    DriverStartError::Failed(format!("failed to lock data directory: {error}"))
+                }
+            })
+            .map(Arc::new)?;
+        if data_dir
+            .join("journal.jsonl")
+            .try_exists()
+            .map_err(|error| {
+                DriverStartError::Failed(format!("could not inspect the data directory: {error}"))
+            })?
+        {
+            return Err(DriverStartError::Failed(
+                "This directory holds a pre-release journal. Settle any pending work in the previous build before starting CRFty with a fresh data directory.".to_owned(),
+            ));
+        }
         // Armed while holding the lock and before any durable state is
         // touched: whatever happens from here on, dying without a
         // clean shutdown leaves the sentinel for the next boot to report.
@@ -309,21 +350,31 @@ impl DriverHandle {
         let loaded = config.load().map_err(|error| {
             DriverStartError::Failed(format!("failed to load settings: {error}"))
         })?;
-        let (writer, replay) = JournalWriter::open(journal_path).map_err(|error| {
-            DriverStartError::Failed(format!("failed to start driver: {error}"))
-        })?;
-        let degraded = replay
-            .corruption
-            .as_ref()
-            .map(|corruption| CorruptionReport {
-                reason: format!(
-                    "journal is corrupt at byte {}: {}",
-                    corruption.offset, corruption.reason
-                ),
-                signature: corruption.signature.clone(),
-            });
+        if let Some(directory) = log_directory {
+            crate::logging::init(directory, &loaded.settings);
+        }
+        let mut store =
+            HistoryStore::open_locked(data_dir, Arc::clone(&lock)).map_err(|error| {
+                DriverStartError::Failed(format!("failed to open CRFty data: {error}"))
+            })?;
+        let (durable, degraded) = match store.operations().map_err(|error| {
+            DriverStartError::Failed(format!("failed to read CRFty operations: {error}"))
+        })? {
+            OperationalState::Ready(replay) => (replay.state, None),
+            OperationalState::Unavailable {
+                reason,
+                runtime_high_water,
+            } => {
+                tracing::error!(%reason, "operational state unavailable; writes suspended");
+                let durable = DurableState {
+                    runtime_id_high_water: runtime_high_water,
+                    ..DurableState::default()
+                };
+                (durable, Some(reason))
+            }
+        };
         let state = AppState {
-            durable: replay.state,
+            durable,
             settings: loaded.settings,
             ..AppState::default()
         };
@@ -337,9 +388,8 @@ impl DriverHandle {
                 run_driver(
                     state,
                     DriverPersistence {
-                        journal: writer,
+                        store,
                         config,
-                        _lock: lock,
                         sentinel,
                     },
                     degraded,
@@ -359,6 +409,7 @@ impl DriverHandle {
             },
             events: Some(event_rx),
             worker: Some(worker),
+            lock,
         })
     }
 
@@ -401,7 +452,7 @@ impl Drop for DriverHandle {
 fn run_driver(
     mut state: AppState,
     mut persistence: DriverPersistence,
-    mut degraded: Option<CorruptionReport>,
+    degraded: Option<String>,
     receiver: mpsc::Receiver<Envelope>,
     events: mpsc::Sender<DriverEvent>,
     telemetry: Arc<Mutex<BTreeMap<RunId, Telemetry>>>,
@@ -418,16 +469,18 @@ fn run_driver(
         let _result = events.send(DriverEvent::AbnormalShutdown);
     }
     let mut compaction_backoff: u32 = 0;
-    // A history import must not linger as journal deltas: the parked records
+    // A History import must not linger as operational deltas: the parked records
     // carry cleartext paths, and adoption semantics assume the inbox state is
     // the snapshot. Imports therefore force a compaction at the next idle
     // tick, retried until one actually lands.
     let mut force_compact_pending = false;
+    let mut clean_shutdown = false;
+    let mut latest_telemetry = None;
     'running: loop {
         let first = match receiver.recv_timeout(DRIVER_TICK) {
             Ok(envelope) => envelope,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                emit_latest_telemetry(&state, &events, &telemetry);
+                emit_latest_telemetry(&state, &events, &telemetry, &mut latest_telemetry);
                 if compaction_backoff > 0 {
                     compaction_backoff = compaction_backoff.saturating_sub(1);
                 } else {
@@ -446,47 +499,62 @@ fn run_driver(
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break 'running,
         };
-        emit_latest_telemetry(&state, &events, &telemetry);
+        emit_latest_telemetry(&state, &events, &telemetry, &mut latest_telemetry);
         let mut batch = vec![first];
         batch.extend(receiver.try_iter());
         for batch in split_batch_at_settings(batch) {
             let outcome = process_batch(
                 &mut state,
-                &mut persistence.journal,
+                &mut persistence.store,
                 &mut persistence.config,
-                &mut degraded,
+                degraded.as_deref(),
                 batch,
                 &events,
                 effect_sink.as_ref(),
             );
             force_compact_pending = force_compact_pending || outcome.imported_history;
             if outcome.should_stop {
+                clean_shutdown =
+                    outcome.explicit_shutdown && state.session == crfty_core::SessionState::Idle;
                 break 'running;
+            }
+            if outcome.publish_view_snapshot {
+                let telemetry = latest_telemetry
+                    .as_ref()
+                    .filter(|update| run_is_active(&state, update.run_id))
+                    .cloned();
+                let _result = events.send(DriverEvent::ViewSnapshot(Box::new(DesktopSnapshot {
+                    app: AppSnapshot {
+                        durable: state.durable.clone(),
+                        settings: state.settings.clone(),
+                    },
+                    analysis: state.analysis.clone(),
+                    tools: state.tools.clone(),
+                    session: state.session.clone(),
+                    aggregates: state.aggregates,
+                    telemetry,
+                    degraded: degraded.clone(),
+                })));
             }
         }
     }
-    // Reached only when the loop exits normally (shutdown command or every
-    // sender dropped) — a driver panic unwinds past this and leaves the
-    // sentinel for the next boot to report.
-    persistence.sentinel.disarm();
+    if clean_shutdown {
+        persistence.sentinel.disarm();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CompactionOutcome {
-    /// A snapshot was written; the journal is a fresh generation.
+    /// A snapshot replaced the covered operational rows.
     Compacted,
     /// Nothing to do: degraded, not quiescent, or not due by size policy.
     Skipped,
-    /// A compaction was attempted and failed; the caller backs off. The
-    /// authoritative generation depends on whether replacement succeeded.
+    /// A compaction was attempted and failed; the caller backs off.
     Failed,
 }
 
-/// Compact the journal at the driver's idle tick. The writer
-/// barrier is implicit: the driver thread is the only journal writer and it
-/// sits between batches here. `force` bypasses the size policy (but never the
-/// quiescence or degraded checks) for the durable transforms that require a
-/// fresh generation — scrub, corruption acknowledgment, history import.
+/// Compact between batches at the driver's idle tick. The import inbox
+/// still forces a compaction to remove its deltas from the operational log.
 fn maybe_compact(
     state: &AppState,
     persistence: &mut DriverPersistence,
@@ -497,7 +565,13 @@ fn maybe_compact(
         return CompactionOutcome::Skipped;
     }
     if !force {
-        let journal_bytes = persistence.journal.journal_bytes();
+        let journal_bytes = match persistence.store.operational_tail_bytes() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::warn!(%error, "could not measure the operational log");
+                return CompactionOutcome::Failed;
+            }
+        };
         // Floor check first: measuring live state serializes all of it, which
         // is not free on every idle tick.
         if journal_bytes < COMPACTION_IDLE_MIN_JOURNAL_BYTES {
@@ -514,15 +588,14 @@ fn maybe_compact(
             return CompactionOutcome::Skipped;
         }
     }
-    match persistence.journal.compact(
-        &state.durable,
-        env!("CARGO_PKG_VERSION"),
-        crate::clock::now_millis(),
-    ) {
+    match persistence
+        .store
+        .compact_operations(state.session.clone(), crate::clock::now_millis())
+    {
         Ok(()) => CompactionOutcome::Compacted,
         Err(error) => {
             tracing::warn!(
-                "journal compaction failed; will retry at a later idle barrier: {error}"
+                "operational compaction failed; will retry at a later idle barrier: {error}"
             );
             CompactionOutcome::Failed
         }
@@ -551,6 +624,8 @@ fn split_batch_at_settings(batch: Vec<Envelope>) -> Vec<Vec<Envelope>> {
 
 struct BatchOutcome {
     should_stop: bool,
+    explicit_shutdown: bool,
+    publish_view_snapshot: bool,
     /// The batch's durable deltas contained a `HistoryImported`; the caller
     /// schedules a forced compaction.
     imported_history: bool,
@@ -558,9 +633,9 @@ struct BatchOutcome {
 
 fn process_batch(
     state: &mut AppState,
-    writer: &mut impl JournalSink,
+    writer: &mut impl BatchStore,
     config: &mut impl ConfigSink,
-    degraded: &mut Option<CorruptionReport>,
+    degraded: Option<&str>,
     batch: Vec<Envelope>,
     events: &mpsc::Sender<DriverEvent>,
     effect_sink: Option<&mpsc::Sender<Effect>>,
@@ -572,9 +647,24 @@ fn process_batch(
         .then(|| state.analysis.clone());
     let mut durable = Vec::new();
     let mut applied_batch = Vec::with_capacity(batch.len());
-    let mut recovered = false;
+    let mut publish_view_snapshot = false;
+    let mut explicit_shutdown = false;
     for envelope in batch {
         let command = match envelope.command {
+            DriverCommand::PublishViewSnapshot => {
+                publish_view_snapshot = true;
+                continue;
+            }
+            DriverCommand::RecoverySnapshot { reply } => {
+                let pending = degraded.is_none()
+                    && state.session == crfty_core::SessionState::Idle
+                    && state.durable.has_active_item();
+                if reply.send(pending.then(|| state.durable.clone())).is_err() {
+                    tracing::warn!("output recovery reader disconnected");
+                }
+                applied_batch.push((envelope.reply, Ok(Applied::accepted())));
+                continue;
+            }
             DriverCommand::ReadSettings { reply } => {
                 if reply.send(state.settings.clone()).is_err() {
                     tracing::warn!("committed Settings reader disconnected");
@@ -591,26 +681,10 @@ fn process_batch(
                 continue;
             }
         };
-        // Acknowledgement is intercepted ahead of the reducer: degraded state
-        // deliberately lives outside `AppState`, so only the driver can
-        // verify the signature and rewrite the journal.
-        if let Command::System(SystemCommand::AcknowledgeCorruption { signature }) = &command {
-            let applied = acknowledge_corruption(signature, degraded, writer, &state.durable);
-            recovered = recovered
-                || matches!(&applied, Ok(applied) if applied.reply == SuccessReply::Accepted);
-            applied_batch.push((envelope.reply, applied));
-            continue;
-        }
-        let applied = if let Some(report) = degraded.as_ref() {
-            // System commands (shutdown, tool availability) emit no durable
-            // deltas, so they stay usable over a corrupt journal.
-            if matches!(command, Command::System(_)) {
-                apply(state, command)
-            } else {
-                Err(Rejection::new(report.reason.clone()))
-            }
-        } else {
-            apply(state, command)
+        explicit_shutdown |= matches!(command, Command::System(SystemCommand::Shutdown));
+        let applied = match degraded {
+            Some(reason) if !matches!(command, Command::System(_)) => Err(Rejection::new(reason)),
+            _ => apply(state, command),
         };
         if let Ok(applied) = &applied {
             durable.extend(applied.durable.iter().cloned());
@@ -621,12 +695,14 @@ fn process_batch(
     let durability = if durable.is_empty() {
         None
     } else {
-        match writer.append(&durable) {
+        match writer.append(&durable, !settings_before.privacy.anonymize_history) {
             Ok(token) => Some(token),
             Err(error) => {
                 fail_batch(applied_batch, events, error);
                 return BatchOutcome {
                     should_stop: true,
+                    explicit_shutdown: false,
+                    publish_view_snapshot: false,
                     imported_history: false,
                 };
             }
@@ -643,46 +719,11 @@ fn process_batch(
         &mut applied_batch,
     );
     let should_stop = emit_batch(durability, applied_batch, state, events, effect_sink);
-    // Sent after the batch's own events so a rejection issued while still
-    // degraded is never observed after the recovery notice.
-    if recovered {
-        let _result = events.send(DriverEvent::Recovered);
-    }
     BatchOutcome {
         should_stop,
+        explicit_shutdown,
+        publish_view_snapshot,
         imported_history,
-    }
-}
-
-/// Recovery is consent to discard the corrupt tail — but only the tail the
-/// operator actually saw. The submitted signature must match the standing
-/// report; on any mismatch or rewrite failure the journal is left untouched
-/// and the acknowledgement stays retryable.
-fn acknowledge_corruption(
-    signature: &CorruptionSignature,
-    degraded: &mut Option<CorruptionReport>,
-    writer: &mut impl JournalSink,
-    durable: &DurableState,
-) -> Result<Applied, Rejection> {
-    let Some(report) = degraded.as_ref() else {
-        return Err(Rejection::new(
-            "journal is not degraded; nothing to acknowledge",
-        ));
-    };
-    if report.signature != *signature {
-        return Err(Rejection::new(
-            "corruption signature does not match the journal on disk",
-        ));
-    }
-    match writer.recover(durable) {
-        Ok(()) => {
-            *degraded = None;
-            Ok(Applied::accepted())
-        }
-        Err(error) => {
-            tracing::error!("journal recovery failed; corrupt journal left in place: {error}");
-            Err(Rejection::new(format!("journal recovery failed: {error}")))
-        }
     }
 }
 
@@ -723,6 +764,7 @@ fn persist_settings(
                         Effect::StartWorker
                         | Effect::KillActiveRun { .. }
                         | Effect::DiscoverTools { .. }
+                        | Effect::StopWorkers
                         | Effect::StopDriver => None,
                     });
                 settings.map(|settings| (index, settings))
@@ -775,20 +817,34 @@ fn persist_settings(
     }
 }
 
-trait JournalSink {
-    fn append(&mut self, deltas: &[DurableDelta]) -> Result<DurabilityToken, JournalError>;
-    /// Archive the corrupt journal and replace it with a snapshot of `state`.
-    fn recover(&mut self, state: &DurableState) -> Result<(), JournalError>;
+trait BatchStore {
+    fn append(
+        &mut self,
+        deltas: &[DurableDelta],
+        record_paths: bool,
+    ) -> Result<DurabilityToken, StoreError>;
 }
 
-impl JournalSink for JournalWriter {
-    fn append(&mut self, deltas: &[DurableDelta]) -> Result<DurabilityToken, JournalError> {
-        self.append_batch(deltas).map(|(_records, token)| token)
-    }
-
-    fn recover(&mut self, state: &DurableState) -> Result<(), JournalError> {
-        self.recover_corrupt(state, env!("CARGO_PKG_VERSION"), crate::clock::now_millis())
-            .map(|_archive| ())
+impl BatchStore for HistoryStore {
+    fn append(
+        &mut self,
+        deltas: &[DurableDelta],
+        record_paths: bool,
+    ) -> Result<DurabilityToken, StoreError> {
+        #[cfg(test)]
+        if deltas
+            .iter()
+            .any(|delta| matches!(delta, DurableDelta::ItemFinished { .. }))
+            && let Ok(cut) = std::env::var(tests::TERMINAL_COMMIT_CUT)
+        {
+            self.append_operations_with_commit_hook(deltas, record_paths, || {
+                if cut == "before" {
+                    tests::abort_at("before");
+                }
+            })?;
+            tests::abort_at("after");
+        }
+        self.append_operations(deltas, record_paths)
     }
 }
 
@@ -800,7 +856,7 @@ impl JournalSink for JournalWriter {
 /// both can summarize durable facts from the same command, so they publish
 /// after the durables and never lead their source. Discovery-only Analysis
 /// commands have no durable deltas, making the same ordering harmless there.
-/// Durable publication still requires the token minted by the journal fsync,
+/// Durable publication still requires the token minted by the SQLite commit,
 /// so nothing observable can outrun durability.
 fn emit_batch(
     durability: Option<DurabilityToken>,
@@ -899,7 +955,7 @@ fn reconcile_effects(effects: Vec<Effect>, state: &AppState) -> Vec<Effect> {
                 reconciled.retain(|kept| !matches!(kept, Effect::DiscoverTools { .. }));
                 reconciled.push(effect);
             }
-            Effect::KillActiveRun { .. } | Effect::StopDriver => {
+            Effect::KillActiveRun { .. } | Effect::StopWorkers | Effect::StopDriver => {
                 if !reconciled.contains(&effect) {
                     reconciled.push(effect);
                 }
@@ -912,7 +968,7 @@ fn reconcile_effects(effects: Vec<Effect>, state: &AppState) -> Vec<Effect> {
 fn fail_batch(
     applied_batch: Vec<(mpsc::SyncSender<Reply>, Result<Applied, Rejection>)>,
     events: &mpsc::Sender<DriverEvent>,
-    error: JournalError,
+    error: StoreError,
 ) {
     let message = format!("durable driver failure: {error}");
     for (reply, outcome) in applied_batch {
@@ -932,6 +988,7 @@ fn emit_latest_telemetry(
     state: &AppState,
     events: &mpsc::Sender<DriverEvent>,
     telemetry: &Mutex<BTreeMap<RunId, Telemetry>>,
+    latest: &mut Option<Telemetry>,
 ) {
     let updates = {
         let mut slot = match telemetry.lock() {
@@ -942,6 +999,7 @@ fn emit_latest_telemetry(
     };
     for (run_id, update) in updates {
         if run_is_active(state, run_id) {
+            *latest = Some(update.clone());
             let _result = events.send(DriverEvent::Ephemeral(EphemeralDelta::Telemetry(update)));
         }
     }
@@ -960,7 +1018,7 @@ fn run_is_active(state: &AppState, run_id: RunId) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{io, path::PathBuf, sync::mpsc};
+    use std::{path::PathBuf, sync::mpsc};
 
     use crfty_core::{
         AnalysisDelta, AnalysisIntent, AnalysisSnapshot, ClaimId, Command, ConfigDelta,
@@ -986,18 +1044,164 @@ mod tests {
     }
 
     use super::{
-        AppState, CompactionOutcome, ConfigSink, DriverEvent, DriverPersistence, Envelope,
-        JournalError, JournalSink, emit_batch, maybe_compact, process_batch, reconcile_effects,
+        AppState, BatchStore, CompactionOutcome, ConfigSink, DriverEvent, DriverPersistence,
+        Envelope, emit_batch, maybe_compact, process_batch, reconcile_effects,
         split_batch_at_settings,
     };
     use crate::{
         config::ConfigStore,
-        journal::{DurabilityToken, JournalWriter},
-        lock::DataLock,
+        history_store::{DurabilityToken, HistoryStore, OperationalState, StoreError},
         sentinel::CrashSentinel,
     };
 
-    struct FailingJournal;
+    pub(super) const TERMINAL_COMMIT_CUT: &str = "CRFTY_TEST_TERMINAL_COMMIT_CUT";
+
+    pub(super) fn abort_at(cut: &str) -> ! {
+        use std::io::Write as _;
+
+        println!("reached terminal commit boundary: {cut}");
+        if let Err(error) = std::io::stdout().flush() {
+            tracing::error!(%error, "could not report terminal commit boundary");
+            std::process::exit(1);
+        }
+        std::process::abort()
+    }
+
+    #[test]
+    fn terminal_commit_is_atomic_across_process_abort() -> Result<(), Box<dyn std::error::Error>> {
+        use crfty_core::{FailureFacts, FailureKind, ObservationId};
+
+        // The child runs this same test through the production driver.
+        if std::env::var_os(TERMINAL_COMMIT_CUT).is_some() {
+            let directory = PathBuf::from(
+                std::env::var_os("CRFTY_TEST_TERMINAL_DIRECTORY").ok_or("missing fixture path")?,
+            );
+            let driver = super::DriverHandle::start(&directory, directory.join("config.json"))?;
+            let tools = crfty_core::LocatedTools {
+                ab_av1: fixture_tool("ab-av1"),
+                ffmpeg: fixture_tool("ffmpeg"),
+                ffprobe: fixture_tool("ffprobe"),
+            };
+            for command in [
+                add_command("synthetic.mkv"),
+                Command::System(SystemCommand::ToolsDiscovered {
+                    availability: ToolAvailability::Located {
+                        tools,
+                        verification: crfty_core::ToolVerification::Verified {
+                            revisions: ToolRevisions {
+                                ab_av1: "fixture".to_owned(),
+                                ffmpeg: "fixture".to_owned(),
+                                encoder: "fixture".to_owned(),
+                            },
+                            hardware_decoders: Default::default(),
+                        },
+                    },
+                }),
+                Command::Session(SessionCommand::Start),
+                Command::Worker(WorkerCommand::ReserveNext),
+                Command::Worker(WorkerCommand::PrepareReserved {
+                    item_id: QueueItemId(1),
+                    claim_id: ClaimId(1),
+                    run_id: RunId(2),
+                    observation: None,
+                    import_paths: Vec::new(),
+                }),
+                Command::Worker(WorkerCommand::Terminal {
+                    item_id: QueueItemId(1),
+                    claim_id: ClaimId(1),
+                    run_id: RunId(2),
+                    outcome: ItemOutcome::Failed(FailureFacts::new(
+                        FailureKind::Internal,
+                        "synthetic failure",
+                    )),
+                    at: UnixMillis(123),
+                    phase_spans: Vec::new(),
+                    final_telemetry: None,
+                }),
+            ] {
+                let reply = driver.commands.submit(command)?;
+                assert!(
+                    !matches!(
+                        reply,
+                        Reply::Rejected { .. } | Reply::DurabilityUnknown { .. }
+                    ),
+                    "{reply:?}"
+                );
+            }
+            return Err("child returned from the terminal commit".into());
+        }
+
+        for cut in ["before", "after"] {
+            let committed = cut == "after";
+            let directory = tempfile::tempdir()?;
+            let output = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "driver::tests::terminal_commit_is_atomic_across_process_abort",
+                    "--nocapture",
+                ])
+                .env(TERMINAL_COMMIT_CUT, cut)
+                .env("CRFTY_TEST_TERMINAL_DIRECTORY", directory.path())
+                .output()?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{cut}: {stdout} {stderr}");
+            assert!(
+                stdout.contains(&format!("reached terminal commit boundary: {cut}")),
+                "{cut}: {stdout} {stderr}"
+            );
+
+            let driver =
+                super::DriverHandle::start(directory.path(), directory.path().join("config.json"))?;
+            let events = driver.events().ok_or("missing events")?;
+            let DriverEvent::Snapshot(snapshot) = events.recv()? else {
+                return Err("missing restarted snapshot".into());
+            };
+            let run = snapshot
+                .durable
+                .conversion_runs
+                .get(&RunId(2))
+                .ok_or("missing restarted run")?;
+            assert_eq!(run.outcome.is_some(), committed);
+            assert_eq!(snapshot.durable.runtime_id_high_water, 2);
+            assert_eq!(events.recv()?, DriverEvent::AbnormalShutdown);
+            driver.shutdown()?;
+
+            let mut store = HistoryStore::open(directory.path())?;
+            let observation = store.detail(&ObservationId::Native(RunId(2)))?;
+            assert_eq!(observation.is_some(), committed);
+            if let Some(entry) = observation {
+                assert_eq!(entry.seq, 1);
+                assert!(entry.paths.is_some());
+            }
+        }
+        Ok(())
+    }
+
+    fn fixture_tool(name: &str) -> crfty_core::LocatedTool {
+        crfty_core::LocatedTool {
+            source: crfty_core::ToolSource::SearchPath,
+            path: PathBuf::from(name),
+        }
+    }
+
+    #[test]
+    fn pre_release_journal_is_preserved_and_requires_a_fresh_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("journal.jsonl");
+        let previous = b"synthetic pending work";
+        std::fs::write(&path, previous)?;
+        assert!(matches!(
+            super::DriverHandle::start(directory.path(), directory.path().join("config.json")),
+            Err(super::DriverStartError::Failed(reason)) if reason.contains("fresh data directory")
+        ));
+        assert_eq!(std::fs::read(path)?, previous);
+        assert!(!directory.path().join("history.db").exists());
+        Ok(())
+    }
+
+    struct FailingStore;
     struct AcceptingConfig;
 
     impl ConfigSink for AcceptingConfig {
@@ -1006,22 +1210,22 @@ mod tests {
         }
     }
 
-    impl JournalSink for FailingJournal {
+    impl BatchStore for FailingStore {
         fn append(
             &mut self,
             _deltas: &[crfty_core::DurableDelta],
-        ) -> Result<DurabilityToken, JournalError> {
-            Err(JournalError::injected(io::Error::other("sync failed")))
-        }
-
-        fn recover(&mut self, _state: &crfty_core::DurableState) -> Result<(), JournalError> {
-            Err(JournalError::injected(io::Error::other("recover failed")))
+            _record_paths: bool,
+        ) -> Result<DurabilityToken, StoreError> {
+            Err(StoreError::context(
+                "injected commit failure",
+                "sync failed",
+            ))
         }
     }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
-    fn journal_failure_emits_no_durable_delta_and_stops_driver() {
+    fn commit_failure_emits_no_durable_delta_and_stops_driver() {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let envelope = Envelope {
             command: add_command("video.mkv").into(),
@@ -1031,9 +1235,9 @@ mod tests {
         let mut state = AppState::default();
         let stopped = process_batch(
             &mut state,
-            &mut FailingJournal,
+            &mut FailingStore,
             &mut AcceptingConfig,
-            &mut None,
+            None,
             vec![envelope],
             &event_tx,
             None,
@@ -1051,18 +1255,15 @@ mod tests {
         assert!(event_rx.try_recv().is_err());
     }
 
-    struct NoopJournal;
+    struct NoopStore;
 
-    impl JournalSink for NoopJournal {
+    impl BatchStore for NoopStore {
         fn append(
             &mut self,
             _deltas: &[crfty_core::DurableDelta],
-        ) -> Result<DurabilityToken, JournalError> {
+            _record_paths: bool,
+        ) -> Result<DurabilityToken, StoreError> {
             Ok(DurabilityToken::new())
-        }
-
-        fn recover(&mut self, _state: &crfty_core::DurableState) -> Result<(), JournalError> {
-            Ok(())
         }
     }
 
@@ -1088,17 +1289,19 @@ mod tests {
             &event_tx,
             None,
         ));
-        assert_eq!(reply_rx.recv().expect("reply"), Reply::Accepted);
+        assert!(matches!(
+            reply_rx.recv().expect("reply"),
+            Reply::QueueAdded(_)
+        ));
         let observed: Vec<&'static str> = event_rx
             .try_iter()
             .map(|event| match event {
-                DriverEvent::Ephemeral(EphemeralDelta::QueueAddSummary { .. }) => "summary",
                 DriverEvent::Durable(DurableDelta::QueueAdded { .. }) => "durable",
                 DriverEvent::Ephemeral(EphemeralDelta::Analysis(_)) => "analysis",
                 _ => "other",
             })
             .collect();
-        assert_eq!(observed, ["summary", "durable", "analysis"]);
+        assert_eq!(observed, ["durable", "analysis"]);
     }
 
     #[test]
@@ -1175,9 +1378,9 @@ mod tests {
         assert!(
             !process_batch(
                 &mut state,
-                &mut NoopJournal,
+                &mut NoopStore,
                 &mut AcceptingConfig,
-                &mut None,
+                None,
                 vec![envelope],
                 &event_tx,
                 None,
@@ -1262,9 +1465,9 @@ mod tests {
                 assert!(
                     !process_batch(
                         &mut state,
-                        &mut NoopJournal,
+                        &mut NoopStore,
                         &mut config,
-                        &mut None,
+                        None,
                         group,
                         &events,
                         None,
@@ -1277,7 +1480,13 @@ mod tests {
             let expected = if persistence_fails { before } else { changed };
             assert_eq!(snapshot_rx.recv()?, expected);
             assert_eq!(read_rx.recv()?, Reply::Accepted);
-            assert_eq!(add_rx.recv()?, Reply::Accepted);
+            assert_eq!(
+                add_rx.recv()?,
+                Reply::QueueAdded(crfty_core::QueueAddSummary {
+                    added: 1,
+                    skipped: Vec::new()
+                })
+            );
             assert_eq!(
                 state.durable.queue.first().map(|item| &item.output_target),
                 Some(&expected.output.target(Some("source".into()))?)
@@ -1402,6 +1611,7 @@ mod tests {
                 generation: AnalysisGenerationId(1),
                 row_id: AnalysisRowId(1),
                 observation: Box::new(MediaObservation {
+                    changed_ns: None,
                     path_hash: PathHash("fixture-path".into()),
                     binding: PathBinding {
                         content_key: key,
@@ -1467,9 +1677,9 @@ mod tests {
         };
         let outcome = process_batch(
             &mut state,
-            &mut NoopJournal,
+            &mut NoopStore,
             &mut config,
-            &mut None,
+            None,
             vec![
                 Envelope {
                     command: Command::Settings(SettingsCommand::Set { settings: changed }).into(),
@@ -1512,7 +1722,7 @@ mod tests {
     }
 
     fn check_mixed_batch(
-        journal: &mut impl JournalSink,
+        journal: &mut impl BatchStore,
         persistence_fails: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (first_tx, first_rx) = mpsc::sync_channel(1);
@@ -1525,7 +1735,7 @@ mod tests {
             &mut state,
             journal,
             &mut AcceptingConfig,
-            &mut None,
+            None,
             vec![
                 Envelope {
                     command: add_command("first.mkv").into(),
@@ -1552,7 +1762,7 @@ mod tests {
             if persistence_fails {
                 assert!(matches!(reply, Reply::DurabilityUnknown { .. }));
             } else {
-                assert_eq!(reply, Reply::Accepted);
+                assert!(matches!(reply, Reply::QueueAdded(_)));
             }
         }
         let reason = "queue item does not exist".to_owned();
@@ -1568,7 +1778,6 @@ mod tests {
         let order: Vec<_> = events
             .iter()
             .map(|event| match event {
-                DriverEvent::Ephemeral(EphemeralDelta::QueueAddSummary { .. }) => "summary",
                 DriverEvent::Durable(DurableDelta::QueueAdded { .. }) => "durable",
                 DriverEvent::Ephemeral(EphemeralDelta::CommandRejected { .. }) => "rejected",
                 DriverEvent::Fatal { .. } => "fatal",
@@ -1578,10 +1787,7 @@ mod tests {
         if persistence_fails {
             assert_eq!(order, ["rejected", "fatal"]);
         } else {
-            assert_eq!(
-                order,
-                ["summary", "durable", "rejected", "summary", "durable"]
-            );
+            assert_eq!(order, ["durable", "rejected", "durable"]);
         }
         assert!(effect_rx.try_recv().is_err());
         Ok(())
@@ -1590,13 +1796,13 @@ mod tests {
     #[test]
     fn mixed_batch_preserves_rejection_order_beside_committed_commands()
     -> Result<(), Box<dyn std::error::Error>> {
-        check_mixed_batch(&mut NoopJournal, false)
+        check_mixed_batch(&mut NoopStore, false)
     }
 
     #[test]
-    fn journal_failure_preserves_an_already_decided_rejection()
+    fn commit_failure_preserves_an_already_decided_rejection()
     -> Result<(), Box<dyn std::error::Error>> {
-        check_mixed_batch(&mut FailingJournal, true)
+        check_mixed_batch(&mut FailingStore, true)
     }
 
     impl ConfigSink for RecordingConfig {
@@ -1639,9 +1845,9 @@ mod tests {
         assert!(
             !process_batch(
                 &mut state,
-                &mut NoopJournal,
+                &mut NoopStore,
                 &mut config,
-                &mut None,
+                None,
                 batch,
                 &event_tx,
                 None,
@@ -1683,9 +1889,9 @@ mod tests {
         assert!(
             !process_batch(
                 &mut state,
-                &mut NoopJournal,
+                &mut NoopStore,
                 &mut config,
-                &mut None,
+                None,
                 vec![envelope],
                 &event_tx,
                 None,
@@ -1739,9 +1945,9 @@ mod tests {
         let mut state = AppState::default();
         let outcome = process_batch(
             &mut state,
-            &mut NoopJournal,
+            &mut NoopStore,
             &mut AcceptingConfig,
-            &mut None,
+            None,
             vec![envelope],
             &event_tx,
             None,
@@ -1763,9 +1969,9 @@ mod tests {
         };
         let outcome = process_batch(
             &mut state,
-            &mut NoopJournal,
+            &mut NoopStore,
             &mut AcceptingConfig,
-            &mut None,
+            None,
             vec![envelope],
             &event_tx,
             None,
@@ -1786,222 +1992,72 @@ mod tests {
         let Ok(applied) = apply(state, add_command(&format!("video-{id}.mkv"))) else {
             panic!("queue fixture rejected");
         };
-        assert_eq!(applied.reply, SuccessReply::Accepted);
+        assert_eq!(
+            applied.reply,
+            SuccessReply::QueueAdded(crfty_core::QueueAddSummary {
+                added: 1,
+                skipped: Vec::new()
+            })
+        );
         applied.durable
     }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
-    fn forced_compaction_rewrites_only_when_quiescent_and_not_degraded() {
+    fn forced_compaction_rewrites_only_when_quiescent_and_healthy() {
         let directory = tempfile::tempdir().expect("temporary directory");
-        let journal_path = directory.path().join("state.jsonl");
-        let (mut journal, _replay) = JournalWriter::open(&journal_path).expect("journal writer");
+        let mut store = HistoryStore::open(directory.path()).expect("operational store");
         let mut state = AppState::default();
         let durable = add_item(&mut state, 1);
-        journal.append_batch(&durable).expect("journal append");
+        store
+            .append_operations(&durable, true)
+            .expect("initial append");
         let mut persistence = DriverPersistence {
-            journal,
+            store,
             config: ConfigStore::new(directory.path().join("config.json")),
-            _lock: DataLock::acquire(directory.path()).expect("data lock"),
             sentinel: CrashSentinel::arm(directory.path()),
         };
-        let before = std::fs::read(&journal_path).expect("journal bytes");
 
-        // Degraded skips compaction even when forced; the corrupt journal is
-        // evidence and must stay byte-identical.
         assert_eq!(
             maybe_compact(&state, &mut persistence, true, true),
             CompactionOutcome::Skipped
         );
-        assert_eq!(std::fs::read(&journal_path).expect("journal bytes"), before);
-        // A non-quiescent state (active session) also skips a forced request.
         state.session = SessionState::Running;
         assert_eq!(
             maybe_compact(&state, &mut persistence, false, true),
             CompactionOutcome::Skipped
         );
-        assert_eq!(std::fs::read(&journal_path).expect("journal bytes"), before);
-        // Below the size floor, an unforced idle tick leaves the journal alone.
         state.session = SessionState::Idle;
         assert_eq!(
             maybe_compact(&state, &mut persistence, false, false),
             CompactionOutcome::Skipped
         );
-        assert_eq!(std::fs::read(&journal_path).expect("journal bytes"), before);
-
-        // Quiescent + forced compacts to a single snapshot head line.
         assert_eq!(
             maybe_compact(&state, &mut persistence, false, true),
             CompactionOutcome::Compacted
         );
-        let bytes = std::fs::read(&journal_path).expect("compacted journal");
-        assert_eq!(bytes.iter().filter(|byte| **byte == b'\n').count(), 1);
-        let replayed = crfty_core::replay(&bytes);
-        assert!(replayed.corruption.is_none());
+        let OperationalState::Ready(replayed) = persistence.store.operations().expect("replay")
+        else {
+            panic!("operations unavailable after compaction");
+        };
         assert_eq!(replayed.state, state.durable);
         assert_eq!(replayed.next_sequence.0, 1);
+        assert_eq!(replayed.delta_bytes, 0);
+        assert!(replayed.valid_prefix_len > 0);
 
-        // Appends continue on the new generation with unbroken numbering.
         let durable = add_item(&mut state, 2);
         persistence
-            .journal
-            .append_batch(&durable)
+            .store
+            .append_operations(&durable, true)
             .expect("append after compaction");
-        let replayed = crfty_core::replay(&std::fs::read(&journal_path).expect("appended journal"));
-        assert!(replayed.corruption.is_none());
-        assert_eq!(replayed.state.queue.len(), 2);
-        assert_eq!(replayed.next_sequence.0, 2);
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn acknowledgement_requires_the_matching_signature_and_recovers_in_place() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let journal_path = directory.path().join("state.jsonl");
-        let mut healthy_state = AppState::default();
-        let durable = add_item(&mut healthy_state, 1);
-        {
-            let (mut journal, _replay) =
-                JournalWriter::open(&journal_path).expect("journal writer");
-            journal.append_batch(&durable).expect("journal append");
-        }
-        let mut corrupt_bytes = std::fs::read(&journal_path).expect("journal bytes");
-        corrupt_bytes.extend(b"not-json\n");
-        std::fs::write(&journal_path, &corrupt_bytes).expect("corrupt journal");
-
-        let (mut journal, replay) = JournalWriter::open(&journal_path).expect("corrupt open");
-        let corruption = replay.corruption.expect("corruption report");
-        let mut degraded = Some(crfty_core::CorruptionReport {
-            reason: corruption.reason.clone(),
-            signature: corruption.signature.clone(),
-        });
-        let mut state = AppState {
-            durable: replay.state,
-            ..AppState::default()
+        let OperationalState::Ready(replayed) = persistence.store.operations().expect("replay")
+        else {
+            panic!("operations unavailable after append");
         };
-        let envelope = |signature| {
-            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-            (
-                Envelope {
-                    command: (Command::System(SystemCommand::AcknowledgeCorruption { signature }))
-                        .into(),
-                    reply: reply_tx,
-                },
-                reply_rx,
-            )
-        };
-
-        // A stale signature never touches the file: the operator consented to
-        // discarding different bytes than the ones on disk.
-        let (wrong, wrong_reply) = envelope(crfty_core::corruption_signature(b"different tail"));
-        let (event_tx, event_rx) = mpsc::channel();
-        assert!(
-            !process_batch(
-                &mut state,
-                &mut journal,
-                &mut AcceptingConfig,
-                &mut degraded,
-                vec![wrong],
-                &event_tx,
-                None,
-            )
-            .should_stop
-        );
-        assert!(matches!(
-            wrong_reply.recv().expect("wrong-signature reply"),
-            Reply::Rejected { .. }
-        ));
-        assert!(degraded.is_some());
-        assert_eq!(
-            std::fs::read(&journal_path).expect("journal bytes"),
-            corrupt_bytes
-        );
-
-        // The matching signature archives the corrupt file, compacts the
-        // valid prefix, clears degraded, and announces recovery last.
-        let (matching, matching_reply) = envelope(corruption.signature);
-        assert!(
-            !process_batch(
-                &mut state,
-                &mut journal,
-                &mut AcceptingConfig,
-                &mut degraded,
-                vec![matching],
-                &event_tx,
-                None,
-            )
-            .should_stop
-        );
-        assert_eq!(
-            matching_reply.recv().expect("matching reply"),
-            Reply::Accepted
-        );
-        assert!(degraded.is_none());
-        let events: Vec<DriverEvent> = event_rx.try_iter().collect();
-        assert!(matches!(events.last(), Some(DriverEvent::Recovered)));
-        let recovered = std::fs::read(&journal_path).expect("recovered journal");
-        let replayed = crfty_core::replay(&recovered);
-        assert!(replayed.corruption.is_none());
         assert_eq!(replayed.state, state.durable);
-        let archived: Vec<_> = std::fs::read_dir(directory.path())
-            .expect("data directory")
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
-            .collect();
-        assert_eq!(archived.len(), 1);
-        assert_eq!(
-            std::fs::read(archived.first().expect("one archive").path()).expect("archive bytes"),
-            corrupt_bytes
-        );
-
-        // Mutation is accepted again on the fresh generation.
-        let durable = add_item(&mut state, 2);
-        journal
-            .append_batch(&durable)
-            .expect("append after recovery");
-        let replayed = crfty_core::replay(&std::fs::read(&journal_path).expect("appended journal"));
-        assert!(replayed.corruption.is_none());
-        assert_eq!(replayed.state.queue.len(), 2);
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn acknowledgement_is_rejected_while_healthy() {
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let envelope = Envelope {
-            command: (Command::System(SystemCommand::AcknowledgeCorruption {
-                signature: crfty_core::corruption_signature(b"anything"),
-            }))
-            .into(),
-            reply: reply_tx,
-        };
-        let (event_tx, event_rx) = mpsc::channel();
-        let mut state = AppState::default();
-        assert!(
-            !process_batch(
-                &mut state,
-                &mut NoopJournal,
-                &mut AcceptingConfig,
-                &mut None,
-                vec![envelope],
-                &event_tx,
-                None,
-            )
-            .should_stop
-        );
-        assert!(matches!(
-            reply_rx.recv().expect("healthy-ack reply"),
-            Reply::Rejected { .. }
-        ));
-        assert!(matches!(
-            event_rx.recv().expect("rejection event"),
-            DriverEvent::Ephemeral(EphemeralDelta::CommandRejected { .. })
-        ));
-        assert!(
-            !event_rx
-                .try_iter()
-                .any(|event| matches!(event, DriverEvent::Recovered))
-        );
+        assert_eq!(replayed.next_sequence.0, 2);
+        assert!(replayed.delta_bytes > 0);
+        assert!(replayed.delta_bytes < replayed.valid_prefix_len);
     }
 
     #[test]

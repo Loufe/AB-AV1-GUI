@@ -1,13 +1,9 @@
-//! Desktop actions on the user's behalf: open a path with its default
-//! program and reveal it in the system file manager.
-//!
-//! These act on frontend-chosen paths and touch no domain state, so they
-//! bypass the reducer entirely — the shell calls them directly. Both check
-//! existence first: the queue routinely outlives its files (converted
-//! replacements, user deletions), and a stale row must produce a clean
-//! rejection instead of whatever the desktop does with a dangling path.
+//! Desktop actions that do not mutate engine state.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 /// Why a desktop action did not happen. `Missing` is the caller's problem
 /// (a stale path — reject it); `Failed` is the desktop's (surface it).
@@ -15,6 +11,15 @@ use std::path::{Path, PathBuf};
 pub enum OsActionError {
     Missing { path: PathBuf },
     Failed { message: String },
+}
+
+impl fmt::Display for OsActionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing { path } => write!(formatter, "{} does not exist", path.display()),
+            Self::Failed { message } => formatter.write_str(message),
+        }
+    }
 }
 
 /// Opens a file or folder with the operating system's default program.
@@ -29,9 +34,7 @@ pub fn reveal_path(path: &Path) -> Result<(), OsActionError> {
     opener::reveal(path).map_err(|error| failed("reveal", path, &error))
 }
 
-/// Opens a URL in the default browser. Callers pass engine-known URLs (the
-/// GitHub release page) — never webview-chosen ones — so no existence or
-/// scheme check applies.
+/// Opens a trusted URL in the default browser.
 pub fn open_url(url: &str) -> Result<(), OsActionError> {
     opener::open(url).map_err(|error| {
         tracing::warn!("failed to open {url}: {error}");

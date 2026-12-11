@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering},
-        mpsc,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -20,15 +20,14 @@ use crfty_core::{
     PathBinding, PathHash, QualityScore, QualityTarget, QueueAddRequest, QueueCommand, QueueItemId,
     Replacement, Reply, RunId, SearchMeasurement, SessionCommand, Settings, SettingsCommand,
     SystemCommand, Telemetry, ToolAvailability, ToolRevisions, ToolSource, ToolVerification,
-    UnixMillis, VerdictKind, VideoCodec, VideoMeta, WorkerCommand, apply, corruption_signature,
-    fold, replay,
+    UnixMillis, VerdictKind, VideoCodec, VideoMeta, WorkerCommand, apply, fold, replay,
 };
 use crfty_engine::{
     coordinator::{
         EngineConfig, EngineRuntime, FixedTools, PUBLIC_EVENT_CHANNEL_CAPACITY, ToolsConfig,
     },
     driver::{DriverEvent, DriverHandle, DriverStartError},
-    journal::{JournalError, JournalWriter},
+    history_store::{Direction, HistoryStore, OperationalState, Order, OutcomeClass, PageRequest},
     media::MediaError,
     output::{ArtifactInspector, FixtureByteInspector, OutputError, OutputManager},
     process_supervisor::BoundedOutput,
@@ -150,312 +149,114 @@ impl Drop for TestDirectory {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn data_lock_makes_a_second_driver_start_fail_as_already_running() {
     let directory = TestDirectory::new("data-lock");
-    let path = directory.path().join("state.jsonl");
+    let path = directory.path();
     let config_path = directory.path().join("config.json");
-    let driver = DriverHandle::start(&path, &config_path).expect("first driver");
-    let second = DriverHandle::start(&path, &config_path);
+    let driver = DriverHandle::start(path, &config_path).expect("first driver");
+    let second = DriverHandle::start(path, &config_path);
     assert!(matches!(
         second,
         Err(DriverStartError::AlreadyRunning { .. })
     ));
     driver.shutdown().expect("driver shutdown");
     // Releasing the lock is what admits the next instance.
-    let restarted = DriverHandle::start(&path, &config_path).expect("restart after shutdown");
+    let restarted = DriverHandle::start(path, &config_path).expect("restart after shutdown");
     restarted.shutdown().expect("restart shutdown");
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn journal_records_replay() {
-    let directory = TestDirectory::new("journal-replay");
-    let path = directory.path().join("state.jsonl");
-    let (mut writer, initial) = JournalWriter::open(&path).expect("first journal writer");
-    assert_eq!(initial.next_sequence.0, 0);
-    let delta = DurableDelta::QueueAdded {
-        item: crfty_core::QueueItem {
-            id: QueueItemId(1),
-            input: PathBuf::from("video.mkv"),
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::FollowSettings,
-            state: crfty_core::QueueItemState::Queued,
-        },
-    };
-    let (_records, _token) = writer.append_batch(&[delta]).expect("journal append");
-    drop(writer);
-    let replayed = replay(&fs::read(path).expect("journal bytes"));
-    assert!(replayed.corruption.is_none());
-    assert_eq!(replayed.state.queue.len(), 1);
-}
+fn damaged_operations_preserve_history_and_reject_mutation() {
+    let _serial = ENGINE_GUARD.lock().expect("engine guard");
+    let directory = TestDirectory::new("degraded");
+    let config_path = directory.path().join("config.json");
+    let driver = DriverHandle::start(directory.path(), &config_path).expect("driver");
+    driver
+        .commands
+        .submit(add("synthetic.mkv"))
+        .expect("queue item");
+    driver.shutdown().expect("shutdown");
 
-fn queue_added(id: QueueItemId) -> DurableDelta {
-    DurableDelta::QueueAdded {
-        item: crfty_core::QueueItem {
-            id,
-            input: PathBuf::from(format!("video-{}.mkv", id.0)),
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::FollowSettings,
-            state: crfty_core::QueueItemState::Queued,
-        },
-    }
-}
+    let mut store = HistoryStore::open(directory.path()).expect("store");
+    let observation: crfty_core::NativeObservation = serde_json::from_str(include_str!(
+        "../../crfty-core/tests/fixtures/observations/native/valid/failed_before_source_identified.json"
+    ))
+    .expect("synthetic observation");
+    let id = crfty_core::ObservationId::Native(observation.run_id);
+    store
+        .record(
+            crfty_core::Observation::Native(Box::new(observation)),
+            None,
+            false,
+        )
+        .expect("seed History");
+    drop(store);
 
-/// A crash mid-append leaves a partial final record. The writer must truncate
-/// it on reopen: appending after the torn bytes would merge the partial record
-/// and the fresh one into a single unparseable line, and the journal would
-/// load as corrupt on the following start.
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn torn_tail_is_truncated_on_reopen_so_later_appends_stay_replayable() {
-    let directory = TestDirectory::new("torn-tail");
-    let path = directory.path().join("state.jsonl");
-    {
-        let (mut writer, _initial) = JournalWriter::open(&path).expect("journal writer");
-        let (_records, _token) = writer
-            .append_batch(&[queue_added(QueueItemId(1))])
-            .expect("journal append");
-    }
-    {
-        use std::io::Write;
-        let mut file = fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .expect("crash-simulation handle");
-        file.write_all(b"{\"schema_version\":12,\"record\":{\"Deltas\":{\"seq")
-            .expect("partial record");
-    }
-    let (mut writer, reopened) = JournalWriter::open(&path).expect("reopen after torn tail");
-    assert!(reopened.ignored_torn_tail);
-    assert!(reopened.corruption.is_none());
-    assert_eq!(reopened.state.queue.len(), 1);
-    assert_eq!(reopened.next_sequence.0, 1);
-    let (_records, _token) = writer
-        .append_batch(&[queue_added(QueueItemId(2))])
-        .expect("append after truncation");
-    drop(writer);
-    let replayed = replay(&fs::read(&path).expect("journal bytes"));
-    assert!(replayed.corruption.is_none());
-    assert!(!replayed.ignored_torn_tail);
-    assert_eq!(replayed.state.queue.len(), 2);
-}
+    damage_operational_records(directory.path());
+    let engine = EngineRuntime::start(EngineConfig {
+        data_dir: directory.path().to_path_buf(),
+        config_path,
+        tools: ToolsConfig::Discover(Default::default()),
+        execution: ExecutionSettings::default(),
+    })
+    .expect("start degraded engine");
 
-/// Semantic corruption must leave the journal byte-identical: the file is the
-/// evidence that gets archived as `.corrupt-<timestamp>` before any discard,
-/// so reopening never rewrites it.
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn corrupt_journal_is_preserved_byte_identical_on_reopen() {
-    let directory = TestDirectory::new("corrupt-preserve");
-    let path = directory.path().join("state.jsonl");
-    {
-        let (mut writer, _initial) = JournalWriter::open(&path).expect("journal writer");
-        let (_records, _token) = writer
-            .append_batch(&[queue_added(QueueItemId(1))])
-            .expect("journal append");
-    }
-    {
-        use std::io::Write;
-        let mut file = fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .expect("corruption handle");
-        file.write_all(b"not-json\n").expect("corrupt record");
-    }
-    let before = fs::read(&path).expect("corrupt journal bytes");
-    let (writer, reopened) = JournalWriter::open(&path).expect("reopen over corruption");
-    assert!(reopened.corruption.is_some());
-    assert!(!reopened.ignored_torn_tail);
-    assert_eq!(reopened.state.queue.len(), 1);
-    drop(writer);
-    assert_eq!(fs::read(&path).expect("journal bytes"), before);
-}
-
-/// Compaction replaces the journal with one snapshot head line; folded state,
-/// sequence numbering, later appends, and restarts are all unaffected.
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn compaction_folds_journal_to_snapshot_head_and_restart_replays_it() {
-    let directory = TestDirectory::new("compaction");
-    let path = directory.path().join("state.jsonl");
-    let (mut writer, _initial) = JournalWriter::open(&path).expect("journal writer");
-    let mut folded = DurableState::default();
-    for id in 1..=3_u64 {
-        let delta = queue_added(QueueItemId(id));
-        fold(&mut folded, &delta);
-        writer.append_batch(&[delta]).expect("journal append");
-    }
-    writer
-        .compact(&folded, "test-app", UnixMillis(1_000))
-        .expect("compaction");
-    assert_eq!(
-        writer.journal_bytes(),
-        fs::metadata(&path).expect("journal metadata").len()
-    );
-    let bytes = fs::read(&path).expect("journal bytes");
-    assert_eq!(bytes.iter().filter(|byte| **byte == b'\n').count(), 1);
-    let replayed = replay(&bytes);
-    assert!(replayed.corruption.is_none());
-    assert_eq!(replayed.state, folded);
-    assert_eq!(replayed.next_sequence.0, 3);
-
-    writer
-        .append_batch(&[queue_added(QueueItemId(4))])
-        .expect("append after compaction");
-    drop(writer);
-    let (_writer, reopened) = JournalWriter::open(&path).expect("reopen after compaction");
-    assert!(reopened.corruption.is_none());
-    assert_eq!(reopened.state.queue.len(), 4);
-    assert_eq!(reopened.next_sequence.0, 4);
-}
-
-/// A stray temp file from a compaction that crashed before its atomic replace
-/// is inert: it was never the journal and reopening ignores it.
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn stray_compaction_temp_file_does_not_affect_reopen() {
-    let directory = TestDirectory::new("stray-temp");
-    let path = directory.path().join("state.jsonl");
-    {
-        let (mut writer, _initial) = JournalWriter::open(&path).expect("journal writer");
-        writer
-            .append_batch(&[queue_added(QueueItemId(1))])
-            .expect("journal append");
-    }
-    fs::write(directory.path().join(".tmpAbC123"), b"{\"partial\":").expect("stray temp fixture");
-    let (_writer, reopened) = JournalWriter::open(&path).expect("reopen with stray temp");
-    assert!(reopened.corruption.is_none());
-    assert_eq!(reopened.state.queue.len(), 1);
-}
-
-/// A failed compaction must leave the old generation authoritative and the
-/// writer still able to append — never a data loss, never a fatal.
-#[cfg(unix)]
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn failed_compaction_leaves_old_journal_authoritative_and_writer_usable() {
-    use std::os::unix::fs::PermissionsExt;
-    let directory = TestDirectory::new("compaction-failure");
-    let path = directory.path().join("state.jsonl");
-    let (mut writer, _initial) = JournalWriter::open(&path).expect("journal writer");
-    let mut folded = DurableState::default();
-    let delta = queue_added(QueueItemId(1));
-    fold(&mut folded, &delta);
-    writer.append_batch(&[delta]).expect("journal append");
-    let before = fs::read(&path).expect("journal bytes");
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o555))
-        .expect("read-only directory");
-    let failed = writer.compact(&folded, "test-app", UnixMillis(1_000));
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755))
-        .expect("restore directory");
-    assert!(failed.is_err());
-    assert_eq!(fs::read(&path).expect("journal bytes"), before);
-    writer
-        .append_batch(&[queue_added(QueueItemId(2))])
-        .expect("append after failed compaction");
-    let replayed = replay(&fs::read(&path).expect("journal bytes"));
-    assert!(replayed.corruption.is_none());
-    assert_eq!(replayed.state.queue.len(), 2);
-}
-
-#[test]
-fn replacement_and_reopen_failures_preserve_both_causes_and_refuse_append()
--> Result<(), Box<dyn std::error::Error>> {
-    use std::error::Error;
-
-    let directory = TestDirectory::new("compaction-reopen-failure");
-    let path = directory.path().join("state.jsonl");
-    let saved = directory.path().join("saved.jsonl");
-    let (mut writer, _) = JournalWriter::open(&path)?;
-    let delta = queue_added(QueueItemId(1));
-    let mut state = DurableState::default();
-    fold(&mut state, &delta);
-    writer.append_batch(&[delta])?;
-    let before = fs::read(&path)?;
-    let before_len = writer.journal_bytes();
-    fs::rename(&path, &saved)?;
-    fs::create_dir(&path)?;
-
-    let error = writer
-        .compact(&state, "fixture", UnixMillis(1_000))
-        .err()
-        .ok_or("compaction unexpectedly replaced a directory")?;
-    let JournalError::CompactionRecovery {
-        replacement,
-        reopen,
-    } = &error
-    else {
-        return Err(format!("both compaction causes were not retained: {error}").into());
-    };
-    let diagnostic = error.to_string();
-    assert!(diagnostic.contains(&format!(
-        "failed to replace journal with snapshot: {replacement}"
-    )));
-    assert!(diagnostic.contains(&format!(
-        "failed to reopen journal after failed compaction: {reopen}"
-    )));
-    assert!(
-        error
-            .source()
-            .and_then(|source| source.downcast_ref::<std::io::Error>())
-            .is_some_and(|source| std::ptr::eq(source, replacement))
-    );
-    assert_eq!(fs::read(&saved)?, before);
-    assert_eq!(writer.journal_bytes(), before_len);
-    assert!(path.is_dir());
-
-    let append = writer
-        .append_batch(&[queue_added(QueueItemId(2))])
-        .err()
-        .ok_or("writer appended without a recovered handle")?;
-    assert!(matches!(append, JournalError::Io { source, .. }
-        if source.kind() == std::io::ErrorKind::NotConnected));
-    assert_eq!(fs::read(&saved)?, before);
-    drop(writer);
-    let (_, recovered) = JournalWriter::open(&saved)?;
-    assert!(recovered.corruption.is_none());
-    assert_eq!(recovered.state, state);
-    assert_eq!(recovered.next_sequence.0, 1);
-    Ok(())
-}
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn journal_group_commit_is_one_atomic_replay_record() {
-    let directory = TestDirectory::new("journal-batch");
-    let path = directory.path().join("state.jsonl");
-    let (mut writer, _initial) = JournalWriter::open(&path).expect("journal writer");
-    let deltas: Vec<_> = [QueueItemId(1), QueueItemId(2)]
-        .into_iter()
-        .map(|id| DurableDelta::QueueAdded {
-            item: crfty_core::QueueItem {
-                id,
-                input: PathBuf::from(format!("video-{}.mkv", id.0)),
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
-                state: crfty_core::QueueItemState::Queued,
-            },
+    assert!(matches!(
+        engine.events.recv().expect("snapshot"),
+        DriverEvent::Snapshot(_)
+    ));
+    assert!(matches!(
+        engine.events.recv().expect("degraded status"),
+        DriverEvent::Degraded(reason) if reason.contains("operational row")
+    ));
+    assert!(matches!(
+        engine
+            .commands
+            .submit_queue(QueueCommand::Clear)
+            .expect("reply"),
+        Reply::Rejected { .. }
+    ));
+    let page = engine
+        .history_reader()
+        .browse(PageRequest {
+            order: Order::Date,
+            direction: Direction::Descending,
+            outcomes: Some(BTreeSet::from([OutcomeClass::Failed])),
+            search: None,
+            after: None,
+            limit: 1,
         })
-        .collect();
-    let (records, _token) = writer.append_batch(&deltas).expect("journal batch");
-    assert_eq!(records.len(), 1);
-    drop(writer);
-    let bytes = fs::read(path).expect("journal bytes");
-    assert_eq!(bytes.iter().filter(|byte| **byte == b'\n').count(), 1);
-    let replayed = replay(&bytes);
-    assert!(replayed.corruption.is_none());
-    assert_eq!(replayed.state.queue.len(), 2);
+        .expect("read-only History");
+    assert_eq!(
+        page.entries.first().map(|entry| entry.observation.id()),
+        Some(id.clone()),
+    );
+    engine.shutdown().expect("shutdown");
+
+    let mut store = HistoryStore::open(directory.path()).expect("reopen store");
+    assert!(matches!(
+        store.operations().expect("operational status"),
+        OperationalState::Unavailable { .. }
+    ));
+    assert!(store.detail(&id).expect("History detail").is_some());
+}
+
+#[expect(clippy::expect_used, reason = "fixture setup")]
+fn damage_operational_records(directory: &Path) {
+    let database = rusqlite::Connection::open(directory.join("history.db")).expect("database");
+    let changed = database
+        .execute(
+            "UPDATE operational_log SET record=? WHERE seq=(SELECT max(seq) FROM operational_log)",
+            [b"malformed".as_slice()],
+        )
+        .expect("damage a synthetic operational row");
+    assert_eq!(changed, 1);
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn crash_sentinel_reports_an_abnormal_previous_run_and_only_that_run() {
     let directory = TestDirectory::new("sentinel");
-    let path = directory.path().join("state.jsonl");
+    let path = directory.path();
     let config_path = directory.path().join("config.json");
     let sentinel_path = directory
         .path()
@@ -463,7 +264,7 @@ fn crash_sentinel_reports_an_abnormal_previous_run_and_only_that_run() {
 
     // First boot on a clean directory: no report; the sentinel exists while
     // running and is gone after a clean shutdown.
-    let driver = DriverHandle::start(&path, &config_path).expect("driver");
+    let driver = DriverHandle::start(path, &config_path).expect("driver");
     assert!(matches!(
         driver
             .events()
@@ -480,21 +281,21 @@ fn crash_sentinel_reports_an_abnormal_previous_run_and_only_that_run() {
         .commands
         .submit(add("video-1.mkv"))
         .expect("driver reply");
-    assert_eq!(reply, Reply::Accepted);
+    assert!(matches!(reply, Reply::QueueAdded(summary) if summary.added == 1));
     assert!(matches!(
         driver
             .events()
             .expect("event receiver")
             .recv()
             .expect("first post-snapshot event"),
-        DriverEvent::Ephemeral(EphemeralDelta::QueueAddSummary { .. })
+        DriverEvent::Durable(DurableDelta::QueueAdded { .. })
     ));
     driver.shutdown().expect("driver shutdown");
     assert!(!sentinel_path.exists());
 
     // A crash: the previous process died with its sentinel still armed.
     fs::write(&sentinel_path, b"crfty 0.0.0 pid 0\n").expect("leftover sentinel");
-    let recovered = DriverHandle::start(&path, &config_path).expect("driver after crash");
+    let recovered = DriverHandle::start(path, &config_path).expect("driver after crash");
     assert!(matches!(
         recovered
             .events()
@@ -523,9 +324,9 @@ fn crash_sentinel_reports_an_abnormal_previous_run_and_only_that_run() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn driver_persists_before_emitting_and_replays_after_restart() {
     let directory = TestDirectory::new("driver");
-    let path = directory.path().join("state.jsonl");
+    let path = directory.path();
     let config_path = directory.path().join("config.json");
-    let driver = DriverHandle::start(&path, &config_path).expect("driver");
+    let driver = DriverHandle::start(path, &config_path).expect("driver");
     assert!(matches!(
         driver
             .events()
@@ -538,17 +339,7 @@ fn driver_persists_before_emitting_and_replays_after_restart() {
         .commands
         .submit(add("video-1.mkv"))
         .expect("driver reply");
-    assert_eq!(reply, Reply::Accepted);
-    // Per-command emit order: ephemerals precede the durable deltas they
-    // summarize, matching the reducer's Applied partitions.
-    assert!(matches!(
-        driver
-            .events()
-            .expect("event receiver")
-            .recv()
-            .expect("summary event"),
-        DriverEvent::Ephemeral(EphemeralDelta::QueueAddSummary { added: 1, .. })
-    ));
+    assert!(matches!(reply, Reply::QueueAdded(summary) if summary.added == 1));
     assert!(matches!(
         driver
             .events()
@@ -559,7 +350,7 @@ fn driver_persists_before_emitting_and_replays_after_restart() {
     ));
     driver.shutdown().expect("driver shutdown");
 
-    let restarted = DriverHandle::start(&path, &config_path).expect("restarted driver");
+    let restarted = DriverHandle::start(path, &config_path).expect("restarted driver");
     let DriverEvent::Snapshot(snapshot) = restarted
         .events()
         .expect("event receiver")
@@ -585,9 +376,9 @@ fn driver_persists_before_emitting_and_replays_after_restart() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn driver_persists_settings_and_restores_them_after_restart() {
     let directory = TestDirectory::new("driver-settings");
-    let journal_path = directory.path().join("state.jsonl");
+    let data_dir = directory.path();
     let config_path = directory.path().join("config.json");
-    let driver = DriverHandle::start(&journal_path, &config_path).expect("driver");
+    let driver = DriverHandle::start(data_dir, &config_path).expect("driver");
     let _snapshot = driver
         .events()
         .expect("event receiver")
@@ -618,7 +409,7 @@ fn driver_persists_settings_and_restores_them_after_restart() {
     ));
     driver.shutdown().expect("driver shutdown");
 
-    let restarted = DriverHandle::start(&journal_path, &config_path).expect("restarted driver");
+    let restarted = DriverHandle::start(data_dir, &config_path).expect("restarted driver");
     let DriverEvent::Snapshot(snapshot) = restarted
         .events()
         .expect("event receiver")
@@ -629,199 +420,6 @@ fn driver_persists_settings_and_restores_them_after_restart() {
     };
     assert_eq!(snapshot.settings, settings);
     restarted.shutdown().expect("restarted shutdown");
-}
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn corrupted_journal_starts_degraded_and_rejects_mutation() {
-    let directory = TestDirectory::new("degraded");
-    let path = directory.path().join("state.jsonl");
-    fs::write(&path, b"not-json\n").expect("corrupt journal fixture");
-    let driver =
-        DriverHandle::start(&path, directory.path().join("config.json")).expect("degraded driver");
-    assert!(matches!(
-        driver
-            .events()
-            .expect("event receiver")
-            .recv()
-            .expect("snapshot"),
-        DriverEvent::Snapshot(_)
-    ));
-    assert!(matches!(
-        driver
-            .events()
-            .expect("event receiver")
-            .recv()
-            .expect("degraded event"),
-        DriverEvent::Degraded { .. }
-    ));
-    let reply = driver
-        .commands
-        .submit(add("video-1.mkv"))
-        .expect("rejection reply");
-    assert!(matches!(reply, Reply::Rejected { .. }));
-    driver.shutdown().expect("degraded shutdown");
-}
-
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn corrupt_archives(directory: &Path) -> Vec<PathBuf> {
-    fs::read_dir(directory)
-        .expect("data directory")
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
-        .map(|entry| entry.path())
-        .collect()
-}
-
-/// Writes a journal holding one valid record followed by an unparseable line —
-/// the canonical acknowledgeable corruption fixture.
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn corrupt_journal_fixture(path: &Path) -> Vec<u8> {
-    {
-        let (mut writer, _initial) = JournalWriter::open(path).expect("journal writer");
-        writer
-            .append_batch(&[queue_added(QueueItemId(1))])
-            .expect("journal append");
-    }
-    let mut bytes = fs::read(path).expect("journal bytes");
-    bytes.extend(b"garbage-tail\n");
-    fs::write(path, &bytes).expect("corrupt journal fixture");
-    bytes
-}
-
-/// The full recovery arc: a matching acknowledgement archives
-/// the corrupt journal byte-identically, compacts the valid prefix into a
-/// fresh generation, announces recovery, accepts mutation again, and a
-/// restart comes up healthy with everything intact.
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn acknowledged_corruption_archives_compacts_and_restarts_healthy() {
-    let directory = TestDirectory::new("ack-recovery");
-    let path = directory.path().join("state.jsonl");
-    let config_path = directory.path().join("config.json");
-    let before = corrupt_journal_fixture(&path);
-
-    let driver = DriverHandle::start(&path, &config_path).expect("degraded driver");
-    let events = driver.events().expect("event receiver");
-    assert!(matches!(
-        events.recv().expect("snapshot"),
-        DriverEvent::Snapshot(_)
-    ));
-    let DriverEvent::Degraded(report) = events.recv().expect("degraded event") else {
-        panic!("expected degraded event");
-    };
-    assert_eq!(report.signature, corruption_signature(b"garbage-tail\n"));
-
-    let reply = driver
-        .commands
-        .submit(Command::System(SystemCommand::AcknowledgeCorruption {
-            signature: report.signature,
-        }))
-        .expect("acknowledgement reply");
-    assert_eq!(reply, Reply::Accepted);
-    assert!(matches!(
-        events.recv().expect("recovered event"),
-        DriverEvent::Recovered
-    ));
-
-    // The corrupt generation is archived byte-identically beside the journal.
-    let archives = corrupt_archives(directory.path());
-    assert_eq!(archives.len(), 1);
-    assert_eq!(
-        fs::read(archives.first().expect("one corruption archive")).expect("archive bytes"),
-        before
-    );
-    // The journal itself is one healthy snapshot line of the valid prefix.
-    let recovered = fs::read(&path).expect("recovered journal");
-    assert_eq!(recovered.iter().filter(|byte| **byte == b'\n').count(), 1);
-    let replayed = replay(&recovered);
-    assert!(replayed.corruption.is_none());
-    assert_eq!(replayed.state.queue.len(), 1);
-
-    // Mutation is accepted again and lands on the fresh generation.
-    assert_eq!(
-        driver
-            .commands
-            .submit(add("video-2.mkv"))
-            .expect("post-recovery add"),
-        Reply::Accepted
-    );
-    driver.shutdown().expect("recovered shutdown");
-
-    // A restart replays the recovered journal with no degradation.
-    let restarted = DriverHandle::start(&path, &config_path).expect("healthy restart");
-    let events = restarted.events().expect("event receiver");
-    let DriverEvent::Snapshot(snapshot) = events.recv().expect("restart snapshot") else {
-        panic!("expected restart snapshot");
-    };
-    assert_eq!(snapshot.durable.queue.len(), 2);
-    assert!(!matches!(
-        events.try_recv(),
-        Ok(DriverEvent::Degraded { .. })
-    ));
-    assert_eq!(
-        restarted
-            .commands
-            .submit(add("video-3.mkv"))
-            .expect("restart add"),
-        Reply::Accepted
-    );
-    restarted.shutdown().expect("restart shutdown");
-}
-
-/// A signature that does not match the journal on disk is consent to discard
-/// different bytes than the ones present — it must be rejected with the file
-/// untouched and the driver still degraded.
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn wrong_signature_acknowledgement_is_rejected_and_stays_degraded() {
-    let directory = TestDirectory::new("ack-wrong-signature");
-    let path = directory.path().join("state.jsonl");
-    let before = corrupt_journal_fixture(&path);
-
-    let driver =
-        DriverHandle::start(&path, directory.path().join("config.json")).expect("degraded driver");
-    let events = driver.events().expect("event receiver");
-    let _snapshot = events.recv().expect("snapshot");
-    let _degraded = events.recv().expect("degraded event");
-
-    let reply = driver
-        .commands
-        .submit(Command::System(SystemCommand::AcknowledgeCorruption {
-            signature: corruption_signature(b"fabricated tail"),
-        }))
-        .expect("wrong-signature reply");
-    assert!(matches!(reply, Reply::Rejected { .. }));
-    assert_eq!(fs::read(&path).expect("journal bytes"), before);
-    assert!(corrupt_archives(directory.path()).is_empty());
-    // Still degraded: ordinary mutation stays rejected.
-    let reply = driver
-        .commands
-        .submit(add("video-2.mkv"))
-        .expect("still-degraded add");
-    assert!(matches!(reply, Reply::Rejected { .. }));
-    driver.shutdown().expect("degraded shutdown");
-}
-
-/// Over a healthy journal there is nothing to acknowledge; the command is
-/// rejected and no archive or rewrite happens.
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn acknowledgement_over_a_healthy_journal_is_rejected() {
-    let directory = TestDirectory::new("ack-healthy");
-    let path = directory.path().join("state.jsonl");
-    let driver =
-        DriverHandle::start(&path, directory.path().join("config.json")).expect("healthy driver");
-    let _snapshot = driver.events().expect("event receiver").recv();
-    let reply = driver
-        .commands
-        .submit(Command::System(SystemCommand::AcknowledgeCorruption {
-            signature: corruption_signature(b"anything"),
-        }))
-        .expect("healthy-ack reply");
-    assert!(matches!(reply, Reply::Rejected { .. }));
-    assert!(corrupt_archives(directory.path()).is_empty());
-    driver.shutdown().expect("healthy shutdown");
 }
 
 /// The import-file fixture per `docs/HISTORY_IMPORT.md`: one converted record
@@ -856,6 +454,7 @@ fn import_fixture_json() -> &'static str {
 /// record in [`import_fixture_json`], so preparation adopts its verdict.
 fn imported_media_observation() -> MediaObservation {
     MediaObservation {
+        changed_ns: None,
         path_hash: PathHash("path-imported-movie".to_owned()),
         binding: PathBinding {
             identity: DestructiveIdentity {
@@ -894,7 +493,7 @@ fn imported_media_observation() -> MediaObservation {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn history_import_parks_compacts_adopts_and_reimports_as_noop() {
     let directory = TestDirectory::new("history-import");
-    let journal_path = directory.path().join("state.jsonl");
+    let data_dir = directory.path();
     let config_path = directory.path().join("config.json");
     let import_file = directory.path().join("history-import.json");
     fs::write(&import_file, import_fixture_json()).expect("write import fixture");
@@ -902,7 +501,7 @@ fn history_import_parks_compacts_adopts_and_reimports_as_noop() {
         .expect("load import fixture");
     assert_eq!(records.len(), 2);
 
-    let driver = DriverHandle::start(&journal_path, &config_path).expect("driver");
+    let driver = DriverHandle::start(data_dir, &config_path).expect("driver");
     let _snapshot = driver
         .events()
         .expect("event receiver")
@@ -913,7 +512,10 @@ fn history_import_parks_compacts_adopts_and_reimports_as_noop() {
             .commands
             .submit(add("video-1.mkv"))
             .expect("add reply"),
-        Reply::Accepted
+        Reply::QueueAdded(crfty_core::QueueAddSummary {
+            added: 1,
+            skipped: Vec::new()
+        })
     );
     assert_eq!(
         driver
@@ -928,17 +530,21 @@ fn history_import_parks_compacts_adopts_and_reimports_as_noop() {
         }
     );
 
-    // The import forces a compaction at the next idle tick: the journal
-    // becomes a single snapshot-head generation while the driver runs.
+    let database = rusqlite::Connection::open_with_flags(
+        directory.path().join("history.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open read-only compaction observer");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if let Ok(bytes) = fs::read(&journal_path)
-            && bytes.iter().filter(|byte| **byte == b'\n').count() == 1
-        {
-            let replayed = replay(&bytes);
-            assert!(replayed.corruption.is_none());
-            assert_eq!(replayed.state.parked.len(), 2);
-            assert_eq!(replayed.state.queue.len(), 1);
+        let compacted = database
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM operational_snapshot) AND NOT EXISTS (SELECT 1 FROM operational_log)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .expect("observe compaction");
+        if compacted {
             break;
         }
         assert!(
@@ -947,6 +553,8 @@ fn history_import_parks_compacts_adopts_and_reimports_as_noop() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+
+    drop(database);
 
     // Re-importing the same file on the live driver parks nothing.
     assert_eq!(
@@ -964,7 +572,7 @@ fn history_import_parks_compacts_adopts_and_reimports_as_noop() {
     driver.shutdown().expect("driver shutdown");
 
     // A restart replays the compacted generation with the inbox intact.
-    let driver = DriverHandle::start(&journal_path, &config_path).expect("restarted driver");
+    let driver = DriverHandle::start(data_dir, &config_path).expect("restarted driver");
     let DriverEvent::Snapshot(snapshot) = driver
         .events()
         .expect("event receiver")
@@ -1013,7 +621,7 @@ fn history_import_parks_compacts_adopts_and_reimports_as_noop() {
 
     // The adoption is durable: the parked record is consumed and the observed
     // content carries the adopted verdict and import provenance.
-    let driver = DriverHandle::start(&journal_path, &config_path).expect("post-adoption driver");
+    let driver = DriverHandle::start(data_dir, &config_path).expect("post-adoption driver");
     let DriverEvent::Snapshot(snapshot) = driver
         .events()
         .expect("event receiver")
@@ -1083,10 +691,17 @@ fn history_import_parks_compacts_adopts_and_reimports_as_noop() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn history_import_is_rejected_while_degraded() {
     let directory = TestDirectory::new("import-degraded");
-    let path = directory.path().join("state.jsonl");
-    corrupt_journal_fixture(&path);
+    let path = directory.path();
     let driver =
-        DriverHandle::start(&path, directory.path().join("config.json")).expect("degraded driver");
+        DriverHandle::start(path, directory.path().join("config.json")).expect("seed driver");
+    driver
+        .commands
+        .submit(add("synthetic.mkv"))
+        .expect("seed queue");
+    driver.shutdown().expect("shutdown seed driver");
+    damage_operational_records(path);
+    let driver =
+        DriverHandle::start(path, directory.path().join("config.json")).expect("degraded driver");
     let events = driver.events().expect("event receiver");
     let _snapshot = events.recv().expect("snapshot");
     let _degraded = events.recv().expect("degraded event");
@@ -1106,7 +721,7 @@ fn history_import_is_rejected_while_degraded() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn telemetry_pressure_coalesces_and_terminal_value_wins() {
     let directory = TestDirectory::new("telemetry");
-    let path = directory.path().join("state.jsonl");
+    let path = directory.path();
     let driver = DriverHandle::start(path, directory.path().join("config.json")).expect("driver");
     let _snapshot = driver
         .events()
@@ -1118,7 +733,10 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
             .commands
             .submit(add("video-1.mkv"))
             .expect("add reply"),
-        Reply::Accepted
+        Reply::QueueAdded(crfty_core::QueueAddSummary {
+            added: 1,
+            skipped: Vec::new()
+        })
     );
     assert_eq!(
         driver
@@ -1204,11 +822,8 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn terminal_publishes_final_telemetry_and_clear_before_item_finished() {
     let directory = TestDirectory::new("terminal-order");
-    let driver = DriverHandle::start(
-        directory.path().join("state.jsonl"),
-        directory.path().join("config.json"),
-    )
-    .expect("driver");
+    let driver = DriverHandle::start(directory.path(), directory.path().join("config.json"))
+        .expect("driver");
     for command in [
         add("video-1.mkv"),
         Command::System(SystemCommand::ToolsDiscovered {
@@ -1288,9 +903,9 @@ fn terminal_publishes_final_telemetry_and_clear_before_item_finished() {
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn restart_after_fsynced_terminal_folds_to_finished_snapshot() {
+fn restart_after_committed_terminal_folds_to_finished_snapshot() {
     let directory = TestDirectory::new("fsynced-terminal");
-    let journal_path = directory.path().join("state.jsonl");
+    let data_dir = directory.path();
     let mut state = AppState::default();
     let mut durable = Vec::new();
     for command in [
@@ -1335,15 +950,16 @@ fn restart_after_fsynced_terminal_folds_to_finished_snapshot() {
         };
         durable.extend(applied.durable);
     }
-    let (mut writer, _replay) = JournalWriter::open(&journal_path).expect("journal writer");
-    writer.append_batch(&durable).expect("terminal batch");
+    let mut writer = HistoryStore::open(data_dir).expect("operational store");
+    writer
+        .append_operations(&durable, true)
+        .expect("terminal batch");
     drop(writer);
 
-    // The journal holds the fsynced terminal but no subscriber ever observed
-    // its publication — the crash-between-fsync-and-publish state. A restart
-    // must fold straight to the finished snapshot with no telemetry.
+    // A restart after commit must fold straight to the finished snapshot
+    // without restoring the run's telemetry.
     let driver =
-        DriverHandle::start(&journal_path, directory.path().join("config.json")).expect("driver");
+        DriverHandle::start(data_dir, directory.path().join("config.json")).expect("driver");
     let DriverEvent::Snapshot(snapshot) = driver
         .events()
         .expect("event receiver")
@@ -1389,9 +1005,10 @@ fn output_recovery_promotes_and_retires_original() {
         Replacement::RetireOriginal,
         false,
     );
-    assert!(transaction.staging.ends_with(".input.crfty-5.part.mkv"));
+    assert_eq!(transaction.staging.parent(), final_path.parent());
+    assert_eq!(transaction.staging.extension(), final_path.extension());
     fs::write(&transaction.staging, b"encoded-content").expect("fake encode");
-    let ready = manager.mark_ready(&transaction).expect("ready output");
+    let ready = ready_output(&manager, &transaction).expect("ready output");
     fold_output(&mut state, ready);
 
     let committed = manager
@@ -1461,7 +1078,7 @@ fn invalid_partial_staging_is_cleaned_without_media_validation() {
 fn engine_startup_recovers_an_active_partial_staging_transaction() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("engine-startup-recovery");
-    let journal_path = directory.path().join("state.jsonl");
+    let data_dir = directory.path();
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
     fs::write(&input, b"input bytes").expect("input fixture");
@@ -1480,11 +1097,11 @@ fn engine_startup_recovers_an_active_partial_staging_transaction() {
         .expect("create staging");
     fs::write(&transaction.staging, b"crash-left partial bytes").expect("partial staging");
 
-    journal_active_output_run(&journal_path, &input, &transaction, Some(initial));
+    seed_active_output_run(data_dir, &input, &transaction, Some(initial));
 
     let executable = std::env::current_exe().expect("test executable");
     let engine = EngineRuntime::start(EngineConfig {
-        journal_path,
+        data_dir: data_dir.to_path_buf(),
         config_path: directory.path().join("config.json"),
         tools: fixture_tools(MediaTools {
             ab_av1: std::path::PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
@@ -1516,12 +1133,19 @@ fn engine_startup_recovers_an_active_partial_staging_transaction() {
     engine.shutdown().expect("engine shutdown");
 }
 
+fn observe_transaction_input(transaction: &crfty_core::OutputTransaction) -> MediaObservation {
+    let mut observation = imported_media_observation();
+    observation.binding.identity = transaction.input_identity.clone();
+    observation.metadata.size_bytes = transaction.input_identity.size;
+    observation
+}
+
 /// Journals the durable trail of an active convert run whose output
 /// transaction reached `OutputStarted`, optionally followed by
 /// `StagingCreated`, mirroring the coordinator's journal order.
 #[expect(clippy::expect_used, reason = "fixture setup")]
-fn journal_active_output_run(
-    journal_path: &Path,
+fn seed_active_output_run(
+    data_dir: &Path,
     input: &Path,
     transaction: &crfty_core::OutputTransaction,
     staging_created: Option<DestructiveIdentity>,
@@ -1539,7 +1163,7 @@ fn journal_active_output_run(
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id,
-            observation: None,
+            observation: Some(Box::new(observe_transaction_input(transaction))),
             import_paths: Vec::new(),
         }),
         Command::Worker(WorkerCommand::Started {
@@ -1549,6 +1173,7 @@ fn journal_active_output_run(
             at: UnixMillis(1_000),
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crfty_core::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id,
@@ -1571,9 +1196,9 @@ fn journal_active_output_run(
         };
         durable.extend(applied.durable);
     }
-    let (mut writer, _replay) = JournalWriter::open(journal_path).expect("journal writer");
+    let mut writer = HistoryStore::open(data_dir).expect("operational store");
     writer
-        .append_batch(&durable)
+        .append_operations(&durable, true)
         .expect("recovery fixture batch");
 }
 
@@ -1582,7 +1207,7 @@ fn journal_active_output_run(
 fn engine_startup_abandons_intent_when_staging_was_never_created() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("engine-startup-no-staging");
-    let journal_path = directory.path().join("state.jsonl");
+    let data_dir = directory.path();
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
     fs::write(&input, b"input bytes").expect("input fixture");
@@ -1598,11 +1223,11 @@ fn engine_startup_abandons_intent_when_staging_was_never_created() {
         .expect("plan transaction");
     // Crash window: `OutputStarted` is durable but the staging file was never
     // created.
-    journal_active_output_run(&journal_path, &input, &transaction, None);
+    seed_active_output_run(data_dir, &input, &transaction, None);
 
     let executable = std::env::current_exe().expect("test executable");
     let engine = EngineRuntime::start(EngineConfig {
-        journal_path,
+        data_dir: data_dir.to_path_buf(),
         config_path: directory.path().join("config.json"),
         tools: fixture_tools(MediaTools {
             ab_av1: std::path::PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
@@ -1628,10 +1253,10 @@ fn engine_startup_abandons_intent_when_staging_was_never_created() {
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn engine_startup_removes_staging_left_before_staging_created_was_durable() {
+fn engine_startup_preserves_staging_without_a_durable_identity() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("engine-startup-unjournaled-staging");
-    let journal_path = directory.path().join("state.jsonl");
+    let data_dir = directory.path();
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
     fs::write(&input, b"input bytes").expect("input fixture");
@@ -1646,16 +1271,16 @@ fn engine_startup_removes_staging_left_before_staging_created_was_durable() {
         )
         .expect("plan transaction");
     // Crash window: the staging file exists on disk but `StagingCreated`
-    // never reached the journal, so no identity was recorded for it.
+    // never reached durable storage, so no identity was recorded for it.
     let _initial = manager
         .create_staging(&transaction)
         .expect("create staging");
     fs::write(&transaction.staging, b"crash-left partial bytes").expect("partial staging");
-    journal_active_output_run(&journal_path, &input, &transaction, None);
+    seed_active_output_run(data_dir, &input, &transaction, None);
 
     let executable = std::env::current_exe().expect("test executable");
     let engine = EngineRuntime::start(EngineConfig {
-        journal_path,
+        data_dir: data_dir.to_path_buf(),
         config_path: directory.path().join("config.json"),
         tools: fixture_tools(MediaTools {
             ab_av1: std::path::PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
@@ -1671,23 +1296,100 @@ fn engine_startup_removes_staging_left_before_staging_created_was_durable() {
     assert!(
         matches!(
             snapshot.durable.queue.first().expect("queue item").state,
-            crfty_core::QueueItemState::Finished(ItemOutcome::Incomplete)
+            crfty_core::QueueItemState::Finished(ItemOutcome::Failed(_))
         ),
         "unexpected recovered snapshot: {snapshot:?}"
     );
-    assert!(!transaction.staging.exists());
-    assert_no_staging_leftovers(directory.path());
+    assert_eq!(
+        fs::read(&transaction.staging).expect("preserved staging"),
+        b"crash-left partial bytes"
+    );
+    engine.shutdown().expect("engine shutdown");
+}
+
+#[test]
+#[expect(clippy::expect_used, reason = "test fixture and assertions")]
+fn degraded_operations_preserve_unsettled_output() {
+    let _serial = ENGINE_GUARD.lock().expect("engine guard");
+    let directory = TestDirectory::new("degraded-output-recovery");
+    let data_dir = directory.path();
+    let input = directory.path().join("input.mp4");
+    let final_path = directory.path().join("input.mkv");
+    fs::write(&input, b"source").expect("source fixture");
+    let manager = OutputManager::new(FixtureByteInspector);
+    let run_id = RunId(2);
+    let transaction = manager
+        .plan(
+            run_id,
+            &input,
+            &final_path,
+            Replacement::RetireOriginal,
+            false,
+        )
+        .expect("plan transaction");
+    let staging_identity = manager.create_staging(&transaction).expect("staging file");
+    seed_active_output_run(
+        data_dir,
+        &input,
+        &transaction,
+        Some(staging_identity.clone()),
+    );
+    let mut store = HistoryStore::open(data_dir).expect("operational store");
+    store
+        .append_operations(
+            &[DurableDelta::Output(OutputDelta::AbandonStagingIntent {
+                run_id,
+                staging_identity,
+            })],
+            true,
+        )
+        .expect("record deletion intent");
+    drop(store);
+    damage_operational_records(data_dir);
+
+    let executable = std::env::current_exe().expect("test executable");
+    let engine = EngineRuntime::start(EngineConfig {
+        data_dir: data_dir.to_path_buf(),
+        config_path: directory.path().join("config.json"),
+        tools: fixture_tools(MediaTools {
+            ab_av1: PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
+            ffmpeg: executable.clone(),
+            ffprobe: executable,
+        }),
+        execution: ExecutionSettings::default(),
+    })
+    .expect("start degraded engine");
+    loop {
+        if matches!(
+            engine
+                .events
+                .recv_timeout(Duration::from_secs(5))
+                .expect("degraded event"),
+            DriverEvent::Degraded(_)
+        ) {
+            break;
+        }
+    }
+    assert!(transaction.staging.exists());
+    assert!(input.exists());
+    assert!(matches!(
+        engine
+            .commands
+            .submit_queue(QueueCommand::Clear)
+            .expect("queue reply"),
+        Reply::Rejected { .. }
+    ));
     engine.shutdown().expect("engine shutdown");
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn public_event_overflow_severs_the_stream_without_blocking_the_driver() {
+fn bulk_queue_add_reaches_a_paused_event_consumer_as_one_delta() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("event-overflow");
     let executable = std::env::current_exe().expect("test executable");
     let config = EngineConfig {
-        journal_path: directory.path().join("state.jsonl"),
+        data_dir: directory.path().to_path_buf(),
         config_path: directory.path().join("config.json"),
         tools: fixture_tools(MediaTools {
             ab_av1: std::path::PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
@@ -1696,11 +1398,8 @@ fn public_event_overflow_severs_the_stream_without_blocking_the_driver() {
         }),
         execution: ExecutionSettings::default(),
     };
-    let mut engine = EngineRuntime::start(config.clone()).expect("engine start");
-    // A consumer that stopped: hold the receiver alive without draining it.
-    let events = std::mem::replace(&mut engine.events, mpsc::channel().1);
+    let engine = EngineRuntime::start(config).expect("engine start");
 
-    // One accepted batch whose events far exceed the channel's depth.
     let flood = 2 * PUBLIC_EVENT_CHANNEL_CAPACITY as u64;
     let requests = (1..=flood).map(overflow_request).collect();
     let reply = engine
@@ -1708,54 +1407,110 @@ fn public_event_overflow_severs_the_stream_without_blocking_the_driver() {
         .submit_queue(QueueCommand::AddMany { requests })
         .expect("flood submit");
     assert!(
-        matches!(reply, Reply::Accepted),
+        matches!(&reply, Reply::QueueAdded(summary) if u64::from(summary.added) == flood && summary.skipped.is_empty()),
         "flood rejected: {reply:?}"
     );
 
-    // The overflow is the forwarder's problem, never the driver's: with the
-    // stream saturated it still accepts and journals further work.
     let reply = engine
         .commands
         .submit_queue(QueueCommand::AddMany {
             requests: vec![overflow_request(flood + 1)],
         })
-        .expect("post-overflow submit");
+        .expect("follow-up submit");
     assert!(
-        matches!(reply, Reply::Accepted),
-        "post-overflow add rejected: {reply:?}"
+        matches!(&reply, Reply::QueueAdded(summary) if summary.added == 1 && summary.skipped.is_empty()),
+        "follow-up add rejected: {reply:?}"
     );
 
-    // Joins the event forwarder, which by then must have hit the full
-    // channel (the flood dwarfs the capacity and nothing ever drained).
-    engine.shutdown().expect("engine shutdown");
-
-    // The subscriber side was dropped, not buffered without bound: exactly
-    // one channel's worth of events survives, starting with the startup
-    // snapshot, and then the disconnect is observable.
-    let buffered: Vec<DriverEvent> = events.iter().collect();
-    assert_eq!(buffered.len(), PUBLIC_EVENT_CHANNEL_CAPACITY);
-    assert!(
-        matches!(buffered.first(), Some(DriverEvent::Snapshot(_))),
-        "expected the startup snapshot first"
-    );
-
-    // The journal, not the stream, is the source of truth: a reconnect folds
-    // a snapshot containing every add, including the ones whose stream
-    // events were severed.
-    let engine = EngineRuntime::start(config).expect("engine restart");
-    let DriverEvent::Snapshot(snapshot) = engine.events.recv().expect("restart snapshot") else {
-        panic!("expected the restart snapshot first");
+    let DriverEvent::Snapshot(mut snapshot) = engine.events.recv().expect("startup snapshot")
+    else {
+        panic!("expected the startup snapshot first");
     };
+    let mut batch_sizes = Vec::new();
+    while batch_sizes.len() < 2 {
+        if let DriverEvent::Durable(delta @ DurableDelta::QueueAdded { .. }) = engine
+            .events
+            .recv_timeout(Duration::from_secs(5))
+            .expect("queue event")
+        {
+            if let DurableDelta::QueueAdded { items } = &delta {
+                batch_sizes.push(items.len() as u64);
+            }
+            fold(&mut snapshot.durable, &delta);
+        }
+    }
+    assert_eq!(batch_sizes, [flood, 1]);
     assert_eq!(snapshot.durable.queue.len() as u64, flood + 1);
-    assert!(
-        snapshot
-            .durable
-            .queue
-            .iter()
-            .all(|item| matches!(item.state, crfty_core::QueueItemState::Queued)),
-        "expected every recovered item to still be queued"
+    engine.shutdown().expect("engine shutdown");
+}
+
+#[test]
+#[expect(clippy::expect_used, reason = "test fixture and assertions")]
+fn a_stalled_desktop_resubscribes_at_a_committed_boundary() {
+    let _serial = ENGINE_GUARD.lock().expect("engine guard");
+    let directory = TestDirectory::new("desktop-resubscribe");
+    let (wake, wakes) = std::sync::mpsc::channel();
+    let mut engine = EngineRuntime::start_with_event_waker(
+        EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(Default::default()),
+            execution: ExecutionSettings::default(),
+        },
+        None,
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .expect("engine startup");
+
+    let flood = PUBLIC_EVENT_CHANNEL_CAPACITY as u64 + 2;
+    for id in 1..=flood {
+        assert!(matches!(
+            engine.commands.submit_queue(QueueCommand::AddMany {
+                requests: vec![overflow_request(id)],
+            }),
+            Ok(Reply::QueueAdded(_))
+        ));
+    }
+    // Startup buffered at least the snapshot and tool report before the bridge.
+    for _ in 0..PUBLIC_EVENT_CHANNEL_CAPACITY - 1 {
+        wakes
+            .recv_timeout(Duration::from_secs(5))
+            .expect("bridge consumed flood");
+    }
+    assert_eq!(
+        engine
+            .events
+            .try_iter()
+            .take(PUBLIC_EVENT_CHANNEL_CAPACITY)
+            .count(),
+        PUBLIC_EVENT_CHANNEL_CAPACITY
     );
-    engine.shutdown().expect("engine restart shutdown");
+    assert!(matches!(
+        engine.events.recv_timeout(Duration::from_secs(5)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    ));
+    assert!(engine.reconnect_events().expect("reconnect"));
+    let DriverEvent::ViewSnapshot(snapshot) = engine
+        .events
+        .recv_timeout(Duration::from_secs(5))
+        .expect("current snapshot")
+    else {
+        panic!("expected a fresh snapshot");
+    };
+    assert_eq!(snapshot.app.durable.queue.len(), flood as usize);
+    assert!(matches!(
+        engine.commands.submit_queue(QueueCommand::AddMany {
+            requests: vec![overflow_request(flood + 1)],
+        }),
+        Ok(Reply::QueueAdded(_))
+    ));
+    assert!(matches!(
+        engine.events.recv_timeout(Duration::from_secs(5)),
+        Ok(DriverEvent::Durable(DurableDelta::QueueAdded { .. }))
+    ));
+    engine.shutdown().expect("shutdown");
 }
 
 fn overflow_request(id: u64) -> QueueAddRequest {
@@ -1783,7 +1538,7 @@ fn assert_no_staging_leftovers(directory: &Path) {
 }
 
 struct SettledSuccessFixture {
-    journal_path: PathBuf,
+    data_dir: PathBuf,
     input: PathBuf,
     final_path: PathBuf,
     staging: PathBuf,
@@ -1793,14 +1548,21 @@ struct SettledSuccessFixture {
 /// delta durable, files promoted on disk — but whose `Terminal` record was
 /// lost to a crash.
 #[expect(clippy::expect_used, reason = "fixture setup")]
-fn settled_success_journal(
+fn seed_settled_success(
     directory: &TestDirectory,
     replacement: Replacement,
 ) -> SettledSuccessFixture {
-    let journal_path = directory.path().join("state.jsonl");
-    let input = directory.path().join("input.mp4");
+    let data_dir = directory.path();
+    let input = directory
+        .path()
+        .join(if replacement == Replacement::ReplaceInPlace {
+            "input.mkv"
+        } else {
+            "input.mp4"
+        });
     fs::write(&input, b"input bytes").expect("input fixture");
     let (final_path, output_target) = match replacement {
+        Replacement::ReplaceInPlace => (input.clone(), OutputTarget::Replace),
         Replacement::RetireOriginal => (directory.path().join("input.mkv"), OutputTarget::Replace),
         Replacement::KeepOriginal => (
             directory.path().join("input.av1.mkv"),
@@ -1850,7 +1612,7 @@ fn settled_success_journal(
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
-            observation: None,
+            observation: Some(Box::new(observe_transaction_input(&transaction))),
             import_paths: Vec::new(),
         }),
         Command::Worker(WorkerCommand::Started {
@@ -1860,6 +1622,7 @@ fn settled_success_journal(
             at: UnixMillis(1_000),
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crfty_core::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -1873,6 +1636,7 @@ fn settled_success_journal(
             initial,
         })),
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
+            assessment: crfty_core::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: staging_identity.clone(),
         })),
@@ -1903,13 +1667,13 @@ fn settled_success_journal(
             .expect("settled transaction")
             .is_settled()
     );
-    let (mut writer, _replay) = JournalWriter::open(&journal_path).expect("journal writer");
+    let mut writer = HistoryStore::open(data_dir).expect("operational store");
     writer
-        .append_batch(&durable)
+        .append_operations(&durable, true)
         .expect("settled fixture batch");
     drop(writer);
     SettledSuccessFixture {
-        journal_path,
+        data_dir: data_dir.to_path_buf(),
         input,
         final_path,
         staging: transaction.staging,
@@ -1920,7 +1684,7 @@ fn settled_success_journal(
 fn recover_settled_success(directory: &TestDirectory, fixture: &SettledSuccessFixture) {
     let executable = std::env::current_exe().expect("test executable");
     let engine = EngineRuntime::start(EngineConfig {
-        journal_path: fixture.journal_path.clone(),
+        data_dir: fixture.data_dir.clone(),
         config_path: directory.path().join("config.json"),
         tools: fixture_tools(MediaTools {
             ab_av1: std::path::PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
@@ -1963,6 +1727,30 @@ fn recover_settled_success(directory: &TestDirectory, fixture: &SettledSuccessFi
             "telemetry after recovered terminal: {event:?}"
         );
     }
+    let entry = engine
+        .history_reader()
+        .browse(PageRequest {
+            order: Order::Date,
+            direction: Direction::Descending,
+            outcomes: None,
+            search: None,
+            after: None,
+            limit: 1,
+        })
+        .expect("History page")
+        .entries
+        .into_iter()
+        .next()
+        .expect("recovered terminal observation");
+    let crfty_core::Observation::Native(observation) = entry.observation else {
+        panic!("expected a native observation");
+    };
+    assert!(matches!(
+        observation.outcome,
+        crfty_core::ObservedOutcome::Converted { .. }
+    ));
+    assert_eq!(observation.run_id, RunId(2));
+    assert_eq!(entry.seq, 1);
     engine.shutdown().expect("engine shutdown");
 }
 
@@ -1971,7 +1759,7 @@ fn recover_settled_success(directory: &TestDirectory, fixture: &SettledSuccessFi
 fn startup_recovery_labels_settled_keep_original_success_converted() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("settled-keep-original-recovery");
-    let fixture = settled_success_journal(&directory, Replacement::KeepOriginal);
+    let fixture = seed_settled_success(&directory, Replacement::KeepOriginal);
     recover_settled_success(&directory, &fixture);
     assert!(fixture.input.exists());
 }
@@ -1981,7 +1769,7 @@ fn startup_recovery_labels_settled_keep_original_success_converted() {
 fn startup_recovery_labels_settled_retired_original_success_converted() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("settled-retired-original-recovery");
-    let fixture = settled_success_journal(&directory, Replacement::RetireOriginal);
+    let fixture = seed_settled_success(&directory, Replacement::RetireOriginal);
     recover_settled_success(&directory, &fixture);
     assert!(!fixture.input.exists());
 }
@@ -2055,6 +1843,18 @@ fn abandonment_intent_authorizes_only_the_observed_partial_staging() {
     assert!(!current(&state, RunId(20)).staging.exists());
 }
 
+fn ready_output(
+    manager: &OutputManager<FixtureByteInspector>,
+    transaction: &crfty_core::OutputTransaction,
+) -> Result<OutputDelta, OutputError> {
+    let staging_identity = manager.verify_staging(transaction)?;
+    Ok(OutputDelta::OutputReady {
+        assessment: crfty_core::SourceAssessment::Matched,
+        run_id: transaction.run_id,
+        staging_identity,
+    })
+}
+
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn recovery_recognizes_crashes_after_rename_and_delete() {
@@ -2075,9 +1875,7 @@ fn recovery_recognizes_crashes_after_rename_and_delete() {
     )
     .staging;
     fs::write(&staging, b"encoded").expect("fake encode");
-    let ready = manager
-        .mark_ready(&current(&state, RunId(8)))
-        .expect("ready");
+    let ready = ready_output(&manager, &current(&state, RunId(8))).expect("ready");
     fold_output(&mut state, ready);
 
     fs::rename(&staging, &final_path).expect("simulated promotion before acknowledgement");
@@ -2101,6 +1899,181 @@ fn recovery_recognizes_crashes_after_rename_and_delete() {
 }
 
 #[test]
+#[expect(clippy::expect_used, reason = "test assertions")]
+fn source_change_preserves_the_verified_artifact_at_each_settlement_boundary() {
+    #[derive(Clone, Copy, Debug)]
+    enum Boundary {
+        Ready,
+        Renamed,
+        Committed,
+    }
+
+    for boundary in [Boundary::Ready, Boundary::Renamed, Boundary::Committed] {
+        let directory = TestDirectory::new("source-change-during-settlement");
+        let input = directory.path().join("input.mp4");
+        let final_path = directory.path().join("input.mkv");
+        fs::write(&input, b"original").expect("source fixture");
+        let manager = OutputManager::new(FixtureByteInspector);
+        let mut state = DurableState::default();
+        let run = RunId(8);
+        let staging = stage_output(
+            &manager,
+            &mut state,
+            run,
+            &input,
+            &final_path,
+            Replacement::RetireOriginal,
+            false,
+        )
+        .staging;
+        fs::write(&staging, b"encoded").expect("output fixture");
+        let ready = ready_output(&manager, &current(&state, run)).expect("ready");
+        fold_output(&mut state, ready);
+
+        let retained_path = match boundary {
+            Boundary::Ready => &staging,
+            Boundary::Renamed => {
+                fs::rename(&staging, &final_path).expect("promotion before acknowledgement");
+                &final_path
+            }
+            Boundary::Committed => {
+                let committed = manager
+                    .recover_once(&current(&state, run))
+                    .expect("promote")
+                    .expect("commit record");
+                assert!(matches!(committed, OutputDelta::OutputCommitted { .. }));
+                fold_output(&mut state, committed);
+                &final_path
+            }
+        };
+
+        fs::remove_file(&input).expect("simulate external source removal");
+        let conflict = manager
+            .recover_once(&current(&state, run))
+            .expect("assess settlement")
+            .expect("conflict record");
+        assert!(
+            matches!(
+                conflict,
+                OutputDelta::Retained {
+                    artifact: crfty_core::RetainedArtifact {
+                        assessment: crfty_core::SourceAssessment::Absent,
+                        ..
+                    },
+                    ..
+                }
+            ),
+            "{boundary:?}: {conflict:?}"
+        );
+        assert_eq!(
+            fs::read(retained_path).expect("preserved output"),
+            b"encoded"
+        );
+        if matches!(boundary, Boundary::Ready) {
+            assert!(!final_path.exists(), "changed source must block promotion");
+        }
+        fold_output(&mut state, conflict);
+        let retained = current(&state, run);
+        assert!(retained.is_settled());
+        assert_eq!(retained.retained_path(), Some(retained_path.as_path()));
+        assert!(retained.settled_identity().is_none());
+        assert!(
+            manager
+                .recover_once(&retained)
+                .expect("retained state")
+                .is_none()
+        );
+    }
+}
+
+#[test]
+#[expect(clippy::expect_used, reason = "test fixture and assertions")]
+fn in_place_replacement_retains_staging_when_the_original_changes() {
+    let directory = TestDirectory::new("changed-in-place-source");
+    let input = directory.path().join("input.mkv");
+    fs::write(&input, b"original").expect("source fixture");
+    let manager = OutputManager::new(FixtureByteInspector);
+    let mut state = DurableState::default();
+    let run = RunId(8);
+    let staging = stage_output(
+        &manager,
+        &mut state,
+        run,
+        &input,
+        &input,
+        Replacement::ReplaceInPlace,
+        false,
+    )
+    .staging;
+    fs::write(&staging, b"encoded").expect("output fixture");
+    let ready = ready_output(&manager, &current(&state, run)).expect("ready");
+    fold_output(&mut state, ready);
+
+    fs::write(&input, b"new source").expect("changed source");
+    let retained = manager
+        .recover_once(&current(&state, run))
+        .expect("settle")
+        .expect("retained delta");
+    assert!(matches!(
+        &retained,
+        OutputDelta::Retained {
+            artifact: crfty_core::RetainedArtifact {
+                location: crfty_core::RetainedLocation::Staging,
+                assessment: crfty_core::SourceAssessment::PropertiesChanged,
+                ..
+            },
+            ..
+        },
+    ));
+    fold_output(&mut state, retained);
+    assert_eq!(
+        current(&state, run).retained_path(),
+        Some(staging.as_path())
+    );
+    assert_eq!(
+        fs::read(staging).expect("retained output bytes"),
+        b"encoded"
+    );
+    assert_eq!(
+        fs::read(input).expect("changed source bytes"),
+        b"new source"
+    );
+}
+
+#[test]
+#[expect(clippy::expect_used, reason = "test assertions")]
+fn same_path_promotion_is_recognized_after_rename() {
+    let directory = TestDirectory::new("same-path-promotion-recovery");
+    let input = directory.path().join("input.mkv");
+    fs::write(&input, b"original").expect("source fixture");
+    let manager = OutputManager::new(FixtureByteInspector);
+    let mut state = DurableState::default();
+    let run = RunId(8);
+    let staging = stage_output(
+        &manager,
+        &mut state,
+        run,
+        &input,
+        &input,
+        Replacement::ReplaceInPlace,
+        false,
+    )
+    .staging;
+    fs::write(&staging, b"encoded").expect("output fixture");
+    let ready = ready_output(&manager, &current(&state, run)).expect("ready");
+    fold_output(&mut state, ready);
+    fs::rename(&staging, &input).expect("promotion before acknowledgement");
+    let recovered = manager
+        .recover_once(&current(&state, run))
+        .expect("recover");
+    assert!(matches!(
+        recovered,
+        Some(OutputDelta::OutputCommitted { .. })
+    ));
+    assert_eq!(fs::read(&input).expect("promoted output"), b"encoded");
+}
+
+#[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn same_path_replacement_preserves_hardlink_sibling() {
     let directory = TestDirectory::new("hardlink");
@@ -2116,14 +2089,12 @@ fn same_path_replacement_preserves_hardlink_sibling() {
         RunId(11),
         &input,
         &input,
-        Replacement::KeepOriginal,
+        Replacement::ReplaceInPlace,
         false,
     )
     .staging;
     fs::write(&staging, b"encoded").expect("fake encode");
-    let ready = manager
-        .mark_ready(&current(&state, RunId(11)))
-        .expect("ready");
+    let ready = ready_output(&manager, &current(&state, RunId(11))).expect("ready");
     fold_output(&mut state, ready);
     let committed = manager
         .recover_once(&current(&state, RunId(11)))
@@ -2154,8 +2125,17 @@ fn restage_recreates_missing_staging_and_the_ready_pin_follows() {
     );
     // The failed hardware attempt's adapter cleanup removed staging entirely.
     fs::remove_file(&staged.staging).expect("simulate adapter cleanup");
+    let intent = manager.retry_intent(&staged).expect("retry intent");
+    fold_output(&mut state, intent);
+    let discarded = manager
+        .recover_once(&current(&state, RunId(6)))
+        .expect("staging discard")
+        .expect("discard delta");
+    fold_output(&mut state, discarded);
+    let restarted = current(&state, RunId(6));
+    assert_ne!(restarted.staging, staged.staging);
     let initial = manager
-        .restage(&current(&state, RunId(6)))
+        .create_staging(&restarted)
         .expect("restaged identity");
     fold_output(
         &mut state,
@@ -2167,9 +2147,7 @@ fn restage_recreates_missing_staging_and_the_ready_pin_follows() {
     let transaction = current(&state, RunId(6));
     assert!(transaction.staging.exists());
     fs::write(&transaction.staging, b"encoded-by-retry").expect("retry encode");
-    let ready = manager
-        .mark_ready(&transaction)
-        .expect("ready after restage");
+    let ready = ready_output(&manager, &transaction).expect("ready after restage");
     fold_output(&mut state, ready);
     let committed = manager
         .recover_once(&current(&state, RunId(6)))
@@ -2184,7 +2162,81 @@ fn restage_recreates_missing_staging_and_the_ready_pin_follows() {
 
     // A settled transaction refuses to restage — retry-after-abandonment is
     // unrepresentable, and this manager-side guard mirrors the ledger's.
-    assert!(manager.restage(&current(&state, RunId(6))).is_err());
+    assert!(manager.retry_intent(&current(&state, RunId(6))).is_err());
+}
+
+#[test]
+#[expect(clippy::expect_used, reason = "test fixture and assertions")]
+fn retry_refuses_replaced_staging_before_and_after_the_intent() {
+    let directory = TestDirectory::new("retry-staging-identity");
+    let input = directory.path().join("input.mp4");
+    let final_path = directory.path().join("input.mkv");
+    fs::write(&input, b"original").expect("input fixture");
+    let manager = OutputManager::new(FixtureByteInspector);
+    let mut state = DurableState::default();
+    let staged = stage_output(
+        &manager,
+        &mut state,
+        RunId(6),
+        &input,
+        &final_path,
+        Replacement::KeepOriginal,
+        false,
+    );
+    fs::write(&staged.staging, b"partial bytes").expect("partial staging");
+    let intent = manager.retry_intent(&staged).expect("authorized discard");
+    let original_stage = directory.path().join("old-stage");
+    fs::rename(&staged.staging, &original_stage).expect("hold original inode");
+    fs::write(&staged.staging, b"unrelated bytes").expect("replacement");
+    assert!(manager.retry_intent(&staged).is_err());
+    fold_output(&mut state, intent);
+    assert!(matches!(
+        manager
+            .recover_once(&current(&state, RunId(6)))
+            .expect("retry disposition"),
+        Some(OutputDelta::Conflict { .. })
+    ));
+    assert_eq!(
+        fs::read(&staged.staging).expect("preserved staging"),
+        b"unrelated bytes"
+    );
+}
+
+#[test]
+#[expect(clippy::expect_used, reason = "test fixture and assertions")]
+fn startup_settles_a_no_clobber_publication_with_two_links() {
+    let directory = TestDirectory::new("published-link");
+    let input = directory.path().join("input.mp4");
+    let final_path = directory.path().join("input.mkv");
+    fs::write(&input, b"original").expect("input fixture");
+    let manager = OutputManager::new(FixtureByteInspector);
+    let mut state = DurableState::default();
+    let staged = stage_output(
+        &manager,
+        &mut state,
+        RunId(6),
+        &input,
+        &final_path,
+        Replacement::KeepOriginal,
+        false,
+    );
+    fs::write(&staged.staging, b"completed bytes").expect("completed staging");
+    fold_output(
+        &mut state,
+        ready_output(&manager, &staged).expect("ready output"),
+    );
+    fs::hard_link(&staged.staging, &final_path).expect("published without clobber");
+    assert!(matches!(
+        manager
+            .recover_once(&current(&state, RunId(6)))
+            .expect("recovered destination"),
+        Some(OutputDelta::OutputCommitted { .. })
+    ));
+    assert!(!staged.staging.exists());
+    assert_eq!(
+        fs::read(final_path).expect("published bytes"),
+        b"completed bytes"
+    );
 }
 
 #[test]
@@ -2207,7 +2259,7 @@ fn output_preparation_enforces_overwrite_policy_before_staging() {
         .expect_err("overwrite-disabled planning must fail");
     assert!(matches!(error, OutputError::DestinationExists));
     assert_eq!(fs::read(&final_path).expect("existing output"), b"existing");
-    assert!(!directory.path().join(".output.crfty-30.part.mkv").exists());
+    assert_no_staging_leftovers(directory.path());
 }
 
 #[test]
@@ -2225,6 +2277,14 @@ fn a_staging_collision_is_a_failure_and_preserves_the_existing_file()
         Replacement::KeepOriginal,
         false,
     )?;
+    let other_transaction = manager.plan(
+        RunId(30),
+        &input,
+        &destination,
+        Replacement::KeepOriginal,
+        false,
+    )?;
+    assert_ne!(transaction.staging, other_transaction.staging);
     fs::write(&transaction.staging, b"unrelated staging")?;
 
     let error = manager
@@ -2315,9 +2375,7 @@ fn changed_destination_becomes_conflict_without_deletion() {
     )
     .staging;
     fs::write(&staging, b"encoded").expect("fake encode");
-    let ready = manager
-        .mark_ready(&current(&state, RunId(12)))
-        .expect("ready");
+    let ready = ready_output(&manager, &current(&state, RunId(12))).expect("ready");
     fold_output(&mut state, ready);
     fs::write(&final_path, b"changed-by-someone-else").expect("change destination");
     let conflict = manager
@@ -2382,26 +2440,30 @@ fn ready_abandonment_recovers_both_deletion_crash_windows() {
         let destination = directory.path().join("output.mkv");
         fs::write(&input, b"original").expect("input");
         let manager = OutputManager::new(FixtureByteInspector);
-        let mut state = DurableState {
-            runtime_id_high_water: 20,
-            ..DurableState::default()
+        let transaction = manager
+            .plan(
+                RunId(2),
+                &input,
+                &destination,
+                Replacement::KeepOriginal,
+                false,
+            )
+            .expect("plan output");
+        let initial = manager
+            .create_staging(&transaction)
+            .expect("create staging");
+        let data_dir = directory.path();
+        seed_active_output_run(data_dir, &input, &transaction, Some(initial));
+        let mut store = HistoryStore::open(data_dir).expect("operational store");
+        let OperationalState::Ready(replayed) = store.operations().expect("fixture replay") else {
+            panic!("fixture operations unavailable");
         };
-        let transaction = stage_output(
-            &manager,
-            &mut state,
-            RunId(20),
-            &input,
-            &destination,
-            Replacement::KeepOriginal,
-            false,
-        );
+        let mut state = replayed.state;
         fs::write(&transaction.staging, b"complete output").expect("staging");
-        let ready = manager
-            .mark_ready(&current(&state, RunId(20)))
-            .expect("ready");
+        let ready = ready_output(&manager, &current(&state, RunId(2))).expect("ready");
         fold_output(&mut state, ready);
         let intent = manager
-            .abandon_intent(&current(&state, RunId(20)))
+            .abandon_intent(&current(&state, RunId(2)))
             .expect("intent");
         fold_output(&mut state, intent);
         if deleted {
@@ -2417,7 +2479,7 @@ fn ready_abandonment_recovers_both_deletion_crash_windows() {
         let recovered = replay(&bytes);
         assert!(recovered.corruption.is_none());
         let delta = manager
-            .recover_once(&current(&recovered.state, RunId(20)))
+            .recover_once(&current(&recovered.state, RunId(2)))
             .expect("recovery")
             .expect("settlement");
         assert!(matches!(delta, OutputDelta::Abandoned { .. }));
@@ -2447,9 +2509,7 @@ fn ready_abandonment_never_deletes_changed_staging() {
             false,
         );
         fs::write(&transaction.staging, b"complete output").expect("staging");
-        let ready = manager
-            .mark_ready(&current(&state, RunId(20)))
-            .expect("ready");
+        let ready = ready_output(&manager, &current(&state, RunId(20))).expect("ready");
         fold_output(&mut state, ready);
         if changed_after_intent {
             let intent = manager
@@ -2535,9 +2595,7 @@ fn missing_partial_staging_is_abandoned_but_missing_ready_staging_is_preserved()
         );
         if ready {
             fs::write(&transaction.staging, b"complete").expect("staging");
-            let delta = manager
-                .mark_ready(&current(&state, RunId(20)))
-                .expect("ready");
+            let delta = ready_output(&manager, &current(&state, RunId(20))).expect("ready");
             fold_output(&mut state, delta);
             fs::rename(&transaction.staging, &destination).expect("promotion");
         } else {
@@ -2562,25 +2620,38 @@ fn missing_partial_staging_is_abandoned_but_missing_ready_staging_is_preserved()
 fn exhausted_runtime_ids_do_not_prevent_engine_startup_or_queue_edits() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("exhausted-runtime-ids");
-    let journal_path = directory.path().join("state.jsonl");
+    let data_dir = directory.path();
     let durable = DurableState {
         runtime_id_high_water: (1_u64 << 53) - 2,
         ..DurableState::default()
     };
-    fs::write(
-        &journal_path,
-        crfty_core::encode_snapshot(
-            "test",
-            UnixMillis(0),
-            crfty_core::JournalSequence(0),
-            &durable,
-        )
-        .expect("snapshot"),
+    drop(HistoryStore::open(data_dir).expect("initialize database"));
+    let mut database = rusqlite::Connection::open(data_dir.join("history.db")).expect("database");
+    let transaction = database.transaction().expect("snapshot transaction");
+    let records = crfty_core::encode_snapshot(
+        "test",
+        UnixMillis(0),
+        crfty_core::JournalSequence(0),
+        &durable,
     )
-    .expect("journal fixture");
+    .expect("snapshot");
+    transaction
+        .execute(
+            "INSERT INTO operational_snapshot(singleton,record) VALUES(1,?)",
+            [records],
+        )
+        .expect("seed snapshot");
+    transaction
+        .execute(
+            "UPDATE history_meta SET runtime_high_water=? WHERE singleton=1",
+            [durable.runtime_id_high_water.to_be_bytes()],
+        )
+        .expect("seed runtime high-water mark");
+    transaction.commit().expect("commit seed snapshot");
+    drop(database);
     let executable = std::env::current_exe().expect("test executable");
     let engine = EngineRuntime::start(EngineConfig {
-        journal_path,
+        data_dir: data_dir.to_path_buf(),
         config_path: directory.path().join("config.json"),
         tools: fixture_tools(MediaTools {
             ab_av1: std::path::PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
@@ -2603,6 +2674,12 @@ fn exhausted_runtime_ids_do_not_prevent_engine_startup_or_queue_edits() {
             requests: vec![overflow_request(1)],
         })
         .expect("queue edit");
-    assert_eq!(added, Reply::Accepted);
+    assert_eq!(
+        added,
+        Reply::QueueAdded(crfty_core::QueueAddSummary {
+            added: 1,
+            skipped: Vec::new()
+        })
+    );
     engine.shutdown().expect("engine shutdown");
 }

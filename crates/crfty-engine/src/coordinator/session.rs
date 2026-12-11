@@ -5,7 +5,8 @@ use std::{sync::Mutex, time::Instant};
 
 use crfty_core::{
     ClaimedJob, Command, DurationMs, ItemOutcome, JobAction, JobPhase, JobProgress, LocatedTools,
-    PhaseSpan, Reply, RunId, SystemCommand, Telemetry, ToolVerification, WorkerCommand,
+    PhaseSpan, Reply, RunId, SourceAssessment, SystemCommand, Telemetry, ToolVerification,
+    WorkerCommand,
 };
 
 use crate::{
@@ -64,16 +65,16 @@ impl PhaseTracker {
     /// Starts measuring `phase`, closing the previous span. Re-entering the
     /// running phase is a no-op so repeated search attempts accumulate into
     /// one span instead of fragmenting.
-    pub(super) fn enter(&mut self, phase: JobPhase) {
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|(active, _)| *active == phase)
+    pub(super) fn enter(&mut self, phase: JobPhase) -> Instant {
+        if let Some((active, entered)) = self.current
+            && active == phase
         {
-            return;
+            return entered;
         }
         self.close_current();
-        self.current = Some((phase, Instant::now()));
+        let entered = Instant::now();
+        self.current = Some((phase, entered));
+        entered
     }
 
     fn close_current(&mut self) {
@@ -177,6 +178,8 @@ pub(super) fn run_session(
             Ok(
                 Reply::Accepted
                 | Reply::AnalysisStarted { .. }
+                | Reply::QueueAdded(_)
+                | Reply::Statistics(_)
                 | Reply::AnalysisQueued(_)
                 | Reply::BasicScan(_)
                 | Reply::Claimed(_)
@@ -194,9 +197,7 @@ pub(super) fn run_session(
             Ok(observation) => Some(Box::new(observation)),
             Err(MediaError::Cancelled) => None,
             Err(error) => {
-                tracing::warn!(
-                    "media preflight failed; continuing without reusable facts: {error}"
-                );
+                tracing::warn!("could not prepare the source observation: {error}");
                 None
             }
         };
@@ -326,6 +327,7 @@ fn process_job(
                 claim_id: job.spec.claim_id,
                 run_id: job.spec.run_id,
                 result: Box::new(searched.clone()),
+                assessment: SourceAssessment::Matched,
             })),
         )?;
         searched

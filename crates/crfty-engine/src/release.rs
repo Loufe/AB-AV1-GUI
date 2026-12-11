@@ -40,6 +40,10 @@ impl HttpFetch {
         // reqwest is built without a default TLS provider; ring is installed
         // process-wide here. An Err means a provider is already installed,
         // which is exactly the state this call wants.
+        #[expect(
+            deprecated,
+            reason = "the release checker deliberately uses the existing ring provider"
+        )]
         let _already_installed = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::blocking::Client::builder()
             .user_agent(concat!("crfty/", env!("CARGO_PKG_VERSION")))
@@ -69,9 +73,7 @@ impl Fetch for HttpFetch {
     }
 }
 
-/// Outcome of a successful check. `html_url` is the release page GitHub
-/// reported — the shell keeps it engine-side of the webview and opens it on
-/// request rather than letting the frontend pass URLs around.
+/// A successful release check includes the validated release page URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseCheck {
     pub current: String,
@@ -113,11 +115,15 @@ fn check_latest_release_with(fetch: &dyn Fetch, current: &str) -> Result<Release
     if latest.is_empty() {
         return Err("could not read a version from the GitHub response".to_owned());
     }
+    let url = reqwest::Url::parse(&release.html_url)
+        .ok()
+        .filter(|url| url.scheme() == "https" && url.host_str() == Some("github.com"))
+        .ok_or("GitHub returned an invalid release page URL")?;
     Ok(ReleaseCheck {
         current: current.to_owned(),
         latest: latest.to_owned(),
         update_available: !is_up_to_date(current, latest),
-        html_url: release.html_url,
+        html_url: url.into(),
     })
 }
 
@@ -143,12 +149,12 @@ mod tests {
 
     use super::{Fetch, FetchStream, check_latest_release_with, is_up_to_date};
 
-    struct StaticFetch(&'static str);
+    struct StaticFetch<'a>(&'a str);
 
-    impl Fetch for StaticFetch {
+    impl Fetch for StaticFetch<'_> {
         fn fetch(&self, _url: &str) -> Result<FetchStream, String> {
             Ok(FetchStream {
-                reader: Box::new(Cursor::new(self.0.as_bytes())),
+                reader: Box::new(Cursor::new(self.0.as_bytes().to_vec())),
             })
         }
     }
@@ -181,19 +187,25 @@ mod tests {
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn tags_lose_their_v_prefix_and_compare_against_current() {
-        let fetch =
-            StaticFetch(r#"{"tag_name": "v2.1.0", "html_url": "https://example.invalid/rel"}"#);
+        let fetch = StaticFetch(
+            r#"{"tag_name": "v2.1.0", "html_url": "https://github.com/Loufe/AB-AV1-GUI/releases/tag/v2.1.0"}"#,
+        );
         let check = check_latest_release_with(&fetch, "2.0.0").expect("check succeeds");
         assert_eq!(check.latest, "2.1.0");
         assert_eq!(check.current, "2.0.0");
         assert!(check.update_available);
-        assert_eq!(check.html_url, "https://example.invalid/rel");
+        assert_eq!(
+            check.html_url,
+            "https://github.com/Loufe/AB-AV1-GUI/releases/tag/v2.1.0"
+        );
     }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn an_up_to_date_current_version_reports_no_update() {
-        let fetch = StaticFetch(r#"{"tag_name": "v2.1.0", "html_url": "u"}"#);
+        let fetch = StaticFetch(
+            r#"{"tag_name": "v2.1.0", "html_url": "https://github.com/Loufe/AB-AV1-GUI/releases/tag/v2.1.0"}"#,
+        );
         let check = check_latest_release_with(&fetch, "2.1.0").expect("check succeeds");
         assert!(!check.update_available);
     }
@@ -202,6 +214,18 @@ mod tests {
     fn a_missing_tag_is_an_error() {
         let fetch = StaticFetch(r#"{"html_url": "u"}"#);
         assert!(check_latest_release_with(&fetch, "2.0.0").is_err());
+    }
+
+    #[test]
+    fn a_release_url_must_use_https_on_github() {
+        for url in [
+            "file:///tmp/fixture",
+            "https://example.invalid/rel",
+            "http://github.com/rel",
+        ] {
+            let body = format!(r#"{{"tag_name": "v2.1.0", "html_url": "{url}"}}"#);
+            assert!(check_latest_release_with(&StaticFetch(&body), "2.0.0").is_err());
+        }
     }
 
     #[test]

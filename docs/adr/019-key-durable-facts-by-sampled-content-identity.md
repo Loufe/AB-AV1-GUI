@@ -72,7 +72,7 @@ The sampled key names observed content; it does not qualify every later result r
 * Good: A restored or migrated data directory still matches the media it describes
 * Bad: Equality is probabilistic, because files differing only outside the sampled regions collide, so every destructive path must carry its own exact-identity check
 * Bad: The header includes probe-reported duration, codec, and dimensions, so a probe reporting different values for unchanged bytes yields a different key and a re-analysis
-* Bad: The key is deterministic and unsalted, so anyone holding a history file plus candidate media can test which media it describes; it identifies content rather than location, and it crosses IPC as the record map key, so it is not treated as a secret
+* Bad: The key is deterministic and unsalted, so anyone holding a history file plus candidate media can test which media it describes; it identifies content rather than location, so the record map key is treated as pseudonymous
 
 ## More information
 

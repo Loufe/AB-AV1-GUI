@@ -216,19 +216,11 @@ impl Drop for LineBuffer {
     }
 }
 
-/// Initializes the global logging pipeline. Idempotent; never fails the
-/// application — every degradation (unusable folder, unopenable file) is
-/// reported and the sink continues on stderr alone.
-///
-/// The settings peek is deliberately lenient and read-only: an unreadable or
-/// invalid config yields defaults here, and the driver later owns the real
-/// load (including quarantine). Startup ordering: tracing first,
-/// then lock, then durable state.
-pub fn init(default_log_dir: &Path, config_path: &Path) {
+/// Starts logging from Settings loaded under the data-directory lock.
+pub(crate) fn init(default_log_dir: &Path, settings: &Settings) {
     if CONTROL.get().is_some() {
         return;
     }
-    let settings = peek_settings(config_path);
     let mut scrubber = PathScrubber::new(cfg!(windows));
     scrubber.set_configured_folders(
         settings.last_input_folder.as_deref(),
@@ -237,13 +229,13 @@ pub fn init(default_log_dir: &Path, config_path: &Path) {
     let mut notes: Vec<String> = Vec::new();
     let active_dir = resolve_directory(default_log_dir, settings.log_folder.as_deref(), &mut notes);
     let base_name = launch_file_name(unix_now_seconds());
-    let file = match open_append(&active_dir.join(&base_name)) {
-        Ok((file, _written)) => Some(file),
+    let (file, written) = match open_append(&active_dir.join(&base_name)) {
+        Ok((file, written)) => (Some(file), written),
         Err(error) => {
             notes.push(format!(
                 "failed to open a log file; continuing on stderr only: {error}"
             ));
-            None
+            (None, 0)
         }
     };
     let control = Arc::new(LogControl {
@@ -255,7 +247,7 @@ pub fn init(default_log_dir: &Path, config_path: &Path) {
             active_dir: active_dir.clone(),
             base_name,
             file,
-            written: 0,
+            written,
             write_error_reported: false,
         }),
     });
@@ -264,10 +256,7 @@ pub fn init(default_log_dir: &Path, config_path: &Path) {
     }
     let file_targets = Targets::new()
         .with_default(LevelFilter::INFO)
-        .with_target("crfty_core", LevelFilter::DEBUG)
-        .with_target("crfty_engine", LevelFilter::DEBUG)
-        .with_target("crfty_shell", LevelFilter::DEBUG)
-        .with_target("ab_av1", LevelFilter::DEBUG);
+        .with_target("crfty", LevelFilter::DEBUG);
     let subscriber = tracing_subscriber::registry()
         .with(
             fmt::layer()
@@ -434,13 +423,6 @@ fn scrub_text(text: &str, scrubber: &PathScrubber) -> String {
     output
 }
 
-fn peek_settings(config_path: &Path) -> Settings {
-    fs::read(config_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
-        .unwrap_or_default()
-}
-
 fn resolve_directory(
     default_dir: &Path,
     configured: Option<&Path>,
@@ -467,7 +449,7 @@ fn open_append(path: &Path) -> Result<(fs::File, u64), io::Error> {
         .create(true)
         .append(true)
         .open(path)?;
-    let written = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    let written = file.metadata()?.len();
     Ok((file, written))
 }
 

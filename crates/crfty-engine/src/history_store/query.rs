@@ -178,6 +178,10 @@ impl SqlQuery {
         })
     }
 
+    pub(super) fn searches_files(&self) -> bool {
+        self.identity.search.is_some()
+    }
+
     pub(super) fn cursor(&self, value: Value, seq: u64) -> Cursor {
         Cursor {
             query: self.identity.clone(),

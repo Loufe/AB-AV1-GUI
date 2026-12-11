@@ -2,11 +2,8 @@
 //! History's qualified observation facts; History rows retain their
 //! per-content projection.
 //!
-//! Everything here is a context-free function of [`DurableState`] — no clock,
-//! no filesystem, no caching. The reducer publishes [`StatisticsPayload`] as
-//! an ephemeral delta answering a statistics request; [`HistoryRow`] is the
-//! oracle definition mirrored by the frontend against exported fixtures and
-//! never crosses IPC itself.
+//! These projections are context-free functions of [`DurableState`]. The
+//! reducer returns [`StatisticsPayload`] directly to the requesting view.
 //!
 //! Semantics deliberately diverge from the Python application where V2
 //! behavior was an accident of loose `None` handling; the projection ADR
@@ -17,8 +14,6 @@
 //! aggregates.
 
 use std::collections::BTreeMap;
-
-use serde::Serialize;
 
 use crate::{
     AnalysisResult, AudioCodec, CompletionEvidence, ContentKey, ConversionRun, Crf, DurableState,
@@ -143,26 +138,15 @@ fn joined_sizes(
 }
 
 pub(crate) fn phase_totals(run: Option<&ConversionRun>) -> (u64, u64) {
-    let mut analyzing_ms = 0u64;
-    let mut encoding_ms = 0u64;
-    let Some(run) = run else {
-        return (analyzing_ms, encoding_ms);
-    };
-    for span in &run.phase_spans {
-        match span.phase {
-            JobPhase::Analyzing => analyzing_ms = analyzing_ms.saturating_add(span.duration.0),
-            JobPhase::Encoding => encoding_ms = encoding_ms.saturating_add(span.duration.0),
-            JobPhase::Preparing
-            | JobPhase::Remuxing
-            | JobPhase::Verifying
-            | JobPhase::Finalizing => {}
-        }
-    }
-    (analyzing_ms, encoding_ms)
+    run.map_or((0, 0), |run| {
+        let duration =
+            |phase| crate::phase_duration(&run.phase_spans, phase).map_or(0, |total| total.0);
+        (duration(JobPhase::Analyzing), duration(JobPhase::Encoding))
+    })
 }
 
 /// Average and range of one aggregated value; absent when no samples exist.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ValueSpread {
     pub average: f64,
     pub minimum: f64,
@@ -170,13 +154,13 @@ pub struct ValueSpread {
     pub count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct QualitySpread {
     pub metric: QualityMetric,
     pub spread: ValueSpread,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodecCount {
     pub codec: VideoCodec,
     pub count: u32,
@@ -185,18 +169,16 @@ pub struct CodecCount {
 /// One point of the cumulative output-size reduction series: a local
 /// calendar day (days since the Unix epoch in the requester's timezone) and
 /// the running total through that day. The series can dip when an output grew.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CumulativeReductionPoint {
-    #[specta(type = crate::JsNumber)]
     pub epoch_day: i64,
-    #[specta(type = crate::JsNumber)]
     pub cumulative_reduction_bytes: i64,
 }
 
 /// The exhaustive Statistics answer. Conversion output-size reduction, VMAF,
 /// CRF, and time aggregates cover qualified converted facts only; remux facts are
 /// counted and summed separately and never blend into conversion aggregates.
-#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StatisticsPayload {
     /// The requester-supplied offset the calendar bucketing used.
     pub utc_offset_minutes: i32,
@@ -206,19 +188,14 @@ pub struct StatisticsPayload {
     pub sized_converted_files: u32,
     pub remuxed_files: u32,
     pub not_worthwhile_files: u32,
-    #[specta(type = crate::JsNumber)]
     pub total_input_bytes: u64,
-    #[specta(type = crate::JsNumber)]
     pub total_output_bytes: u64,
     /// Negative when outputs grew past their inputs overall.
-    #[specta(type = crate::JsNumber)]
     pub total_reduction_bytes: i64,
     /// Source minus produced-file logical sizes for remuxes with both sizes
     /// known. Positive means smaller outputs; negative means larger outputs.
-    #[specta(type = crate::JsNumber)]
     pub remux_reduction_bytes: i64,
     /// Analyzing plus encoding time across converted facts.
-    #[specta(type = crate::JsNumber)]
     pub total_time_ms: u64,
     /// Input gigabytes per processing hour, from conversions with qualified
     /// sizes and a positive encode duration on the same fact.
@@ -236,9 +213,7 @@ pub struct StatisticsPayload {
     /// codec enum's ascending canonical order.
     pub codecs: Vec<CodecCount>,
     pub cumulative_reduction: Vec<CumulativeReductionPoint>,
-    #[specta(type = Option<crate::JsNumber>)]
     pub first_epoch_day: Option<i64>,
-    #[specta(type = Option<crate::JsNumber>)]
     pub last_epoch_day: Option<i64>,
     pub runs: crate::RunTotals,
 }
@@ -563,7 +538,7 @@ pub(crate) fn local_epoch_day(at: UnixMillis, utc_offset_minutes: i32) -> i64 {
 }
 
 /// The current standing of one content in History terms.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryStatus {
     Converted,
     Remuxed,
@@ -583,8 +558,7 @@ pub enum HistoryStatus {
 
 /// Stable identity for either an observed content row or an unresolved
 /// imported path row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
-#[serde(tag = "kind", content = "value")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HistoryRowKey {
     Content(ContentKey),
     Parked(crate::ImportPath),
@@ -594,7 +568,7 @@ pub enum HistoryRowKey {
 /// Facts only — units, prefixes, and labels are presentation. Native width
 /// and height are post-rotation. Bitrate is derived in views from size and
 /// duration, matching the [`crate::VideoMeta`] contract.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRow {
     pub key: HistoryRowKey,
     pub status: HistoryStatus,
@@ -604,16 +578,12 @@ pub struct HistoryRow {
     pub container: Option<MediaContainer>,
     pub width: Option<u32>,
     pub height: Option<u32>,
-    #[specta(type = Option<crate::JsNumber>)]
     pub duration_ms: Option<u64>,
     /// `None` means the source did not record audio metadata; `Some([])`
     /// means probing established that the file has no audio streams.
     pub audio: Option<Vec<AudioCodec>>,
-    #[specta(type = Option<crate::JsNumber>)]
     pub input_size_bytes: Option<u64>,
-    #[specta(type = Option<crate::JsNumber>)]
     pub output_size_bytes: Option<u64>,
-    #[specta(type = Option<crate::JsNumber>)]
     pub encoding_time_ms: Option<u64>,
     pub quality: Option<MetricScore>,
     pub crf: Option<Crf>,
@@ -783,6 +753,15 @@ fn interruption_row(
         _ => HistoryStatus::Stopped,
     };
     let mut row = base_row(content_key, record, status);
+    if matches!(
+        row.status,
+        HistoryStatus::Failed {
+            kind: crate::FailureKind::SourceConflict { .. },
+            ..
+        }
+    ) {
+        row.input_size_bytes = None;
+    }
     row.source_run = Some(run_id);
     row.happened_at = run.finished_at;
     row
@@ -1572,6 +1551,7 @@ mod tests {
                 9,
                 &content_key,
                 ItemOutcome::NotWorthwhile {
+                    assessment: crate::SourceAssessment::Matched,
                     attempts: Vec::new(),
                 },
                 UnixMillis(DAY_MS * 20_000),

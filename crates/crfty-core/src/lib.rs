@@ -27,14 +27,6 @@ mod state;
 mod time;
 mod translated;
 
-/// Export-only override target for `#[specta(type = ...)]` on integers wider
-/// than 32 bits. Tauri's JSON transport delivers every integer as a JavaScript
-/// `number`, so generated bindings must say `number` — never `bigint`. Values
-/// are exact below 2^53; the only fields that can exceed that bound are
-/// filesystem-identity internals the frontend treats as opaque and never sends
-/// back. Do not use this alias as a runtime type.
-pub(crate) type JsNumber = u32;
-
 pub use analysis::{
     AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisDiagnosticTail,
     AnalysisDirectoryFailure, AnalysisDisplayText, AnalysisFileScan, AnalysisGeneration,
@@ -64,18 +56,20 @@ pub use estimation::{
     TimeEstimate,
 };
 pub use execution::{ExecutionUnavailable, compose_execution, decoder_candidates};
-pub use failure::{DIAGNOSTIC_TAIL_MAX_BYTES, DiagnosticTail, FailureFacts, FailureKind};
+pub use failure::{
+    DIAGNOSTIC_TAIL_MAX_BYTES, DiagnosticTail, FailureFacts, FailureKind, UnqualifiedSearch,
+};
 pub use history_browse::{HistoryBrowseFacts, HistoryOutcome};
 pub use job::{
     AnalysisAttempt, AnalysisIntent, AnalysisProfile, AnalysisResult, ClaimedJob, Crf, DecodeMode,
     DecodePreference, ExecutionSettings, HardwareDecoder, JobAction, JobPhase, JobSpec,
-    MetricScore, Operation, OutputTarget, OverwriteDecision, QualityMetric, QualityScore,
-    QualityTarget, ReservedJob, SearchMeasurement, ToolRevisions,
+    MetricScore, Operation, OutputTarget, OverwriteDecision, PreparedSource, QualityMetric,
+    QualityScore, QualityTarget, ReservedJob, SearchMeasurement, ToolRevisions,
 };
 pub use journal::{
-    COMPACTION_IDLE_MIN_JOURNAL_BYTES, CorruptionReport, CorruptionSignature, DurableBatch,
-    JOURNAL_SCHEMA_VERSION, JournalEnvelope, JournalReplay, apply_durable_batch, compaction_due,
-    compaction_quiescent, corruption_signature, encode_record, encode_snapshot, replay,
+    COMPACTION_IDLE_MIN_JOURNAL_BYTES, DurableBatch, JOURNAL_SCHEMA_VERSION, JournalEnvelope,
+    JournalReplay, apply_durable_batch, compaction_due, compaction_quiescent, encode_record,
+    encode_snapshot, replay,
 };
 pub(crate) use media::FileStamp;
 pub use media::{
@@ -91,27 +85,31 @@ pub use observation::{
     RemuxEvidence, RemuxMeasurement, RunTotals, SearchEvidence, SourceAssessment, SourceFacts,
     StatisticsFact, observations, standing,
 };
+pub use output::recovery::{
+    FileSystemFacts, OutputRecoveryAction, RecoveryConflict, recover_output,
+};
 pub use output::{
     ArtifactIdentity, ConflictKind, ContentKey, DestructiveIdentity, DestructiveObservation,
-    FileSystemFacts, FileSystemId, OutputDelta, OutputRecoveryAction, OutputState,
-    OutputTransaction, Replacement, recover_output,
+    FileSystemId, OutputDelta, OutputState, OutputTransaction, Replacement, RetainedArtifact,
+    RetainedLocation,
 };
 pub(crate) use policy::{ParkedResolution, evaluate_enqueue, resolve_parked, select_job_action};
 pub use policy::{SkipReason, permitted_profiles, verdict_applies};
-pub use projection::{HistoryRow, history_rows};
-pub(crate) use projection::{StatisticsPayload, statistics};
+pub(crate) use projection::statistics;
+pub use projection::{HistoryRow, HistoryRowKey, HistoryStatus, StatisticsPayload, history_rows};
 pub use reducer::{
     Applied, Command, Effect, EphemeralDelta, HistoryCommand, ProjectionCommand, QueueAddRequest,
-    QueueCommand, QueueItemEdit, Rejection, Reply, ReservationDisposition, SessionCommand,
-    SettingsCommand, SuccessReply, SystemCommand, ToolsCommand, WorkerCommand, apply,
+    QueueAddSummary, QueueCommand, QueueItemEdit, Rejection, Reply, ReservationDisposition,
+    SessionCommand, SettingsCommand, SuccessReply, SystemCommand, ToolsCommand, WorkerCommand,
+    apply,
 };
 pub use settings::{DefaultOutputMode, Settings, ToolPathSettings, VideoExtension};
 pub use state::{
     AppSnapshot, AppState, ClaimId, CompletionEvidence, ConfigDelta, ConversionRun, DurableDelta,
     DurableState, ItemOutcome, JobProgress, JournalSequence, LocatedTool, LocatedTools, MediaTool,
-    PhaseSpan, ProbeFailure, QueueItem, QueueItemId, QueueItemState, RunId, SessionAggregates,
-    SessionState, Telemetry, ToolAvailability, ToolCapability, ToolLocationFailure, ToolSource,
-    ToolVerification, fold, fold_config,
+    PhaseSpan, ProbeFailure, QueueItem, QueueItemId, QueueItemState, RunId, SearchTrial,
+    SessionAggregates, SessionState, Telemetry, ToolAvailability, ToolCapability,
+    ToolLocationFailure, ToolSource, ToolVerification, fold, fold_config,
 };
 pub use time::{DurationMs, FileTimeNs, UnixMillis};
 pub use translated::{

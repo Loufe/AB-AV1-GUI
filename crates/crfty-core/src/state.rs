@@ -1,34 +1,26 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
+    time::Instant,
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnalysisAttempt, AnalysisIntent, AnalysisResult, AnalysisSnapshot, ContentKey, DecodeMode,
+    AnalysisAttempt, AnalysisIntent, AnalysisResult, AnalysisSnapshot, ContentKey, Crf, DecodeMode,
     DurationMs, ExecutionSettings, FailureFacts, FileRecord, HardwareDecoder, ImportPath,
     ImportedHistoryRecord, ImportedProvenance, JobPhase, JobSpec, MediaObservation, Operation,
-    OutputDelta, OutputTarget, OverwriteDecision, PathBinding, PathHash, ReservedJob, Settings,
-    SkipReason, ToolRevisions, UnixMillis, Verdict, VerdictKind, phase_duration,
+    OutputDelta, OutputTarget, OverwriteDecision, PathBinding, PathHash, QualityScore,
+    QualityTarget, ReservedJob, Settings, SkipReason, ToolRevisions, UnixMillis, Verdict,
+    VerdictKind, phase_duration,
 };
 
 macro_rules! numeric_id {
     ($name:ident) => {
         #[derive(
-            Debug,
-            Clone,
-            Copy,
-            PartialEq,
-            Eq,
-            PartialOrd,
-            Ord,
-            Hash,
-            Serialize,
-            Deserialize,
-            specta::Type,
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
         )]
-        pub struct $name(#[specta(type = crate::JsNumber)] pub u64);
+        pub struct $name(pub u64);
     };
 }
 
@@ -47,7 +39,7 @@ impl QueueItemId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueItem {
     pub id: QueueItemId,
     pub input: PathBuf,
@@ -58,7 +50,7 @@ pub struct QueueItem {
     pub state: QueueItemState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueueItemState {
     Queued,
     Reserved { claim_id: ClaimId, run_id: RunId },
@@ -67,15 +59,20 @@ pub enum QueueItemState {
     Finished(ItemOutcome),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemOutcome {
     Analyzed,
     Converted(CompletionEvidence),
     Remuxed(CompletionEvidence),
-    NotWorthwhile { attempts: Vec<AnalysisAttempt> },
+    NotWorthwhile {
+        attempts: Vec<AnalysisAttempt>,
+        assessment: crate::SourceAssessment,
+    },
     Stopped,
     Incomplete,
-    Skipped { reason: SkipReason },
+    Skipped {
+        reason: SkipReason,
+    },
     Failed(FailureFacts),
 }
 
@@ -83,21 +80,17 @@ pub enum ItemOutcome {
 /// sizes verified by the settled output transaction plus runtime facts; a
 /// crash-recovered success carries nothing because those transaction facts are
 /// already durable and fabricating runtime evidence would be dishonest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompletionEvidence {
     LiveEncode {
-        #[specta(type = crate::JsNumber)]
         input_size: u64,
-        #[specta(type = crate::JsNumber)]
         output_size: u64,
         /// The decode mode the encode actually ran with; diverges from the
         /// analysis profile once the hardware→software retry ladder exists.
         encode_decode: DecodeMode,
     },
     LiveRemux {
-        #[specta(type = crate::JsNumber)]
         input_size: u64,
-        #[specta(type = crate::JsNumber)]
         output_size: u64,
     },
     RecoveredAtStartup,
@@ -106,7 +99,7 @@ pub enum CompletionEvidence {
 /// How long one job phase ran, measured monotonically by the worker and
 /// delivered in the lossless terminal command — telemetry is never a durable
 /// source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhaseSpan {
     pub phase: JobPhase,
     pub duration: DurationMs,
@@ -114,9 +107,8 @@ pub struct PhaseSpan {
 
 /// Rolling per-session outcome counters and byte totals. Ephemeral state:
 /// zeroed when a session starts, updated as items finish, never journaled and
-/// never in [`AppSnapshot`] — a reconnecting webview gets the latest value
-/// from the shell's subscribe replay.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, specta::Type)]
+/// excluded from the app snapshot. The desktop reads the latest event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct SessionAggregates {
     pub completed: u32,
     pub failed: u32,
@@ -126,11 +118,8 @@ pub struct SessionAggregates {
     pub not_worthwhile: u32,
     pub analyzed: u32,
     pub remuxed: u32,
-    #[specta(type = crate::JsNumber)]
     pub input_bytes: u64,
-    #[specta(type = crate::JsNumber)]
     pub output_bytes: u64,
-    #[specta(type = crate::JsNumber)]
     pub encode_duration_ms: u64,
 }
 
@@ -167,18 +156,17 @@ impl SessionAggregates {
                 CompletionEvidence::RecoveredAtStartup => {}
             }
         }
-        for span in phase_spans {
-            if span.phase == JobPhase::Encoding {
-                self.encode_duration_ms = self.encode_duration_ms.saturating_add(span.duration.0);
-            }
+        if let Some(encoding) = crate::phase_duration(phase_spans, JobPhase::Encoding) {
+            self.encode_duration_ms = self.encode_duration_ms.saturating_add(encoding.0);
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversionRun {
     pub spec: JobSpec,
     pub analysis: Option<AnalysisResult>,
+    pub search_assessment: Option<crate::SourceAssessment>,
     pub output_content_key: Option<ContentKey>,
     /// Mirrors the owning queue item's `QueueItemState::Finished(outcome)`;
     /// both are written by the single `DurableDelta::ItemFinished` fold arm.
@@ -192,10 +180,59 @@ pub struct ConversionRun {
     pub phase_spans: Vec<PhaseSpan>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+impl ConversionRun {
+    pub(crate) fn verdict(&self) -> Option<Verdict> {
+        let outcome = self.outcome.as_ref()?;
+        let decided_at = self.finished_at?;
+        let kind = match outcome {
+            ItemOutcome::Converted(evidence) => {
+                self.output_content_key.clone().map(|output_content_key| {
+                    let (input_size, output_size) = evidence_sizes(evidence);
+                    VerdictKind::Converted {
+                        output_content_key: Some(output_content_key),
+                        input_size,
+                        output_size,
+                        encoding_time: phase_duration(&self.phase_spans, JobPhase::Encoding),
+                        crf: self.analysis.as_ref().map(|found| found.measurement.crf),
+                        metric: self.spec.execution.profile.metric,
+                        score: self.analysis.as_ref().map(|found| found.measurement.score),
+                        target: self.analysis.as_ref().map(|found| found.successful_target),
+                    }
+                })
+            }
+            ItemOutcome::Remuxed(evidence) => {
+                self.output_content_key.clone().map(|output_content_key| {
+                    let (input_size, output_size) = evidence_sizes(evidence);
+                    VerdictKind::Remuxed {
+                        output_content_key,
+                        input_size,
+                        output_size,
+                    }
+                })
+            }
+            ItemOutcome::NotWorthwhile { .. } => Some(VerdictKind::NotWorthwhile {
+                metric: self.spec.execution.profile.metric,
+                requested: self.spec.execution.requested_target,
+                floor: self.spec.execution.fallback_floor,
+            }),
+            ItemOutcome::Analyzed
+            | ItemOutcome::Stopped
+            | ItemOutcome::Incomplete
+            | ItemOutcome::Skipped { .. }
+            | ItemOutcome::Failed(_) => None,
+        }?;
+        Some(Verdict {
+            kind,
+            source_run: Some(self.spec.run_id),
+            decided_at,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DurableDelta {
     QueueAdded {
-        item: QueueItem,
+        items: Vec<QueueItem>,
     },
     /// One atomic removal set, resolved and validated before journaling.
     QueueItemsRemoved {
@@ -249,6 +286,7 @@ pub enum DurableDelta {
     AnalysisRecorded {
         run_id: RunId,
         result: Box<AnalysisResult>,
+        assessment: crate::SourceAssessment,
     },
     ItemFinished {
         item_id: QueueItemId,
@@ -282,13 +320,11 @@ pub enum DurableDelta {
     },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DurableState {
     /// Highest durably allocated queue ID, retained after removal.
-    #[specta(type = crate::JsNumber)]
     pub queue_item_id_high_water: u64,
     /// Highest durably reserved claim or run ID, retained after queue removal.
-    #[specta(type = crate::JsNumber)]
     pub runtime_id_high_water: u64,
     pub queue: Vec<QueueItem>,
     pub paths: BTreeMap<PathHash, PathBinding>,
@@ -306,7 +342,19 @@ pub struct DurableState {
 }
 
 impl DurableState {
-    // Runtime IDs cross the frontend boundary as JavaScript numbers.
+    #[must_use]
+    pub fn has_active_item(&self) -> bool {
+        self.queue.iter().any(|item| {
+            matches!(
+                item.state,
+                QueueItemState::Reserved { .. }
+                    | QueueItemState::Claimed { .. }
+                    | QueueItemState::Running { .. }
+            )
+        })
+    }
+
+    // The persisted runtime ID range is part of journal replay validation.
     pub(crate) const MAX_RUNTIME_ID: u64 = (1_u64 << 53) - 1;
 
     pub(crate) fn next_runtime_ids(&self) -> Result<(ClaimId, RunId), &'static str> {
@@ -382,6 +430,7 @@ pub struct AppState {
     /// journaled or included in [`AppSnapshot`].
     pub analysis: AnalysisSnapshot,
     pub session: SessionState,
+    pub closing: bool,
     pub aggregates: SessionAggregates,
     pub telemetry: BTreeMap<RunId, Telemetry>,
     pub tools: ToolAvailability,
@@ -390,7 +439,7 @@ pub struct AppState {
     pub execution: ExecutionSettings,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum MediaTool {
     AbAv1,
     Ffmpeg,
@@ -412,20 +461,20 @@ impl MediaTool {
 /// override, then the Settings path, then the search path. An explicit tier
 /// that names something other than a file fails closed instead of falling
 /// through, so a deliberate choice is never silently replaced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ToolSource {
     Environment,
     Settings,
     SearchPath,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LocatedTool {
     pub source: ToolSource,
     pub path: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LocatedTools {
     pub ab_av1: LocatedTool,
     pub ffmpeg: LocatedTool,
@@ -434,7 +483,7 @@ pub struct LocatedTools {
 
 /// Why one tool could not be located. Paths live only in typed fields so a
 /// consumer can show them deliberately; [`Self::summary`] stays path-free.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ToolLocationFailure {
     EnvironmentPathIsNotAFile { tool: MediaTool, path: PathBuf },
     SettingsPathIsNotAFile { tool: MediaTool, path: PathBuf },
@@ -470,7 +519,7 @@ impl ToolLocationFailure {
 /// One behaviour the probe exercises on the located tools. Every capability
 /// is a real invocation judged by exit status; human-oriented output is
 /// carried only as a diagnostic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ToolCapability {
     AbAv1Json,
     FfprobeVersion,
@@ -490,7 +539,7 @@ impl ToolCapability {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ProbeFailure {
     CouldNotRun {
         capability: ToolCapability,
@@ -539,7 +588,7 @@ impl ProbeFailure {
 /// session start runs the probe; every session re-probes because the files
 /// behind a location can change between sessions. `hardware_decoders` are
 /// the decoders the probed FFmpeg offers; claim composition picks from them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ToolVerification {
     Pending,
     Verified {
@@ -552,7 +601,7 @@ pub enum ToolVerification {
 /// Whether external media tools are usable. Ephemeral: discovery and the
 /// probe report filesystem and process facts, never journaled. Defaults to
 /// nothing located so media work stays gated until discovery reports.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ToolAvailability {
     Missing {
         failures: Vec<ToolLocationFailure>,
@@ -591,18 +640,18 @@ impl ToolAvailability {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSnapshot {
     pub durable: DurableState,
     pub settings: Settings,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfigDelta {
     SettingsChanged { settings: Settings },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub enum SessionState {
     #[default]
     Idle,
@@ -611,10 +660,9 @@ pub enum SessionState {
     ForceStopping,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Telemetry {
     pub run_id: RunId,
-    #[specta(type = crate::JsNumber)]
     pub sequence: u64,
     pub phase: JobPhase,
     pub progress: JobProgress,
@@ -625,15 +673,25 @@ pub struct Telemetry {
     /// Estimated milliseconds until the current phase completes, from the
     /// window's progress velocity. Absent during the engine's warm-up and
     /// whenever the remaining work is unknown; never a sentinel.
-    #[specta(type = Option<crate::JsNumber>)]
     pub eta_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobProgress {
     Phase,
-    SearchBasisPoints(u32),
-    OutputPositionMs(#[specta(type = crate::JsNumber)] u64),
+    Search {
+        target: QualityTarget,
+        started_at: Instant,
+        last_trial: Option<SearchTrial>,
+    },
+    OutputPositionMs(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchTrial {
+    pub completed: usize,
+    pub crf: Crf,
+    pub vmaf: QualityScore,
 }
 
 pub fn fold_config(state: &mut Settings, delta: &ConfigDelta) {
@@ -644,9 +702,11 @@ pub fn fold_config(state: &mut Settings, delta: &ConfigDelta) {
 
 pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
     match delta {
-        DurableDelta::QueueAdded { item } => {
-            state.queue_item_id_high_water = item.id.0;
-            state.queue.push(item.clone());
+        DurableDelta::QueueAdded { items } => {
+            if let Some(last) = items.last() {
+                state.queue_item_id_high_water = last.id.0;
+                state.queue.extend(items.iter().cloned());
+            }
         }
         DurableDelta::QueueItemsRemoved { item_ids } => {
             let removed = item_ids.iter().copied().collect::<BTreeSet<_>>();
@@ -724,6 +784,10 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
                 ConversionRun {
                     spec: spec.as_ref().clone(),
                     analysis: spec.action.selected_analysis().cloned(),
+                    search_assessment: spec
+                        .action
+                        .selected_analysis()
+                        .map(|_| crate::SourceAssessment::Matched),
                     output_content_key: None,
                     outcome: None,
                     started_at: None,
@@ -750,9 +814,14 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
                 run.started_at = Some(*at);
             }
         }
-        DurableDelta::AnalysisRecorded { run_id, result } => {
+        DurableDelta::AnalysisRecorded {
+            run_id,
+            result,
+            assessment,
+        } => {
             if let Some(run) = state.conversion_runs.get_mut(run_id) {
                 run.analysis = Some(result.as_ref().clone());
+                run.search_assessment = Some(*assessment);
                 if let Some(content_key) = run.spec.content_key()
                     && let Some(record) = state.records.get_mut(content_key)
                 {
@@ -784,58 +853,11 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
                 run.outcome = Some(outcome.clone());
                 run.finished_at = Some(*at);
                 run.phase_spans = phase_spans.clone();
-                // Decisive outcomes upsert the record's verdict; the latest
-                // run wins because deltas fold in order. A success with no
-                // settled output content key (unsettled transaction) sets no
-                // verdict — the produced artifact cannot be named. The
-                // verdict absorbs the measured summary here, the single
-                // writer for both native and adopted verdicts' shape.
-                let kind = match outcome {
-                    ItemOutcome::Converted(evidence) => {
-                        run.output_content_key.clone().map(|output_content_key| {
-                            let (input_size, output_size) = evidence_sizes(evidence);
-                            VerdictKind::Converted {
-                                output_content_key: Some(output_content_key),
-                                input_size,
-                                output_size,
-                                encoding_time: phase_duration(phase_spans, JobPhase::Encoding),
-                                crf: run.analysis.as_ref().map(|found| found.measurement.crf),
-                                metric: run.spec.execution.profile.metric,
-                                score: run.analysis.as_ref().map(|found| found.measurement.score),
-                                target: run.analysis.as_ref().map(|found| found.successful_target),
-                            }
-                        })
-                    }
-                    ItemOutcome::Remuxed(evidence) => {
-                        run.output_content_key.clone().map(|output_content_key| {
-                            let (input_size, output_size) = evidence_sizes(evidence);
-                            VerdictKind::Remuxed {
-                                output_content_key,
-                                input_size,
-                                output_size,
-                            }
-                        })
-                    }
-                    ItemOutcome::NotWorthwhile { .. } => Some(VerdictKind::NotWorthwhile {
-                        metric: run.spec.execution.profile.metric,
-                        requested: run.spec.execution.requested_target,
-                        floor: run.spec.execution.fallback_floor,
-                    }),
-                    ItemOutcome::Analyzed
-                    | ItemOutcome::Stopped
-                    | ItemOutcome::Incomplete
-                    | ItemOutcome::Skipped { .. }
-                    | ItemOutcome::Failed(_) => None,
-                };
-                if let Some(kind) = kind
+                if let Some(verdict) = run.verdict()
                     && let Some(content_key) = run.spec.content_key()
                     && let Some(record) = state.records.get_mut(content_key)
                 {
-                    record.verdict = Some(Verdict {
-                        kind,
-                        source_run: Some(*run_id),
-                        decided_at: *at,
-                    });
+                    record.verdict = Some(verdict);
                 }
             }
         }

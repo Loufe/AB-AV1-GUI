@@ -3,9 +3,8 @@
 //! One exclusive OS lock on a dedicated file in the data directory enforces
 //! the single-writer rule as a fact about the machine, not the process: a
 //! second instance fails to acquire it and reports [`DataLockError::AlreadyHeld`]
-//! instead of racing the journal. The lock lives on its own file rather than
-//! the journal handle so the journal can be closed and reopened (compaction's
-//! writer barrier) without ever releasing exclusivity.
+//! instead of racing settings, storage, or output recovery. The lock lives
+//! on its own file, independently of any SQLite connection.
 //!
 //! The held OS lock is the signal, never the file's existence: the lock file
 //! is left behind on exit and a leftover file from a crashed process locks

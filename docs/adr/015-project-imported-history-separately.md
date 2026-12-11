@@ -55,7 +55,7 @@ One-to-one adoption into otherwise undecided content preserves Statistics exactl
 
 ## More information
 
-History, Statistics, and estimation remain pure projections. Statistics stays ephemeral, and the Rust oracle remains synchronized with TypeScript through fixtures.
+History, Statistics, and estimation remain pure projections. Statistics stays ephemeral and the desktop uses the Rust projections directly.
 
 ADR-024 fixes one immutable observation per terminal run as the unit of History, and ADR-025 identifies translated observations by their V2 record key without adoption. This separate imported path is replaced once translated observations are stored under those records; until then it describes the shipped parked path.
 

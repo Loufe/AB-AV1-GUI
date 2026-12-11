@@ -20,7 +20,7 @@ fn config(root: &Path) -> Result<EngineConfig, Box<dyn std::error::Error>> {
         source: ToolSource::Environment,
     };
     Ok(EngineConfig {
-        journal_path: root.join("journal.jsonl"),
+        data_dir: root.to_path_buf(),
         config_path: root.join("config.json"),
         execution: ExecutionSettings::default(),
         tools: ToolsConfig::Fixed(FixedTools {
@@ -119,23 +119,28 @@ fn captured_native_paths_committed_settings_and_concurrent_ids_survive_restart()
         direct
             .join()
             .map_err(|_| "direct enqueue worker panicked")??,
-        Reply::Accepted
+        crfty_core::QueueAddSummary {
+            added: 1,
+            skipped: Vec::new()
+        }
     );
     let mut added = Vec::new();
     while added.len() < 5 {
-        if let DriverEvent::Durable(DurableDelta::QueueAdded { item }) =
+        if let DriverEvent::Durable(DurableDelta::QueueAdded { items }) =
             engine.events.recv_timeout(Duration::from_secs(5))?
         {
-            if item.operation == Operation::Analyze {
-                assert!(item.input.starts_with(&media));
-            }
-            assert_eq!(
-                item.output_target,
-                OutputTarget::Suffix {
-                    suffix: "_current".to_owned()
+            for item in items {
+                if item.operation == Operation::Analyze {
+                    assert!(item.input.starts_with(&media));
                 }
-            );
-            added.push(item.id.0);
+                assert_eq!(
+                    item.output_target,
+                    OutputTarget::Suffix {
+                        suffix: "_current".to_owned()
+                    }
+                );
+                added.push(item.id.0);
+            }
         }
     }
     assert_eq!(added, vec![1, 2, 3, 4, 5]);
@@ -172,10 +177,13 @@ fn captured_native_paths_committed_settings_and_concurrent_ids_survive_restart()
     })?;
     assert_eq!(summary.added, 1);
     loop {
-        if let DriverEvent::Durable(DurableDelta::QueueAdded { item }) =
+        if let DriverEvent::Durable(DurableDelta::QueueAdded { items }) =
             engine.events.recv_timeout(Duration::from_secs(5))?
         {
-            assert_eq!(item.id.0, 6);
+            assert_eq!(
+                items.into_iter().map(|item| item.id.0).collect::<Vec<_>>(),
+                [6]
+            );
             break;
         }
     }

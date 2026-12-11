@@ -7,12 +7,14 @@ use std::{
 };
 
 use crfty_core::{
-    ArtifactIdentity, ContentKey, DestructiveIdentity, DestructiveObservation, FileSystemFacts,
-    OutputDelta, OutputRecoveryAction, OutputState, OutputTransaction, Replacement, RunId,
-    recover_output,
+    ArtifactIdentity, ConflictKind, ContentKey, DestructiveIdentity, DestructiveObservation,
+    FileSystemFacts, OutputDelta, OutputRecoveryAction, OutputState, OutputTransaction,
+    Replacement, RetainedArtifact, RetainedLocation, RunId, SourceAssessment, recover_output,
 };
 
 const MIN_VERIFIED_OUTPUT_SIZE: u64 = 1024;
+const STAGING_MARKER: &str = ".crfty-";
+const STAGING_PART_SUFFIX: &str = ".part";
 
 use crate::{
     filesystem::sync_parent as sync_parent_directory,
@@ -49,6 +51,7 @@ pub const fn parent_sync_support() -> ParentSyncSupport {
 #[derive(Debug)]
 pub enum OutputError {
     DestinationExists,
+    IdentityMismatch(&'static str),
     Failure {
         context: &'static str,
         source: MediaError,
@@ -68,8 +71,15 @@ impl OutputError {
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         match self {
-            Self::DestinationExists => false,
+            Self::DestinationExists | Self::IdentityMismatch(_) => false,
             Self::Failure { source, .. } => source.is_cancelled(),
+        }
+    }
+
+    pub(crate) fn conflict_kind(&self) -> ConflictKind {
+        match self {
+            Self::IdentityMismatch(_) => ConflictKind::IdentityMismatch,
+            Self::DestinationExists | Self::Failure { .. } => ConflictKind::InspectionFailed,
         }
     }
 
@@ -77,7 +87,7 @@ impl OutputError {
     #[must_use]
     pub fn diagnostic(&self) -> Option<&BoundedOutput> {
         match self {
-            Self::DestinationExists => None,
+            Self::DestinationExists | Self::IdentityMismatch(_) => None,
             Self::Failure { source, .. } => source.diagnostic(),
         }
     }
@@ -89,6 +99,7 @@ impl fmt::Display for OutputError {
             Self::DestinationExists => {
                 formatter.write_str("output destination already exists: overwrite is disabled")
             }
+            Self::IdentityMismatch(context) => formatter.write_str(context),
             Self::Failure { context, source } => write!(formatter, "{context}: {source}"),
         }
     }
@@ -97,7 +108,7 @@ impl fmt::Display for OutputError {
 impl std::error::Error for OutputError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::DestinationExists => None,
+            Self::DestinationExists | Self::IdentityMismatch(_) => None,
             Self::Failure { source, .. } => Some(source),
         }
     }
@@ -134,16 +145,8 @@ impl<I: ArtifactInspector> OutputManager<I> {
         if !overwrite_existing && final_path != input && final_preimage.is_some() {
             return Err(OutputError::DestinationExists);
         }
-        if replacement == Replacement::RetireOriginal
-            && final_preimage.as_ref() == Some(&input_identity)
-        {
-            return Err(OutputError::new(
-                "same-file replacement cannot retire the original separately",
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid replacement mode"),
-            ));
-        }
-        let staging = staging_path(final_path, run_id)?;
-        Ok(OutputTransaction {
+        let staging = staging_path(final_path)?;
+        let transaction = OutputTransaction {
             run_id,
             input: input.to_path_buf(),
             input_identity,
@@ -152,7 +155,11 @@ impl<I: ArtifactInspector> OutputManager<I> {
             final_preimage,
             replacement,
             state: OutputState::Started,
-        })
+        };
+        transaction
+            .validate_replacement()
+            .map_err(OutputError::IdentityMismatch)?;
+        Ok(transaction)
     }
 
     pub fn create_staging(
@@ -181,7 +188,10 @@ impl<I: ArtifactInspector> OutputManager<I> {
             .map_err(|error| OutputError::new("failed to inspect new staging file", error))
     }
 
-    pub fn mark_ready(&self, transaction: &OutputTransaction) -> Result<OutputDelta, OutputError> {
+    pub fn verify_staging(
+        &self,
+        transaction: &OutputTransaction,
+    ) -> Result<ArtifactIdentity, OutputError> {
         if !matches!(transaction.state, OutputState::StagingCreated { .. }) {
             return Err(OutputError::new(
                 "output transaction has no recorded staging file",
@@ -196,56 +206,36 @@ impl<I: ArtifactInspector> OutputManager<I> {
         staging
             .sync_all()
             .map_err(|error| OutputError::new("failed to synchronize staging output", error))?;
-        let staging_identity = self
-            .inspector
+        self.inspector
             .verify_output(&transaction.staging)
-            .map_err(|error| OutputError::new("staging output verification failed", error))?;
-        Ok(OutputDelta::OutputReady {
-            run_id: transaction.run_id,
-            staging_identity,
-        })
+            .map_err(|error| OutputError::new("staging output verification failed", error))
     }
 
-    /// Recreates the staging artifact for an in-transaction encode retry:
-    /// the failed attempt's adapter cleanup deletes staging, so the retry
-    /// needs a fresh empty file and a repeated `StagingCreated` record that
-    /// moves the journaled pin to it. Only a `StagingCreated` transaction can
-    /// restage — once abandoned or otherwise settled, a retry is
-    /// unrepresentable in the durable model.
-    pub fn restage(
+    pub fn retry_intent(
         &self,
         transaction: &OutputTransaction,
-    ) -> Result<DestructiveIdentity, OutputError> {
+    ) -> Result<OutputDelta, OutputError> {
         if !matches!(transaction.state, OutputState::StagingCreated { .. }) {
-            return Err(OutputError::new(
-                "output transaction cannot restage from its current state",
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid output state"),
+            return Err(OutputError::IdentityMismatch(
+                "retry requires a staged attempt",
             ));
         }
-        match std::fs::remove_file(&transaction.staging) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(OutputError::new(
-                    "failed to remove stale staging before restage",
-                    error,
-                ));
-            }
+        let staging_identity = observe_file(&self.inspector, &transaction.staging)
+            .map_err(|error| OutputError::new("failed to inspect staging before retry", error))?
+            .into_identity();
+        if staging_identity
+            .as_ref()
+            .is_some_and(|identity| !transaction.can_abandon_staging(identity))
+        {
+            return Err(OutputError::IdentityMismatch(
+                "staging ownership changed before retry",
+            ));
         }
-        let staging_file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&transaction.staging)
-            .map_err(|error| {
-                OutputError::new("failed to recreate staging file exclusively", error)
-            })?;
-        staging_file.sync_all().map_err(|error| {
-            OutputError::new("failed to synchronize recreated staging file", error)
-        })?;
-        drop(staging_file);
-        self.inspector
-            .inspect_file(&transaction.staging)
-            .map_err(|error| OutputError::new("failed to inspect recreated staging file", error))
+        Ok(OutputDelta::RetryStaging {
+            run_id: transaction.run_id,
+            staging_identity,
+            next_path: staging_path(&transaction.final_path)?,
+        })
     }
 
     /// Removes a staging file whose `StagingCreated` record could not be
@@ -315,13 +305,12 @@ impl<I: ArtifactInspector> OutputManager<I> {
         let final_path = observe_file(&self.inspector, &transaction.final_path)
             .map_err(|error| OutputError::new("failed to inspect final path", error))?;
         let needs_staging_artifact = matches!(transaction.state, OutputState::Ready { .. });
-        let needs_final_artifact = matches!(
-            transaction.state,
-            OutputState::Ready { .. }
-                | OutputState::Committed { .. }
-                | OutputState::RetireIntent { .. }
-                | OutputState::Retired { .. }
-        );
+        let needs_final_artifact = (needs_staging_artifact
+            && matches!(staging, DestructiveObservation::Absent))
+            || matches!(
+                transaction.state,
+                OutputState::Committed { .. } | OutputState::RetireIntent { .. }
+            );
         Ok(FileSystemFacts {
             staging_artifact: inspect_present_media(
                 &self.inspector,
@@ -339,9 +328,25 @@ impl<I: ArtifactInspector> OutputManager<I> {
             .map_err(|error| OutputError::new("failed to verify final artifact", error))?,
             staging,
             final_path,
-            original: observe_file(&self.inspector, &transaction.input)
-                .map_err(|error| OutputError::new("failed to inspect original path", error))?,
+            original: self.observe_original(transaction),
         })
+    }
+
+    fn observe_original(&self, transaction: &OutputTransaction) -> Option<DestructiveObservation> {
+        match observe_file(&self.inspector, &transaction.input) {
+            Ok(observation) => Some(observation),
+            Err(error) => {
+                tracing::warn!(run_id = transaction.run_id.0, %error, "could not assess the original");
+                None
+            }
+        }
+    }
+
+    fn assess_original(&self, transaction: &OutputTransaction) -> SourceAssessment {
+        self.observe_original(transaction)
+            .map_or(SourceAssessment::Unassessable, |original| {
+                original.assess_source(&transaction.input_identity)
+            })
     }
 
     pub fn recover_once(
@@ -366,49 +371,113 @@ impl<I: ArtifactInspector> OutputManager<I> {
                 kind: conflict.kind,
                 detail: conflict.detail,
             })),
-            OutputRecoveryAction::DeleteStaging { path, expected } => {
+            OutputRecoveryAction::DeleteStaging {
+                path,
+                expected,
+                completion,
+                published,
+            } => {
+                if let Some(published) = published {
+                    require_identity(
+                        &self.inspector,
+                        &transaction.final_path,
+                        &published,
+                        "published output changed",
+                    )?;
+                }
                 require_identity(&self.inspector, &path, &expected, "staging file changed")?;
                 std::fs::remove_file(&path).map_err(|error| {
                     OutputError::new("failed to remove abandoned staging file", error)
                 })?;
                 sync_parent(&path)?;
-                Ok(Some(OutputDelta::Abandoned {
-                    run_id: transaction.run_id,
-                }))
+                Ok(Some(completion))
             }
             OutputRecoveryAction::Promote {
                 staging,
                 final_path,
                 expected_staging,
-                expected_content,
                 expected_final,
             } => {
                 require_identity(
                     &self.inspector,
                     &staging,
-                    &expected_staging,
+                    &expected_staging.destructive,
                     "staging file changed before promotion",
                 )?;
+                let assessment = self.assess_original(transaction);
+                if assessment != SourceAssessment::Matched {
+                    return Ok(Some(OutputDelta::Retained {
+                        run_id: transaction.run_id,
+                        artifact: RetainedArtifact {
+                            location: RetainedLocation::Staging,
+                            identity: expected_staging,
+                            assessment,
+                        },
+                    }));
+                }
                 require_observation(
                     &self.inspector,
                     &final_path,
                     expected_final.as_ref(),
                     "destination changed before promotion",
                 )?;
-                std::fs::rename(&staging, &final_path)
-                    .map_err(|error| OutputError::new("failed to promote staging output", error))?;
+                if expected_final.is_none() {
+                    let mut path =
+                        tempfile::TempPath::try_from_path(&staging).map_err(|error| {
+                            OutputError::new("failed to open staging path for publication", error)
+                        })?;
+                    // The ledger owns cleanup even if persistence fails.
+                    path.disable_cleanup(true);
+                    path.persist_noclobber(&final_path).map_err(|error| {
+                        OutputError::new(
+                            "failed to publish output without overwriting",
+                            error.error,
+                        )
+                    })?;
+                } else {
+                    std::fs::rename(&staging, &final_path).map_err(|error| {
+                        OutputError::new("failed to promote staging output", error)
+                    })?;
+                }
                 sync_parent(&final_path)?;
                 let final_identity =
                     self.inspector.verify_output(&final_path).map_err(|error| {
                         OutputError::new("promoted output verification failed", error)
                     })?;
-                if final_identity.content_key != expected_content
-                    || final_identity.destructive.size != expected_staging.size
-                {
-                    return Err(OutputError::new(
+                if !expected_staging.matches_promoted(&final_identity) {
+                    return Err(OutputError::IdentityMismatch(
                         "promoted output identity differs from staging",
-                        io::Error::new(io::ErrorKind::InvalidData, "content identity changed"),
                     ));
+                }
+                if transaction.replacement != Replacement::ReplaceInPlace {
+                    let assessment = self.assess_original(transaction);
+                    if assessment != SourceAssessment::Matched {
+                        return Ok(Some(OutputDelta::Retained {
+                            run_id: transaction.run_id,
+                            artifact: RetainedArtifact {
+                                location: RetainedLocation::Destination,
+                                identity: final_identity,
+                                assessment,
+                            },
+                        }));
+                    }
+                }
+                if expected_final.is_none()
+                    && !matches!(
+                        observe_file(&self.inspector, &staging).map_err(|error| {
+                            OutputError::new("failed to inspect published staging path", error)
+                        })?,
+                        DestructiveObservation::Absent
+                    )
+                {
+                    let action = recover_output(transaction, &self.facts(transaction)?);
+                    return match action {
+                        OutputRecoveryAction::DeleteStaging { .. }
+                        | OutputRecoveryAction::Append(_) => self.execute(transaction, action),
+                        _ => Err(OutputError::IdentityMismatch(
+                            "staging changed after publication",
+                        )),
+                    };
                 }
                 Ok(Some(OutputDelta::OutputCommitted {
                     run_id: transaction.run_id,
@@ -426,12 +495,31 @@ impl<I: ArtifactInspector> OutputManager<I> {
                     &expected_final,
                     "output changed before original retirement",
                 )?;
-                require_identity(
-                    &self.inspector,
-                    &path,
-                    &expected_original,
-                    "original changed before retirement",
-                )?;
+                let observed = self.observe_original(transaction);
+                if matches!(observed, Some(DestructiveObservation::Absent)) {
+                    return Ok(Some(OutputDelta::OriginalRetired {
+                        run_id: transaction.run_id,
+                    }));
+                }
+                let assessment = observed.map_or(SourceAssessment::Unassessable, |original| {
+                    original.assess_source(&expected_original)
+                });
+                if assessment != SourceAssessment::Matched {
+                    let identity =
+                        transaction
+                            .promoted_identity()
+                            .ok_or(OutputError::IdentityMismatch(
+                                "verified output is required before retirement",
+                            ))?;
+                    return Ok(Some(OutputDelta::Retained {
+                        run_id: transaction.run_id,
+                        artifact: RetainedArtifact {
+                            location: RetainedLocation::Destination,
+                            identity: identity.clone(),
+                            assessment,
+                        },
+                    }));
+                }
                 std::fs::remove_file(&path)
                     .map_err(|error| OutputError::new("failed to retire original", error))?;
                 sync_parent(&path)?;
@@ -505,14 +593,11 @@ fn require_observation<I: ArtifactInspector>(
     if matches {
         Ok(())
     } else {
-        Err(OutputError::new(
-            message,
-            io::Error::new(io::ErrorKind::InvalidData, "artifact identity mismatch"),
-        ))
+        Err(OutputError::IdentityMismatch(message))
     }
 }
 
-fn staging_path(final_path: &Path, run_id: RunId) -> Result<PathBuf, OutputError> {
+fn staging_path(final_path: &Path) -> Result<PathBuf, OutputError> {
     let Some(file_stem) = final_path.file_stem() else {
         return Err(OutputError::new(
             "final path has no file name",
@@ -527,9 +612,26 @@ fn staging_path(final_path: &Path, run_id: RunId) -> Result<PathBuf, OutputError
     };
     let mut staging_name = OsString::from(".");
     staging_name.push(file_stem);
-    staging_name.push(format!(".crfty-{}.part.", run_id.0));
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|error| {
+        OutputError::new("failed to choose a staging name", io::Error::other(error))
+    })?;
+    let nonce = u128::from_ne_bytes(random);
+    staging_name.push(format!("{STAGING_MARKER}{nonce}{STAGING_PART_SUFFIX}."));
     staging_name.push(extension);
     Ok(final_path.with_file_name(staging_name))
+}
+
+pub(crate) fn is_staging_file(path: &Path) -> bool {
+    let Some(stem) = path.file_stem() else {
+        return false;
+    };
+    let stem = stem.to_string_lossy();
+    stem.starts_with('.')
+        && stem
+            .strip_suffix(STAGING_PART_SUFFIX)
+            .and_then(|name| name.rsplit_once(STAGING_MARKER))
+            .is_some_and(|(_, id)| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn sync_parent(path: &Path) -> Result<(), OutputError> {
@@ -580,16 +682,29 @@ fn byte_artifact_identity(path: &Path) -> io::Result<ArtifactIdentity> {
 /// output-verification probes as well as its encode.
 #[derive(Debug, Clone)]
 pub(crate) struct MediaArtifactInspector {
-    media: MediaInspector,
+    media: Option<MediaInspector>,
     cancellation: ProcessCancellation,
 }
 
 impl MediaArtifactInspector {
     pub(crate) fn new(ffprobe: PathBuf, cancellation: ProcessCancellation) -> Self {
+        Self::for_recovery(Some(ffprobe), cancellation)
+    }
+
+    pub(crate) fn for_recovery(
+        ffprobe: Option<PathBuf>,
+        cancellation: ProcessCancellation,
+    ) -> Self {
         Self {
-            media: MediaInspector::new(ffprobe),
+            media: ffprobe.map(MediaInspector::new),
             cancellation,
         }
+    }
+
+    fn media(&self) -> Result<&MediaInspector, MediaError> {
+        self.media
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ffprobe is unavailable").into())
     }
 }
 
@@ -599,11 +714,11 @@ impl ArtifactInspector for MediaArtifactInspector {
     }
 
     fn inspect_media(&self, path: &Path) -> Result<ArtifactIdentity, MediaError> {
-        self.media.inspect_artifact(path, &self.cancellation)
+        self.media()?.inspect_artifact(path, &self.cancellation)
     }
 
     fn verify_output(&self, path: &Path) -> Result<ArtifactIdentity, MediaError> {
-        self.media
+        self.media()?
             .verify_av1(path, MIN_VERIFIED_OUTPUT_SIZE, &self.cancellation)
     }
 }

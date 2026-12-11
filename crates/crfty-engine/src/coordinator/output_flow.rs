@@ -4,9 +4,10 @@
 use std::path::PathBuf;
 
 use crfty_core::{
-    ClaimedJob, Command, CompletionEvidence, ConflictKind, DurableDelta, DurableState,
-    FailureFacts, FailureKind, ItemOutcome, JobPhase, JobProgress, OutputDelta, OutputState,
-    OutputTransaction, Replacement, RunId, SkipReason, Telemetry, WorkerCommand, fold,
+    ClaimedJob, Command, CompletionEvidence, ConflictKind, FailureFacts, FailureKind, ItemOutcome,
+    JobPhase, JobProgress, OutputDelta, OutputState, OutputTransaction, Replacement,
+    RetainedArtifact, RetainedLocation, RunId, SkipReason, SourceAssessment, Telemetry,
+    WorkerCommand,
 };
 
 use crate::{
@@ -19,6 +20,7 @@ use super::job::SuccessfulJob;
 use super::output_path::resolve_output;
 use super::require_accepted;
 use super::session::{JobServices, PhaseTracker, map_progress, publish_phase, terminal};
+use super::source::{assess_source, source_failure};
 
 pub(super) type MediaOutputManager = OutputManager<MediaArtifactInspector>;
 
@@ -108,6 +110,10 @@ pub(super) fn begin_output(
         services.tools.ffprobe.clone(),
         services.run.probes().clone(),
     ));
+    if let Some(failure) = source_failure(assess_source(job), "before output planning") {
+        terminal(commands, job, tracker, ItemOutcome::Failed(failure), None)?;
+        return Ok(None);
+    }
     let mut transaction = match manager.plan(
         job.spec.run_id,
         &job.spec.input,
@@ -142,6 +148,17 @@ pub(super) fn begin_output(
             return Ok(None);
         }
     };
+    let assessment = job
+        .spec
+        .source
+        .as_ref()
+        .map_or(SourceAssessment::Unassessable, |source| {
+            source.identity.assess_source(&transaction.input_identity)
+        });
+    if let Some(failure) = source_failure(assessment, "before output planning") {
+        terminal(commands, job, tracker, ItemOutcome::Failed(failure), None)?;
+        return Ok(None);
+    }
     // The intent must be durable before the staging file exists: a crash
     // after this submit is recovered from the journal (staging absent →
     // abandoned), whereas a file created before the journal record would
@@ -186,7 +203,7 @@ pub(super) fn begin_output(
             )),
         };
     }
-    fold_transaction(&mut transaction, created);
+    transaction.fold_delta(&created);
     Ok(Some(PreparedOutput {
         manager,
         transaction,
@@ -202,40 +219,65 @@ pub(super) fn finish_successful_output(
     final_progress: Option<JobProgress>,
     tracker: &mut PhaseTracker,
 ) -> Result<(), String> {
+    let mut assessment = assess_source(job);
     publish_phase(commands, job.spec.run_id, tracker, JobPhase::Verifying);
-    let ready = match manager.mark_ready(&transaction) {
-        Ok(ready) => ready,
+    let staging_identity = match manager.verify_staging(&transaction) {
+        Ok(identity) => identity,
         Err(error) => {
-            let settlement = settle_abandoned(&manager, commands, &transaction)?;
             let final_telemetry = map_progress(
                 job.spec.run_id,
                 tracker,
                 JobPhase::Verifying,
                 final_progress,
             );
-            // A force-stopped verification is a stop, not a broken output.
-            let outcome = if error.is_cancelled() {
-                ItemOutcome::Stopped
-            } else {
-                ItemOutcome::Failed(output_failure(
-                    FailureKind::OutputPromote,
-                    &error,
-                    job,
-                    &transaction,
-                ))
-            };
-            terminal(
-                commands,
-                job,
-                tracker,
-                settlement.outcome(outcome),
-                final_telemetry,
-            )?;
-            return Ok(());
+            let outcome =
+                if let Some(failure) = source_failure(assessment, "after reading the source") {
+                    settle_conflict(
+                        commands,
+                        job.spec.run_id,
+                        error.conflict_kind(),
+                        error.to_string(),
+                    )?;
+                    ItemOutcome::Failed(failure)
+                } else {
+                    let settlement = settle_abandoned(&manager, commands, &transaction)?;
+                    let outcome = if error.is_cancelled() {
+                        ItemOutcome::Stopped
+                    } else {
+                        ItemOutcome::Failed(output_failure(
+                            FailureKind::OutputPromote,
+                            &error,
+                            job,
+                            &transaction,
+                        ))
+                    };
+                    settlement.outcome(outcome)
+                };
+            return terminal(commands, job, tracker, outcome, final_telemetry);
+        }
+    };
+    if assessment == SourceAssessment::Matched {
+        assessment = assess_source(job);
+    }
+    let run_id = job.spec.run_id;
+    let ready = if assessment == SourceAssessment::Matched {
+        OutputDelta::OutputReady {
+            run_id,
+            staging_identity,
+            assessment,
+        }
+    } else {
+        OutputDelta::Retained {
+            run_id,
+            artifact: RetainedArtifact {
+                location: RetainedLocation::Staging,
+                identity: staging_identity,
+                assessment,
+            },
         }
     };
     submit_output(commands, ready.clone())?;
-    fold_transaction(&mut transaction, ready);
+    transaction.fold_delta(&ready);
     publish_phase(commands, job.spec.run_id, tracker, JobPhase::Finalizing);
     while !transaction.is_settled() {
         let next = match manager.recover_once(&transaction) {
@@ -265,7 +307,12 @@ pub(super) fn finish_successful_output(
                         ))),
                     }
                 } else {
-                    settle_conflict(commands, job.spec.run_id, error.to_string())?;
+                    settle_conflict(
+                        commands,
+                        job.spec.run_id,
+                        error.conflict_kind(),
+                        error.to_string(),
+                    )?;
                     ItemOutcome::Failed(output_failure(
                         FailureKind::OutputConflict,
                         &error,
@@ -278,7 +325,7 @@ pub(super) fn finish_successful_output(
             }
         };
         submit_output(commands, next.clone())?;
-        fold_transaction(&mut transaction, next);
+        transaction.fold_delta(&next);
     }
     // The outcome is built only now, after settlement: remux evidence needs
     // the settled final identity, and a delta-borne conflict settlement must
@@ -340,7 +387,12 @@ fn settled_outcome(
             }),
         });
     }
-    match transaction.state {
+    match &transaction.state {
+        OutputState::Retained { artifact } => {
+            source_failure(artifact.assessment, "before output settlement")
+                .map(ItemOutcome::Failed)
+                .ok_or_else(|| "retained output has a matching source assessment".to_owned())
+        }
         OutputState::Conflict { .. } => Ok(ItemOutcome::Failed(FailureFacts::new(
             FailureKind::OutputConflict,
             "output transaction settled as a conflict",
@@ -356,10 +408,12 @@ pub(super) fn submit_output(commands: &CommandSender, delta: OutputDelta) -> Res
     )
 }
 
-/// Every caller reaches this after a filesystem inspection or action failed,
-/// so the conflict kind is baked in; identity mismatches are detected by the
-/// core recovery policy and arrive as deltas, not through this path.
-fn settle_conflict(commands: &CommandSender, run_id: RunId, detail: String) -> Result<(), String> {
+fn settle_conflict(
+    commands: &CommandSender,
+    run_id: RunId,
+    kind: ConflictKind,
+    detail: String,
+) -> Result<(), String> {
     tracing::warn!(
         "output transaction {} requires intervention: {detail}",
         run_id.0
@@ -368,7 +422,7 @@ fn settle_conflict(commands: &CommandSender, run_id: RunId, detail: String) -> R
         commands,
         OutputDelta::Conflict {
             run_id,
-            kind: ConflictKind::InspectionFailed,
+            kind,
             detail,
         },
     )
@@ -399,9 +453,10 @@ impl AbandonSettlement {
 fn abandon_conflict(
     commands: &CommandSender,
     run_id: RunId,
-    detail: String,
+    error: OutputError,
 ) -> Result<AbandonSettlement, String> {
-    settle_conflict(commands, run_id, detail.clone())?;
+    let detail = error.to_string();
+    settle_conflict(commands, run_id, error.conflict_kind(), detail.clone())?;
     Ok(AbandonSettlement::Conflict(detail))
 }
 
@@ -413,7 +468,7 @@ fn settle_abandoned(
     let intent = match manager.abandon_intent(transaction) {
         Ok(intent) => intent,
         Err(error) => {
-            return abandon_conflict(commands, transaction.run_id, error.to_string());
+            return abandon_conflict(commands, transaction.run_id, error);
         }
     };
     submit_output(commands, intent.clone())?;
@@ -421,7 +476,7 @@ fn settle_abandoned(
         return Ok(AbandonSettlement::Abandoned);
     }
     let mut abandoning = transaction.clone();
-    fold_transaction(&mut abandoning, intent);
+    abandoning.fold_delta(&intent);
     match manager.recover_once(&abandoning) {
         Ok(Some(delta @ OutputDelta::Abandoned { .. })) => {
             submit_output(commands, delta)?;
@@ -440,21 +495,7 @@ fn settle_abandoned(
             Ok(AbandonSettlement::Conflict(detail))
         }
         Ok(_) => Err("output abandonment made no progress toward settlement".to_owned()),
-        Err(error) => abandon_conflict(commands, transaction.run_id, error.to_string()),
-    }
-}
-
-pub(super) fn fold_transaction(
-    transaction: &mut crfty_core::OutputTransaction,
-    delta: OutputDelta,
-) {
-    let mut state = DurableState::default();
-    state
-        .outputs
-        .insert(transaction.run_id, transaction.clone());
-    fold(&mut state, &DurableDelta::Output(delta));
-    if let Some(updated) = state.outputs.remove(&transaction.run_id) {
-        *transaction = updated;
+        Err(error) => abandon_conflict(commands, transaction.run_id, error),
     }
 }
 

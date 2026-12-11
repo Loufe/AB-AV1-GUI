@@ -28,13 +28,13 @@ Queue and History mutations must survive crashes without allowing the UI to disp
 
 ## Decision outcome
 
-Chosen option: **one database containing an append-only operational row log and relational History tables**. Each reducer batch is a log row, and reportable terminal facts enter History in the same database transaction. This preserves fold and replay while separating History's physical schema from serialized operational Rust types. Turso and rusqlite are compared on this topology; neither engine is selected yet.
+Chosen option: **one database containing an append-only operational row log and relational History tables**. Each reducer batch is a log row, and reportable terminal facts enter History in the same database transaction. This preserves fold and replay while separating History's physical schema from serialized operational Rust types. Use SQLite through rusqlite. Both candidates met the Linux comparison contract, and rusqlite has the better measured performance and fits the synchronous writer.
 
 The transaction commits the operational batch, observation and child evidence, optional path row, recording sequence, History revision, and any runtime-ID reservation. Only a durable commit permits publication. Ephemeral telemetry is never persisted. Compaction retains an operational snapshot and tail and leaves immutable observations intact (ADR-009). A database transaction lock does not replace the data-directory lock (ADR-008).
 
 Runtime-ID continuity must survive independently of an incompatible operational snapshot. History alone cannot reconstruct it because reservation-only runs receive identities without observations. The SQL schema version and operational payload version are separate. Unsupported operational payloads leave History readable and reject operational writes; migration or an explicit safe reset must preserve IDs and resolve pending output before work resumes.
 
-The current engine still implements the JSON-lines file journal and its recovery protocol. The database replacement must prove the shared transaction, compaction, degraded reads, and recovery rules before product integration. The engine and physical recovery protocol remain specified as open choices in [History storage](../design/history-storage.md).
+The driver opens the SQLite store under the engine lock and uses it for live commits and startup recovery. If the operational payload is unreadable, the driver preserves it, suspends edits and filesystem recovery, and exposes a read-only connection for readable History. Repair of a damaged database and released-version operational upgrades remain open in [History storage](../design/history-storage.md).
 
 ### Consequences
 
@@ -47,4 +47,4 @@ The current engine still implements the JSON-lines file journal and its recovery
 
 ## More information
 
-See ADR-002 (driver ownership), ADR-008 (data-directory lock), ADR-009 (compaction), ADR-011 (corruption acknowledgment), [History](../HISTORY.md), and [the storage comparison workload](../design/history-storage-workload.md).
+See ADR-002 (driver ownership), ADR-008 (data-directory lock), ADR-009 (compaction), [History](../HISTORY.md), and [the storage comparison workload](../design/history-storage-workload.md).

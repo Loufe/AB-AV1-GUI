@@ -43,7 +43,7 @@ pub(crate) fn prepared() -> Vec<DurableDelta> {
         },
     };
     vec![
-        DurableDelta::QueueAdded { item },
+        DurableDelta::QueueAdded { items: vec![item] },
         DurableDelta::ItemReserved {
             job: Box::new(reserved),
         },

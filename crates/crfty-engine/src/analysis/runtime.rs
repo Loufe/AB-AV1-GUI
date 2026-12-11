@@ -146,10 +146,12 @@ impl AnalysisRuntime {
             Reply::Rejected { reason } => Err(AnalysisError::Rejected(reason)),
             Reply::DurabilityUnknown { reason } => Err(AnalysisError::DurabilityUnknown(reason)),
             Reply::Accepted
+            | Reply::QueueAdded(_)
             | Reply::AnalysisStarted { .. }
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::Statistics(_)
             | Reply::Imported { .. } => Err(AnalysisError::UnexpectedReply),
         }
     }
@@ -206,10 +208,12 @@ impl AnalysisRuntime {
                 return Err(AnalysisError::Rejected(reason));
             }
             Reply::Accepted
+            | Reply::QueueAdded(_)
             | Reply::AnalysisQueued(_)
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::Statistics(_)
             | Reply::Imported { .. } => {
                 return Err(AnalysisError::UnexpectedReply);
             }
@@ -328,10 +332,12 @@ impl AnalysisRuntime {
                 Err(AnalysisError::Rejected(reason))
             }
             Reply::AnalysisStarted { .. }
+            | Reply::QueueAdded(_)
             | Reply::AnalysisQueued(_)
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::Statistics(_)
             | Reply::Imported { .. } => Err(AnalysisError::UnexpectedReply),
         }
     }
@@ -409,11 +415,8 @@ mod tests {
         }
         fs::write(second_root.join("current.mkv"), b"current").expect("current video");
 
-        let mut driver = DriverHandle::start(
-            data.path().join("journal.jsonl"),
-            data.path().join("config.json"),
-        )
-        .expect("driver");
+        let mut driver =
+            DriverHandle::start(data.path(), data.path().join("config.json")).expect("driver");
         let events = driver.take_events().expect("events");
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(2)),
