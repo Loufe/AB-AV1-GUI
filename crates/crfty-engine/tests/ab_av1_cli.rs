@@ -14,7 +14,10 @@ fn official_cli_boundary_rejects_invalid_protocol_and_settles_descendants()
         "disagree",
         "reject",
         "noisy",
-        "hang",
+        "probe-before",
+        "probe-during",
+        "read-before",
+        "read-during",
         "orphan",
         "route",
     ] {

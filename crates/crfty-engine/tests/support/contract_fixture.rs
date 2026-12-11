@@ -1546,6 +1546,22 @@ fn probe_should_hang(input: &Path) -> Result<bool, Box<dyn Error>> {
     Ok(false)
 }
 
+fn block_search_input(input: &Path, directive: &str) -> Result<(), Box<dyn Error>> {
+    let marker = input.with_extension("heartbeat");
+    if directive.starts_with("probe-") {
+        let status = Command::new("ffprobe")
+            .arg("heartbeat")
+            .arg(marker)
+            .status()?;
+        return Err(format!("blocked internal probe exited: {status}").into());
+    }
+    // Keep the writer open without supplying bytes, like a stalled input stream.
+    let (mut reader, _writer) = io::pipe()?;
+    let _heartbeat = thread::spawn(move || heartbeat(&marker).map_err(|error| error.to_string()));
+    reader.read_exact(&mut [0])?;
+    Err("blocked input read completed".into())
+}
+
 fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
     let input = arguments
@@ -1590,7 +1606,16 @@ fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
         }
     }
     let directive = env::var("CRFTY_CLI_CASE").unwrap_or_default();
-    if input.to_string_lossy().contains("cancel-search") || directive == "hang" {
+    let marker = env::current_exe()?.with_file_name("crfty-fixture-probe");
+    if input.ends_with("probe.mkv")
+        && fs::read_to_string(&marker).as_deref().ok() == Some("hang-search")
+    {
+        return block_search_input(&marker, "probe-before");
+    }
+    if input.ends_with("input.mkv") && directive.ends_with("-before") {
+        return block_search_input(&input, &directive);
+    }
+    if input.to_string_lossy().contains("cancel-search") {
         let _child = Command::new(env::current_exe()?)
             .arg("heartbeat")
             .arg(input.with_extension("heartbeat"))
@@ -1631,6 +1656,9 @@ fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
     let outcome = serde_json::json!({"type":"sample-encode-done", "crf":34.25, "vmaf":vmaf, "from_cache":false, "predicted_encode_size":4096, "predicted_encode_percent":50.0, "predicted_encode_seconds":5.0});
     println!("{outcome}");
     io::stdout().flush()?;
+    if input.ends_with("input.mkv") && directive.ends_with("-during") {
+        return block_search_input(&input, &directive);
+    }
     if retry_search_for_source_change {
         wait_for_file(&input.with_extension("finish-trial"))?;
     }
@@ -1812,13 +1840,17 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
         ffprobe,
     };
     let runtime = AbAv1Runtime::start()?;
-    let job = runtime.start_search(tools, search_request(&input))?;
-    if mode == "hang" {
+    let job = runtime.start_search(tools.clone(), search_request(&input))?;
+    let blocked = matches!(
+        mode.to_str(),
+        Some("probe-before" | "probe-during" | "read-before" | "read-during")
+    );
+    if blocked {
         wait_for_file(&input.with_extension("heartbeat"))?;
         job.cancel(crfty_engine::ab_av1::CancelMode::Force);
     }
     let report = job.wait()?;
-    let expected = if mode == "hang" {
+    let expected = if blocked {
         matches!(report.terminal, JobTerminal::Cancelled)
     } else if mode == "reject" {
         matches!(
@@ -1836,12 +1868,20 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
     if !expected {
         return Err(format!("wrong {mode:?} terminal: {:?}", report.terminal).into());
     }
-    if mode == "hang" || mode == "orphan" {
+    if blocked || mode == "orphan" {
         let marker = input.with_extension("heartbeat");
         let before = fs::read(&marker)?;
         thread::sleep(Duration::from_millis(120));
         if before != fs::read(&marker)? {
             return Err("CLI descendant survived terminal publication".into());
+        }
+    }
+    if blocked {
+        let next = base.join("next.mkv");
+        fs::write(&next, b"next")?;
+        let report = runtime.start_search(tools, search_request(&next))?.wait()?;
+        if !matches!(report.terminal, JobTerminal::Completed(_)) {
+            return Err(format!("search after cancellation: {:?}", report.terminal).into());
         }
     }
     if mode == "route" {

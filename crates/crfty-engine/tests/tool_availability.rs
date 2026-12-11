@@ -1018,9 +1018,21 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn force_stop_cancels_the_session_probe_before_a_run_exists_and_allows_restart() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("probe-force-stop");
+    assert_session_probe_settles("hang", true);
+}
+
+#[test]
+#[expect(clippy::expect_used, reason = "test assertion")]
+fn synthetic_search_deadline_settles_internal_probe_and_allows_restart() {
+    let _serial = ENGINE_GUARD.lock().expect("engine guard");
+    assert_session_probe_settles("hang-search", false);
+}
+
+#[expect(clippy::expect_used, reason = "test assertion")]
+fn assert_session_probe_settles(directive: &str, cancel: bool) {
+    let directory = TestDirectory::new(directive);
     let path_dir = fixture_path_directory(&directory);
-    write_probe_marker(&path_dir, "hang");
+    write_probe_marker(&path_dir, directive);
     let engine = EngineRuntime::start(engine_config(
         &directory,
         ToolsConfig::Discover(search_path_environment(&path_dir)),
@@ -1040,13 +1052,39 @@ fn force_stop_cancels_the_session_probe_before_a_run_exists_and_allows_restart()
         assert!(std::time::Instant::now() < deadline, "probe did not start");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::ForceStop)
-            .expect("stop"),
-        Reply::Accepted
-    );
+    if cancel {
+        assert_eq!(
+            engine
+                .commands
+                .submit_session(SessionCommand::ForceStop)
+                .expect("stop"),
+            Reply::Accepted
+        );
+    } else {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(45);
+        loop {
+            let event = engine
+                .events
+                .recv_timeout(limit.saturating_duration_since(std::time::Instant::now()))
+                .expect("search deadline");
+            if let DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(
+                ToolAvailability::Located {
+                    verification: ToolVerification::Failed(failure),
+                    ..
+                },
+            )) = event
+            {
+                assert_eq!(
+                    failure,
+                    ProbeFailure::TimedOut {
+                        capability: ToolCapability::AbAv1Json
+                    }
+                );
+                break;
+            }
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     wait_for_session(&engine.events, SessionState::Idle);
     loop {
         let before = fs::read(&heartbeat).expect("heartbeat");
@@ -1056,7 +1094,7 @@ fn force_stop_cancels_the_session_probe_before_a_run_exists_and_allows_restart()
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "force stop did not settle probe descendants"
+            "probe descendants did not settle"
         );
     }
     write_probe_marker(&path_dir, "");

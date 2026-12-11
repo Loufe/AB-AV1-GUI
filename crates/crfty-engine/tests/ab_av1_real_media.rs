@@ -71,6 +71,36 @@ fn real_search_encode_cancel_panic_and_reuse() {
 
     let runtime = AbAv1Runtime::start().expect("start adapter runtime");
 
+    let blocked = directory.join("hang-claim tést.mkv");
+    fs::hard_link(&short, &blocked).expect("link blocked input");
+    let marker = blocked.with_extension("heartbeat");
+    let mut stalled = tools.clone();
+    stalled.ffprobe = directory.join(format!("ffprobe{}", env::consts::EXE_SUFFIX));
+    fs::copy(
+        env!("CARGO_BIN_EXE_crfty-contract-fixture"),
+        &stalled.ffprobe,
+    )
+    .expect("install blocking inspector");
+    let job = runtime
+        .start_search(stalled, search_request(&blocked))
+        .expect("start blocked search");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "internal probe did not start"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    job.cancel(crfty_engine::ab_av1::CancelMode::Force);
+    assert_eq!(job.expect_report().terminal, JobTerminal::Cancelled);
+    let stopped = fs::read(&marker).expect("heartbeat at settlement");
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        fs::read(marker).expect("heartbeat after settlement"),
+        stopped
+    );
+
     let cancelled_search = runtime
         .start_search(tools.clone(), search_request(&long))
         .expect("start cancellable search");

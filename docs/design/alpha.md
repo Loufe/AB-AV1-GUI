@@ -18,7 +18,7 @@ The queue exposes progress, contextual errors, Stop After File, and Force Stop. 
 
 ## Lifecycle and durable evidence
 
-Every probe on the claim, search, encode, and output-verification paths has bounded execution and reachable cancellation. Cancellation settles owned tasks and contained processes before the engine advances; cleanup failure stays visible. Windows spawn failures leave no child or native handle behind. Required fixes may land through reviewed pinned dependencies without waiting for upstream acceptance or the complete shared supervision implementation.
+Every direct media probe and session capability check has a deadline and supports cancellation. The synthetic ab-av1 search has a deadline for the whole invocation. Ordinary searches can run until completion or Force Stop, including during input reads and internal probes. The [probe contract](../AB_AV1_PROBES.md) defines how to verify each case. Cancellation settles owned tasks and contained processes before the engine advances; cleanup failure stays visible. Windows spawn failures leave no child or native handle behind. Required fixes may land through reviewed pinned dependencies without waiting for upstream acceptance or the complete shared supervision implementation.
 
 Output promotion and source protection keep their existing transaction guarantees. Source changes during processing require an explicit output disposition and honest evidence. Assigned run identifiers are never reused. User cancellation, operation failure, and crash interruption have distinct outcomes. Reservation-only crash handling is resolved in the terminal contract before History adopts the identity.
 
