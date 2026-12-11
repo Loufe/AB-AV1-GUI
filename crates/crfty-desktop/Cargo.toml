@@ -22,7 +22,6 @@ rfd = "0.17.2"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-egui = { version = "0.38.0", default-features = false, features = ["accesskit"] }
 egui_kittest = { version = "0.38.0", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
 

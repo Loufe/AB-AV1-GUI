@@ -36,7 +36,7 @@ A definitive preparation rejection records its reason as an internal failure bef
 
 - The ab-av1 adapter runs inside `catch_unwind` because upstream contains production unwrap sites; panic recovery cancels children, reconciles staging, and reports worker failure. A driver panic stays fatal and relies on write-ahead recovery.
 - Logging initializes before replay. A failing log sink reports once to stderr and the app keeps running: logging must never abort work.
-- `keepawake` inhibits system sleep only while a session runs; the display may still turn off.
+- During a session, Linux holds a logind idle inhibitor and Windows uses `keepawake`. The display may still turn off.
 - **View releases on GitHub** in Settings opens the releases page in the system browser.
 
 ## Settings

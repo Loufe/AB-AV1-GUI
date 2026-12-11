@@ -33,7 +33,7 @@ The first Vale command is blocking. The second reports Flesch-Kincaid grade leve
 
 - Unsafe code, `unwrap`, `expect`, unchecked indexing, `todo!`, and `unimplemented!` are forbidden via `[workspace.lints]`. Do not weaken this; ADR-005 documents the only unsafe escape hatch. `#[allow(...)]` is forbidden. Tests follow the same defaults as production: refactor first, and use the narrowest item-scoped `#[expect(..., reason = "...")]` only when a test invariant is clearer than propagating setup failure. Unsafe remains forbidden in all test code.
 - Keep `Cargo.lock`, git dependency revisions, and structured-tool versions pinned. Registry manifest requirements use normal caret ranges. The Rust compiler itself follows the stable channel.
-- Prefer the standard library and existing crates. Enable only the dependency features used, and update the cargo-deny policy when adding crates.
+- Prefer the standard library and existing crates. Add a crate only when it meaningfully reduces implementation complexity or correctness risk. Review its transitive dependencies, maintenance, license and supported targets. Enable only the features needed on each platform and update the cargo-deny policy when adding crates.
 - Pure logic must have focused tests.
 - Log caught errors with context. Conversions may run for hours; non-critical telemetry or UI failures must not abort them.
 - Never read logs or history containing real paths. Stop if unanonymized paths are encountered and do not quote them.

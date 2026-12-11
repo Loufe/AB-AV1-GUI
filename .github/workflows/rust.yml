@@ -24,7 +24,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libclang-dev libssl-dev libwayland-dev libxkbcommon-dev libegl-dev libgl-dev
+          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libclang-dev libssl-dev libwayland-dev libxkbcommon-dev libegl-dev libgl-dev
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - name: Select stable Rust

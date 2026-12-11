@@ -27,5 +27,7 @@ pub mod tools;
 mod clock;
 mod failure;
 mod filesystem;
+#[cfg(target_os = "linux")]
+mod linux_desktop;
 mod power;
 mod process;

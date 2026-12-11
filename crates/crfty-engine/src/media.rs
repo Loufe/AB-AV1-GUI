@@ -676,7 +676,18 @@ fn observe_open_file(file: &File) -> io::Result<SourceObservation> {
 
 #[cfg(windows)]
 fn windows_file_id(file: &File) -> io::Result<FileSystemId> {
-    Ok(match file_id::get_file_id_from_file(file)? {
+    use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, WIN32_ERROR};
+
+    // A permission or I/O failure must never downgrade the identity used for replacement.
+    let id = file_id::get_high_res_file_id_from_file(file).or_else(|error| {
+        match error.raw_os_error().map(|code| WIN32_ERROR(code as u32)) {
+            Some(ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED) => {
+                file_id::get_low_res_file_id_from_file(file)
+            }
+            _ => Err(error),
+        }
+    })?;
+    Ok(match id {
         file_id::FileId::LowRes {
             volume_serial_number,
             file_index,

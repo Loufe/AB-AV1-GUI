@@ -31,7 +31,11 @@ pub fn open_path(path: &Path) -> Result<(), OsActionError> {
 /// Reveals a path selected in the system file manager.
 pub fn reveal_path(path: &Path) -> Result<(), OsActionError> {
     checked(path)?;
-    opener::reveal(path).map_err(|error| failed("reveal", path, &error))
+    #[cfg(target_os = "linux")]
+    let result = crate::linux_desktop::reveal(path);
+    #[cfg(not(target_os = "linux"))]
+    let result = opener::reveal(path);
+    result.map_err(|error| failed("reveal", path, &error))
 }
 
 /// Opens a trusted URL in the default browser.
@@ -54,7 +58,7 @@ fn checked(path: &Path) -> Result<(), OsActionError> {
     }
 }
 
-fn failed(action: &str, path: &Path, error: &opener::OpenError) -> OsActionError {
+fn failed(action: &str, path: &Path, error: &impl fmt::Display) -> OsActionError {
     tracing::warn!("failed to {action} {}: {error}", path.display());
     OsActionError::Failed {
         message: format!("failed to {action} {}: {error}", path.display()),

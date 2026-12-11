@@ -51,6 +51,8 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
           archive="$RUNNER_TEMP/ffmpeg.tar.xz"
           curl --fail --location --retry 3 --output "$archive" "$FFMPEG_RELEASE_BASE/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz"
           mkdir -p .ci/ffmpeg

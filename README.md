@@ -9,7 +9,7 @@ This branch contains the Rust rewrite for V3. The Python application remains on 
 Download your platform's archive from the [desktop artifact workflow](https://github.com/Loufe/AB-AV1-GUI/actions/workflows/desktop-artifacts.yml) and extract it to a folder of your choice.
 
 - Windows: open `crfty.exe`. Keep the included `crfty-media-relay.exe` next to it so ab-av1 uses the configured FFmpeg and ffprobe.
-- Linux: run `./crfty` from the extracted folder. The build targets Ubuntu 24.04 and uses a Wayland or X11 desktop with OpenGL. Native file pickers use the system’s desktop portal. With Mesa, `LIBGL_ALWAYS_SOFTWARE=1 ./crfty` selects software OpenGL if the hardware path fails. The archive includes a desktop entry and icon for application menus. Install the executable on your PATH, put the entry in `~/.local/share/applications`, and put the icon in `~/.local/share/icons/hicolor/256x256/apps`.
+- Linux: run `./crfty` from the extracted folder. The build targets Ubuntu 24.04 and uses a Wayland or X11 desktop with OpenGL. The Linux build links to the system D-Bus library (libdbus-1). Native file pickers use the system’s desktop portal. With Mesa, `LIBGL_ALWAYS_SOFTWARE=1 ./crfty` selects software OpenGL if the hardware path fails. The archive includes a desktop entry and icon for application menus. Install the executable on your PATH, put the entry in `~/.local/share/applications`, and put the icon in `~/.local/share/icons/hicolor/256x256/apps`.
 
 To see your installed version or open the GitHub releases page in your browser, go to **Settings → About**.
 
@@ -30,7 +30,7 @@ Open folders in Analysis to discover files without probing them. Basic Scan read
 Install stable Rust. On Ubuntu, install the native build prerequisites:
 
 ```bash
-sudo apt install build-essential pkg-config libwayland-dev libxkbcommon-dev libegl-dev libgl-dev
+sudo apt install build-essential pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libegl-dev libgl-dev
 cargo run --locked -p crfty-desktop --bin crfty
 ```
 
