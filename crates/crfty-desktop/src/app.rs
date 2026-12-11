@@ -155,12 +155,12 @@ impl Actions {
         }
     }
 
-    fn settle(&mut self, settings: &mut SettingsView, model: &mut Model) {
+    fn settle(&mut self, context: &egui::Context, settings: &mut SettingsView, model: &mut Model) {
         for slot in [&mut self.control, &mut self.files] {
             let Some((view, task)) = slot.as_mut() else {
                 continue;
             };
-            let Some(result) = task.poll() else {
+            let Some(result) = task.poll(context) else {
                 continue;
             };
             match result {
@@ -281,7 +281,7 @@ impl Desktop {
 
     fn poll(&mut self, context: &egui::Context) {
         if let Some(startup) = self.startup.as_mut()
-            && let Some(result) = startup.poll()
+            && let Some(result) = startup.poll(context)
         {
             match result {
                 Ok(engine) => {
@@ -307,7 +307,8 @@ impl Desktop {
                 }
             }
         }
-        self.actions.settle(&mut self.settings, &mut self.model);
+        self.actions
+            .settle(context, &mut self.settings, &mut self.model);
         self.settings.submit_tool_edit(context, &mut self.actions);
         self.history.poll(
             context,
@@ -492,6 +493,12 @@ impl eframe::App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render(ui);
+    }
+}
+
+impl Desktop {
+    fn render(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("navigation").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("CRFty");
@@ -774,5 +781,153 @@ mod tests {
             std::thread::yield_now();
         }
         Err("Desktop did not close after the file action settled".to_owned())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn blocked_filesystem_read_allows_control_repaint_and_defers_close()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::{
+            fs::{self, File, OpenOptions},
+            io::{Read, Write},
+            process::Command,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        use crfty_core::{AnalysisIntent, ExecutionSettings, Operation};
+        use crfty_engine::{
+            coordinator::{EngineConfig, ToolsConfig},
+            tools::discovery::DiscoveryEnvironment,
+        };
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        const FILES: usize = 128;
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("media");
+        fs::create_dir(&folder)?;
+        for index in 0..FILES {
+            fs::write(folder.join(format!("fixture-{index}.mkv")), b"video")?;
+        }
+        let fifo = directory.path().join("io-gate");
+        assert!(Command::new("mkfifo").arg(&fifo).status()?.success());
+
+        let config = EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+            execution: ExecutionSettings::default(),
+        };
+        let engine = EngineRuntime::start(config.clone())?;
+        let desktop = Desktop {
+            actions: Actions {
+                commands: Some(engine.commands.clone()),
+                ..Actions::default()
+            },
+            engine: Some(engine),
+            ..Desktop::default()
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(900.0, 520.0))
+            .build_ui_state(
+                |ui, desktop: &mut Desktop| {
+                    desktop.poll(ui.ctx());
+                    desktop.render(ui);
+                },
+                desktop,
+            );
+        let ctx = harness.ctx.clone();
+        let (repaint, repaints) = mpsc::channel();
+        let renderer = thread::current().id();
+        ctx.set_repaint_observer(move |_| {
+            if thread::current().id() != renderer {
+                let _ = repaint.send(());
+            }
+        });
+        let (opened, reading) = mpsc::channel();
+        // A read/write endpoint keeps the FIFO open without a second worker.
+        // Dropping it on test failure releases the reader with EOF.
+        let mut writer = OpenOptions::new().read(true).write(true).open(&fifo)?;
+        let mut reader = File::open(fifo)?;
+        harness.state_mut().actions.files(
+            &ctx,
+            View::Queue,
+            "expand folder fixture",
+            move |sender| {
+                opened.send(()).map_err(|error| error.to_string())?;
+                reader
+                    .read_exact(&mut [0])
+                    .map_err(|error| error.to_string())?;
+                sender
+                    .queue_add_paths(
+                        vec![folder],
+                        Operation::Convert,
+                        AnalysisIntent::ReuseIfFresh,
+                    )
+                    .map(Completion::Queued)
+            },
+        );
+        reading.recv_timeout(TIMEOUT)?;
+        harness.step();
+        harness.get_by_label("Working…");
+        harness.get_by_label("Statistics").click();
+        harness.step();
+        repaints.recv_timeout(TIMEOUT)?;
+        let deadline = Instant::now() + TIMEOUT;
+        while harness.state().model.statistics.is_none() && Instant::now() < deadline {
+            harness.step();
+            thread::yield_now();
+        }
+        assert!(harness.state().model.statistics.is_some());
+        assert!(harness.state().actions.files.is_some());
+        assert!(harness.state().model.snapshot.durable.queue.is_empty());
+
+        harness
+            .input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        harness.step();
+        assert!(harness.state().close == Close::WaitingForWorkers);
+        assert!(
+            harness
+                .output()
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|output| output
+                    .commands
+                    .contains(&egui::ViewportCommand::CancelClose))
+        );
+        harness.step();
+        assert!(harness.state().close == Close::WaitingForWorkers);
+        harness.get_by_label("Finishing the current operation");
+
+        writer.write_all(&[1])?;
+        repaints.recv_timeout(TIMEOUT)?;
+        let deadline = Instant::now() + TIMEOUT;
+        while harness.state().close != Close::Ready && Instant::now() < deadline {
+            harness.step();
+            thread::yield_now();
+        }
+        assert!(harness.state().close == Close::Ready);
+        assert!(harness.state().actions.files.is_none());
+        assert!(
+            harness
+                .output()
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|output| output.commands.contains(&egui::ViewportCommand::Close))
+        );
+
+        drop(harness);
+        let restarted = EngineRuntime::start(config)?;
+        let mut model = Model::default();
+        model.drain_events(&restarted.events, &ctx);
+        assert_eq!(model.snapshot.durable.queue.len(), FILES);
+        restarted.shutdown()?;
+        Ok(())
     }
 }

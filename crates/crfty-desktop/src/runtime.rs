@@ -4,6 +4,7 @@ use std::{
     path::PathBuf,
     sync::mpsc,
     thread,
+    time::Duration,
 };
 
 use crfty_core::{
@@ -20,9 +21,11 @@ use eframe::egui;
 
 const MAX_EVENTS_PER_FRAME: usize = 256;
 const NOTICE_LIMIT: usize = 8;
+const WORKER_SETTLE_REPAINT: Duration = Duration::from_millis(16);
 
 pub(crate) struct Task<T> {
     output: mpsc::Receiver<Result<T, String>>,
+    result: Option<Result<T, String>>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -48,18 +51,33 @@ impl<T: Send + 'static> Task<T> {
             .map_err(|error| format!("Could not start {name}: {error}"))?;
         Ok(Self {
             output,
+            result: None,
             thread: Some(thread),
         })
     }
 
-    pub(crate) fn poll(&mut self) -> Option<Result<T, String>> {
-        let result = match self.output.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Desktop worker disconnected".to_owned()),
-        };
+    pub(crate) fn poll(&mut self, context: &egui::Context) -> Option<Result<T, String>> {
+        if self.result.is_none() {
+            self.result = Some(match self.output.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Err("Desktop worker disconnected".to_owned())
+                }
+            });
+        }
+        // The wake runs on the worker after publishing the result. A frame
+        // may observe the result before the event-loop callback returns.
+        if self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            context.request_repaint_after(WORKER_SETTLE_REPAINT);
+            return None;
+        }
         self.join();
-        Some(result)
+        self.result.take()
     }
 }
 
@@ -305,11 +323,39 @@ pub(crate) fn accepted(reply: Result<Reply, SubmitError>) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use crfty_core::{AnalysisIntent, Operation, SessionCommand};
 
     use super::*;
+
+    #[test]
+    fn published_result_waits_for_thread_exit_without_waiting_in_poll() -> Result<(), String> {
+        let context = egui::Context::default();
+        let (publish, output) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
+        publish.send(Ok(42)).map_err(|error| error.to_string())?;
+        let thread = thread::spawn(move || {
+            let _ = wait.recv_timeout(Duration::from_secs(5));
+        });
+        let mut task = Task {
+            output,
+            result: None,
+            thread: Some(thread),
+        };
+        let pending = task.poll(&context);
+        release.send(()).map_err(|error| error.to_string())?;
+        assert!(pending.is_none());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(result) = task.poll(&context) {
+                assert_eq!(result, Ok(42));
+                return Ok(());
+            }
+            thread::yield_now();
+        }
+        Err("Published result did not settle".to_owned())
+    }
 
     #[test]
     fn engine_events_wake_the_desktop_and_pending_work_survives_restart() -> Result<(), String> {
