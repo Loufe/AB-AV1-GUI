@@ -35,7 +35,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libgl1-mesa-dri xvfb xauth xdotool
+          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libegl-dev libgl-dev libgl1-mesa-dri xvfb xauth xdotool
       - name: Select stable Rust
         run: rustup toolchain install stable --profile minimal
       - name: Build the desktop
@@ -78,13 +78,15 @@ jobs:
             export CRFTY_FFMPEG="$RUNNER_TEMP/absent-ffmpeg"
             export CRFTY_FFPROBE="$RUNNER_TEMP/absent-ffprobe"
             export LIBGL_ALWAYS_SOFTWARE=1
-            timeout 30s xvfb-run -a bash -e -c '
+            timeout 60s xvfb-run -a bash -e -c '
               for pass in 1 2; do
                 ./crfty &
                 app=$!
                 trap "kill $app 2>/dev/null || true" EXIT
-                window=$(xdotool search --all --sync --onlyvisible --pid "$app" --name CRFty | head -n1)
-                test -n "$window"
+                until window=$(xdotool search --all --onlyvisible --limit 1 --pid "$app" --name CRFty); do
+                  kill -0 "$app"
+                  sleep 0.1
+                done
                 until test -f "$CRFTY_DATA_DIR/crfty.sentinel" && test -f "$CRFTY_DATA_DIR/history.db"; do
                   kill -0 "$app"
                   sleep 0.1
