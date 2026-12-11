@@ -37,6 +37,10 @@ pub struct PathBinding {
 }
 
 impl PathBinding {
+    pub(crate) fn validate(&self, path_hash: &PathHash) -> Result<(), &'static str> {
+        validate_media_identity(path_hash, &self.content_key, &self.identity)
+    }
+
     #[must_use]
     pub fn stamp(&self) -> FileStamp {
         FileStamp {
@@ -99,6 +103,10 @@ pub struct VideoMeta {
 }
 
 impl VideoMeta {
+    pub(crate) fn validate_complete(&self) -> Result<(), &'static str> {
+        validate_media_dimensions(self.width, self.height, self.duration_ms)
+    }
+
     #[must_use]
     pub fn post_rotation_dimensions(&self) -> (u32, u32) {
         if self.rotation_degrees.rem_euclid(HALF_ROTATION_DEGREES) == QUARTER_ROTATION_DEGREES {
@@ -121,6 +129,43 @@ pub struct MediaObservation {
     pub binding: PathBinding,
     pub changed_ns: Option<crate::FileTimeNs>,
     pub metadata: VideoMeta,
+}
+
+impl MediaObservation {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        self.binding.validate(&self.path_hash)?;
+        self.metadata.validate_complete()?;
+        validate_media_size(self.binding.identity.size, self.metadata.size_bytes)
+    }
+}
+
+pub(crate) fn validate_media_identity(
+    path_hash: &PathHash,
+    content_key: &ContentKey,
+    identity: &DestructiveIdentity,
+) -> Result<(), &'static str> {
+    if path_hash.0.is_empty() || content_key.0.is_empty() || identity.size == 0 {
+        return Err("media identity is incomplete");
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_media_size(expected: u64, observed: u64) -> Result<(), &'static str> {
+    if expected != observed {
+        return Err("media size disagrees with its identity");
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_media_dimensions(
+    width: u32,
+    height: u32,
+    duration_ms: u64,
+) -> Result<(), &'static str> {
+    if width == 0 || height == 0 || duration_ms == 0 {
+        return Err("media dimensions or duration are incomplete");
+    }
+    Ok(())
 }
 
 /// The record's standing judgment about this content: what the latest

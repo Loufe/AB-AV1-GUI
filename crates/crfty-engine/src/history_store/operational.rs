@@ -189,6 +189,21 @@ impl HistoryStore {
             &state.durable,
         )
         .map_err(|error| StoreError::context("encode operational snapshot", error))?;
+        let verified = replay(&record);
+        if let Some(corruption) = verified.corruption {
+            return Err(StoreError::context(
+                "validate operational snapshot",
+                corruption.reason,
+            ));
+        }
+        if verified.ignored_torn_tail
+            || verified.next_sequence != current.next_sequence
+            || verified.state != state.durable
+        {
+            return Err(StoreError(
+                "operational snapshot changed the durable state".to_owned(),
+            ));
+        }
         let record_len = record.len();
         transaction.database.execute("INSERT INTO operational_snapshot(singleton,record) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET record=excluded.record",&[Value::Blob(record)])?;
         transaction

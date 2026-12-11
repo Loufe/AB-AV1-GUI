@@ -1534,9 +1534,6 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                     ));
                 }
             };
-            if let Err(reason) = execution.validate() {
-                return rejected(reason);
-            }
             // Compute import effects before selecting the action: replay
             // validation recomputes that action after these deltas fold, so
             // the live decision must observe the same post-adoption record.
@@ -1559,11 +1556,6 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 item.intent,
                 &execution,
             );
-            if let Some(selected) = action.selected_analysis()
-                && let Err(reason) = selected.validate_reusable_for(&execution)
-            {
-                return rejected(reason);
-            }
             let spec = JobSpec {
                 item_id,
                 claim_id,
@@ -1672,9 +1664,6 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             run_id,
             at,
         } => {
-            if let Err(reason) = validate_started(&state.durable, item_id, claim_id, run_id) {
-                return rejected(reason);
-            }
             let mut applied = Applied::accepted();
             applied.durable.push(DurableDelta::ItemRunning {
                 item_id,
@@ -1685,10 +1674,6 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             Ok(applied)
         }
         WorkerCommand::Output(output_delta) => {
-            if let Err(reason) = crate::output::validate_output_delta(&state.durable, &output_delta)
-            {
-                return rejected(reason);
-            }
             let mut applied = Applied::accepted();
             applied.durable.push(DurableDelta::Output(output_delta));
             Ok(applied)
@@ -1811,22 +1796,17 @@ pub(crate) fn validate_terminal_evidence(
             if !matches!(run.spec.action, JobAction::Encode { .. }) || run.analysis.is_none() {
                 return Err("converted outcome requires a converted run with durable analysis");
             }
-            if !has_successful_output(output) {
-                return Err("converted outcome requires a successfully settled output");
-            }
             if run.started_at.is_none() {
                 return Err("successful outcome requires a started run");
             }
             if matches!(evidence, CompletionEvidence::LiveRemux { .. }) {
                 return Err("converted outcome cannot carry remux evidence");
             }
+            validate_completion_sizes(output, evidence)?;
         }
         ItemOutcome::Remuxed(evidence) => {
             if !matches!(run.spec.action, JobAction::Remux) || run.analysis.is_some() {
                 return Err("remuxed outcome requires a remux run without analysis");
-            }
-            if !has_successful_output(output) {
-                return Err("remuxed outcome requires a successfully settled output");
             }
             if run.started_at.is_none() {
                 return Err("successful outcome requires a started run");
@@ -1834,6 +1814,7 @@ pub(crate) fn validate_terminal_evidence(
             if matches!(evidence, CompletionEvidence::LiveEncode { .. }) {
                 return Err("remuxed outcome cannot carry encode evidence");
             }
+            validate_completion_sizes(output, evidence)?;
         }
         ItemOutcome::NotWorthwhile {
             attempts,
@@ -1910,8 +1891,30 @@ pub(crate) fn validate_terminal_evidence(
     Ok(())
 }
 
-fn has_successful_output(output: Option<&crate::OutputTransaction>) -> bool {
-    output.is_some_and(|transaction| transaction.settled_identity().is_some())
+fn validate_completion_sizes(
+    output: Option<&crate::OutputTransaction>,
+    evidence: &CompletionEvidence,
+) -> Result<(), &'static str> {
+    let transaction = output.ok_or("successful outcome requires a settled output")?;
+    let artifact = transaction
+        .settled_identity()
+        .ok_or("successful outcome requires a settled output")?;
+    let (input_size, output_size) = match evidence {
+        CompletionEvidence::LiveEncode {
+            input_size,
+            output_size,
+            ..
+        }
+        | CompletionEvidence::LiveRemux {
+            input_size,
+            output_size,
+        } => (*input_size, *output_size),
+        CompletionEvidence::RecoveredAtStartup => return Ok(()),
+    };
+    if input_size != transaction.input_identity.size || output_size != artifact.destructive.size {
+        return Err("completion measurements disagree with the settled output");
+    }
+    Ok(())
 }
 
 fn find_item(state: &AppState, item_id: QueueItemId) -> Option<&QueueItem> {
@@ -1948,7 +1951,14 @@ pub(crate) fn validate_started(
                 } if current_claim == claim_id && current_run == run_id
             )
     });
-    if !matches_claim {
+    let matches_run = state.conversion_runs.get(&run_id).is_some_and(|run| {
+        run.spec.run_id == run_id
+            && run.spec.item_id == item_id
+            && run.spec.claim_id == claim_id
+            && run.outcome.is_none()
+            && run.started_at.is_none()
+    });
+    if !matches_claim || !matches_run {
         return Err("running transition has a stale claim");
     }
     Ok(())
@@ -1962,20 +1972,16 @@ pub(crate) fn validate_analysis_recorded(
     result: &AnalysisResult,
     assessment: crate::SourceAssessment,
 ) -> Result<(), &'static str> {
-    if assessment != crate::SourceAssessment::Matched {
-        return Err("reusable analysis requires a matching source assessment");
-    }
     let Some(run) = state.conversion_runs.get(&run_id) else {
         return Err("analysis references a missing run");
     };
     if !prepared_claim_is_active(state, item_id, claim_id, run_id)
         || run.spec.item_id != item_id
         || run.spec.claim_id != claim_id
+        || run.spec.run_id != run_id
+        || run.outcome.is_some()
     {
         return Err("analysis transition has a stale claim");
-    }
-    if run.spec.source.is_none() {
-        return Err("reusable analysis requires a prepared source");
     }
     if run.analysis.is_some() {
         return Err("analysis is already recorded");
@@ -1987,7 +1993,7 @@ pub(crate) fn validate_analysis_recorded(
     {
         return Err("analysis content record is missing");
     }
-    result.validate_for(&run.spec.execution)
+    run.validate_analysis(result, assessment)
 }
 
 /// A prepared claim stays active from `ItemPrepared` through `ItemFinished`;

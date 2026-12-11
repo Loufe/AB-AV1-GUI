@@ -834,3 +834,6 @@ fn windows_path_decoding_preserves_surrogates_and_rejects_incomplete_units() -> 
     }
     Ok(())
 }
+
+#[path = "terminal_tests.rs"]
+mod terminal_tests;

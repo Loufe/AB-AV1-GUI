@@ -75,6 +75,13 @@ pub struct ArtifactIdentity {
 }
 
 impl ArtifactIdentity {
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.content_key.0.is_empty() || self.destructive.size == 0 {
+            return Err("verified output identity is incomplete");
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn matches_promoted(&self, final_identity: &Self) -> bool {
         self.content_key == final_identity.content_key
@@ -110,6 +117,16 @@ pub struct RetainedArtifact {
     pub location: RetainedLocation,
     pub identity: ArtifactIdentity,
     pub assessment: SourceAssessment,
+}
+
+impl RetainedArtifact {
+    fn validate(&self) -> Result<(), &'static str> {
+        self.identity.validate()?;
+        if self.assessment == SourceAssessment::Matched {
+            return Err("retained output requires a failed source assessment");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +228,27 @@ impl OutputTransaction {
             _ => return Err("run has no qualified output operation"),
         }
         self.validate_replacement()
+    }
+
+    pub(crate) fn validate_retained_state(&self) -> Result<(), &'static str> {
+        match &self.state {
+            OutputState::Ready { staging_identity } => staging_identity.validate(),
+            OutputState::Committed { final_identity } => final_identity.validate(),
+            OutputState::RetireIntent { final_identity }
+            | OutputState::Retired { final_identity } => {
+                self.validate_retirement()?;
+                final_identity.validate()
+            }
+            OutputState::Retained { artifact } => artifact.validate(),
+            _ => Ok(()),
+        }
+    }
+
+    fn validate_retirement(&self) -> Result<(), &'static str> {
+        if self.replacement != Replacement::RetireOriginal {
+            return Err("retirement requires a separate replacement destination");
+        }
+        Ok(())
     }
 
     /// Ready staging is immutable; partial staging may grow, but cannot
@@ -503,18 +541,17 @@ pub(crate) fn validate_output_delta(
         ) if matches!(
             &transaction.state,
             OutputState::StagingCreated { initial }
-                if staging_identity.destructive.size > 0
-                    && staging_identity.destructive.file_id == initial.file_id
+                if staging_identity.destructive.file_id == initial.file_id
         ) =>
         {
-            Ok(())
+            staging_identity.validate()
         }
         (Some(transaction), OutputDelta::OutputCommitted { final_identity, .. }) => {
             match &transaction.state {
                 OutputState::Ready { staging_identity }
                     if staging_identity.matches_promoted(final_identity) =>
                 {
-                    Ok(())
+                    final_identity.validate()
                 }
                 OutputState::Ready { .. } => {
                     Err("committed output does not match the ready staging artifact")
@@ -523,10 +560,9 @@ pub(crate) fn validate_output_delta(
             }
         }
         (Some(transaction), OutputDelta::RetireOriginalIntent { .. })
-            if transaction.replacement == Replacement::RetireOriginal
-                && matches!(transaction.state, OutputState::Committed { .. }) =>
+            if matches!(transaction.state, OutputState::Committed { .. }) =>
         {
-            Ok(())
+            transaction.validate_retirement()
         }
         (Some(transaction), OutputDelta::OriginalRetired { .. })
             if matches!(transaction.state, OutputState::RetireIntent { .. }) =>
@@ -550,10 +586,9 @@ pub(crate) fn validate_output_delta(
             Ok(())
         }
         (Some(transaction), OutputDelta::Retained { artifact, .. })
-            if artifact.assessment != SourceAssessment::Matched
-                && can_retain(transaction, artifact) =>
+            if can_retain(transaction, artifact) =>
         {
-            Ok(())
+            artifact.validate()
         }
         (Some(transaction), OutputDelta::Conflict { .. }) if !transaction.is_settled() => Ok(()),
         (Some(_), _) => Err("output event is invalid for the current ledger state"),
@@ -563,8 +598,7 @@ pub(crate) fn validate_output_delta(
 fn can_retain(transaction: &OutputTransaction, artifact: &RetainedArtifact) -> bool {
     match (artifact.location, &transaction.state) {
         (RetainedLocation::Staging, OutputState::StagingCreated { initial }) => {
-            artifact.identity.destructive.size > 0
-                && artifact.identity.destructive.file_id == initial.file_id
+            artifact.identity.destructive.file_id == initial.file_id
         }
         (RetainedLocation::Staging, OutputState::Ready { staging_identity }) => {
             &artifact.identity == staging_identity
@@ -576,10 +610,7 @@ fn can_retain(transaction: &OutputTransaction, artifact: &RetainedArtifact) -> b
             RetainedLocation::Destination,
             OutputState::Committed { final_identity }
             | OutputState::RetireIntent { final_identity },
-        ) => {
-            transaction.replacement == Replacement::RetireOriginal
-                && &artifact.identity == final_identity
-        }
+        ) => transaction.validate_retirement().is_ok() && &artifact.identity == final_identity,
         _ => false,
     }
 }
