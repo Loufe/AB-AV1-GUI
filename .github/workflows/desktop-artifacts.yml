@@ -38,11 +38,8 @@ jobs:
           sudo apt-get install -y build-essential pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libegl-dev libgl-dev libgl1-mesa-dri xvfb xauth xdotool
       - name: Select stable Rust
         run: rustup toolchain install stable --profile minimal
-      - name: Build the desktop
-        run: cargo +stable build --release --locked -p crfty-desktop --bin crfty
-      - name: Build the Windows media relay
-        if: runner.os == 'Windows'
-        run: cargo +stable build --release --locked -p crfty-engine --bin crfty-media-relay
+      - name: Build the desktop and media relay
+        run: cargo +stable build --release --locked --workspace --bins
       - name: Collect notices for embedded fonts and interface assets
         shell: pwsh
         run: |
@@ -108,6 +105,16 @@ jobs:
           New-Item -ItemType Directory -Path $stage, dist -Force | Out-Null
           Copy-Item -Path target/release/crfty.exe, target/release/crfty-media-relay.exe, README.md, LICENSE -Destination $stage
           Copy-Item -Recurse -Path (Join-Path $env:RUNNER_TEMP "third-party-notices") -Destination $stage
+          # Keep the hosted runner's software OpenGL driver out of the archive.
+          $smoke = Join-Path $env:RUNNER_TEMP "windows-smoke"
+          Copy-Item -Recurse -Path $stage -Destination $smoke
+          $mesa = Join-Path $env:RUNNER_TEMP "mesa.7z"
+          Invoke-WebRequest "https://github.com/mmozeiko/build-mesa/releases/download/26.3.1/mesa-llvmpipe-x64-26.3.1.7z" -OutFile $mesa
+          if ((Get-FileHash -Algorithm SHA256 -Path $mesa).Hash -ne "08145a3717e0c1be0d97b74b53070f14eb39cb2f7de22f84fe20d1a581299c12") {
+            throw "Unexpected Mesa archive checksum"
+          }
+          7z x $mesa "-o$smoke" opengl32.dll libEGL.dll
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract Mesa" }
           $env:CRFTY_DATA_DIR = Join-Path $env:RUNNER_TEMP "smoke-data"
           $env:CRFTY_AB_AV1 = Join-Path $env:RUNNER_TEMP "absent-ab-av1.exe"
           $env:CRFTY_FFMPEG = Join-Path $env:RUNNER_TEMP "absent-ffmpeg.exe"
@@ -115,12 +122,17 @@ jobs:
           $sentinel = Join-Path $env:CRFTY_DATA_DIR "crfty.sentinel"
           $database = Join-Path $env:CRFTY_DATA_DIR "history.db"
           foreach ($pass in 1, 2) {
-            $app = Start-Process (Join-Path $stage "crfty.exe") -WorkingDirectory $stage -PassThru
+            $stderr = Join-Path $env:RUNNER_TEMP "smoke-$pass.stderr"
+            $app = Start-Process (Join-Path $smoke "crfty.exe") -WorkingDirectory $smoke -RedirectStandardError $stderr -PassThru
             try {
               $timer = [System.Diagnostics.Stopwatch]::StartNew()
               while ($app.MainWindowHandle -eq 0 -or !(Test-Path $sentinel) -or !(Test-Path $database)) {
                 $app.Refresh()
-                if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 30) {
+                if ($app.HasExited) {
+                  Get-Content $stderr -Tail 20
+                  throw "CRFty exited during startup on run $pass with code $($app.ExitCode)"
+                }
+                if ($timer.Elapsed.TotalSeconds -gt 30) {
                   throw "CRFty did not open its window and data directory on run $pass"
                 }
                 Start-Sleep -Milliseconds 100

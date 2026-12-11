@@ -22,6 +22,7 @@ Rust tests use the production lint policy. Keep reusable JSON fixtures for domai
 - [Rust](../.github/workflows/rust.yml) checks format, lints, and tests on Windows and Linux. Its dependency job checks bans, licenses and sources across the full graph. It checks advisories separately for each shipped target with all features enabled. Combining the targets would incorrectly include Linux dependencies of Windows-only crates.
 - [Native media contract](../.github/workflows/media-contract.yml) exercises the official ab-av1 JSON protocol and real FFmpeg execution on Windows and Linux. Its media tools are test inputs.
 - [Desktop artifacts](../.github/workflows/desktop-artifacts.yml) builds the native Windows and Linux binaries and stages their redistributable files. The Windows archive includes the media relay beside the executable.
+  Both runners open and close the app twice with software OpenGL. The Windows runner adds Mesa to a temporary copy of the staged files and excludes it from the archive.
 - [Documentation](../.github/workflows/docs.yml) checks Markdown, terminology, and readability.
 
 ## Desktop acceptance
