@@ -7,7 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-contract-test-fixture = []
+contract-test-fixture = ["process-wrap/std"]
 
 [[bin]]
 name = "crfty-contract-fixture"
@@ -26,7 +26,6 @@ required-features = ["contract-test-fixture"]
 
 [dependencies]
 blake2 = { version = "0.10.6", default-features = false }
-process-wrap = { version = "10.0.1", default-features = false, features = ["std", "tokio1", "creation-flags", "job-object", "kill-on-drop", "process-group"] }
 crfty-core = { path = "../crfty-core" }
 getrandom = "0.4.3"
 keepawake = { version = "0.6.0", default-features = false }
@@ -45,14 +44,17 @@ rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { version = "3.27.0", default-features = false }
-tokio = { version = "1.49.0", features = ["rt", "sync"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
 
+[target.'cfg(not(windows))'.dependencies]
+process-wrap = { version = "10.0.1", default-features = false, features = ["std", "process-group"] }
+
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", default-features = false, features = ["Win32_System_Threading"] }
 file-id = { version = "0.2.3", git = "https://github.com/notify-rs/notify.git", rev = "33e1f19264da0aacdf46acaeddaee083e7b5137d" }
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "creation-flags", "job-object", "kill-on-drop"] }
+tokio = { version = "1.49.0", default-features = false, features = ["process", "rt"] }
+windows = { version = "0.62.2", default-features = false, features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

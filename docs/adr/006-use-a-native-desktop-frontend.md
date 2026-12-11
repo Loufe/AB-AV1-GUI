@@ -13,7 +13,7 @@ CRFty needs one desktop interface for Windows and Linux. The application present
 
 * Support Windows and Linux from a single frontend with a choice of Linux renderers
 * Keep one implementation of the domain transition and projection semantics
-* Preserve table virtualization, keyboard focus, selection by stable identity, and screen-reader semantics
+* Preserve table virtualization, keyboard focus, selection by stable identity, and labeled widgets
 * Keep blocking desktop and filesystem work separate from rendering
 
 ## Considered options
@@ -34,7 +34,7 @@ The desktop submits typed engine commands in process and drains an ordered chann
 * Good: Filesystem and media work can run while the window remains responsive
 * Good: The frontend supports a Mesa software OpenGL path on Linux
 * Bad: Native graphics drivers and desktop portals remain part of installation testing
-* Bad: Keyboard and assistive technology behaviour must be tested on the installed desktop in addition to the widget tree tests
+* Bad: The desktop build omits the native AccessKit bridge, so operating-system screen readers cannot inspect its widget tree. Widget tree tests check labels, and installed desktop tests check keyboard behavior.
 
 ## More information
 
