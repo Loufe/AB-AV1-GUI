@@ -767,21 +767,16 @@ pub(crate) fn terminal_recording(
     state: &DurableState,
     delta: &crate::DurableDelta,
 ) -> Result<Option<NativeRecording>, &'static str> {
-    let crate::DurableDelta::ItemFinished {
-        run_id, outcome, ..
-    } = delta
-    else {
+    let crate::DurableDelta::ItemFinished { run_id, .. } = delta else {
         return Ok(None);
     };
-    if matches!(outcome, ItemOutcome::Skipped { .. }) {
-        return Ok(None);
-    }
     let Some(run) = state.conversion_runs.get(run_id) else {
         // A validated reservation-only terminal has no prepared run.
         return Ok(None);
     };
-    let observation = observe(state, run).ok_or("reportable terminal has no observation")?;
-    observation.validate()?;
+    let Some(observation) = checked_terminal_observation(state, run)? else {
+        return Ok(None);
+    };
     Ok(Some(NativeRecording {
         observation,
         paths: ObservationPaths {
@@ -793,6 +788,18 @@ pub(crate) fn terminal_recording(
                 .map(|output| output.final_path.clone()),
         },
     }))
+}
+
+pub(crate) fn checked_terminal_observation(
+    state: &DurableState,
+    run: &ConversionRun,
+) -> Result<Option<NativeObservation>, &'static str> {
+    if matches!(run.outcome, None | Some(ItemOutcome::Skipped { .. })) {
+        return Ok(None);
+    }
+    let observation = observe(state, run).ok_or("reportable terminal has no observation")?;
+    observation.validate()?;
+    Ok(Some(observation))
 }
 
 /// The latest decisive observation about `content_key` among

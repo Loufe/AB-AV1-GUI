@@ -181,6 +181,33 @@ pub struct ConversionRun {
 }
 
 impl ConversionRun {
+    pub(crate) fn validate_analysis(
+        &self,
+        result: &AnalysisResult,
+        assessment: crate::SourceAssessment,
+    ) -> Result<(), &'static str> {
+        if assessment != crate::SourceAssessment::Matched {
+            return Err("reusable analysis requires a matching source assessment");
+        }
+        if self.spec.source.is_none() {
+            return Err("reusable analysis requires a prepared source");
+        }
+        if !matches!(
+            self.spec.action,
+            crate::JobAction::Analyze { .. } | crate::JobAction::Encode { .. }
+        ) {
+            return Err("run action cannot record reusable analysis");
+        }
+        if let Some(selected) = self.spec.action.selected_analysis() {
+            if selected != result {
+                return Err("run analysis differs from the selected analysis");
+            }
+            selected.validate_reusable_for(&self.spec.execution)
+        } else {
+            result.validate_for(&self.spec.execution)
+        }
+    }
+
     pub(crate) fn verdict(&self) -> Option<Verdict> {
         let outcome = self.outcome.as_ref()?;
         let decided_at = self.finished_at?;
@@ -341,6 +368,10 @@ pub struct DurableState {
     pub adopted_imports: BTreeSet<ImportPath>,
 }
 
+pub(crate) fn runtime_pair_matches(claim_id: ClaimId, run_id: RunId) -> bool {
+    run_id.0.is_multiple_of(2) && claim_id.0.checked_add(1) == Some(run_id.0)
+}
+
 impl DurableState {
     #[must_use]
     pub fn has_active_item(&self) -> bool {
@@ -372,10 +403,9 @@ impl DurableState {
                 .queue
                 .iter()
                 .any(|item| item.id.0 == 0 || item.id.0 > self.queue_item_id_high_water)
-            || self
-                .conversion_runs
-                .values()
-                .any(|run| run.spec.item_id.0 > self.queue_item_id_high_water)
+            || self.conversion_runs.values().any(|run| {
+                run.spec.item_id.0 == 0 || run.spec.item_id.0 > self.queue_item_id_high_water
+            })
         {
             return Err("queue item id high-water mark is invalid");
         }
@@ -410,6 +440,7 @@ impl DurableState {
                 .map(|id| id.0)
         });
         if mark > Self::MAX_RUNTIME_ID
+            || !mark.is_multiple_of(2)
             || queued
                 .chain(runs)
                 .chain(outputs)

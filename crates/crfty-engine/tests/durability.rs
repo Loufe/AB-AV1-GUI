@@ -18,9 +18,10 @@ use crfty_core::{
     FileTimeNs, HistoryCommand, ItemOutcome, JobPhase, JobProgress, LocatedTool, LocatedTools,
     MediaContainer, MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision,
     PathBinding, PathHash, QualityScore, QualityTarget, QueueAddRequest, QueueCommand, QueueItemId,
-    Replacement, Reply, RunId, SearchMeasurement, SessionCommand, Settings, SettingsCommand,
-    SystemCommand, Telemetry, ToolAvailability, ToolRevisions, ToolSource, ToolVerification,
-    UnixMillis, VerdictKind, VideoCodec, VideoMeta, WorkerCommand, apply, fold, replay,
+    Replacement, Reply, RunId, SearchMeasurement, SessionCommand, SessionState, Settings,
+    SettingsCommand, SystemCommand, Telemetry, ToolAvailability, ToolRevisions, ToolSource,
+    ToolVerification, UnixMillis, VerdictKind, VideoCodec, VideoMeta, WorkerCommand, apply, fold,
+    replay,
 };
 use crfty_engine::{
     coordinator::{
@@ -1100,7 +1101,7 @@ fn engine_startup_recovers_an_active_partial_staging_transaction() {
     seed_active_output_run(data_dir, &input, &transaction, Some(initial));
 
     let executable = std::env::current_exe().expect("test executable");
-    let engine = EngineRuntime::start(EngineConfig {
+    let config = EngineConfig {
         data_dir: data_dir.to_path_buf(),
         config_path: directory.path().join("config.json"),
         tools: fixture_tools(MediaTools {
@@ -1109,8 +1110,8 @@ fn engine_startup_recovers_an_active_partial_staging_transaction() {
             ffprobe: executable,
         }),
         execution: ExecutionSettings::default(),
-    })
-    .expect("engine startup recovery");
+    };
+    let engine = EngineRuntime::start(config.clone()).expect("engine startup recovery");
     let DriverEvent::Snapshot(snapshot) = engine.events.recv().expect("recovered snapshot") else {
         panic!("expected recovered snapshot");
     };
@@ -1130,7 +1131,127 @@ fn engine_startup_recovers_an_active_partial_staging_transaction() {
             "telemetry after recovered terminal: {event:?}"
         );
     }
+    let request = || PageRequest {
+        order: Order::Recorded,
+        direction: Direction::Ascending,
+        outcomes: Some(BTreeSet::from([OutcomeClass::Incomplete])),
+        search: None,
+        after: None,
+        limit: 10,
+    };
+    let first = engine
+        .history_reader()
+        .browse(request())
+        .expect("recovered History");
+    assert_eq!((first.revision, first.matched), (1, 1));
+    let entry = first.entries.first().expect("recovered History entry");
+    let crfty_core::Observation::Native(observation) = &entry.observation else {
+        panic!("expected native History entry");
+    };
+    assert_eq!(
+        crfty_core::observations(&snapshot.durable).first(),
+        Some(observation.as_ref())
+    );
+    assert_eq!(entry.seq, 1);
     engine.shutdown().expect("engine shutdown");
+
+    let mut store = HistoryStore::open(data_dir).expect("recovered store");
+    store
+        .compact_operations(SessionState::Idle, UnixMillis(2_000))
+        .expect("compact recovery");
+    drop(store);
+    let restarted = EngineRuntime::start(config).expect("restart compacted recovery");
+    let DriverEvent::Snapshot(replayed) = restarted.events.recv().expect("restart snapshot") else {
+        panic!("expected restart snapshot");
+    };
+    assert_eq!(replayed.durable, snapshot.durable);
+    let second = restarted
+        .history_reader()
+        .browse(request())
+        .expect("restarted History");
+    assert_eq!((second.revision, second.matched), (1, 1));
+    assert_eq!(second.entries, first.entries);
+    restarted.shutdown().expect("restarted engine shutdown");
+}
+
+#[test]
+fn startup_releases_reserved_ids_and_keeps_the_next_pair_after_compaction()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _serial = ENGINE_GUARD.lock().map_err(|_| "engine guard poisoned")?;
+    let directory = TestDirectory::new("reserved-recovery");
+    let mut app = AppState {
+        tools: fixture_available(),
+        ..AppState::default()
+    };
+    let mut batch = Vec::new();
+    for command in [
+        add("synthetic-reservation.mkv"),
+        Command::Session(SessionCommand::Start),
+        Command::Worker(WorkerCommand::ReserveNext),
+    ] {
+        batch.extend(
+            apply(&mut app, command)
+                .map_err(|rejection| rejection.reason)?
+                .durable,
+        );
+    }
+    let mut store = HistoryStore::open(directory.path())?;
+    store.append_operations(&batch, true)?;
+    drop(store);
+
+    let executable = std::env::current_exe()?;
+    let config = EngineConfig {
+        data_dir: directory.path().to_path_buf(),
+        config_path: directory.path().join("config.json"),
+        tools: fixture_tools(MediaTools {
+            ab_av1: std::path::PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
+            ffmpeg: executable.clone(),
+            ffprobe: executable,
+        }),
+        execution: ExecutionSettings::default(),
+    };
+    let engine = EngineRuntime::start(config.clone())?;
+    let DriverEvent::Snapshot(snapshot) = engine.events.recv()? else {
+        return Err("expected startup snapshot".into());
+    };
+    assert_eq!(snapshot.durable.runtime_id_high_water, 2);
+    assert_eq!(
+        snapshot.durable.queue.first().map(|item| &item.state),
+        Some(&crfty_core::QueueItemState::Queued)
+    );
+    engine.shutdown()?;
+
+    let mut store = HistoryStore::open(directory.path())?;
+    assert!(
+        store
+            .detail(&crfty_core::ObservationId::Native(RunId(2)))?
+            .is_none()
+    );
+    store.compact_operations(SessionState::Idle, UnixMillis(100))?;
+    drop(store);
+    let restarted = EngineRuntime::start(config)?;
+    let DriverEvent::Snapshot(snapshot) = restarted.events.recv()? else {
+        return Err("expected compacted startup snapshot".into());
+    };
+    let mut app = AppState {
+        durable: snapshot.durable,
+        tools: fixture_available(),
+        session: SessionState::Running,
+        ..AppState::default()
+    };
+    let reserved = apply(&mut app, Command::Worker(WorkerCommand::ReserveNext))
+        .map_err(|rejection| rejection.reason)?;
+    let [DurableDelta::ItemReserved { job }] = reserved.durable.as_slice() else {
+        return Err("expected next reservation".into());
+    };
+    assert_eq!((job.claim_id, job.run_id), (ClaimId(3), RunId(4)));
+    restarted.shutdown()?;
+    let mut store = HistoryStore::open(directory.path())?;
+    store.append_operations(&reserved.durable, true)?;
+    assert!(
+        matches!(store.operations()?, OperationalState::Ready(replay) if replay.state.runtime_id_high_water == 4)
+    );
+    Ok(())
 }
 
 fn observe_transaction_input(transaction: &crfty_core::OutputTransaction) -> MediaObservation {

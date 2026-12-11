@@ -2380,6 +2380,7 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
         Replacement::KeepOriginal,
     );
     output.run_id = RunId(2);
+    output.input_identity = destructive("input", 10_000);
     let live_remux = ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
         input_size: 10_000,
         output_size: 20,
@@ -2471,7 +2472,7 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
             started_run,
             Some(&output),
             &ItemOutcome::Converted(CompletionEvidence::LiveRemux {
-                input_size: 10_000,
+                input_size: 10,
                 output_size: 20,
             }),
         )
@@ -2482,7 +2483,7 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
             started_run,
             Some(&output),
             &ItemOutcome::Converted(CompletionEvidence::LiveEncode {
-                input_size: 10_000,
+                input_size: 10,
                 output_size: 20,
                 encode_decode: DecodeMode::Software,
             }),
@@ -2973,8 +2974,16 @@ fn assert_live_and_replay_agree(
         assert_eq!(applied.reply, SuccessReply::Accepted);
         assert_eq!(applied.durable.len(), 1);
         assert_eq!(restored.state, state.durable);
+        let compacted = replay(&encode_snapshot(
+            "test",
+            UnixMillis(0),
+            restored.next_sequence,
+            &restored.state,
+        )?);
+        assert_eq!(compacted.corruption, None);
+        assert_eq!(compacted.state, restored.state);
         assert_eq!(
-            observations(&restored.state),
+            observations(&compacted.state),
             observations(&state.durable),
             "the observation view agrees across live and replayed state"
         );
@@ -2982,6 +2991,81 @@ fn assert_live_and_replay_agree(
         assert!(applied.is_err());
         assert_eq!(*state, before);
         assert_eq!(restored.state, before.durable);
+    }
+    Ok(())
+}
+
+#[test]
+fn incomplete_media_and_content_size_changes_fail_live_replay_and_snapshots()
+-> Result<(), serde_json::Error> {
+    let mut state = basic_scan_state();
+    let observed = media_observation("synthetic-content");
+    let valid = observe_row(&mut state, 1, &observed);
+    assert_eq!(valid.durable.len(), 1);
+    let invalid_cases: [fn(&mut MediaObservation); 4] = [
+        |observed| observed.metadata.width = 0,
+        |observed| observed.metadata.duration_ms = 0,
+        |observed| observed.metadata.size_bytes += 1,
+        |observed| {
+            observed.path_hash = PathHash("another-synthetic-path".to_owned());
+            observed.binding.identity.size += 1;
+            observed.metadata.size_bytes += 1;
+        },
+    ];
+    for corrupt in invalid_cases {
+        let mut invalid = observed.clone();
+        corrupt(&mut invalid);
+        let invalid = Box::new(invalid);
+        let delta = DurableDelta::MediaObserved {
+            observation: invalid.clone(),
+        };
+        assert_live_and_replay_agree(
+            &mut state,
+            Command::Analysis(AnalysisCommand::ObserveFile {
+                generation: AnalysisGenerationId(1),
+                row_id: AnalysisRowId(1),
+                observation: invalid,
+                import_paths: Vec::new(),
+            }),
+            delta.clone(),
+            false,
+        )?;
+        let mut forged = state.durable.clone();
+        crate::fold(&mut forged, &delta);
+        let bytes = encode_snapshot("test", UnixMillis(0), JournalSequence(1), &forged)?;
+        assert!(replay(&bytes).corruption.is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn snapshot_checks_embedded_run_identity_and_analysis_assessment()
+-> Result<(), Box<dyn std::error::Error>> {
+    let state = active_state().durable;
+    let corruption = |state: &crate::DurableState| {
+        encode_snapshot("test", UnixMillis(0), JournalSequence(1), state)
+            .map(|bytes| replay(&bytes).corruption)
+    };
+    assert!(corruption(&state)?.is_none());
+    let invalid_cases: [fn(&mut ConversionRun); 4] = [
+        |run| run.spec.run_id = RunId(1),
+        |run| run.started_at = None,
+        |run| run.search_assessment = Some(crate::SourceAssessment::PropertiesChanged),
+        |run| {
+            if let Some(result) = &mut run.analysis {
+                result.measurement.score = QualityScore(u16::MAX);
+            }
+        },
+    ];
+    for corrupt in invalid_cases {
+        let mut invalid = state.clone();
+        corrupt(
+            invalid
+                .conversion_runs
+                .get_mut(&RunId(2))
+                .ok_or("missing run")?,
+        );
+        assert!(corruption(&invalid)?.is_some());
     }
     Ok(())
 }

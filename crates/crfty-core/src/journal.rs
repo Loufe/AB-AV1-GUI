@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AppState, DurableDelta, DurableState, JournalSequence, QueueItemState, SessionState,
-    UnixMillis, fold, output::validate_output_delta,
+    AppState, ContentKey, DurableDelta, DurableState, JournalSequence, QueueItemState,
+    SessionState, UnixMillis, Verdict, VerdictKind, fold, media::validate_media_size,
+    output::validate_output_delta, state::runtime_pair_matches,
 };
 
 pub const JOURNAL_SCHEMA_VERSION: u32 = 25;
@@ -283,21 +284,45 @@ pub fn replay(bytes: &[u8]) -> JournalReplay {
 
 fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
     state.validate_runtime_ids()?;
+    validate_retained_queue(state)?;
+    for (path, binding) in &state.paths {
+        binding.validate(path)?;
+        let record = state
+            .records
+            .get(&binding.content_key)
+            .ok_or("snapshot path has no media record")?;
+        validate_media_size(binding.identity.size, record.metadata.size_bytes)?;
+    }
     for (run_id, run) in &state.conversion_runs {
-        if run.spec.run_id != *run_id || run.spec.claim_id.0.checked_add(1) != Some(run_id.0) {
-            return Err("snapshot run has inconsistent identities");
+        run.spec.validate_prepared(*run_id)?;
+        if let Some(source) = &run.spec.source {
+            let record = state
+                .records
+                .get(&source.facts.content_key)
+                .ok_or("snapshot run has no media record")?;
+            validate_media_size(source.identity.size, record.metadata.size_bytes)?;
         }
-        if run.spec.source.as_ref().is_some_and(|source| {
-            source.identity.size != source.facts.size_bytes
-                || !state.records.contains_key(&source.facts.content_key)
-        }) {
-            return Err("snapshot run has inconsistent source facts");
+        match (&run.analysis, run.search_assessment) {
+            (Some(result), Some(assessment)) => run.validate_analysis(result, assessment)?,
+            (None, None) if run.spec.action.selected_analysis().is_none() => {}
+            _ => return Err("snapshot run has inconsistent analysis evidence"),
         }
         if run.outcome.is_some() != run.finished_at.is_some() {
             return Err("snapshot run has inconsistent terminal timing");
         }
+        let output = state.outputs.get(run_id);
+        let expected_content_key = match run.outcome {
+            Some(crate::ItemOutcome::Converted(_) | crate::ItemOutcome::Remuxed(_)) => output
+                .and_then(crate::OutputTransaction::settled_identity)
+                .map(|identity| &identity.content_key),
+            _ => None,
+        };
+        if run.output_content_key.as_ref() != expected_content_key {
+            return Err("snapshot run output key disagrees with its settlement");
+        }
         if let Some(outcome) = &run.outcome {
-            crate::reducer::validate_terminal_evidence(run, state.outputs.get(run_id), outcome)?;
+            crate::reducer::validate_terminal_evidence(run, output, outcome)?;
+            crate::observation::checked_terminal_observation(state, run)?;
         }
     }
     for (run_id, output) in &state.outputs {
@@ -306,21 +331,23 @@ fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
             .get(run_id)
             .ok_or("snapshot output has no run")?;
         output.validate_run(run)?;
-        if let crate::OutputState::Retained { artifact } = &output.state
-            && (artifact.identity.destructive.size == 0
-                || artifact.assessment == crate::SourceAssessment::Matched)
-        {
-            return Err("retained output snapshot has inconsistent evidence");
-        }
+        output.validate_retained_state()?;
     }
     for (key, record) in &state.records {
-        if let Some(verdict) = &record.verdict
-            && let Some(run_id) = verdict.source_run
-            && state.conversion_runs.get(&run_id).is_none_or(|run| {
-                run.spec.content_key() != Some(key) || run.verdict().as_ref() != Some(verdict)
-            })
-        {
-            return Err("snapshot verdict disagrees with its source run");
+        if key.0.is_empty() || record.metadata.size_bytes == 0 {
+            return Err("snapshot media identity is incomplete");
+        }
+        record.metadata.validate_complete()?;
+        for (profile, targets) in &record.analyses {
+            for (target, analysis) in targets {
+                if &analysis.profile != profile || analysis.successful_target != *target {
+                    return Err("snapshot analysis does not match its index");
+                }
+                analysis.validate_consistent()?;
+            }
+        }
+        if let Some(verdict) = &record.verdict {
+            validate_verdict(state, key, verdict)?;
         }
     }
     for imported in state.parked.values().chain(
@@ -330,6 +357,78 @@ fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
             .filter_map(|record| record.imported.as_ref().map(|imported| &imported.record)),
     ) {
         imported.validate()?;
+    }
+    Ok(())
+}
+
+fn validate_retained_queue(state: &DurableState) -> Result<(), &'static str> {
+    let mut active_count = 0;
+    for item in &state.queue {
+        item.output_target.validate()?;
+        let (claim_id, run_id, started) = match item.state {
+            QueueItemState::Queued | QueueItemState::Finished(_) => continue,
+            QueueItemState::Reserved { claim_id, run_id } => (claim_id, run_id, None),
+            QueueItemState::Claimed { claim_id, run_id } => (claim_id, run_id, Some(false)),
+            QueueItemState::Running { claim_id, run_id } => (claim_id, run_id, Some(true)),
+        };
+        active_count += 1;
+        if active_count > 1
+            || run_id.0 != state.runtime_id_high_water
+            || !runtime_pair_matches(claim_id, run_id)
+        {
+            return Err("snapshot queue has inconsistent active identities");
+        }
+        match started {
+            None => crate::reducer::validate_reservation(state, item.id, claim_id, run_id)?,
+            Some(started) => {
+                let run = state
+                    .conversion_runs
+                    .get(&run_id)
+                    .ok_or("snapshot claim has no run")?;
+                if !run.spec.matches_queue_item(item)
+                    || run.spec.claim_id != claim_id
+                    || run.outcome.is_some()
+                    || started != run.started_at.is_some()
+                {
+                    return Err("snapshot active run disagrees with its queue item");
+                }
+            }
+        }
+    }
+    for (run_id, run) in &state.conversion_runs {
+        if run.outcome.is_none()
+            && !state.queue.iter().any(|item| {
+                matches!(item.state,
+                    QueueItemState::Claimed { run_id: active, .. }
+                    | QueueItemState::Running { run_id: active, .. } if active == *run_id)
+            })
+        {
+            return Err("snapshot unfinished run has no active queue item");
+        }
+    }
+    Ok(())
+}
+
+fn validate_verdict(
+    state: &DurableState,
+    key: &ContentKey,
+    verdict: &Verdict,
+) -> Result<(), &'static str> {
+    if let Some(run_id) = verdict.source_run {
+        if state.conversion_runs.get(&run_id).is_none_or(|run| {
+            run.spec.content_key() != Some(key) || run.verdict().as_ref() != Some(verdict)
+        }) {
+            return Err("verdict disagrees with its source run");
+        }
+    } else if matches!(
+        verdict.kind,
+        VerdictKind::Remuxed { .. }
+            | VerdictKind::Converted {
+                output_content_key: Some(_),
+                ..
+            }
+    ) {
+        return Err("verdict with a verified output requires a source run");
     }
     Ok(())
 }
@@ -431,24 +530,18 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             }
         }
         DurableDelta::MediaObserved { observation } => {
-            if observation.path_hash.0.is_empty()
-                || observation.binding.content_key.0.is_empty()
-                || observation.binding.identity.size == 0
-                || observation.metadata.duration_ms == 0
-                || observation.metadata.width == 0
-                || observation.metadata.height == 0
-            {
-                return Err("media observation is incomplete");
+            observation.validate()?;
+            if let Some(previous) = state.records.get(&observation.binding.content_key) {
+                validate_media_size(
+                    previous.metadata.size_bytes,
+                    observation.metadata.size_bytes,
+                )?;
             }
         }
         DurableDelta::ItemPrepared { spec } => {
-            spec.execution.validate()?;
+            spec.validate_prepared(spec.run_id)?;
             let matches_item = state.queue.iter().any(|item| {
-                item.id == spec.item_id
-                    && item.input == spec.input
-                    && item.operation == spec.operation
-                    && item.intent == spec.intent
-                    && item.output_target == spec.output_target
+                spec.matches_queue_item(item)
                     && matches!(
                         item.state,
                         QueueItemState::Reserved {
@@ -571,9 +664,12 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             import_path,
             content_key,
             imported,
-            ..
+            verdict,
         } => {
             imported.validate()?;
+            if let Some(verdict) = verdict {
+                validate_verdict(state, content_key, verdict)?;
+            }
             let Some(parked) = state.parked.get(import_path) else {
                 return Err("adoption references a record that is not parked");
             };

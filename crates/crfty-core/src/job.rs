@@ -514,6 +514,39 @@ pub struct JobSpec {
 }
 
 impl JobSpec {
+    pub(crate) fn matches_queue_item(&self, item: &crate::QueueItem) -> bool {
+        self.item_id == item.id
+            && self.input == item.input
+            && self.operation == item.operation
+            && self.intent == item.intent
+            && self.output_target == item.output_target
+    }
+
+    pub(crate) fn validate_prepared(&self, run_id: crate::RunId) -> Result<(), &'static str> {
+        if self.run_id != run_id || !crate::state::runtime_pair_matches(self.claim_id, run_id) {
+            return Err("prepared run has inconsistent identities");
+        }
+        self.output_target.validate()?;
+        self.execution.validate()?;
+        if let Some(source) = &self.source {
+            crate::media::validate_media_identity(
+                &source.path_hash,
+                &source.facts.content_key,
+                &source.identity,
+            )?;
+            crate::media::validate_media_dimensions(
+                source.facts.width,
+                source.facts.height,
+                source.facts.duration_ms,
+            )?;
+            crate::media::validate_media_size(source.identity.size, source.facts.size_bytes)?;
+        }
+        if let Some(selected) = self.action.selected_analysis() {
+            selected.validate_reusable_for(&self.execution)?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn content_key(&self) -> Option<&crate::ContentKey> {
         self.source.as_ref().map(|source| &source.facts.content_key)
