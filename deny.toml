@@ -12,11 +12,8 @@ allow = [
     "BSD-3-Clause",
     "BSL-1.0",
     "CC0-1.0",
-    # webpki-root-certs ships the Mozilla CA bundle under CDLA-Permissive-2.0
-    # (data license, no obligations on binaries embedding the data).
-    "CDLA-Permissive-2.0",
     "GPL-3.0-or-later",
-    # ring and the rustls tree.
+    # libloading 0.8.
     "ISC",
     # tempfile is reused by shell delegation tests; its MIT/Apache-2.0
     # licenses and registry source are already covered by this policy.
