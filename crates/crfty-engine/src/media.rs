@@ -436,11 +436,11 @@ pub fn source_observation(path: &Path) -> io::Result<SourceObservation> {
 #[cfg(windows)]
 pub fn source_observation(path: &Path) -> io::Result<SourceObservation> {
     use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt as _};
-    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 
     let file = OpenOptions::new()
         .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
         .open(path)?;
     observe_open_file(&file)
 }

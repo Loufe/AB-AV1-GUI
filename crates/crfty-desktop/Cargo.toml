@@ -14,7 +14,7 @@ path = "src/main.rs"
 crfty-core = { path = "../crfty-core" }
 crfty-engine = { path = "../crfty-engine" }
 directories = "6.0.0"
-eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.38.0", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 egui_plot = "0.39.0"
 fastframe-ui = { git = "https://github.com/crmne/fastframe", rev = "f142683166d072838277c8502e83786d492c00b2" }
 jiff = "1.1.0"
@@ -22,6 +22,7 @@ rfd = "0.17.2"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+egui = { version = "0.38.0", default-features = false, features = ["accesskit"] }
 egui_kittest = { version = "0.38.0", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
 
