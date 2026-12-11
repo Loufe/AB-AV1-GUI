@@ -59,4 +59,7 @@ jobs:
       - name: Install dependency tools
         run: cargo install --locked --version 0.20.2 cargo-deny
       - name: Check dependency policy
-        run: cargo deny check
+        run: |
+          cargo deny check bans licenses sources
+          cargo deny --target x86_64-unknown-linux-gnu check advisories
+          cargo deny --target x86_64-pc-windows-msvc check advisories

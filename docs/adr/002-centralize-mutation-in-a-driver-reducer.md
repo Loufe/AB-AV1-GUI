@@ -21,7 +21,7 @@ The application coordinates UI commands, scans, long-running conversions, durabl
 * Lock-based shared state
 * An actor framework and multiple state owners
 * One synchronous driver owning state and applying a pure reducer
-* Make the core and the driver async throughout (rejected: Tokio belongs only inside the dedicated ab-av1 adapter, which needs it because upstream spawns local futures; state ownership stays synchronous)
+* Make the core and the driver async throughout (rejected: only Windows process supervision needs Tokio for the Job wrapper. State ownership stays synchronous)
 * Accept one command per settings field (rejected: sprawl observed in the field, where a comparable application grew a command per knob; one settings object means one command, applied and emitted only after the write durably succeeds)
 
 ## Decision outcome

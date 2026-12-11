@@ -21,7 +21,9 @@ Each crate carries its own AGENTS.md with subsystem rules.
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
-cargo deny check
+cargo deny check bans licenses sources
+cargo deny --target x86_64-unknown-linux-gnu check advisories
+cargo deny --target x86_64-pc-windows-msvc check advisories
 rumdl check . --deny-config-warnings
 vale --glob='!{**/AGENTS.md,**/CLAUDE.md,docs/templates/*.md}' --minAlertLevel=error README.md docs
 vale --glob='!{**/AGENTS.md,**/CLAUDE.md,docs/templates/*.md}' --filter='.Name == "CRFty.Readability"' --minAlertLevel=suggestion --no-exit README.md docs
