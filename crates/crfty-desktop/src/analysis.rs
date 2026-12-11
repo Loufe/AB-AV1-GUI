@@ -17,6 +17,7 @@ use crate::{
 pub(crate) struct AnalysisView {
     generation: Option<AnalysisGenerationId>,
     table: TableState,
+    table_id: Option<egui::Id>,
     visible: Vec<AnalysisRowId>,
     revision: Option<u64>,
     filter: String,
@@ -35,8 +36,18 @@ impl AnalysisView {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
         let current = model.analysis.current.as_ref();
         let generation = current.map(|current| current.id);
+        let filter_id = ui.make_persistent_id("analysis-filter");
         if self.generation != generation {
             self.generation = generation;
+            if let Some(table_id) = self.table_id.take()
+                && generation.is_some()
+            {
+                ui.memory_mut(|memory| {
+                    if memory.has_focus(table_id) {
+                        memory.request_focus(filter_id);
+                    }
+                });
+            }
             self.table = TableState::default();
             self.revision = None;
             self.filter.clear();
@@ -86,7 +97,7 @@ impl AnalysisView {
                     .clicked()
                 {
                     let generation = current.id;
-                    actions.command(ui.ctx(), View::Analysis, "basic scan", move |sender| {
+                    actions.analysis_command(ui.ctx(), generation, "basic scan", move |sender| {
                         sender
                             .begin_analysis_basic_scan(generation)
                             .map_err(|error| error.to_string())?;
@@ -100,9 +111,10 @@ impl AnalysisView {
                     )
                     .clicked()
                 {
-                    actions.command(ui.ctx(), View::Analysis, "cancel scan", move |sender| {
+                    let generation = current.id;
+                    actions.analysis_command(ui.ctx(), generation, "cancel scan", move |sender| {
                         sender
-                            .cancel_analysis()
+                            .cancel_analysis(generation)
                             .map_err(|error| error.to_string())?;
                         Ok(Completion::Done)
                     });
@@ -126,7 +138,7 @@ impl AnalysisView {
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("Filter");
             needs_filter |= ui
-                .text_edit_singleline(&mut self.filter)
+                .add(egui::TextEdit::singleline(&mut self.filter).id(filter_id))
                 .labelled_by(label.id)
                 .changed();
             let previous = self.sort;
@@ -186,9 +198,9 @@ impl AnalysisView {
                         }
                     };
                     let generation = current.id;
-                    actions.command(
+                    actions.analysis_command(
                         ui.ctx(),
-                        View::Analysis,
+                        generation,
                         "queue Analysis files",
                         move |sender| {
                             let summary = sender
@@ -211,7 +223,7 @@ impl AnalysisView {
                                 };
                                 let _ = write!(message, "\n{count} skipped · {why}");
                             }
-                            Ok(Completion::Analysis(generation, message))
+                            Ok(Completion::Message(message))
                         },
                     );
                 }
@@ -244,8 +256,8 @@ impl AnalysisView {
             .selection
             .cursor()
             .and_then(|key| current.rows.get(&AnalysisRowId(key)));
-        Table::new(&mut self.table, &columns)
-            .id_salt("analysis-table")
+        let table = Table::new(&mut self.table, &columns)
+            .id_salt(("analysis-table", current.id.0))
             .accessibility_label("Analysis files")
             .stripe(true)
             .multi_select(true)
@@ -259,6 +271,7 @@ impl AnalysisView {
                     ids: &self.visible,
                 },
             );
+        self.table_id = Some(table.response.id);
         if let Some(row) = details {
             show_details(ui, row);
         }
@@ -531,9 +544,10 @@ impl TableDelegate for Rows<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, sync::mpsc};
 
-    use crfty_core::AnalysisDisplayText;
+    use crfty_core::{AnalysisDelta, AnalysisDisplayText, AnalysisSnapshot, EphemeralDelta};
+    use crfty_engine::driver::{DesktopSnapshot, DriverEvent};
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
@@ -555,13 +569,17 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_selection_survives_live_rows_and_clears_on_replacement() {
+    fn keyboard_selection_survives_live_rows_and_stream_recovery()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut model = Model::default();
+        let (send, events) = mpsc::channel();
+        let first = AnalysisGenerationId(1);
+        let replacement = AnalysisGenerationId(2);
         let rows = (4..10_004).map(|id| (AnalysisRowId(id), file(id, &format!("video-{id}.mkv"))));
         model.analysis.current = Some(AnalysisGeneration {
-            id: AnalysisGenerationId(1),
+            id: first,
             roots: Vec::new(),
-            activity: AnalysisActivity::Discovered,
+            activity: AnalysisActivity::Discovering,
             rows: BTreeMap::from_iter(
                 [
                     (AnalysisRowId(2), file(2, "alpha.mkv")),
@@ -574,7 +592,8 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1000.0, 700.0))
             .build_ui_state(
-                |ui, (view, model, actions): &mut (AnalysisView, Model, Actions)| {
+                move |ui, (view, model, actions): &mut (AnalysisView, Model, Actions)| {
+                    model.drain_events(&events, ui.ctx());
                     view.show(ui, model, actions);
                 },
                 (AnalysisView::default(), model, Actions::default()),
@@ -582,9 +601,9 @@ mod tests {
         harness
             .get_by_role_and_label(egui::Role::Row, "alpha.mkv, Discovered, —")
             .click();
-        harness.run();
+        harness.run_steps(3);
         harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
-        harness.run();
+        harness.run_steps(3);
         let selected = |view: &AnalysisView| {
             view.table
                 .selection
@@ -592,23 +611,108 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>()
         };
         assert_eq!(selected(&harness.state().0), [2, 3].into_iter().collect());
+        assert!(harness.query_all_by_role(egui::Role::Row).count() < 100);
 
-        let model = &mut harness.state_mut().1;
-        if let Some(generation) = model.analysis.current.as_mut() {
-            generation
-                .rows
-                .insert(AnalysisRowId(1), file(1, "aardvark.mkv"));
-        }
-        model.analysis_revision += 1;
-        harness.run();
-        assert_eq!(selected(&harness.state().0), [2, 3].into_iter().collect());
+        harness
+            .get_by_role_and_label(egui::Role::ComboBox, "Sort")
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label("File name").click();
+        harness.run_steps(3);
+        harness
+            .get_by_role_and_label(egui::Role::TextInput, "Filter")
+            .click();
+        harness.run_steps(3);
+        harness.event(egui::Event::Text("beta".to_owned()));
+        send.send(DriverEvent::Ephemeral(EphemeralDelta::Analysis(
+            AnalysisDelta::RowsUpserted {
+                generation: first,
+                rows: vec![file(10_004, "beta-added.mkv")],
+            },
+        )))?;
+        harness.run_steps(3);
+        let (view, model, _) = harness.state();
+        assert_eq!(selected(view), [2, 3].into_iter().collect());
+        assert_eq!(view.visible, [AnalysisRowId(10_004), AnalysisRowId(3)]);
+        harness.get_by_value("2 selected · 2 visible · 1 selected hidden by filter");
+        let mut recovered = model.analysis.clone();
+        let recovered_generation = recovered.current.as_mut().ok_or("missing generation")?;
+        recovered_generation
+            .rows
+            .insert(AnalysisRowId(10_005), file(10_005, "beta-added-later.mkv"));
+        send.send(DriverEvent::ViewSnapshot(Box::new(DesktopSnapshot {
+            app: Default::default(),
+            analysis: recovered,
+            tools: Default::default(),
+            session: Default::default(),
+            aggregates: Default::default(),
+            telemetry: None,
+            degraded: None,
+        })))?;
+        harness.run_steps(3);
+        let (view, _, _) = harness.state();
+        assert_eq!(selected(view), [2, 3].into_iter().collect());
+        assert_eq!(
+            view.visible,
+            [
+                AnalysisRowId(10_005),
+                AnalysisRowId(10_004),
+                AnalysisRowId(3)
+            ]
+        );
 
-        let model = &mut harness.state_mut().1;
-        if let Some(generation) = model.analysis.current.as_mut() {
-            generation.id = AnalysisGenerationId(2);
-        }
-        model.analysis_revision += 1;
-        harness.run();
+        harness
+            .get_by_role_and_label(egui::Role::Row, "beta.mkv, Discovered, —")
+            .click();
+        harness.run_steps(3);
+        let table_id = harness.state().0.table_id.ok_or("missing table")?;
+        assert!(harness.ctx.memory(|memory| memory.has_focus(table_id)));
+        send.send(DriverEvent::Ephemeral(EphemeralDelta::Analysis(
+            AnalysisDelta::Reset {
+                snapshot: Box::new(AnalysisSnapshot {
+                    current: Some(AnalysisGeneration {
+                        id: replacement,
+                        roots: Vec::new(),
+                        activity: AnalysisActivity::Discovering,
+                        rows: BTreeMap::new(),
+                    }),
+                }),
+            },
+        )))?;
+        harness.run_steps(3);
         assert!(selected(&harness.state().0).is_empty());
+        harness.event(egui::Event::Text("new".to_owned()));
+        send.send(DriverEvent::Ephemeral(EphemeralDelta::Analysis(
+            AnalysisDelta::RowsUpserted {
+                generation: replacement,
+                rows: vec![
+                    file(2, "new-a.mkv"),
+                    file(3, "new-b.mkv"),
+                    file(4, "other.mkv"),
+                ],
+            },
+        )))?;
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.filter, "new");
+        assert!(
+            harness
+                .query_all_by_value("0 selected · 2 visible")
+                .next()
+                .is_some()
+        );
+        let table_id = harness
+            .state()
+            .0
+            .table_id
+            .ok_or("missing replacement table")?;
+        harness
+            .get_by_role_and_label(egui::Role::Table, "Analysis files")
+            .focus();
+        harness.run_steps(3);
+        assert!(harness.ctx.memory(|memory| memory.has_focus(table_id)));
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.table.selection.cursor(), Some(2));
+        Ok(())
     }
 }

@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crfty_core::{SessionState, ToolsCommand};
+use crfty_core::{AnalysisGenerationId, SessionState, ToolsCommand};
 use crfty_engine::{
     coordinator::{EngineRuntime, UserCommandSender},
     os_actions::OsActionError,
@@ -53,17 +53,26 @@ impl View {
 pub(crate) enum Completion {
     Done,
     Message(String),
-    Analysis(crfty_core::AnalysisGenerationId, String),
     Path(PathField, Option<PathBuf>),
     Release(ReleaseCheck),
     Queued(crfty_core::QueueAddSummary),
     Statistics(Box<crfty_core::StatisticsPayload>),
 }
 
-type ActionTask = (View, Task<Completion>);
+struct ActionTask {
+    view: View,
+    generation: Option<AnalysisGenerationId>,
+    task: Task<Completion>,
+}
+
+struct Feedback {
+    generation: Option<AnalysisGenerationId>,
+    result: Result<String, String>,
+}
 
 enum Lane {
     Control,
+    Analysis(AnalysisGenerationId),
     Files,
 }
 
@@ -72,7 +81,7 @@ pub(crate) struct Actions {
     commands: Option<UserCommandSender>,
     control: Option<ActionTask>,
     files: Option<ActionTask>,
-    feedback: BTreeMap<View, Result<String, String>>,
+    feedback: BTreeMap<View, Feedback>,
 }
 
 impl Actions {
@@ -99,6 +108,16 @@ impl Actions {
             accepted(sender.submit_tools(ToolsCommand::Rediscover))?;
             Ok(Completion::Done)
         });
+    }
+
+    pub(crate) fn analysis_command(
+        &mut self,
+        ctx: &egui::Context,
+        generation: AnalysisGenerationId,
+        name: &'static str,
+        work: impl FnOnce(UserCommandSender) -> Result<Completion, String> + Send + 'static,
+    ) {
+        self.submit(Lane::Analysis(generation), ctx, View::Analysis, name, work);
     }
 
     pub(crate) fn files(
@@ -132,9 +151,10 @@ impl Actions {
         name: &'static str,
         work: impl FnOnce(UserCommandSender) -> Result<Completion, String> + Send + 'static,
     ) -> bool {
-        let slot = match lane {
-            Lane::Control => &mut self.control,
-            Lane::Files => &mut self.files,
+        let (slot, generation) = match lane {
+            Lane::Control => (&mut self.control, None),
+            Lane::Analysis(generation) => (&mut self.control, Some(generation)),
+            Lane::Files => (&mut self.files, None),
         };
         if slot.is_some() {
             return false;
@@ -145,39 +165,50 @@ impl Actions {
         self.feedback.remove(&view);
         match Task::spawn(ctx, name, move || work(sender)) {
             Ok(task) => {
-                *slot = Some((view, task));
+                *slot = Some(ActionTask {
+                    view,
+                    generation,
+                    task,
+                });
                 true
             }
             Err(error) => {
-                self.feedback.insert(view, Err(error));
+                self.feedback.insert(
+                    view,
+                    Feedback {
+                        generation,
+                        result: Err(error),
+                    },
+                );
                 false
             }
         }
     }
 
     fn settle(&mut self, context: &egui::Context, settings: &mut SettingsView, model: &mut Model) {
+        let current = model.analysis.current.as_ref().map(|current| current.id);
+        self.feedback
+            .retain(|_, feedback| feedback.generation.is_none() || feedback.generation == current);
         for slot in [&mut self.control, &mut self.files] {
-            let Some((view, task)) = slot.as_mut() else {
+            let Some(action) = slot.as_mut() else {
                 continue;
             };
-            let Some(result) = task.poll(context) else {
+            let Some(result) = action.task.poll(context) else {
                 continue;
+            };
+            let ActionTask {
+                view, generation, ..
+            } = *action;
+            *slot = None;
+            if generation.is_some() && generation != current {
+                continue;
+            }
+            let mut show_result = |result| {
+                self.feedback.insert(view, Feedback { generation, result });
             };
             match result {
                 Ok(Completion::Done) => {}
-                Ok(Completion::Message(message)) => {
-                    self.feedback.insert(*view, Ok(message));
-                }
-                Ok(Completion::Analysis(generation, message)) => {
-                    if model
-                        .analysis
-                        .current
-                        .as_ref()
-                        .is_some_and(|current| current.id == generation)
-                    {
-                        self.feedback.insert(*view, Ok(message));
-                    }
-                }
+                Ok(Completion::Message(message)) => show_result(Ok(message)),
                 Ok(Completion::Path(field, path)) => settings.choose_path(field, path),
                 Ok(Completion::Queued(summary)) => {
                     use std::fmt::Write as _;
@@ -193,22 +224,19 @@ impl Actions {
                 }
                 Ok(Completion::Release(release)) => settings.release = Some(release),
                 Ok(Completion::Statistics(statistics)) => model.statistics = Some(*statistics),
-                Err(error) => {
-                    self.feedback.insert(*view, Err(error));
-                }
+                Err(error) => show_result(Err(error)),
             }
-            *slot = None;
         }
     }
 
     fn show_feedback(&self, ui: &mut egui::Ui, view: View) {
-        match self.feedback.get(&view) {
+        match self.feedback.get(&view).map(|feedback| &feedback.result) {
             Some(Ok(message)) => crate::display::status(ui, message, false),
             Some(Err(message)) => crate::display::status(ui, message, true),
             None if [&self.control, &self.files]
                 .into_iter()
                 .flatten()
-                .any(|(owner, _)| *owner == view) =>
+                .any(|action| action.view == view) =>
             {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -345,7 +373,11 @@ impl Desktop {
                 self.close = Close::WaitingForWorkers;
             }
             Close::StopAfterFile | Close::ForceStop
-                if matches!(self.actions.feedback.get(&View::Queue), Some(Err(_))) =>
+                if self
+                    .actions
+                    .feedback
+                    .get(&View::Queue)
+                    .is_some_and(|feedback| feedback.result.is_err()) =>
             {
                 self.close = Close::Open;
                 self.view = View::Queue;
@@ -573,6 +605,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn analysis_replacement_clears_feedback_and_late_command_errors() -> Result<(), String> {
+        use std::time::{Duration, Instant};
+
+        let mut actions = Actions::default();
+        let context = egui::Context::default();
+        let first = AnalysisGenerationId(1);
+        let replacement = AnalysisGenerationId(2);
+        let mut model = Model::default();
+        model.analysis.current = Some(crfty_core::AnalysisGeneration {
+            id: first,
+            activity: crfty_core::AnalysisActivity::Discovered,
+            roots: Vec::new(),
+            rows: BTreeMap::new(),
+        });
+        let mut settings = SettingsView::default();
+        actions.feedback.insert(
+            View::Analysis,
+            Feedback {
+                generation: Some(first),
+                result: Ok("Added 1 to the queue".to_owned()),
+            },
+        );
+        actions.settle(&context, &mut settings, &mut model);
+        assert!(actions.feedback.contains_key(&View::Analysis));
+
+        let current = model
+            .analysis
+            .current
+            .as_mut()
+            .ok_or("missing generation")?;
+        current.id = replacement;
+        actions.control = Some(ActionTask {
+            view: View::Analysis,
+            generation: Some(first),
+            task: Task::spawn(&egui::Context::default(), "fixture", || {
+                Err("stale cancellation".to_owned())
+            })?,
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while actions.control.is_some() && Instant::now() < deadline {
+            actions.settle(&context, &mut settings, &mut model);
+            std::thread::yield_now();
+        }
+        assert!(actions.control.is_none());
+        assert!(!actions.feedback.contains_key(&View::Analysis));
+        Ok(())
+    }
+
+    #[test]
     fn committing_tool_paths_and_rechecking_enable_queue_in_the_same_session()
     -> Result<(), Box<dyn std::error::Error>> {
         use crfty_core::{AnalysisIntent, ExecutionSettings, Operation};
@@ -741,13 +822,14 @@ mod tests {
         let context = egui::Context::default();
         let mut desktop = Desktop::default();
         let (release, wait) = mpsc::channel();
-        desktop.actions.files = Some((
-            View::History,
-            Task::spawn(&context, "fixture", move || {
+        desktop.actions.files = Some(ActionTask {
+            view: View::History,
+            generation: None,
+            task: Task::spawn(&context, "fixture", move || {
                 wait.recv().map_err(|error| error.to_string())?;
                 Ok(Completion::Done)
             })?,
-        ));
+        });
 
         let mut input = egui::RawInput::default();
         input

@@ -295,39 +295,44 @@ impl AnalysisRuntime {
         Ok(())
     }
 
-    pub(crate) fn cancel(&self) -> Result<(), AnalysisError> {
+    pub(crate) fn cancel(&self, generation: AnalysisGenerationId) -> Result<(), AnalysisError> {
         let _gate = lock(&self.start_gate);
-        let generation = {
+        {
             let mut state = lock(&self.control.state);
             if state.shutting_down {
                 return Err(AnalysisError::ShuttingDown);
             }
-            let generation = state
+            if !state
                 .current_registry
                 .as_ref()
-                .map(|registry| lock(registry).generation);
-            if generation.is_some() && state.cancelled_generation == generation {
+                .is_some_and(|registry| lock(registry).generation == generation)
+            {
+                return Err(AnalysisError::Rejected(
+                    "Cancel scan names a stale Analysis generation".to_owned(),
+                ));
+            }
+            if state.cancelled_generation == Some(generation) {
                 return Ok(());
             }
             if let Some(pending) = state.pending.take() {
                 pending.cancellation().cancel();
             }
-            if let Some((_, active)) = &state.active {
+            if let Some((active_generation, active)) = &state.active
+                && *active_generation == generation
+            {
                 active.cancel();
             }
-            state.cancelled_generation = generation;
-            generation
-        };
-        let Some(generation) = generation else {
-            return Ok(());
-        };
+        }
         match self
             .commands
             .submit(Command::Analysis(AnalysisCommand::SetActivity {
                 generation,
                 activity: AnalysisActivity::Cancelled,
             }))? {
-            Reply::Accepted => Ok(()),
+            Reply::Accepted => {
+                lock(&self.control.state).cancelled_generation = Some(generation);
+                Ok(())
+            }
             Reply::Rejected { reason } | Reply::DurabilityUnknown { reason } => {
                 Err(AnalysisError::Rejected(reason))
             }
