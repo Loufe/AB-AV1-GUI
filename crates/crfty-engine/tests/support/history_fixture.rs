@@ -6,7 +6,7 @@ use std::{
 };
 
 use crfty_core::{ImportCandidate, SessionState, UnixMillis};
-use crfty_engine::history_store::{Candidate, HistoryStore};
+use crfty_engine::history_store::HistoryStore;
 
 mod history_facts;
 
@@ -27,15 +27,10 @@ fn abort_at(label: &str) -> ! {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
-    let candidate = match arguments.next().as_deref() {
-        Some("rusqlite") => Candidate::Rusqlite,
-        Some("turso") => Candidate::Turso,
-        _ => return Err("unknown storage candidate".into()),
-    };
     let directory = arguments.next().ok_or("missing synthetic data directory")?;
     let action = arguments.next().ok_or("missing crash action")?;
     let cut = arguments.next().ok_or("missing crash boundary")?;
-    let mut store = HistoryStore::open(candidate, Path::new(&directory))?;
+    let mut store = HistoryStore::open(Path::new(&directory))?;
     match action.as_str() {
         "lock" => {
             println!("locked");

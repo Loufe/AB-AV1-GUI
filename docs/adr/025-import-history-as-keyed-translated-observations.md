@@ -9,7 +9,7 @@ date: 2026-09-30
 
 ADR-024 makes one immutable observation the unit of History and identifies a translated observation by its import origin and the origin's record key, never by a readable path. The shipped import path predates that decision (ADR-015). It parks each V2 record under its normalized readable path, adopts it onto a content record when a queued file later matches that path, and fills an absent decision instant with the import instant. Adoption is how imported facts acquire a content key and a verdict. The parked inbox, the adopted-path guard set, and retained provenance exist to keep adoption idempotent.
 
-The alpha requires strict, idempotent import v1 into the same observation model as native work, with deterministic duplicate, conflict, and rejection outcomes. The question is how imported history enters History: what identifies a translated observation, what it may claim, whether it still adopts onto current files, and how a re-import, a changed re-export, or an invalid file behaves.
+V2 History import is a post-alpha V3 feature. It requires strict, idempotent import into the same observation model as native work, with deterministic duplicate, conflict, and rejection outcomes. The question is how imported history enters History: what identifies a translated observation, what it may claim, whether it still adopts onto current files, and how a re-import, a changed re-export, or an invalid file behaves.
 
 ## Decision drivers
 

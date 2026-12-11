@@ -216,19 +216,11 @@ impl Drop for LineBuffer {
     }
 }
 
-/// Initializes the global logging pipeline. Idempotent; never fails the
-/// application — every degradation (unusable folder, unopenable file) is
-/// reported and the sink continues on stderr alone.
-///
-/// The settings peek is deliberately lenient and read-only: an unreadable or
-/// invalid config yields defaults here, and the driver later owns the real
-/// load (including quarantine). Startup ordering: tracing first,
-/// then lock, then durable state.
-pub fn init(default_log_dir: &Path, config_path: &Path) {
+/// Starts logging from Settings loaded under the data-directory lock.
+pub(crate) fn init(default_log_dir: &Path, settings: &Settings) {
     if CONTROL.get().is_some() {
         return;
     }
-    let settings = peek_settings(config_path);
     let mut scrubber = PathScrubber::new(cfg!(windows));
     scrubber.set_configured_folders(
         settings.last_input_folder.as_deref(),
@@ -237,13 +229,13 @@ pub fn init(default_log_dir: &Path, config_path: &Path) {
     let mut notes: Vec<String> = Vec::new();
     let active_dir = resolve_directory(default_log_dir, settings.log_folder.as_deref(), &mut notes);
     let base_name = launch_file_name(unix_now_seconds());
-    let file = match open_append(&active_dir.join(&base_name)) {
-        Ok((file, _written)) => Some(file),
+    let (file, written) = match open_append(&active_dir.join(&base_name)) {
+        Ok((file, written)) => (Some(file), written),
         Err(error) => {
             notes.push(format!(
                 "failed to open a log file; continuing on stderr only: {error}"
             ));
-            None
+            (None, 0)
         }
     };
     let control = Arc::new(LogControl {
@@ -255,7 +247,7 @@ pub fn init(default_log_dir: &Path, config_path: &Path) {
             active_dir: active_dir.clone(),
             base_name,
             file,
-            written: 0,
+            written,
             write_error_reported: false,
         }),
     });
@@ -264,10 +256,7 @@ pub fn init(default_log_dir: &Path, config_path: &Path) {
     }
     let file_targets = Targets::new()
         .with_default(LevelFilter::INFO)
-        .with_target("crfty_core", LevelFilter::DEBUG)
-        .with_target("crfty_engine", LevelFilter::DEBUG)
-        .with_target("crfty_shell", LevelFilter::DEBUG)
-        .with_target("ab_av1", LevelFilter::DEBUG);
+        .with_target("crfty", LevelFilter::DEBUG);
     let subscriber = tracing_subscriber::registry()
         .with(
             fmt::layer()
@@ -361,48 +350,52 @@ pub fn scrub_log_files() -> Result<ScrubOutcome, String> {
     let Some(control) = CONTROL.get() else {
         return Err("logging is not initialized".to_owned());
     };
+    scrub_logs(control).inspect_err(|error| tracing::warn!(%error, "Log scrub failed"))
+}
+
+fn scrub_logs(control: &LogControl) -> Result<ScrubOutcome, String> {
     let mut state = control.lock();
-    let directory = state.active_dir.clone();
-    let scrubber = state.scrubber.clone();
-    let active_path = directory.join(&state.base_name);
-    let had_file = state.file.take().is_some();
+    let paths = log_files_in(&state.active_dir)
+        .map_err(|error| format!("Could not list the log folder: {error}"))?;
+    let active_path = state.active_dir.join(&state.base_name);
+    state.file = None;
     let mut outcome = ScrubOutcome {
         total: 0,
         modified: 0,
         failed: 0,
     };
-    let mut failures: Vec<String> = Vec::new();
-    for path in log_files_in(&directory) {
+    let mut first_failure = None;
+    for path in paths {
         outcome.total += 1;
-        match scrub_one_file(&path, &scrubber) {
+        match scrub_one_file(&path, &state.scrubber) {
             Ok(true) => outcome.modified += 1,
             Ok(false) => {}
             Err(error) => {
                 outcome.failed += 1;
-                failures.push(format!("{}: {error}", path.display()));
+                first_failure.get_or_insert((path, error));
             }
         }
     }
-    if had_file {
-        match open_append(&active_path) {
-            Ok((file, written)) => {
-                state.file = Some(file);
-                state.written = written;
-            }
-            Err(error) => failures.push(format!("failed to reopen the active log: {error}")),
+    let reopened = match open_append(&active_path) {
+        Ok((file, written)) => {
+            state.file = Some(file);
+            state.written = written;
+            state.write_error_reported = false;
+            Ok(())
         }
-    }
+        Err(error) => Err(format!("Could not reopen the active log: {error}")),
+    };
     drop(state);
-    for failure in failures {
-        tracing::warn!("log scrub: {failure}");
+    if let Some((path, error)) = first_failure {
+        tracing::warn!(failed = outcome.failed, first_file = %path.display(), %error, "Could not scrub log files");
     }
     tracing::info!(
         total = outcome.total,
         modified = outcome.modified,
         failed = outcome.failed,
-        "log scrub finished"
+        "log scrub file counts"
     );
-    Ok(outcome)
+    reopened.map(|()| outcome)
 }
 
 /// Scrubs one file; `Ok(true)` when the content changed and was atomically
@@ -434,13 +427,6 @@ fn scrub_text(text: &str, scrubber: &PathScrubber) -> String {
     output
 }
 
-fn peek_settings(config_path: &Path) -> Settings {
-    fs::read(config_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
-        .unwrap_or_default()
-}
-
 fn resolve_directory(
     default_dir: &Path,
     configured: Option<&Path>,
@@ -467,27 +453,33 @@ fn open_append(path: &Path) -> Result<(fs::File, u64), io::Error> {
         .create(true)
         .append(true)
         .open(path)?;
-    let written = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    let written = file.metadata()?.len();
     Ok((file, written))
 }
 
-fn log_files_in(directory: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension().is_some_and(|extension| extension == "log") && path.is_file()
-        })
-        .collect();
+fn log_files_in(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "log")
+            && path.metadata()?.is_file()
+        {
+            paths.push(path);
+        }
+    }
     paths.sort();
-    paths
+    Ok(paths)
 }
 
 fn prune_old_launches(directory: &Path) {
-    let names: Vec<String> = log_files_in(directory)
+    let paths = match log_files_in(directory) {
+        Ok(paths) => paths,
+        Err(error) => {
+            tracing::warn!(%error, "Could not list older log files for pruning");
+            return;
+        }
+    };
+    let names: Vec<String> = paths
         .iter()
         .filter_map(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned())
@@ -515,9 +507,69 @@ fn unix_now_seconds() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use tempfile::tempdir;
 
-    use super::{ScrubOutcome, privacy::PathScrubber, scrub_one_file, scrub_text};
+    use super::{
+        LogControl, ScrubOutcome, SinkState, open_append, privacy::PathScrubber, scrub_logs,
+        scrub_one_file, scrub_text,
+    };
+
+    fn log_control(directory: &Path) -> std::io::Result<LogControl> {
+        let base_name = "crfty_test.log".to_owned();
+        let (file, written) = open_append(&directory.join(&base_name))?;
+        Ok(LogControl {
+            state: std::sync::Mutex::new(SinkState {
+                scrub_enabled: true,
+                scrubber: PathScrubber::new(false),
+                default_dir: directory.to_path_buf(),
+                configured_dir: None,
+                active_dir: directory.to_path_buf(),
+                base_name,
+                file: Some(file),
+                written,
+                write_error_reported: false,
+            }),
+        })
+    }
+
+    #[test]
+    fn scrub_reports_a_lost_log_folder_and_keeps_the_open_sink() -> std::io::Result<()> {
+        let root = tempdir()?;
+        let control = log_control(root.path())?;
+        control.lock().active_dir = root.path().join("missing");
+        assert!(
+            matches!(scrub_logs(&control), Err(error) if error.starts_with("Could not list the log folder"))
+        );
+        assert!(control.lock().file.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn scrub_reports_a_failed_reopen_after_successful_file_rewrites() -> std::io::Result<()> {
+        let root = tempdir()?;
+        let control = log_control(root.path())?;
+        let log = root.path().join("fixture.log");
+        std::fs::write(&log, "queued /mnt/media/sample.mkv\n")?;
+        control.lock().base_name = "missing/crfty_test.log".to_owned();
+
+        assert!(
+            matches!(scrub_logs(&control), Err(error) if error.starts_with("Could not reopen the active log"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(log)?,
+            "queued folder_d5127c96b35c/file_8d5a8c8c9e18.mkv\n"
+        );
+        assert!(control.lock().file.is_none());
+        assert!(
+            matches!(scrub_logs(&control), Err(error) if error.starts_with("Could not reopen the active log"))
+        );
+        std::fs::create_dir(root.path().join("missing"))?;
+        assert!(scrub_logs(&control).is_ok());
+        assert!(control.lock().file.is_some());
+        Ok(())
+    }
 
     #[test]
     fn scrub_text_preserves_line_endings() {

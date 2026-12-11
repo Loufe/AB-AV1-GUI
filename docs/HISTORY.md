@@ -2,15 +2,15 @@
 
 History is the durable record of what conversion work actually happened, and the evidence that Statistics and estimates are computed from.
 
-This document states the settled History contract and distinguishes it from production delivery. The application uses a file journal and derives its current History and Statistics projections from durable state. Feature-gated rusqlite and Turso candidates persist the logical model and run its executable scenarios. The selected replacement is one database holding operational log rows and History tables; the engine, final physical schema, and recovery protocol remain open in [History storage](design/history-storage.md).
+The engine writes native terminal observations alongside operational state in SQLite. The desktop reads these observations in bounded pages. [History storage](design/history-storage.md) describes the database and recovery behaviour.
 
-The [source-continuity contract](design/source-continuity.md) defines required alpha changes to evidence eligibility and retained artifacts. The shipped model does not yet classify source mutation across search and conversion. Its completion sizes and fallback projections must not be read as proof that the source stayed unchanged during processing.
+[Source continuity](design/source-continuity.md) gates reusable search evidence and successful output settlement. Source conflicts produce failed runs. History leaves their input and output sizes absent, and Queue exposes any verified artifact retained by settlement.
 
 ## History reports outcomes; it does not decide them
 
 A History entry describes work that reached a terminal outcome: a conversion, a remux, a not-worthwhile judgment, a completed analysis, or a failed, stopped, or incomplete run. Content that was only scanned has nothing to report and gets no entry. A skipped run decided nothing and gets no entry either; its reason belongs to the queue item that was skipped.
 
-In production, History rows remain a per-content projection of durable state, recomputed with no clock, filesystem, or cache, per ADR-015. Statistics derive native facts through the observation accessors and project imported summaries separately. The frontend derives History rows from its durable snapshot; requested Statistics arrive through the stream. The storage candidates instead persist immutable observations and serve bounded reads independently of production IPC.
+Each History row is one recorded observation, so repeated runs of a source can appear separately. Statistics derive native facts through the observation accessors and project older imported summaries separately, as described in ADR-015.
 
 Facts flow one way. The analysis level a file stands at, the analysis it may reuse, and its eligibility for the queue are all decided from current freshness-checked evidence about the file on disk, never from History:
 
@@ -24,7 +24,7 @@ One seam does run from historical records into current state, and it is delibera
 
 ## One immutable observation per terminal run or imported record
 
-The unit of History is the observation, fixed by ADR-024 and implemented as `crfty_core::Observation`. A native observation describes one run that reached a terminal outcome and is identified by its run identifier, which is never reused. A translated observation describes one imported V2 record and is identified by its origin record key (ADR-025). A native observation names at most one source by content key. Once recorded, no observation changes: a retry, a changed source, or a later success on the same file is a new native observation. Core derives native observations from the run and output ledgers and captures them at reportable terminals. The candidate stores persist `Observation`, either native or translated; production still projects its ledgers and parked imports.
+The unit of History is the observation, fixed by ADR-024 and implemented as `crfty_core::Observation`. A native observation describes one run that reached a terminal outcome and is identified by its run identifier, which is never reused. A translated observation describes one imported V2 record and is identified by its origin record key (ADR-025). A native observation names at most one source by content key. Once recorded, no observation changes: a retry, a changed source, or a later success on the same file is a new native observation. Core derives native observations from the run and output ledgers and captures them at reportable terminals. SQLite persists both observation variants. The desktop offers native browsing for alpha. Translated V2 import belongs to full V3.
 
 Each outcome carries only the evidence it can honestly hold. Everything below is typed, and a shape outside this table does not deserialize. The table describes native observations; translated observations are sparser and are described under the logical model.
 
@@ -34,12 +34,12 @@ Each outcome carries only the evidence it can honestly hold. Everything below is
 | Converted | Search evidence and encode evidence; a live encode carries both sizes and its decode mode | Encode duration, recovered sizes, output content key, assessments |
 | Remuxed | Remux evidence; a live remux carries both sizes | Recovered sizes, output content key, assessment |
 | Not worthwhile | Requested target, floor, and at least one fallback attempt | Each attempt's last measurement |
-| Failed | Typed failure kind, including whether panic cleanup failed | |
+| Failed | Typed failure kind, including whether panic cleanup failed | Unqualified search attempts after a source conflict |
 | Stopped, Incomplete | Nothing beyond the run facts | |
 
 Every native observation also carries its operation, the toolchain revisions of its execution profile, and, when the source was identified, the source's content key and media facts. Start and finish instants are optional, and an unknown instant stays unknown rather than being filled in from another clock.
 
-`ObservedOutcome::Failed` retains only `FailureKind`. Free-form failure messages and process diagnostics remain operational `FailureFacts` for contextual inspection and never become immutable History evidence. Unknown process prose may contain readable paths that a replacement scrub cannot prove it removed. The closed failure kind is path-safe regardless of path-recording policy; scrub only needs to delete the separate path rows.
+`ObservedOutcome::Failed` retains a typed failure kind and any unqualified search attempts. Free-form messages and process diagnostics remain in the operational failure. History can scrub the separate path rows without rewriting observations.
 
 Preparation freezes the source key and media facts together on the run. Later scans and content-record updates cannot change them. Start and finish instants preserve wall-clock readings exactly, including a finish reading earlier than the start after a clock adjustment. Elapsed durations come from monotonic phase measurements, never subtraction of those instants.
 
@@ -63,17 +63,17 @@ Consumers never read run fields directly. Each obtains facts through a typed acc
 
 A translated observation has no content key and no assessment, so every accessor except the imported fact yields nothing for it, and the imported fact yields nothing for a native observation. The imported cohort is labelled separately and never deduplicated against native evidence (ADR-025).
 
-Source assessment uses the classes of the [source-continuity contract](design/source-continuity.md). The shipped engine does not yet produce one, so every recorded native observation is unassessed. Statistics retain decisive file counts and source-codec counts, but native sizes, measured times, CRF, and quality do not qualify for their aggregates. Historical estimation and prediction pairs admit no unassessed native evidence. Each phase qualifies independently: a matched search can supply its measured time and quality even when the encode does not qualify.
+A matching source assessment qualifies phase evidence under the [source-continuity contract](design/source-continuity.md). A search can remain reusable when a later encode fails its own assessment. A source-conflict run contributes no reduction or prediction pair.
 
 Statistics count the latest decisive native observation per content in run order; later analyzed, failed, stopped, and incomplete observations do not erase it. Their source facts are those frozen at preparation, unaffected by later scans. The terminal-run summary remains an operational count, including failed, stopped, incomplete, and skipped outcomes, and is exposed at the observation boundary separately from aggregate eligibility. An unknown finish instant supplies no date or cumulative-series point; its qualified measurements still contribute to undated totals.
 
 Input throughput pairs bytes and processing time from the same converted fact: both sizes and a positive qualified encode duration must be present. Its processing time includes any independently qualified search duration from that fact. Facts missing either side still contribute their known size or time totals, but never one side of the throughput ratio. Imported facts use the same pairing rule over their recorded sizes and encode duration.
 
-Statistics and estimation no longer consume verdict-carried summaries, inspected-metadata size fallbacks, or phase spans directly. A verdict without a reportable observation contributes no native Statistics fact. Not-worthwhile attempts supply no rate sample. Adopted imported durations no longer enter the native estimation ladder. The existing production import summaries, both parked and retained on content records, pass through the imported-fact accessor and preserve their known Statistics facts; they are counted independently of native evidence. Import collisions still retain only the selected summary in the current operational model. History browsing keeps its existing projection and size fallbacks until bounded queries replace it.
+Statistics and estimation no longer consume verdict-carried summaries, inspected-metadata size fallbacks, or phase spans directly. A verdict without a reportable observation contributes no native Statistics fact. Not-worthwhile attempts supply no rate sample. Adopted imported durations no longer enter the native estimation ladder. Parked and adopted summaries pass through the imported-fact accessor and retain their known Statistics facts, counted independently of native evidence. Import collisions still retain only the selected summary in the current operational model. Source-conflict rows omit both sizes.
 
 ## Logical model
 
-The logical model fixes what History stores and how it is read, independently of any storage engine. Hand-maintained scenarios with expected results specify it in `crates/crfty-core/tests/fixtures/history/scenarios/`. Both feature-gated candidates run those scenarios through the [storage workload](design/history-storage-workload.md). Production integration must still prove driver publication, Settings ordering, startup recovery, and released History migrations. The shipped projections and parked import path remain in force until that database boundary is integrated.
+The logical model fixes what History stores and how it is read, independently of any storage engine. Hand-maintained scenarios with expected results specify it in `crates/crfty-core/tests/fixtures/history/scenarios/`. The [storage workload](design/history-storage-workload.md) exercises the SQLite implementation.
 
 ### Release upgrades
 
@@ -101,7 +101,7 @@ The History revision increases once for each commit that changes what a query ca
 
 ### Atomic terminal recording
 
-A run's terminal transition and its observation, path row, sequence, and revision form one durable commit. Every reportable terminal transition has exactly one native observation committed with it, and no native observation exists without one, across any restart. Core validates and folds each durable batch in delta order, capturing each observation and its separate path row immediately after its terminal transition. Later deltas cannot change the captured facts. Candidate transactions persist the operational delta batch and those History facts together, retaining operational fold and replay (ADR-004). Process-abort fixtures verify this candidate boundary before and after commit. The production driver still writes the file journal; it needs the selected database boundary and startup-recovery proof before independently stored History can claim this guarantee. Scans, skips, and reservation-only failures produce no observation.
+A run's terminal transition and its observation, path row, sequence, and revision form one durable commit. Every reportable terminal transition has exactly one native observation committed with it, and no native observation exists without one, across any restart. Core validates and folds each durable batch in delta order, capturing each observation and its separate path row immediately after its terminal transition. Later deltas cannot change the captured facts. The driver persists the operational batch and those History facts together in SQLite (ADR-004). A process-abort test exercises the production driver before and after commit. Recovery records reportable terminals through the same driver. Scans, skips, and reservation-only failures produce no observation.
 
 ### Translated observations
 
@@ -115,13 +115,13 @@ Each record that holds quality values names its ADR-022 metric once, native and 
 
 ### Browsing
 
-The decided browse contract uses bounded pages and detail lookups. Both storage candidates implement it; production still exposes the older complete durable snapshot and lacks the History request API. A page request names an order key, ascending or descending direction, an optional outcome filter, an optional search string, an optional cursor, and a limit.
+The desktop requests up to 50 observations per page on a read-only SQLite worker. The reader returns the page and its details in one read transaction, so the count, cursor, observations, and path rows come from the same revision. A page request names an order key, ascending or descending direction, an optional outcome filter, an optional search string, an optional cursor, and a limit.
 
 | Order key | Value |
 | --- | --- |
 | Date | Native finish instant or translated update instant |
 | File | Final component of the source path, splitting on `/` and `\`, converted lossily to UTF-8 and ASCII-lowercased; an empty final component is absent |
-| Before | Measured input size when the outcome carries measured sizes, otherwise the source's inspected size |
+| Before | Measured input size when available, otherwise the source’s inspected size. Absent for source conflicts |
 | After | Measured output size, or a translated record's output size |
 | Change | `(before - after) * 10000 / before` over a measured pair or a translated record's source and output sizes, in exact 128-bit arithmetic truncating toward zero; absent unless both are known and `before` is positive |
 | Quality | CRF of the search the outcome carries, or a translated record's CRF |
@@ -131,6 +131,8 @@ The decided browse contract uses bounded pages and detail lookups. Both storage 
 Text values compare by UTF-8 bytes after the stated normalization, numeric values compare numerically, absent values sort last in both directions, and every tie breaks by recording sequence descending, so every order is total. The outcome filter selects among converted, remuxed, not worthwhile, analyzed, failed, stopped, and incomplete, and translated records belong to their matching class. An omitted filter is the default, which excludes failed, stopped, and incomplete; an explicitly empty filter matches nothing. Search is a literal ASCII-case-insensitive substring match on the same file-name value, so a row without a path never matches, and an empty search string means no search. The cursor is the order-key value and recording sequence of the previous page's last row, so continuation stays deterministic even when that row later changes or stops matching. A caller continues a cursor only with the same order key, direction, outcome filter, and search string; changing any of them starts at the first page. Continuation across a revision change may repeat or skip rows, so a view that sees a newer revision refetches from its first page. The limit is between 1 and 200.
 
 A page returns the identifiers in order, the number of observations matching the filter and search, the cursor for the next page when more rows follow, and the revision it was read at. A detail lookup returns the observation, its recording sequence, and its path row, or reports that no observation holds the identifier.
+
+The desktop uses the recording sequence for stable table selection. The active History view refetches from the first page after a committed run or a new desktop snapshot. A continuation with a different revision also restarts paging. Rows without a source path offer no path actions, and missing facts display as unavailable.
 
 Estimation and evaluation read evidence through one bounded query: observations yielding a prediction pair, in recording-sequence order, paged by sequence with a limit between 1 and 500.
 
@@ -172,7 +174,7 @@ Scrubbing removes readable path data from the current records and leaves everyth
 
 Scrubbing is idempotent. Scrubbing an already-scrubbed store changes nothing, and a scrubbed store is a valid store rather than a degraded one.
 
-Scrubbing is not erasure, and must never be described to users as if it were. Production state persists through the file journal, compacted by atomic replacement with a snapshot head line (ADR-009). Candidate History scrub deletes path rows in a database transaction. Neither mechanism asks the filesystem or any underlying backup, snapshot, or replica to forget bytes already written. A scrub changes the records the application serves from that point forward. It offers no physical-erasure guarantee.
+History scrub deletes path rows in a database transaction. The contract covers the records History serves after the scrub. Paths used for operational work are separate. Filesystem blocks, backups, and snapshots may retain bytes already written. The desktop History scrub control remains pending.
 
 Log scrubbing is a different mechanism under a different contract (ADR-014, scrub paths inside the log sink) and is not governed by this rule.
 

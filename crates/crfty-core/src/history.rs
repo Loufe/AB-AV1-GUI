@@ -119,6 +119,7 @@ mod tests {
 
     fn observation() -> MediaObservation {
         MediaObservation {
+            changed_ns: None,
             path_hash: PathHash("path".to_owned()),
             binding: PathBinding {
                 identity: DestructiveIdentity {

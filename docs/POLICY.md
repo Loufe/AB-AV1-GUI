@@ -80,7 +80,7 @@ The decode mode that a search actually ran with is part of the analysis identity
 Hardware failure retries once with software, in both phases, without rewriting the requested `JobSpec`.
 
 - Search: any failure other than "no good CRF" under a hardware profile restarts the whole VMAF ladder with the software profile, discarding the attempts measured under hardware so the recorded result is honest about the profile it ran with.
-- Encode: a failed hardware encode recreates the staging file inside the still-unsettled output transaction and retries once with software. Once a transaction is abandoned the ledger refuses to restage, which makes retry-after-abandonment unrepresentable.
+- Encode: after the failed hardware worker settles, the output ledger records which staging file can be discarded and the fresh path for the software retry. The engine rechecks ownership before removal. If ownership has changed, it reports a conflict and preserves the file.
 
 `permitted_profiles` is the gate that admits the divergence: a run may durably record under its prepared profile, plus that profile's software variant when the prepared profile decodes in hardware. A software-prepared run has no wider ladder. Which decode mode ran is preserved in the run's terminal evidence.
 
@@ -99,7 +99,7 @@ Every output is Matroska. The item's output target resolves at claim into a fina
 - Suffix: stem plus suffix plus `.mkv`, beside the input, keeping the original. The suffix is a filename fragment, not a path: separators, control characters, Windows-invalid characters, and a trailing dot or space are refused, as are names that would collide with reserved Windows device names.
 - Separate folder: the input's parent, taken relative to the configured source root, is mirrored under the target directory. An input outside that root is refused, and a relative path that is not plainly contained is refused.
 
-Overwrite is decided per item, either following the current output settings or pinned to allow or deny, resolved at claim. An existing destination that is not the input path itself, without permission to overwrite, ends the job as `Skipped` with reason `OutputExists`. Editing the item to allow overwriting and retrying is how that skip is resolved, without touching an active job.
+New settings default to a suffix output that keeps the original. Overwrite is decided per item, either following the current output settings or pinned to allow or deny, resolved at claim. An existing destination that is not the input path itself, without permission to overwrite, ends the job as `Skipped` with reason `OutputExists`. Editing the item to allow overwriting and retrying is how that skip is resolved, without touching an active job.
 
 ## Hardlinks
 

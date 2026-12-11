@@ -7,8 +7,6 @@
 
 use std::collections::BTreeSet;
 
-use serde::Serialize;
-
 use crate::{
     AnalysisDelta, AnalysisFileScan, AnalysisIntent, AnalysisResult, AnalysisRow, AnalysisRowEntry,
     AppState, Applied, ContentKey, Crf, DurableDelta, DurationMs, EphemeralDelta,
@@ -24,7 +22,7 @@ use crate::{
 pub const ANALYSIS_REFRESH_BATCH_ROWS: usize = 128;
 
 /// What the current facts, tools, and settings let a claim do with the file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisRowStatus {
     pub applicable: ApplicableLevel,
     pub historical: HistoricalLevel,
@@ -35,7 +33,7 @@ pub struct AnalysisRowStatus {
 /// The highest tier a claim would reuse right now. A row that carries no
 /// status is merely discovered; every observed row stands at least at
 /// `Scanned`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplicableLevel {
     Scanned { reuse: ReuseStanding },
     Analyzed { prediction: SearchPrediction },
@@ -43,7 +41,7 @@ pub enum ApplicableLevel {
 }
 
 /// Why a scanned row has no reusable analysis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReuseStanding {
     /// No native search has ever been recorded for this content.
     Unanalyzed,
@@ -58,7 +56,7 @@ pub enum ReuseStanding {
 /// The highest tier the content is known to have reached, from native
 /// searches, verdicts, and imported provenance alike. Never below
 /// `applicable`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HistoricalLevel {
     Scanned,
     Analyzed,
@@ -67,16 +65,14 @@ pub enum HistoricalLevel {
 
 /// ab-av1's prediction from the search a claim would reuse. Distinct from a
 /// measured conversion summary: nothing here has happened yet.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchPrediction {
     /// The metric of `score` and both targets.
     pub metric: QualityMetric,
     pub crf: Crf,
     pub score: QualityScore,
-    #[specta(type = crate::JsNumber)]
     pub predicted_size: u64,
     pub predicted_percent_basis_points: u32,
-    #[specta(type = crate::JsNumber)]
     pub predicted_duration_ms: u64,
     pub requested_target: QualityTarget,
     pub successful_target: QualityTarget,
@@ -100,12 +96,10 @@ impl SearchPrediction {
 /// The measured summary of the conversion that decided the content. Every
 /// measurement is nullable because an imported or crash-recovered verdict
 /// cannot honestly supply it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversionSummary {
     Encoded {
-        #[specta(type = Option<crate::JsNumber>)]
         input_size: Option<u64>,
-        #[specta(type = Option<crate::JsNumber>)]
         output_size: Option<u64>,
         encoding_time: Option<DurationMs>,
         crf: Option<Crf>,
@@ -116,9 +110,7 @@ pub enum ConversionSummary {
         source_run: Option<RunId>,
     },
     Remuxed {
-        #[specta(type = Option<crate::JsNumber>)]
         input_size: Option<u64>,
-        #[specta(type = Option<crate::JsNumber>)]
         output_size: Option<u64>,
         decided_at: UnixMillis,
         source_run: Option<RunId>,
@@ -165,7 +157,7 @@ impl ConversionSummary {
 
 /// What a claim for one operation would do with the file, before any
 /// filesystem check the engine performs at claim time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowEligibility {
     Eligible,
     Remux,

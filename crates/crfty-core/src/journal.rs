@@ -1,12 +1,12 @@
-use blake2::{Blake2b512, Digest};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AppState, DurableDelta, DurableState, JournalSequence, QueueItemState, SessionState,
-    UnixMillis, fold, output::validate_output_delta,
+    AppState, ContentKey, DurableDelta, DurableState, JournalSequence, QueueItemState,
+    SessionState, UnixMillis, Verdict, VerdictKind, fold, media::validate_media_size,
+    output::validate_output_delta, state::runtime_pair_matches,
 };
 
-pub const JOURNAL_SCHEMA_VERSION: u32 = 22;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 25;
 
 /// Compaction fires at an idle writer barrier when the journal is both large
 /// in absolute terms and dominated by dead upserts. The floor keeps
@@ -130,47 +130,10 @@ struct JournalSnapshotRef<'a> {
     state: &'a DurableState,
 }
 
-/// Identity of a journal's unreadable suffix: everything past the last
-/// replayable record. An acknowledgement quotes this signature back, so
-/// recovery only ever discards the exact bytes the operator was shown — a
-/// journal that changed since the report was produced yields a different
-/// signature and the acknowledgement is rejected.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-pub struct CorruptionSignature {
-    /// Byte length of the unreadable suffix.
-    #[specta(type = crate::JsNumber)]
-    pub tail_len: u64,
-    /// Hex BLAKE2b-512 digest of the unreadable suffix bytes.
-    pub digest: String,
-}
-
-/// Digest the unreadable suffix of a journal. The tail is a byte range, not a
-/// record list — corruption means the records could not be parsed, so bytes
-/// are the only stable identity the suffix has.
-#[must_use]
-pub fn corruption_signature(tail: &[u8]) -> CorruptionSignature {
-    let digest = Blake2b512::digest(tail);
-    CorruptionSignature {
-        tail_len: u64::try_from(tail.len()).unwrap_or(u64::MAX),
-        digest: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
-    }
-}
-
-/// The degraded surface shown to the operator: why replay stopped, and the
-/// identity of the unreadable bytes an acknowledgement would discard.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-pub struct CorruptionReport {
-    pub reason: String,
-    pub signature: CorruptionSignature,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalCorruption {
     pub offset: usize,
     pub reason: String,
-    /// Signature of `bytes[offset..]` — the whole unreadable suffix,
-    /// including any torn tail behind the corrupt record.
-    pub signature: CorruptionSignature,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,11 +142,9 @@ pub struct JournalReplay {
     pub next_sequence: JournalSequence,
     pub corruption: Option<JournalCorruption>,
     pub ignored_torn_tail: bool,
-    /// Byte length of the journal prefix that folded into `state`. On a torn
-    /// tail this is where the writer must truncate before appending again;
-    /// otherwise the partial record and the next append would merge into one
-    /// unparseable line and load as corruption on the following start.
+    /// Encoded bytes consumed while folding records into `state`.
     pub valid_prefix_len: usize,
+    pub delta_bytes: usize,
 }
 
 pub fn encode_record(envelope: &JournalEnvelope) -> Result<Vec<u8>, serde_json::Error> {
@@ -224,6 +185,7 @@ pub fn replay(bytes: &[u8]) -> JournalReplay {
     let mut state = DurableState::default();
     let mut expected = 0_u64;
     let mut offset = 0_usize;
+    let mut snapshot_bytes = 0;
     let mut corruption: Option<String> = None;
     let mut ignored_torn_tail = false;
 
@@ -274,6 +236,7 @@ pub fn replay(bytes: &[u8]) -> JournalReplay {
                 }
                 state = snapshot.state;
                 expected = snapshot.base_sequence.0;
+                snapshot_bytes = segment.len();
             }
             JournalRecord::Deltas(envelope) => {
                 if envelope.sequence != JournalSequence(expected) {
@@ -307,15 +270,7 @@ pub fn replay(bytes: &[u8]) -> JournalReplay {
         offset += segment.len();
     }
 
-    // The signature covers the whole unreadable suffix in one digest: the
-    // records inside it are by definition unparseable, so the byte range is
-    // the only identity it has. A torn tail alone is not corruption and gets
-    // no signature — it is auto-truncated on reopen.
-    let corruption = corruption.map(|reason| JournalCorruption {
-        offset,
-        reason,
-        signature: corruption_signature(bytes.get(offset..).unwrap_or_default()),
-    });
+    let corruption = corruption.map(|reason| JournalCorruption { offset, reason });
 
     JournalReplay {
         state,
@@ -323,11 +278,78 @@ pub fn replay(bytes: &[u8]) -> JournalReplay {
         corruption,
         ignored_torn_tail,
         valid_prefix_len: offset,
+        delta_bytes: offset.saturating_sub(snapshot_bytes),
     }
 }
 
 fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
     state.validate_runtime_ids()?;
+    validate_retained_queue(state)?;
+    for (path, binding) in &state.paths {
+        binding.validate(path)?;
+        let record = state
+            .records
+            .get(&binding.content_key)
+            .ok_or("snapshot path has no media record")?;
+        validate_media_size(binding.identity.size, record.metadata.size_bytes)?;
+    }
+    for (run_id, run) in &state.conversion_runs {
+        run.spec.validate_prepared(*run_id)?;
+        if let Some(source) = &run.spec.source {
+            let record = state
+                .records
+                .get(&source.facts.content_key)
+                .ok_or("snapshot run has no media record")?;
+            validate_media_size(source.identity.size, record.metadata.size_bytes)?;
+        }
+        match (&run.analysis, run.search_assessment) {
+            (Some(result), Some(assessment)) => run.validate_analysis(result, assessment)?,
+            (None, None) if run.spec.action.selected_analysis().is_none() => {}
+            _ => return Err("snapshot run has inconsistent analysis evidence"),
+        }
+        if run.outcome.is_some() != run.finished_at.is_some() {
+            return Err("snapshot run has inconsistent terminal timing");
+        }
+        let output = state.outputs.get(run_id);
+        let expected_content_key = match run.outcome {
+            Some(crate::ItemOutcome::Converted(_) | crate::ItemOutcome::Remuxed(_)) => output
+                .and_then(crate::OutputTransaction::settled_identity)
+                .map(|identity| &identity.content_key),
+            _ => None,
+        };
+        if run.output_content_key.as_ref() != expected_content_key {
+            return Err("snapshot run output key disagrees with its settlement");
+        }
+        if let Some(outcome) = &run.outcome {
+            crate::reducer::validate_terminal_evidence(run, output, outcome)?;
+            crate::observation::checked_terminal_observation(state, run)?;
+        }
+    }
+    for (run_id, output) in &state.outputs {
+        let run = state
+            .conversion_runs
+            .get(run_id)
+            .ok_or("snapshot output has no run")?;
+        output.validate_run(run)?;
+        output.validate_retained_state()?;
+    }
+    for (key, record) in &state.records {
+        if key.0.is_empty() || record.metadata.size_bytes == 0 {
+            return Err("snapshot media identity is incomplete");
+        }
+        record.metadata.validate_complete()?;
+        for (profile, targets) in &record.analyses {
+            for (target, analysis) in targets {
+                if &analysis.profile != profile || analysis.successful_target != *target {
+                    return Err("snapshot analysis does not match its index");
+                }
+                analysis.validate_consistent()?;
+            }
+        }
+        if let Some(verdict) = &record.verdict {
+            validate_verdict(state, key, verdict)?;
+        }
+    }
     for imported in state.parked.values().chain(
         state
             .records
@@ -339,16 +361,95 @@ fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn validate_retained_queue(state: &DurableState) -> Result<(), &'static str> {
+    let mut active_count = 0;
+    for item in &state.queue {
+        item.output_target.validate()?;
+        let (claim_id, run_id, started) = match item.state {
+            QueueItemState::Queued | QueueItemState::Finished(_) => continue,
+            QueueItemState::Reserved { claim_id, run_id } => (claim_id, run_id, None),
+            QueueItemState::Claimed { claim_id, run_id } => (claim_id, run_id, Some(false)),
+            QueueItemState::Running { claim_id, run_id } => (claim_id, run_id, Some(true)),
+        };
+        active_count += 1;
+        if active_count > 1
+            || run_id.0 != state.runtime_id_high_water
+            || !runtime_pair_matches(claim_id, run_id)
+        {
+            return Err("snapshot queue has inconsistent active identities");
+        }
+        match started {
+            None => crate::reducer::validate_reservation(state, item.id, claim_id, run_id)?,
+            Some(started) => {
+                let run = state
+                    .conversion_runs
+                    .get(&run_id)
+                    .ok_or("snapshot claim has no run")?;
+                if !run.spec.matches_queue_item(item)
+                    || run.spec.claim_id != claim_id
+                    || run.outcome.is_some()
+                    || started != run.started_at.is_some()
+                {
+                    return Err("snapshot active run disagrees with its queue item");
+                }
+            }
+        }
+    }
+    for (run_id, run) in &state.conversion_runs {
+        if run.outcome.is_none()
+            && !state.queue.iter().any(|item| {
+                matches!(item.state,
+                    QueueItemState::Claimed { run_id: active, .. }
+                    | QueueItemState::Running { run_id: active, .. } if active == *run_id)
+            })
+        {
+            return Err("snapshot unfinished run has no active queue item");
+        }
+    }
+    Ok(())
+}
+
+fn validate_verdict(
+    state: &DurableState,
+    key: &ContentKey,
+    verdict: &Verdict,
+) -> Result<(), &'static str> {
+    if let Some(run_id) = verdict.source_run {
+        if state.conversion_runs.get(&run_id).is_none_or(|run| {
+            run.spec.content_key() != Some(key) || run.verdict().as_ref() != Some(verdict)
+        }) {
+            return Err("verdict disagrees with its source run");
+        }
+    } else if matches!(
+        verdict.kind,
+        VerdictKind::Remuxed { .. }
+            | VerdictKind::Converted {
+                output_content_key: Some(_),
+                ..
+            }
+    ) {
+        return Err("verdict with a verified output requires a source run");
+    }
+    Ok(())
+}
+
 fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<(), &'static str> {
     match delta {
-        DurableDelta::QueueAdded { item } => {
-            if item.id != crate::QueueItemId::next_after(state.queue_item_id_high_water)? {
-                return Err("queue item id is not the next allocation");
+        DurableDelta::QueueAdded { items } => {
+            if items.is_empty() {
+                return Err("queue addition is empty");
             }
-            if !matches!(item.state, QueueItemState::Queued) {
-                return Err("new queue item is not queued");
+            let mut high_water = state.queue_item_id_high_water;
+            for item in items {
+                if item.id != crate::QueueItemId::next_after(high_water)? {
+                    return Err("queue item id is not the next allocation");
+                }
+                if !matches!(item.state, QueueItemState::Queued) {
+                    return Err("new queue item is not queued");
+                }
+                item.output_target.validate()?;
+                high_water = item.id.0;
             }
-            item.output_target.validate()?;
         }
         DurableDelta::QueueItemsRemoved { item_ids } => {
             if item_ids.is_empty() {
@@ -429,24 +530,18 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             }
         }
         DurableDelta::MediaObserved { observation } => {
-            if observation.path_hash.0.is_empty()
-                || observation.binding.content_key.0.is_empty()
-                || observation.binding.identity.size == 0
-                || observation.metadata.duration_ms == 0
-                || observation.metadata.width == 0
-                || observation.metadata.height == 0
-            {
-                return Err("media observation is incomplete");
+            observation.validate()?;
+            if let Some(previous) = state.records.get(&observation.binding.content_key) {
+                validate_media_size(
+                    previous.metadata.size_bytes,
+                    observation.metadata.size_bytes,
+                )?;
             }
         }
         DurableDelta::ItemPrepared { spec } => {
-            spec.execution.validate()?;
+            spec.validate_prepared(spec.run_id)?;
             let matches_item = state.queue.iter().any(|item| {
-                item.id == spec.item_id
-                    && item.input == spec.input
-                    && item.operation == spec.operation
-                    && item.intent == spec.intent
-                    && item.output_target == spec.output_target
+                spec.matches_queue_item(item)
                     && matches!(
                         item.state,
                         QueueItemState::Reserved {
@@ -458,11 +553,15 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             let record = spec.content_key().and_then(|key| state.records.get(key));
             let source_matches = match (&spec.source, record) {
                 (Some(source), Some(record)) => {
-                    *source
+                    source.facts
                         == crate::SourceFacts::from_media(
-                            source.content_key.clone(),
+                            source.facts.content_key.clone(),
                             &record.metadata,
                         )
+                        && state.paths.get(&source.path_hash).is_some_and(|binding| {
+                            binding.identity == source.identity
+                                && binding.content_key == source.facts.content_key
+                        })
                 }
                 (None, None) => true,
                 _ => false,
@@ -490,7 +589,11 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
         } => {
             crate::reducer::validate_started(state, *item_id, *claim_id, *run_id)?;
         }
-        DurableDelta::AnalysisRecorded { run_id, result } => {
+        DurableDelta::AnalysisRecorded {
+            run_id,
+            result,
+            assessment,
+        } => {
             let Some(run) = state.conversion_runs.get(run_id) else {
                 return Err("analysis references a missing run");
             };
@@ -500,6 +603,7 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
                 run.spec.claim_id,
                 *run_id,
                 result,
+                *assessment,
             )?;
         }
         DurableDelta::ReservationReleased {
@@ -560,9 +664,12 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             import_path,
             content_key,
             imported,
-            ..
+            verdict,
         } => {
             imported.validate()?;
+            if let Some(verdict) = verdict {
+                validate_verdict(state, content_key, verdict)?;
+            }
             let Some(parked) = state.parked.get(import_path) else {
                 return Err("adoption references a record that is not parked");
             };

@@ -1,34 +1,30 @@
+pub(crate) mod recovery;
+
 use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DurableState, FileTimeNs, JobAction, QueueItemState, RunId};
+use crate::{
+    ConversionRun, DurableState, FileTimeNs, JobAction, QueueItemState, RunId, SourceAssessment,
+};
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ContentKey(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileSystemId {
     Unix {
-        #[specta(type = crate::JsNumber)]
         device: u64,
-        #[specta(type = crate::JsNumber)]
         inode: u64,
     },
     WindowsLowResolution {
         volume_serial: u32,
-        #[specta(type = crate::JsNumber)]
         file_index: u64,
     },
     WindowsHighResolution {
-        #[specta(type = crate::JsNumber)]
         volume_serial: u64,
-        // ReFS 128-bit file ids overflow a JavaScript number, so the wire
-        // representation is a string; the frontend treats it as opaque.
+        // Preserve ReFS 128-bit file IDs as exact decimal strings in storage.
         #[serde(with = "u128_string")]
-        #[specta(type = String)]
         file_id: u128,
     },
 }
@@ -48,18 +44,50 @@ mod u128_string {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DestructiveIdentity {
     pub file_id: FileSystemId,
-    #[specta(type = crate::JsNumber)]
     pub size: u64,
     pub modified_ns: Option<FileTimeNs>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+impl DestructiveIdentity {
+    #[must_use]
+    pub fn assess_source(&self, actual: &Self) -> SourceAssessment {
+        if self.file_id != actual.file_id {
+            return SourceAssessment::IdentityDiffers;
+        }
+        if self.size != actual.size {
+            return SourceAssessment::PropertiesChanged;
+        }
+        match (self.modified_ns, actual.modified_ns) {
+            (Some(expected), Some(current)) if expected == current => SourceAssessment::Matched,
+            (Some(_), Some(_)) => SourceAssessment::PropertiesChanged,
+            _ => SourceAssessment::Unassessable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactIdentity {
     pub content_key: ContentKey,
     pub destructive: DestructiveIdentity,
+}
+
+impl ArtifactIdentity {
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.content_key.0.is_empty() || self.destructive.size == 0 {
+            return Err("verified output identity is incomplete");
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn matches_promoted(&self, final_identity: &Self) -> bool {
+        self.content_key == final_identity.content_key
+            && self.destructive.file_id == final_identity.destructive.file_id
+            && self.destructive.size == final_identity.destructive.size
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,22 +96,56 @@ pub enum DestructiveObservation {
     Present(DestructiveIdentity),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+impl DestructiveObservation {
+    #[must_use]
+    pub fn assess_source(&self, expected: &DestructiveIdentity) -> SourceAssessment {
+        match self {
+            Self::Absent => SourceAssessment::Absent,
+            Self::Present(actual) => expected.assess_source(actual),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RetainedLocation {
+    Staging,
+    Destination,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetainedArtifact {
+    pub location: RetainedLocation,
+    pub identity: ArtifactIdentity,
+    pub assessment: SourceAssessment,
+}
+
+impl RetainedArtifact {
+    fn validate(&self) -> Result<(), &'static str> {
+        self.identity.validate()?;
+        if self.assessment == SourceAssessment::Matched {
+            return Err("retained output requires a failed source assessment");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Replacement {
     KeepOriginal,
+    ReplaceInPlace,
     RetireOriginal,
 }
 
 /// Why an output transaction settled as a conflict. `IdentityMismatch` means
 /// observed files no longer match the ledger; `InspectionFailed` means the
 /// filesystem could not be inspected or acted on to find out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConflictKind {
     IdentityMismatch,
     InspectionFailed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputTransaction {
     pub run_id: RunId,
     pub input: PathBuf,
@@ -95,7 +157,7 @@ pub struct OutputTransaction {
     pub state: OutputState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutputState {
     Started,
     StagingCreated {
@@ -116,7 +178,14 @@ pub enum OutputState {
     AbandonIntent {
         staging_identity: DestructiveIdentity,
     },
+    RetryIntent {
+        staging_identity: Option<DestructiveIdentity>,
+        next_path: PathBuf,
+    },
     Abandoned,
+    Retained {
+        artifact: RetainedArtifact,
+    },
     Conflict {
         kind: ConflictKind,
         detail: String,
@@ -124,12 +193,69 @@ pub enum OutputState {
 }
 
 impl OutputTransaction {
+    pub fn validate_replacement(&self) -> Result<(), &'static str> {
+        match self.replacement {
+            Replacement::ReplaceInPlace => {
+                if self.input != self.final_path
+                    || self.final_preimage.as_ref() != Some(&self.input_identity)
+                {
+                    return Err("the in-place destination must be the observed original");
+                }
+            }
+            Replacement::KeepOriginal | Replacement::RetireOriginal => {
+                if self.input == self.final_path
+                    || self.final_preimage.as_ref().is_some_and(|destination| {
+                        destination.file_id == self.input_identity.file_id
+                    })
+                {
+                    return Err("a separate destination cannot refer to the original");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_run(&self, run: &ConversionRun) -> Result<(), &'static str> {
+        let source_matches = run.spec.source.as_ref().is_some_and(|source| {
+            self.input == run.spec.input && self.input_identity == source.identity
+        });
+        if self.run_id != run.spec.run_id || !source_matches {
+            return Err("output transaction disagrees with its prepared source");
+        }
+        match run.spec.action {
+            JobAction::Encode { .. } if run.analysis.is_some() => {}
+            JobAction::Remux if run.analysis.is_none() => {}
+            _ => return Err("run has no qualified output operation"),
+        }
+        self.validate_replacement()
+    }
+
+    pub(crate) fn validate_retained_state(&self) -> Result<(), &'static str> {
+        match &self.state {
+            OutputState::Ready { staging_identity } => staging_identity.validate(),
+            OutputState::Committed { final_identity } => final_identity.validate(),
+            OutputState::RetireIntent { final_identity }
+            | OutputState::Retired { final_identity } => {
+                self.validate_retirement()?;
+                final_identity.validate()
+            }
+            OutputState::Retained { artifact } => artifact.validate(),
+            _ => Ok(()),
+        }
+    }
+
+    fn validate_retirement(&self) -> Result<(), &'static str> {
+        if self.replacement != Replacement::RetireOriginal {
+            return Err("retirement requires a separate replacement destination");
+        }
+        Ok(())
+    }
+
     /// Ready staging is immutable; partial staging may grow, but cannot
     /// change ownership before abandonment is authorized.
     #[must_use]
     pub fn can_abandon_staging(&self, observed: &DestructiveIdentity) -> bool {
         match &self.state {
-            OutputState::Started => true,
             OutputState::StagingCreated { initial } => initial.file_id == observed.file_id,
             OutputState::Ready { staging_identity } => &staging_identity.destructive == observed,
             _ => false,
@@ -148,7 +274,10 @@ impl OutputTransaction {
     #[must_use]
     pub fn settled_identity(&self) -> Option<&ArtifactIdentity> {
         match (&self.replacement, &self.state) {
-            (Replacement::KeepOriginal, OutputState::Committed { final_identity })
+            (
+                Replacement::KeepOriginal | Replacement::ReplaceInPlace,
+                OutputState::Committed { final_identity },
+            )
             | (Replacement::RetireOriginal, OutputState::Retired { final_identity }) => {
                 Some(final_identity)
             }
@@ -178,25 +307,30 @@ impl OutputTransaction {
     }
 
     #[must_use]
+    pub fn retained_path(&self) -> Option<&std::path::Path> {
+        let OutputState::Retained { artifact } = &self.state else {
+            return None;
+        };
+        Some(match artifact.location {
+            RetainedLocation::Staging => &self.staging,
+            RetainedLocation::Destination => &self.final_path,
+        })
+    }
+
+    #[must_use]
     pub fn is_settled(&self) -> bool {
         matches!(
             self.state,
-            OutputState::Conflict { .. } | OutputState::Abandoned
+            OutputState::Conflict { .. } | OutputState::Abandoned | OutputState::Retained { .. }
         ) || self.settled_identity().is_some()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutputDelta {
     OutputStarted {
         transaction: Box<OutputTransaction>,
     },
-    /// Records the created (or, for an in-transaction encode retry,
-    /// recreated) staging artifact. A repeated `StagingCreated` moves the
-    /// journaled pin — which `OutputReady` verifies by file id — to the
-    /// recreated file after the failed attempt's adapter cleanup deleted it.
-    /// A settled transaction refuses this, so retry-after-abandonment stays
-    /// unrepresentable.
     StagingCreated {
         run_id: RunId,
         initial: DestructiveIdentity,
@@ -204,6 +338,7 @@ pub enum OutputDelta {
     OutputReady {
         run_id: RunId,
         staging_identity: ArtifactIdentity,
+        assessment: SourceAssessment,
     },
     OutputCommitted {
         run_id: RunId,
@@ -219,8 +354,20 @@ pub enum OutputDelta {
         run_id: RunId,
         staging_identity: DestructiveIdentity,
     },
+    RetryStaging {
+        run_id: RunId,
+        staging_identity: Option<DestructiveIdentity>,
+        next_path: PathBuf,
+    },
+    StagingDiscarded {
+        run_id: RunId,
+    },
     Abandoned {
         run_id: RunId,
+    },
+    Retained {
+        run_id: RunId,
+        artifact: RetainedArtifact,
     },
     Conflict {
         run_id: RunId,
@@ -239,106 +386,85 @@ impl OutputDelta {
             | Self::RetireOriginalIntent { run_id }
             | Self::OriginalRetired { run_id }
             | Self::AbandonStagingIntent { run_id, .. }
+            | Self::RetryStaging { run_id, .. }
+            | Self::StagingDiscarded { run_id }
             | Self::Abandoned { run_id }
+            | Self::Retained { run_id, .. }
             | Self::Conflict { run_id, .. } => *run_id,
         }
     }
 
     pub(crate) fn fold_into(&self, outputs: &mut BTreeMap<RunId, OutputTransaction>) {
-        match self {
-            Self::OutputStarted { transaction } => {
-                outputs.insert(transaction.run_id, transaction.as_ref().clone());
-            }
-            Self::StagingCreated { run_id, initial } => update_state(
-                outputs,
-                *run_id,
-                OutputState::StagingCreated {
-                    initial: initial.clone(),
-                },
-            ),
-            Self::OutputReady {
-                run_id,
-                staging_identity,
-            } => update_state(
-                outputs,
-                *run_id,
-                OutputState::Ready {
-                    staging_identity: staging_identity.clone(),
-                },
-            ),
-            Self::OutputCommitted {
-                run_id,
-                final_identity,
-            } => update_state(
-                outputs,
-                *run_id,
-                OutputState::Committed {
-                    final_identity: final_identity.clone(),
-                },
-            ),
-            Self::RetireOriginalIntent { run_id } => {
-                let final_identity = outputs.get(run_id).and_then(|transaction| {
-                    if let OutputState::Committed { final_identity } = &transaction.state {
-                        Some(final_identity.clone())
-                    } else {
-                        None
-                    }
-                });
-                if let Some(final_identity) = final_identity {
-                    update_state(
-                        outputs,
-                        *run_id,
-                        OutputState::RetireIntent { final_identity },
-                    );
-                }
-            }
-            Self::OriginalRetired { run_id } => {
-                let final_identity = outputs
-                    .get(run_id)
-                    .and_then(|transaction| match &transaction.state {
-                        OutputState::RetireIntent { final_identity } => {
-                            Some(final_identity.clone())
-                        }
-                        _ => None,
-                    });
-                if let Some(final_identity) = final_identity {
-                    update_state(outputs, *run_id, OutputState::Retired { final_identity });
-                }
-            }
-            Self::AbandonStagingIntent {
-                run_id,
-                staging_identity,
-            } => update_state(
-                outputs,
-                *run_id,
-                OutputState::AbandonIntent {
-                    staging_identity: staging_identity.clone(),
-                },
-            ),
-            Self::Abandoned { run_id } => update_state(outputs, *run_id, OutputState::Abandoned),
-            Self::Conflict {
-                run_id,
-                kind,
-                detail,
-            } => update_state(
-                outputs,
-                *run_id,
-                OutputState::Conflict {
-                    kind: *kind,
-                    detail: detail.clone(),
-                },
-            ),
+        if let Self::OutputStarted { transaction } = self {
+            outputs.insert(transaction.run_id, transaction.as_ref().clone());
+        } else if let Some(transaction) = outputs.get_mut(&self.run_id()) {
+            transaction.fold_delta(self);
         }
     }
 }
 
-fn update_state(
-    outputs: &mut BTreeMap<RunId, OutputTransaction>,
-    run_id: RunId,
-    state: OutputState,
-) {
-    if let Some(transaction) = outputs.get_mut(&run_id) {
-        transaction.state = state;
+impl OutputTransaction {
+    /// Apply a previously validated event to an existing transaction.
+    pub fn fold_delta(&mut self, delta: &OutputDelta) {
+        debug_assert_eq!(self.run_id, delta.run_id());
+        self.state = match delta {
+            OutputDelta::StagingCreated { initial, .. } => OutputState::StagingCreated {
+                initial: initial.clone(),
+            },
+            OutputDelta::OutputReady {
+                staging_identity, ..
+            } => OutputState::Ready {
+                staging_identity: staging_identity.clone(),
+            },
+            OutputDelta::OutputCommitted { final_identity, .. } => OutputState::Committed {
+                final_identity: final_identity.clone(),
+            },
+            OutputDelta::RetireOriginalIntent { .. } => {
+                let OutputState::Committed { final_identity } = &self.state else {
+                    return;
+                };
+                OutputState::RetireIntent {
+                    final_identity: final_identity.clone(),
+                }
+            }
+            OutputDelta::OriginalRetired { .. } => {
+                let OutputState::RetireIntent { final_identity } = &self.state else {
+                    return;
+                };
+                OutputState::Retired {
+                    final_identity: final_identity.clone(),
+                }
+            }
+            OutputDelta::AbandonStagingIntent {
+                staging_identity, ..
+            } => OutputState::AbandonIntent {
+                staging_identity: staging_identity.clone(),
+            },
+            OutputDelta::RetryStaging {
+                staging_identity,
+                next_path,
+                ..
+            } => OutputState::RetryIntent {
+                staging_identity: staging_identity.clone(),
+                next_path: next_path.clone(),
+            },
+            OutputDelta::StagingDiscarded { .. } => {
+                let OutputState::RetryIntent { next_path, .. } = &self.state else {
+                    return;
+                };
+                self.staging = next_path.clone();
+                OutputState::Started
+            }
+            OutputDelta::Abandoned { .. } => OutputState::Abandoned,
+            OutputDelta::Retained { artifact, .. } => OutputState::Retained {
+                artifact: artifact.clone(),
+            },
+            OutputDelta::Conflict { kind, detail, .. } => OutputState::Conflict {
+                kind: *kind,
+                detail: detail.clone(),
+            },
+            OutputDelta::OutputStarted { .. } => return,
+        };
     }
 }
 
@@ -361,16 +487,13 @@ pub(crate) fn validate_output_delta(
     let current = state.outputs.get(&run_id);
     match (current, delta) {
         (None, OutputDelta::OutputStarted { transaction })
-            if transaction.state == OutputState::Started
-                && state.conversion_runs.get(&run_id).is_some_and(|run| {
-                    match run.spec.action {
-                        JobAction::Encode { .. } => run.analysis.is_some(),
-                        JobAction::Remux => run.analysis.is_none(),
-                        JobAction::Analyze { .. } | JobAction::Skip { .. } => false,
-                    }
-                }) =>
+            if transaction.state == OutputState::Started =>
         {
-            Ok(())
+            let run = state
+                .conversion_runs
+                .get(&run_id)
+                .ok_or("output run does not exist")?;
+            transaction.validate_run(run)
         }
         (None, OutputDelta::OutputStarted { .. }) => {
             Err("new output transaction must begin in started state")
@@ -379,42 +502,56 @@ pub(crate) fn validate_output_delta(
         (Some(_), OutputDelta::OutputStarted { .. }) => {
             Err("output transaction has already started")
         }
-        // A repeated `StagingCreated` (from `StagingCreated` state) is the
-        // encode retry's restage: the failed attempt's adapter cleanup
-        // deleted the staging file, so the pin moves to the recreated one.
-        // Any settled state refuses it — retry-after-abandonment is
-        // unrepresentable.
         (Some(transaction), OutputDelta::StagingCreated { .. })
-            if matches!(
-                transaction.state,
-                OutputState::Started | OutputState::StagingCreated { .. }
-            ) =>
+            if transaction.state == OutputState::Started =>
+        {
+            Ok(())
+        }
+        (
+            Some(transaction),
+            OutputDelta::RetryStaging {
+                staging_identity,
+                next_path,
+                ..
+            },
+        ) if matches!(transaction.state, OutputState::StagingCreated { .. })
+            && staging_identity
+                .as_ref()
+                .is_none_or(|identity| transaction.can_abandon_staging(identity))
+            && next_path.parent() == transaction.final_path.parent()
+            && next_path.file_name().is_some()
+            && *next_path != transaction.input
+            && *next_path != transaction.final_path
+            && *next_path != transaction.staging =>
+        {
+            Ok(())
+        }
+        (Some(transaction), OutputDelta::StagingDiscarded { .. })
+            if matches!(transaction.state, OutputState::RetryIntent { .. }) =>
         {
             Ok(())
         }
         (
             Some(transaction),
             OutputDelta::OutputReady {
-                staging_identity, ..
+                staging_identity,
+                assessment: SourceAssessment::Matched,
+                ..
             },
         ) if matches!(
             &transaction.state,
             OutputState::StagingCreated { initial }
-                if staging_identity.destructive.size > 0
-                    && staging_identity.destructive.file_id == initial.file_id
+                if staging_identity.destructive.file_id == initial.file_id
         ) =>
         {
-            Ok(())
+            staging_identity.validate()
         }
         (Some(transaction), OutputDelta::OutputCommitted { final_identity, .. }) => {
             match &transaction.state {
                 OutputState::Ready { staging_identity }
-                    if final_identity.content_key == staging_identity.content_key
-                        && final_identity.destructive.size == staging_identity.destructive.size
-                        && final_identity.destructive.file_id
-                            == staging_identity.destructive.file_id =>
+                    if staging_identity.matches_promoted(final_identity) =>
                 {
-                    Ok(())
+                    final_identity.validate()
                 }
                 OutputState::Ready { .. } => {
                     Err("committed output does not match the ready staging artifact")
@@ -423,10 +560,9 @@ pub(crate) fn validate_output_delta(
             }
         }
         (Some(transaction), OutputDelta::RetireOriginalIntent { .. })
-            if transaction.replacement == Replacement::RetireOriginal
-                && matches!(transaction.state, OutputState::Committed { .. }) =>
+            if matches!(transaction.state, OutputState::Committed { .. }) =>
         {
-            Ok(())
+            transaction.validate_retirement()
         }
         (Some(transaction), OutputDelta::OriginalRetired { .. })
             if matches!(transaction.state, OutputState::RetireIntent { .. }) =>
@@ -449,236 +585,32 @@ pub(crate) fn validate_output_delta(
         {
             Ok(())
         }
+        (Some(transaction), OutputDelta::Retained { artifact, .. })
+            if can_retain(transaction, artifact) =>
+        {
+            artifact.validate()
+        }
         (Some(transaction), OutputDelta::Conflict { .. }) if !transaction.is_settled() => Ok(()),
         (Some(_), _) => Err("output event is invalid for the current ledger state"),
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileSystemFacts {
-    pub staging: DestructiveObservation,
-    pub final_path: DestructiveObservation,
-    pub original: DestructiveObservation,
-    pub staging_artifact: Option<ArtifactIdentity>,
-    pub final_artifact: Option<ArtifactIdentity>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecoveryConflict {
-    pub kind: ConflictKind,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OutputRecoveryAction {
-    None,
-    Append(OutputDelta),
-    DeleteStaging {
-        path: PathBuf,
-        expected: DestructiveIdentity,
-    },
-    Promote {
-        staging: PathBuf,
-        final_path: PathBuf,
-        expected_staging: DestructiveIdentity,
-        expected_content: ContentKey,
-        expected_final: Option<DestructiveIdentity>,
-    },
-    DeleteOriginal {
-        path: PathBuf,
-        expected_original: DestructiveIdentity,
-        expected_final: DestructiveIdentity,
-    },
-    Conflict(RecoveryConflict),
-}
-
-#[must_use]
-pub fn recover_output(
-    transaction: &OutputTransaction,
-    facts: &FileSystemFacts,
-) -> OutputRecoveryAction {
-    match &transaction.state {
-        OutputState::Started => recover_started(transaction, facts),
-        OutputState::StagingCreated { initial } => {
-            recover_staging_created(transaction, initial, facts)
+fn can_retain(transaction: &OutputTransaction, artifact: &RetainedArtifact) -> bool {
+    match (artifact.location, &transaction.state) {
+        (RetainedLocation::Staging, OutputState::StagingCreated { initial }) => {
+            artifact.identity.destructive.file_id == initial.file_id
         }
-        OutputState::Ready { staging_identity } => {
-            recover_ready(transaction, staging_identity, facts)
+        (RetainedLocation::Staging, OutputState::Ready { staging_identity }) => {
+            &artifact.identity == staging_identity
         }
-        OutputState::Committed { final_identity } => {
-            recover_committed(transaction, final_identity, facts)
+        (RetainedLocation::Destination, OutputState::Ready { staging_identity }) => {
+            staging_identity.matches_promoted(&artifact.identity)
         }
-        OutputState::RetireIntent { final_identity } => {
-            recover_retire_intent(transaction, final_identity, facts)
-        }
-        OutputState::AbandonIntent { staging_identity } => {
-            recover_abandon_intent(transaction, staging_identity, facts)
-        }
-        OutputState::Retired { .. } | OutputState::Abandoned | OutputState::Conflict { .. } => {
-            OutputRecoveryAction::None
-        }
-    }
-}
-
-fn recover_abandon_intent(
-    transaction: &OutputTransaction,
-    staging_identity: &DestructiveIdentity,
-    facts: &FileSystemFacts,
-) -> OutputRecoveryAction {
-    match &facts.staging {
-        DestructiveObservation::Absent => OutputRecoveryAction::Append(OutputDelta::Abandoned {
-            run_id: transaction.run_id,
-        }),
-        DestructiveObservation::Present(actual) if actual == staging_identity => {
-            OutputRecoveryAction::DeleteStaging {
-                path: transaction.staging.clone(),
-                expected: staging_identity.clone(),
-            }
-        }
-        DestructiveObservation::Present(_) => conflict("staging changed after abandonment intent"),
-    }
-}
-
-fn recover_started(
-    transaction: &OutputTransaction,
-    facts: &FileSystemFacts,
-) -> OutputRecoveryAction {
-    match &facts.staging {
-        DestructiveObservation::Absent => OutputRecoveryAction::Append(OutputDelta::Abandoned {
-            run_id: transaction.run_id,
-        }),
-        // A present staging file in `Started` means the crash landed between
-        // file creation and the `StagingCreated` journal record, so no identity
-        // was ever recorded. Ownership rests on the staging filename embedding
-        // this run id: run ids are unique within a journal, so the file is ours
-        // to abandon under the identity observed now.
-        DestructiveObservation::Present(identity) => {
-            OutputRecoveryAction::Append(OutputDelta::AbandonStagingIntent {
-                run_id: transaction.run_id,
-                staging_identity: identity.clone(),
-            })
-        }
-    }
-}
-
-fn recover_staging_created(
-    transaction: &OutputTransaction,
-    initial: &DestructiveIdentity,
-    facts: &FileSystemFacts,
-) -> OutputRecoveryAction {
-    match &facts.staging {
-        DestructiveObservation::Absent => OutputRecoveryAction::Append(OutputDelta::Abandoned {
-            run_id: transaction.run_id,
-        }),
-        DestructiveObservation::Present(identity) if identity.file_id == initial.file_id => {
-            OutputRecoveryAction::Append(OutputDelta::AbandonStagingIntent {
-                run_id: transaction.run_id,
-                staging_identity: identity.clone(),
-            })
-        }
-        DestructiveObservation::Present(_) => conflict("uncommitted staging identity changed"),
-    }
-}
-
-fn recover_ready(
-    transaction: &OutputTransaction,
-    staging_identity: &ArtifactIdentity,
-    facts: &FileSystemFacts,
-) -> OutputRecoveryAction {
-    match (&facts.staging, &facts.final_path, &facts.final_artifact) {
         (
-            DestructiveObservation::Absent,
-            DestructiveObservation::Present(final_destructive),
-            Some(final_identity),
-        ) if final_identity.content_key == staging_identity.content_key
-            && &final_identity.destructive == final_destructive =>
-        {
-            OutputRecoveryAction::Append(OutputDelta::OutputCommitted {
-                run_id: transaction.run_id,
-                final_identity: final_identity.clone(),
-            })
-        }
-        (DestructiveObservation::Present(staging), final_observation, _)
-            if staging == &staging_identity.destructive
-                && facts.staging_artifact.as_ref() == Some(staging_identity)
-                && observation_matches_preimage(final_observation, &transaction.final_preimage) =>
-        {
-            OutputRecoveryAction::Promote {
-                staging: transaction.staging.clone(),
-                final_path: transaction.final_path.clone(),
-                expected_staging: staging_identity.destructive.clone(),
-                expected_content: staging_identity.content_key.clone(),
-                expected_final: transaction.final_preimage.clone(),
-            }
-        }
-        _ => conflict("output files do not match the recorded ready state"),
-    }
-}
-
-fn recover_committed(
-    transaction: &OutputTransaction,
-    final_identity: &ArtifactIdentity,
-    facts: &FileSystemFacts,
-) -> OutputRecoveryAction {
-    if facts.final_path != DestructiveObservation::Present(final_identity.destructive.clone())
-        || facts.final_artifact.as_ref() != Some(final_identity)
-    {
-        return conflict("committed output identity changed");
-    }
-    match transaction.replacement {
-        Replacement::KeepOriginal => OutputRecoveryAction::None,
-        Replacement::RetireOriginal => {
-            OutputRecoveryAction::Append(OutputDelta::RetireOriginalIntent {
-                run_id: transaction.run_id,
-            })
-        }
-    }
-}
-
-fn recover_retire_intent(
-    transaction: &OutputTransaction,
-    final_identity: &ArtifactIdentity,
-    facts: &FileSystemFacts,
-) -> OutputRecoveryAction {
-    if facts.final_path != DestructiveObservation::Present(final_identity.destructive.clone())
-        || facts.final_artifact.as_ref() != Some(final_identity)
-    {
-        return conflict("output changed before original retirement");
-    }
-    match &facts.original {
-        DestructiveObservation::Absent => {
-            OutputRecoveryAction::Append(OutputDelta::OriginalRetired {
-                run_id: transaction.run_id,
-            })
-        }
-        DestructiveObservation::Present(original) if original == &transaction.input_identity => {
-            OutputRecoveryAction::DeleteOriginal {
-                path: transaction.input.clone(),
-                expected_original: original.clone(),
-                expected_final: final_identity.destructive.clone(),
-            }
-        }
-        DestructiveObservation::Present(_) => conflict("original changed before retirement"),
-    }
-}
-
-fn observation_matches_preimage(
-    observation: &DestructiveObservation,
-    preimage: &Option<DestructiveIdentity>,
-) -> bool {
-    match (observation, preimage) {
-        (DestructiveObservation::Absent, None) => true,
-        (DestructiveObservation::Present(actual), Some(expected)) => actual == expected,
+            RetainedLocation::Destination,
+            OutputState::Committed { final_identity }
+            | OutputState::RetireIntent { final_identity },
+        ) => transaction.validate_retirement().is_ok() && &artifact.identity == final_identity,
         _ => false,
     }
-}
-
-fn conflict(detail: &str) -> OutputRecoveryAction {
-    // Every conflict recover_output itself detects is an identity mismatch:
-    // the observed files no longer match the ledger. Inspection failures are
-    // reported by the engine, which cannot see this far.
-    OutputRecoveryAction::Conflict(RecoveryConflict {
-        kind: ConflictKind::IdentityMismatch,
-        detail: detail.to_owned(),
-    })
 }

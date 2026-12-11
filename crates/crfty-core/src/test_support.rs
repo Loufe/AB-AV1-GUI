@@ -32,16 +32,32 @@ pub(crate) fn meta(codec: VideoCodec, size_bytes: u64) -> VideoMeta {
     }
 }
 
+pub(crate) fn prepared_source(facts: crate::SourceFacts) -> crate::PreparedSource {
+    crate::PreparedSource {
+        path_hash: crate::PathHash(facts.content_key.0.clone()),
+        changed_ns: None,
+        identity: DestructiveIdentity {
+            file_id: FileSystemId::Unix {
+                device: 1,
+                inode: 1,
+            },
+            size: facts.size_bytes,
+            modified_ns: None,
+        },
+        facts,
+    }
+}
+
 pub(crate) fn spec(run: u64, content_key: &ContentKey, operation: Operation) -> JobSpec {
     JobSpec {
         item_id: QueueItemId(run),
         claim_id: ClaimId(run),
         run_id: RunId(run),
         input: PathBuf::from(format!("input-{run}.mkv")),
-        source: Some(crate::SourceFacts::from_media(
+        source: Some(prepared_source(crate::SourceFacts::from_media(
             content_key.clone(),
             &meta(crate::VideoCodec::Hevc, 8_000),
-        )),
+        ))),
         operation,
         intent: AnalysisIntent::ReuseIfFresh,
         output_target: OutputTarget::Suffix {
@@ -82,6 +98,7 @@ pub(crate) fn finished_run(
     finished_at: UnixMillis,
 ) -> ConversionRun {
     ConversionRun {
+        search_assessment: None,
         spec: spec(run, content_key, Operation::Convert),
         analysis: Some(analysis(24_000, 9_512)),
         output_content_key: None,

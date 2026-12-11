@@ -10,9 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SKIP_DIRS: [&str; 4] = ["target", "node_modules", "dist", ".git"];
-// Generated files are exempt: their comments are not hand-written.
-const SKIP_FILES: [&str; 1] = ["bindings.ts"];
+const SKIP_DIRS: [&str; 2] = ["target", ".git"];
 
 fn collect_sources(root: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
@@ -23,11 +21,7 @@ fn collect_sources(root: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
             if !SKIP_DIRS.contains(&name.as_str()) {
                 collect_sources(&path, out)?;
             }
-        } else if matches!(
-            path.extension().and_then(|ext| ext.to_str()),
-            Some("rs" | "ts" | "tsx")
-        ) && !SKIP_FILES.contains(&name.as_str())
-        {
+        } else if matches!(path.extension().and_then(|ext| ext.to_str()), Some("rs")) {
             out.push(path);
         }
     }
@@ -80,7 +74,7 @@ fn is_path_header(first_line: &str) -> bool {
         return false;
     }
     let body = trimmed.trim_start_matches(['/', '!', '*']).trim_start();
-    ["crates/", "ui/", "src/"]
+    ["crates/", "src/"]
         .iter()
         .any(|prefix| body.starts_with(prefix))
 }
@@ -90,7 +84,6 @@ fn workspace_comments_follow_source_policy() -> io::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut sources = Vec::new();
     collect_sources(&root.join("crates"), &mut sources)?;
-    collect_sources(&root.join("ui").join("src"), &mut sources)?;
     assert!(!sources.is_empty(), "source walk found no files");
 
     let mut violations = Vec::new();

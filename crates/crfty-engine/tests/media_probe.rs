@@ -174,7 +174,10 @@ fn force_stop_reaches_a_hung_claim_time_probe() {
             .commands
             .submit_queue(add_one(&input))
             .expect("queue add reply"),
-        Reply::Accepted
+        Reply::QueueAdded(crfty_core::QueueAddSummary {
+            added: 1,
+            skipped: Vec::new()
+        })
     );
     assert_eq!(
         engine
@@ -226,7 +229,10 @@ fn force_stop_reaches_a_hung_output_verification_probe() {
             .commands
             .submit_queue(add_one(&input))
             .expect("queue add reply"),
-        Reply::Accepted
+        Reply::QueueAdded(crfty_core::QueueAddSummary {
+            added: 1,
+            skipped: Vec::new()
+        })
     );
     assert_eq!(
         engine
@@ -400,7 +406,7 @@ fn config(directory: &Path, ffmpeg: PathBuf, ffprobe: PathBuf) -> EngineConfig {
     };
     let profile = AnalysisProfile::production();
     EngineConfig {
-        journal_path: directory.join("journal.jsonl"),
+        data_dir: directory.to_path_buf(),
         config_path: directory.join("config.json"),
         tools: ToolsConfig::Fixed(FixedTools {
             tools: crfty_core::LocatedTools {
@@ -457,7 +463,10 @@ fn finalization_cancellation_preserves_the_correct_files_across_restart() {
         }
         assert_eq!(
             engine.commands.submit_queue(request).expect("add"),
-            Reply::Accepted
+            Reply::QueueAdded(crfty_core::QueueAddSummary {
+                added: 1,
+                skipped: Vec::new()
+            })
         );
         assert_eq!(
             engine
@@ -560,7 +569,7 @@ fn output_verification_deadline_settles_descendants_and_returns_a_typed_timeout(
     clippy::expect_used,
     reason = "real-process fixture setup and assertions"
 )]
-fn shutdown_recovery_releases_reservations_and_marks_prepared_work_incomplete() {
+fn shutdown_releases_reservations_and_records_prepared_work_as_stopped() {
     let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
     for (name, prepared) in [
         ("hang-claim.mkv", false),
@@ -578,7 +587,10 @@ fn shutdown_recovery_releases_reservations_and_marks_prepared_work_incomplete() 
         let _snapshot = engine.events.recv().expect("snapshot");
         assert_eq!(
             engine.commands.submit_queue(add_one(&input)).expect("add"),
-            Reply::Accepted
+            Reply::QueueAdded(crfty_core::QueueAddSummary {
+                added: 1,
+                skipped: Vec::new()
+            })
         );
         assert_eq!(
             engine
@@ -614,7 +626,7 @@ fn shutdown_recovery_releases_reservations_and_marks_prepared_work_incomplete() 
         if prepared {
             assert_eq!(
                 item.state,
-                crfty_core::QueueItemState::Finished(ItemOutcome::Incomplete)
+                crfty_core::QueueItemState::Finished(ItemOutcome::Stopped)
             );
             let run = snapshot
                 .durable
@@ -622,8 +634,8 @@ fn shutdown_recovery_releases_reservations_and_marks_prepared_work_incomplete() 
                 .values()
                 .next()
                 .expect("prepared run");
-            assert_eq!(run.outcome, Some(ItemOutcome::Incomplete));
-            assert!(run.phase_spans.is_empty());
+            assert_eq!(run.outcome, Some(ItemOutcome::Stopped));
+            assert!(!run.phase_spans.is_empty());
         } else {
             assert_eq!(item.state, crfty_core::QueueItemState::Queued);
             assert!(snapshot.durable.conversion_runs.is_empty());

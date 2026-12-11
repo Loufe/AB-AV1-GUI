@@ -33,7 +33,7 @@ fn resolve_output_for(
                     input.with_extension(OUTPUT_CONTAINER_EXTENSION)
                 },
                 if is_matroska {
-                    crfty_core::Replacement::KeepOriginal
+                    crfty_core::Replacement::ReplaceInPlace
                 } else {
                     crfty_core::Replacement::RetireOriginal
                 },
@@ -146,7 +146,7 @@ mod tests {
         let (output, replacement) =
             resolve_output_for(input, &OutputTarget::Replace).expect("replace path");
         assert_eq!(output, input);
-        assert_eq!(replacement, Replacement::KeepOriginal);
+        assert_eq!(replacement, Replacement::ReplaceInPlace);
     }
 
     #[test]

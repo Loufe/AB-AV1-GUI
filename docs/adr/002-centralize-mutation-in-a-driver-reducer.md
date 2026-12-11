@@ -21,8 +21,8 @@ The application coordinates UI commands, scans, long-running conversions, durabl
 * Lock-based shared state
 * An actor framework and multiple state owners
 * One synchronous driver owning state and applying a pure reducer
-* Make the core and the driver async throughout (rejected: Tokio belongs only inside the dedicated ab-av1 adapter, which needs it because upstream spawns local futures; state ownership stays synchronous)
-* Accept one IPC command per settings field (rejected: sprawl observed in the field, where a comparable application grew a command per knob; one settings object means one command, applied and emitted only after the write durably succeeds)
+* Make the core and the driver async throughout (rejected: only Windows process supervision needs Tokio for the Job wrapper. State ownership stays synchronous)
+* Accept one command per settings field (rejected: sprawl observed in the field, where a comparable application grew a command per knob; one settings object means one command, applied and emitted only after the write durably succeeds)
 
 ## Decision outcome
 
@@ -30,7 +30,7 @@ Chosen option: **One synchronous driver plus a pure reducer**, because it elimin
 
 Commands enter through a bounded lossless channel. High-rate telemetry uses a separate coalescing path. The reducer performs no I/O or clock access and returns either applied deltas, effects, and a success reply or a reason-only rejection. A rejection has no place to retain changes or work, and an applied command cannot carry a rejection reply. The driver emits the caller's rejection and one stream notice from that single reason. Settings writes form separate batches so a failed write can discard all provisional changes and restore both committed settings and Analysis rows before publication.
 
-Claim and run IDs are allocated together by the reducer when it reserves a queue item. The reservation advances a durable high-water mark; finishing, retrying, removing, or compacting work never lowers it. IDs stay within the JavaScript safe integer range because the frontend receives them as numbers. Exhaustion rejects another reservation without preventing startup or inspection. Replay requires the next pair, and snapshot loading checks the mark against retained identities. This guarantee covers the continuing store; restoring an older backup also restores its allocation history.
+Claim and run IDs are allocated together by the reducer when it reserves a queue item. The reservation advances a durable high-water mark; finishing, retrying, removing, or compacting work never lowers it. Journal replay preserves the established upper bound of 2^53 − 1. Exhaustion rejects another reservation without preventing startup or inspection. Replay requires the next pair, and snapshot loading checks the mark against retained identities. This guarantee covers the continuing store; restoring an older backup also restores its allocation history.
 
 ### Consequences
 

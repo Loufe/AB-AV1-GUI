@@ -1,0 +1,133 @@
+use std::path::Path;
+
+use crfty_core::{AnalysisIntent, JobPhase, Operation, OutputTarget, SkipReason, VideoCodec};
+use eframe::egui;
+
+pub(crate) const MISSING: &str = "—";
+
+pub(crate) fn basename(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub(crate) fn bytes(value: u64) -> String {
+    let size = value as f64;
+    if value >= 1_000_000_000_000 {
+        format!("{:.2} TB", size / 1e12)
+    } else if value >= 1_000_000_000 {
+        format!("{:.2} GB", size / 1e9)
+    } else if value >= 1_000_000 {
+        format!("{:.1} MB", size / 1e6)
+    } else if value >= 1_000 {
+        format!("{:.1} KB", size / 1e3)
+    } else {
+        format!("{value} B")
+    }
+}
+
+pub(crate) fn signed_bytes(value: i64) -> String {
+    let amount = bytes(value.unsigned_abs());
+    if value < 0 {
+        format!("−{amount}")
+    } else {
+        amount
+    }
+}
+
+pub(crate) fn opt_bytes(value: Option<u64>) -> String {
+    value.map_or_else(|| MISSING.to_owned(), bytes)
+}
+
+pub(crate) fn duration(milliseconds: u64) -> String {
+    let seconds = milliseconds / 1_000;
+    match (seconds / 3_600, seconds / 60 % 60, seconds % 60) {
+        (0, minutes, seconds) => format!("{minutes}:{seconds:02}"),
+        (hours, minutes, seconds) => format!("{hours}:{minutes:02}:{seconds:02}"),
+    }
+}
+
+pub(crate) fn codec(codec: &VideoCodec) -> String {
+    match codec {
+        VideoCodec::H264 => "H.264".to_owned(),
+        VideoCodec::Hevc => "HEVC".to_owned(),
+        VideoCodec::Av1 => "AV1".to_owned(),
+        VideoCodec::Vp9 => "VP9".to_owned(),
+        VideoCodec::Other(value) => value.clone(),
+    }
+}
+
+pub(crate) fn operation(value: Operation) -> &'static str {
+    match value {
+        Operation::Analyze => "Analyze",
+        Operation::Convert => "Convert",
+    }
+}
+
+pub(crate) fn operation_menu(ui: &mut egui::Ui, value: &mut Operation) {
+    egui::ComboBox::new("operation", "Operation")
+        .selected_text(operation(*value))
+        .show_ui(ui, |ui| {
+            for choice in [Operation::Convert, Operation::Analyze] {
+                ui.selectable_value(value, choice, operation(choice));
+            }
+        });
+}
+
+pub(crate) fn intent_menu(ui: &mut egui::Ui, value: &mut AnalysisIntent) {
+    egui::ComboBox::new("intent", "Analysis results")
+        .selected_text(intent(*value))
+        .show_ui(ui, |ui| {
+            for choice in [AnalysisIntent::ReuseIfFresh, AnalysisIntent::Refresh] {
+                ui.selectable_value(value, choice, intent(choice));
+            }
+        });
+}
+
+fn intent(value: AnalysisIntent) -> &'static str {
+    match value {
+        AnalysisIntent::ReuseIfFresh => "Reuse eligible results",
+        AnalysisIntent::Refresh => "Search again",
+    }
+}
+
+pub(crate) fn output(value: &OutputTarget) -> String {
+    match value {
+        OutputTarget::Replace => "Replace original".to_owned(),
+        OutputTarget::Suffix { suffix } => format!("Suffix {suffix}"),
+        OutputTarget::SeparateFolder { directory, .. } => directory.display().to_string(),
+    }
+}
+
+pub(crate) fn phase(value: JobPhase) -> &'static str {
+    match value {
+        JobPhase::Preparing => "Preparing",
+        JobPhase::Analyzing => "Searching quality",
+        JobPhase::Encoding => "Encoding",
+        JobPhase::Remuxing => "Remuxing",
+        JobPhase::Verifying => "Verifying output",
+        JobPhase::Finalizing => "Finalizing",
+    }
+}
+
+pub(crate) const fn skip_reason(reason: &SkipReason) -> &'static str {
+    match reason {
+        SkipReason::LowResolution { .. } => "Resolution below threshold",
+        SkipReason::AlreadyAv1Matroska => "Already AV1 in Matroska",
+        SkipReason::OutputExists => "Output already exists",
+        SkipReason::AlreadyConverted { .. } => "Already converted",
+        SkipReason::NotWorthwhile { .. } => "Previous search found no worthwhile result",
+        SkipReason::ProbableDuplicate { .. } => "Matching content was already processed",
+        SkipReason::AlreadyQueued => "Already queued",
+        SkipReason::PathNotPersistable => "Path cannot be stored",
+    }
+}
+
+pub(crate) fn status(ui: &mut egui::Ui, message: &str, error: bool) {
+    if error {
+        ui.colored_label(ui.visuals().error_fg_color, message);
+    } else {
+        ui.label(message);
+    }
+}

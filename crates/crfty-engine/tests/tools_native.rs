@@ -56,7 +56,7 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     // No overrides and no search path: only the Settings paths can locate
     // the tools, so the discovery tier under test is the one that wins.
     let engine = EngineRuntime::start(EngineConfig {
-        journal_path: base.join("state.jsonl"),
+        data_dir: base.to_path_buf(),
         config_path: base.join("config.json"),
         tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
         execution: execution(),
@@ -128,7 +128,10 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
                 }],
             })
             .expect("queue reply"),
-        Reply::Accepted
+        Reply::QueueAdded(crfty_core::QueueAddSummary {
+            added: 1,
+            skipped: Vec::new()
+        })
     );
     assert_eq!(
         engine

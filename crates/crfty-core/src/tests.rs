@@ -6,7 +6,7 @@ use crate::journal::{
     COMPACTION_HARD_LIMIT_BYTES, COMPACTION_IDLE_MIN_RATIO, JOURNAL_SCHEMA_VERSION,
 };
 use crate::policy::{Eligibility, evaluate_eligibility};
-use crate::reducer::validate_terminal;
+use crate::reducer::validate_terminal_evidence;
 
 use crate::{
     AnalysisActivity, AnalysisCommand, AnalysisDisplayText, AnalysisFileScan, AnalysisGenerationId,
@@ -27,8 +27,8 @@ use crate::{
     SkipReason, SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolCapability,
     ToolLocationFailure, ToolPathSettings, ToolRevisions, ToolSource, ToolVerification,
     ToolsCommand, UnixMillis, VideoCodec, VideoMeta, WorkerCommand, compaction_due,
-    compaction_quiescent, corruption_signature, encode_record, encode_snapshot, observations,
-    permitted_profiles, recover_output, replay, resolve_parked, select_job_action,
+    compaction_quiescent, encode_record, encode_snapshot, observations, permitted_profiles,
+    recover_output, replay, resolve_parked, select_job_action,
 };
 
 fn apply_ok(state: &mut AppState, command: Command) -> crate::Applied {
@@ -238,19 +238,17 @@ fn settings_defaults_validate_and_inactive_values_remain_remembered() {
     assert!(!defaults.privacy.anonymize_history);
 
     let mut remembered = defaults;
+    remembered.output.default_mode = DefaultOutputMode::Replace;
     remembered.output.suffix.clear();
     remembered.output.separate_folder = None;
     assert!(remembered.validate().is_ok());
 
     remembered.output.default_mode = DefaultOutputMode::Suffix;
-    assert_eq!(
-        remembered.validate(),
-        Err("default output suffix must not be empty in suffix mode")
-    );
+    assert_eq!(remembered.validate(), Err("output suffix cannot be empty"));
     remembered.output.default_mode = DefaultOutputMode::SeparateFolder;
     assert_eq!(
         remembered.validate(),
-        Err("default separate output folder is required in separate-folder mode")
+        Err("default separate output folder is required")
     );
 }
 
@@ -692,6 +690,13 @@ fn add_command(input: impl Into<PathBuf>) -> Command {
 
 /// A convert add with no enqueue facts: absent facts fail open, so the item
 /// always enqueues (unless its path is already queued).
+fn added_without_skips(added: u32) -> SuccessReply {
+    SuccessReply::QueueAdded(crate::QueueAddSummary {
+        added,
+        skipped: Vec::new(),
+    })
+}
+
 fn add_request(input: impl Into<PathBuf>) -> QueueAddRequest {
     QueueAddRequest {
         input: input.into(),
@@ -744,7 +749,7 @@ fn destructive(name: &str, size: u64) -> DestructiveIdentity {
 fn transaction(state: OutputState, replacement: Replacement) -> OutputTransaction {
     OutputTransaction {
         run_id: RunId(9),
-        input: PathBuf::from("input.mkv"),
+        input: PathBuf::from("video.mkv"),
         input_identity: destructive("input", 10),
         staging: PathBuf::from(".output.mkv.crfty-9.part"),
         final_path: PathBuf::from("output.mkv"),
@@ -851,6 +856,7 @@ fn abandoned_and_conflicted_transactions_settle_without_an_artifact() {
 
 fn media_observation(content: &str) -> MediaObservation {
     MediaObservation {
+        changed_ns: None,
         path_hash: PathHash(format!("path-{content}")),
         binding: PathBinding {
             identity: DestructiveIdentity {
@@ -1024,15 +1030,13 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
     state.durable.conversion_runs.insert(
         run_id,
         ConversionRun {
+            search_assessment: None,
             spec: crate::JobSpec {
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(2),
                 run_id,
                 input: PathBuf::from("movie.mkv"),
-                source: Some(crate::SourceFacts::from_media(
-                    source.binding.content_key.clone(),
-                    &source.metadata,
-                )),
+                source: Some(crate::PreparedSource::from(&source)),
                 operation: Operation::Convert,
                 intent: AnalysisIntent::ReuseIfFresh,
                 output_target: OutputTarget::Replace,
@@ -1099,6 +1103,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
     output_metadata.codec = VideoCodec::Av1;
     output_metadata.size_bytes = output.destructive.size;
     let observed_output = MediaObservation {
+        changed_ns: None,
         path_hash: PathHash("replace-path".to_owned()),
         binding: PathBinding {
             identity: output.destructive,
@@ -1443,6 +1448,7 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
     let recorded = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -1732,7 +1738,7 @@ fn moved_or_duplicated_paths_join_the_probable_content_record_after_observation(
 fn reducer_enforces_session_claim_and_terminal_ordering() {
     let mut state = AppState::default();
     let add = apply_ok(&mut state, add_command("video.mkv"));
-    assert_eq!(add.reply, SuccessReply::Accepted);
+    assert_eq!(add.reply, added_without_skips(1));
     let start = start_session(&mut state);
     assert_eq!(start.effects, vec![Effect::StartWorker]);
     let claim = reserve_and_prepare(&mut state);
@@ -1818,6 +1824,7 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
     let recorded = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -1865,7 +1872,7 @@ fn reorder_fixture() -> AppState {
     let mut state = AppState::default();
     for id in 1..=5 {
         let added = apply_ok(&mut state, add_command(format!("video-{id}.mkv")));
-        assert_eq!(added.reply, SuccessReply::Accepted);
+        assert_eq!(added.reply, added_without_skips(1));
     }
     let start = start_session(&mut state);
     assert_eq!(start.reply, SuccessReply::Accepted);
@@ -1976,7 +1983,7 @@ fn whole_pending_order_rejects_a_submission_made_stale_by_a_queue_edit() {
     let mut state = reorder_fixture();
     let stale_order = [5, 4, 3];
     let added = apply_ok(&mut state, add_command("video-6.mkv"));
-    assert_eq!(added.reply, SuccessReply::Accepted);
+    assert_eq!(added.reply, added_without_skips(1));
 
     let applied = apply_rejected(&mut state, reorder_pending_command(&stale_order));
     assert_eq!(
@@ -1992,7 +1999,7 @@ fn reorder_of_the_only_pending_item_above_active_is_a_no_op() {
     let mut state = AppState::default();
     for id in 1..=3 {
         let added = apply_ok(&mut state, add_command(format!("video-{id}.mkv")));
-        assert_eq!(added.reply, SuccessReply::Accepted);
+        assert_eq!(added.reply, added_without_skips(1));
     }
     let start = start_session(&mut state);
     assert_eq!(start.reply, SuccessReply::Accepted);
@@ -2190,6 +2197,7 @@ fn media_record_and_analysis_checkpoint_replay_as_one_state() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -2372,13 +2380,14 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
         Replacement::KeepOriginal,
     );
     output.run_id = RunId(2);
+    output.input_identity = destructive("input", 10_000);
     let live_remux = ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
         input_size: 10_000,
         output_size: 20,
     });
-    assert!(validate_terminal(run, Some(&output), &live_remux).is_ok());
+    assert!(validate_terminal_evidence(run, Some(&output), &live_remux).is_ok());
     assert!(
-        validate_terminal(
+        validate_terminal_evidence(
             run,
             Some(&output),
             &ItemOutcome::Remuxed(CompletionEvidence::RecoveredAtStartup),
@@ -2386,7 +2395,7 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
         .is_ok()
     );
     assert!(
-        validate_terminal(
+        validate_terminal_evidence(
             run,
             Some(&output),
             &ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
@@ -2396,7 +2405,7 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
     // Evidence provenance must match the outcome kind: a remux cannot carry
     // adapter encode facts and vice versa.
     assert!(
-        validate_terminal(
+        validate_terminal_evidence(
             run,
             Some(&output),
             &ItemOutcome::Remuxed(CompletionEvidence::LiveEncode {
@@ -2421,6 +2430,7 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
     let _analysis = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -2441,7 +2451,7 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
     );
     output.run_id = RunId(2);
     assert!(
-        validate_terminal(
+        validate_terminal_evidence(
             run,
             Some(&output),
             &ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
@@ -2458,22 +2468,22 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
         .expect("started run");
     assert!(started_run.started_at.is_some());
     assert!(
-        validate_terminal(
+        validate_terminal_evidence(
             started_run,
             Some(&output),
             &ItemOutcome::Converted(CompletionEvidence::LiveRemux {
-                input_size: 10_000,
+                input_size: 10,
                 output_size: 20,
             }),
         )
         .is_err()
     );
     assert!(
-        validate_terminal(
+        validate_terminal_evidence(
             started_run,
             Some(&output),
             &ItemOutcome::Converted(CompletionEvidence::LiveEncode {
-                input_size: 10_000,
+                input_size: 10,
                 output_size: 20,
                 encode_decode: DecodeMode::Software,
             }),
@@ -2525,7 +2535,7 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
     let mut app = AppState::default();
     assert_eq!(
         apply_ok(&mut app, add_command("synthetic.mkv")).reply,
-        SuccessReply::Accepted
+        added_without_skips(1)
     );
     start_session(&mut app);
     let original = media_observation("synthetic-content");
@@ -2614,7 +2624,7 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
     let mut app = AppState::default();
     assert_eq!(
         apply_ok(&mut app, add_command("synthetic.mkv")).reply,
-        SuccessReply::Accepted
+        added_without_skips(1)
     );
     start_session(&mut app);
     assert!(matches!(
@@ -2641,7 +2651,7 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
     let Some(source) = &mut spec.source else {
         return Err("missing prepared source".into());
     };
-    source.width = 1;
+    source.facts.width = 1;
     assert!(crate::apply_durable_batch(&reserved, &malformed).is_err());
     let before = app.durable.clone();
     let terminal = DurableDelta::ItemFinished {
@@ -2663,7 +2673,7 @@ fn checked_batch_excludes_skips_and_reservation_only_terminals()
     let mut app = AppState::default();
     assert_eq!(
         apply_ok(&mut app, add_command("synthetic.mkv")).reply,
-        SuccessReply::Accepted
+        added_without_skips(1)
     );
     start_session(&mut app);
     assert!(matches!(
@@ -2737,6 +2747,7 @@ fn session_aggregates_absorb_counts_every_outcome_and_live_evidence() {
     );
     aggregates.absorb(
         &ItemOutcome::NotWorthwhile {
+            assessment: crate::SourceAssessment::Matched,
             attempts: Vec::new(),
         },
         &[],
@@ -2876,7 +2887,7 @@ fn failed_terminal_invariants_check_conflict_state_and_diagnostic_bound() {
         "output settled as a conflict",
     ));
     // OutputConflict asserts a conflicted transaction; without one it lies.
-    assert!(validate_terminal(run, None, &conflict_failure).is_err());
+    assert!(validate_terminal_evidence(run, None, &conflict_failure).is_err());
     let mut conflicted = transaction(
         OutputState::Conflict {
             kind: ConflictKind::InspectionFailed,
@@ -2885,12 +2896,12 @@ fn failed_terminal_invariants_check_conflict_state_and_diagnostic_bound() {
         Replacement::KeepOriginal,
     );
     conflicted.run_id = RunId(2);
-    assert!(validate_terminal(run, Some(&conflicted), &conflict_failure).is_ok());
-    assert!(validate_terminal(run, Some(&conflicted), &ItemOutcome::Stopped).is_err());
-    assert!(validate_terminal(run, Some(&conflicted), &ItemOutcome::Incomplete).is_err());
+    assert!(validate_terminal_evidence(run, Some(&conflicted), &conflict_failure).is_ok());
+    assert!(validate_terminal_evidence(run, Some(&conflicted), &ItemOutcome::Stopped).is_err());
+    assert!(validate_terminal_evidence(run, Some(&conflicted), &ItemOutcome::Incomplete).is_err());
     // Other failure kinds carry no output requirement.
     let plain_failure = ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture"));
-    assert!(validate_terminal(run, None, &plain_failure).is_ok());
+    assert!(validate_terminal_evidence(run, None, &plain_failure).is_ok());
 
     // Replay-side bound enforcement: transparent deserialization can produce
     // an oversized tail, which the terminal validation must reject.
@@ -2900,7 +2911,7 @@ fn failed_terminal_invariants_check_conflict_state_and_diagnostic_bound() {
     let unbounded = ItemOutcome::Failed(
         FailureFacts::new(FailureKind::Internal, "fixture").with_diagnostic(tail),
     );
-    assert!(validate_terminal(run, None, &unbounded).is_err());
+    assert!(validate_terminal_evidence(run, None, &unbounded).is_err());
 }
 
 #[test]
@@ -2963,8 +2974,16 @@ fn assert_live_and_replay_agree(
         assert_eq!(applied.reply, SuccessReply::Accepted);
         assert_eq!(applied.durable.len(), 1);
         assert_eq!(restored.state, state.durable);
+        let compacted = replay(&encode_snapshot(
+            "test",
+            UnixMillis(0),
+            restored.next_sequence,
+            &restored.state,
+        )?);
+        assert_eq!(compacted.corruption, None);
+        assert_eq!(compacted.state, restored.state);
         assert_eq!(
-            observations(&restored.state),
+            observations(&compacted.state),
             observations(&state.durable),
             "the observation view agrees across live and replayed state"
         );
@@ -2972,6 +2991,81 @@ fn assert_live_and_replay_agree(
         assert!(applied.is_err());
         assert_eq!(*state, before);
         assert_eq!(restored.state, before.durable);
+    }
+    Ok(())
+}
+
+#[test]
+fn incomplete_media_and_content_size_changes_fail_live_replay_and_snapshots()
+-> Result<(), serde_json::Error> {
+    let mut state = basic_scan_state();
+    let observed = media_observation("synthetic-content");
+    let valid = observe_row(&mut state, 1, &observed);
+    assert_eq!(valid.durable.len(), 1);
+    let invalid_cases: [fn(&mut MediaObservation); 4] = [
+        |observed| observed.metadata.width = 0,
+        |observed| observed.metadata.duration_ms = 0,
+        |observed| observed.metadata.size_bytes += 1,
+        |observed| {
+            observed.path_hash = PathHash("another-synthetic-path".to_owned());
+            observed.binding.identity.size += 1;
+            observed.metadata.size_bytes += 1;
+        },
+    ];
+    for corrupt in invalid_cases {
+        let mut invalid = observed.clone();
+        corrupt(&mut invalid);
+        let invalid = Box::new(invalid);
+        let delta = DurableDelta::MediaObserved {
+            observation: invalid.clone(),
+        };
+        assert_live_and_replay_agree(
+            &mut state,
+            Command::Analysis(AnalysisCommand::ObserveFile {
+                generation: AnalysisGenerationId(1),
+                row_id: AnalysisRowId(1),
+                observation: invalid,
+                import_paths: Vec::new(),
+            }),
+            delta.clone(),
+            false,
+        )?;
+        let mut forged = state.durable.clone();
+        crate::fold(&mut forged, &delta);
+        let bytes = encode_snapshot("test", UnixMillis(0), JournalSequence(1), &forged)?;
+        assert!(replay(&bytes).corruption.is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn snapshot_checks_embedded_run_identity_and_analysis_assessment()
+-> Result<(), Box<dyn std::error::Error>> {
+    let state = active_state().durable;
+    let corruption = |state: &crate::DurableState| {
+        encode_snapshot("test", UnixMillis(0), JournalSequence(1), state)
+            .map(|bytes| replay(&bytes).corruption)
+    };
+    assert!(corruption(&state)?.is_none());
+    let invalid_cases: [fn(&mut ConversionRun); 4] = [
+        |run| run.spec.run_id = RunId(1),
+        |run| run.started_at = None,
+        |run| run.search_assessment = Some(crate::SourceAssessment::PropertiesChanged),
+        |run| {
+            if let Some(result) = &mut run.analysis {
+                result.measurement.score = QualityScore(u16::MAX);
+            }
+        },
+    ];
+    for corrupt in invalid_cases {
+        let mut invalid = state.clone();
+        corrupt(
+            invalid
+                .conversion_runs
+                .get_mut(&RunId(2))
+                .ok_or("missing run")?,
+        );
+        assert!(corruption(&invalid)?.is_some());
     }
     Ok(())
 }
@@ -3013,12 +3107,17 @@ fn assert_analysis_at_live_and_replay_boundaries(
     assert_live_and_replay_agree(
         state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id,
             claim_id,
             run_id,
             result: result.clone(),
         }),
-        DurableDelta::AnalysisRecorded { run_id, result },
+        DurableDelta::AnalysisRecorded {
+            assessment: crate::SourceAssessment::Matched,
+            run_id,
+            result,
+        },
         accepted,
     )
 }
@@ -3081,7 +3180,7 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
-            observation: None,
+            observation: Some(Box::new(prepared_video())),
             import_paths: Vec::new(),
         }),
     );
@@ -3100,6 +3199,7 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
         let _mismatched = apply_rejected(
             &mut state,
             Command::Worker(WorkerCommand::RecordAnalysis {
+                assessment: crate::SourceAssessment::Matched,
                 item_id: QueueItemId(item),
                 claim_id: ClaimId(claim),
                 run_id: RunId(2),
@@ -3109,6 +3209,24 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
 
         assert_eq!(state, before);
     }
+    let assessment = crate::SourceAssessment::PropertiesChanged;
+    let result = Box::new(analysis());
+    assert_live_and_replay_agree(
+        &mut state,
+        Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment,
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
+            run_id: RunId(2),
+            result: result.clone(),
+        }),
+        DurableDelta::AnalysisRecorded {
+            assessment,
+            run_id: RunId(2),
+            result,
+        },
+        false,
+    )?;
     assert_analysis_at_live_and_replay_boundaries(
         &mut state,
         QueueItemId(1),
@@ -3159,6 +3277,26 @@ fn output_requires_an_active_run_in_live_state_and_replay() -> Result<(), serde_
     assert_output_started_at_live_and_replay_boundaries(&mut finished, RunId(2), false)?;
     assert_output_started_at_live_and_replay_boundaries(&mut state, RunId(2), true)?;
     assert_output_started_at_live_and_replay_boundaries(&mut state, RunId(2), false)
+}
+
+#[test]
+fn snapshot_rejects_an_output_that_disagrees_with_the_prepared_source()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut state = active_state();
+    assert_output_started_at_live_and_replay_boundaries(&mut state, RunId(2), true)?;
+    let snapshot = |state: &crate::DurableState| {
+        encode_snapshot("test", UnixMillis(0), JournalSequence(0), state)
+    };
+    assert!(replay(&snapshot(&state.durable)?).corruption.is_none());
+
+    let output = state
+        .durable
+        .outputs
+        .get_mut(&RunId(2))
+        .ok_or("expected active output")?;
+    output.input = PathBuf::from("different.mkv");
+    assert!(replay(&snapshot(&state.durable)?).corruption.is_some());
+    Ok(())
 }
 
 #[test]
@@ -3221,7 +3359,7 @@ fn started_requires_the_same_prepared_claim_in_live_state_and_replay()
 }
 
 #[test]
-fn output_ledger_rejects_skipped_and_mismatched_transitions() {
+fn output_ledger_rejects_skipped_and_mismatched_transitions() -> Result<(), serde_json::Error> {
     let mut state = active_state();
     let _skipped = apply_rejected(
         &mut state,
@@ -3243,6 +3381,7 @@ fn output_ledger_rejects_skipped_and_mismatched_transitions() {
     let _ready_without_staging = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
+            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: identity("staging", 8),
         })),
@@ -3256,19 +3395,17 @@ fn output_ledger_rejects_skipped_and_mismatched_transitions() {
         })),
     );
     assert_eq!(staging_created.reply, SuccessReply::Accepted);
-    // A repeated StagingCreated is legal: it is the encode retry's restage
-    // (the pin moves to the recreated staging artifact).
-    let repeated_staging = apply_ok(
+    let _repeated_staging = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::Output(OutputDelta::StagingCreated {
             run_id: RunId(2),
             initial: destructive("staging", 0),
         })),
     );
-    assert_eq!(repeated_staging.reply, SuccessReply::Accepted);
     let _empty_ready = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
+            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: identity("staging", 0),
         })),
@@ -3277,26 +3414,36 @@ fn output_ledger_rejects_skipped_and_mismatched_transitions() {
     let _foreign_ready = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
+            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: identity("other", 8),
         })),
     );
 
-    let ready = apply_ok(
-        &mut state,
-        Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
+    for (assessment, accepted) in [
+        (crate::SourceAssessment::IdentityDiffers, false),
+        (crate::SourceAssessment::Matched, true),
+    ] {
+        let ready = OutputDelta::OutputReady {
+            assessment,
             run_id: RunId(2),
             staging_identity: identity("staging", 8),
-        })),
-    );
-    assert_eq!(ready.reply, SuccessReply::Accepted);
+        };
+        assert_live_and_replay_agree(
+            &mut state,
+            Command::Worker(WorkerCommand::Output(ready.clone())),
+            DurableDelta::Output(ready),
+            accepted,
+        )?;
+    }
+    Ok(())
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn journal_ignores_only_an_unterminated_final_record() {
     let delta = DurableDelta::QueueAdded {
-        item: crate::QueueItem {
+        items: vec![crate::QueueItem {
             id: QueueItemId(1),
             input: PathBuf::from("one.mkv"),
             operation: Operation::Convert,
@@ -3304,7 +3451,7 @@ fn journal_ignores_only_an_unterminated_final_record() {
             output_target: OutputTarget::Replace,
             overwrite: OverwriteDecision::FollowSettings,
             state: QueueItemState::Queued,
-        },
+        }],
     };
     let first = JournalEnvelope {
         sequence: JournalSequence(0),
@@ -3333,7 +3480,7 @@ fn journal_degrades_on_nonfinal_corruption() {
     let first = JournalEnvelope {
         sequence: JournalSequence(0),
         deltas: vec![DurableDelta::QueueAdded {
-            item: crate::QueueItem {
+            items: vec![crate::QueueItem {
                 id: QueueItemId(1),
                 input: PathBuf::from("one.mkv"),
                 operation: Operation::Convert,
@@ -3341,7 +3488,7 @@ fn journal_degrades_on_nonfinal_corruption() {
                 output_target: OutputTarget::Replace,
                 overwrite: OverwriteDecision::FollowSettings,
                 state: QueueItemState::Queued,
-            },
+            }],
         }],
     };
     let mut bytes = encode_record(&first).expect("first record");
@@ -3355,97 +3502,9 @@ fn journal_degrades_on_nonfinal_corruption() {
     assert_eq!(replayed.valid_prefix_len, intact_len);
 }
 
-#[test]
-fn acknowledge_corruption_never_applies_through_the_reducer() {
-    let mut state = AppState::default();
-    let _applied = apply_rejected(
-        &mut state,
-        Command::System(SystemCommand::AcknowledgeCorruption {
-            signature: corruption_signature(b"unreadable"),
-        }),
-    );
-
-    assert_eq!(state, AppState::default());
-}
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn corruption_signature_covers_the_whole_unreadable_suffix() {
-    let mut bytes = encode_record(&JournalEnvelope {
-        sequence: JournalSequence(0),
-        deltas: vec![queue_added_delta(1, "one.mkv")],
-    })
-    .expect("head record");
-    let intact_len = bytes.len();
-    // Corrupt record followed by a torn fragment: the signature must span
-    // both, because acknowledgement discards everything past the valid prefix.
-    let suffix: &[u8] = b"not-json\n{\"torn";
-    bytes.extend(suffix);
-    let replayed = replay(&bytes);
-    let corruption = replayed.corruption.expect("corrupt journal");
-    assert_eq!(corruption.offset, intact_len);
-    assert_eq!(corruption.signature, corruption_signature(suffix));
-    assert_eq!(corruption.signature.tail_len, suffix.len() as u64);
-    assert_eq!(corruption.signature.digest.len(), 128);
-    assert!(
-        corruption
-            .signature
-            .digest
-            .bytes()
-            .all(|c| c.is_ascii_hexdigit())
-    );
-}
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn different_corrupt_tails_yield_different_signatures() {
-    let head = encode_record(&JournalEnvelope {
-        sequence: JournalSequence(0),
-        deltas: vec![queue_added_delta(1, "one.mkv")],
-    })
-    .expect("head record");
-    let mut first = head.clone();
-    first.extend(b"garbage-one\n");
-    let mut second = head;
-    second.extend(b"garbage-two\n");
-    let first_signature = replay(&first).corruption.expect("first corrupt").signature;
-    let second_signature = replay(&second)
-        .corruption
-        .expect("second corrupt")
-        .signature;
-    assert_ne!(first_signature, second_signature);
-}
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn the_same_corrupt_tail_at_different_offsets_shares_a_signature() {
-    let suffix: &[u8] = b"not-json\n";
-    let mut short = encode_record(&JournalEnvelope {
-        sequence: JournalSequence(0),
-        deltas: vec![queue_added_delta(1, "one.mkv")],
-    })
-    .expect("head record");
-    let mut long = short.clone();
-    long.extend(
-        encode_record(&JournalEnvelope {
-            sequence: JournalSequence(1),
-            deltas: vec![queue_added_delta(2, "two.mkv")],
-        })
-        .expect("second record"),
-    );
-    short.extend(suffix);
-    long.extend(suffix);
-    let short_corruption = replay(&short).corruption.expect("short corrupt");
-    let long_corruption = replay(&long).corruption.expect("long corrupt");
-    // Identity is content-based: the same unreadable bytes sign identically
-    // wherever they sit, while the reports remain distinct via the offset.
-    assert_eq!(short_corruption.signature, long_corruption.signature);
-    assert_ne!(short_corruption, long_corruption);
-}
-
 fn queue_added_delta(id: u64, name: &str) -> DurableDelta {
     DurableDelta::QueueAdded {
-        item: crate::QueueItem {
+        items: vec![crate::QueueItem {
             id: QueueItemId(id),
             input: PathBuf::from(name),
             operation: Operation::Convert,
@@ -3453,7 +3512,7 @@ fn queue_added_delta(id: u64, name: &str) -> DurableDelta {
             output_target: OutputTarget::Replace,
             overwrite: OverwriteDecision::FollowSettings,
             state: QueueItemState::Queued,
-        },
+        }],
     }
 }
 
@@ -3698,7 +3757,7 @@ fn replay_rejects_an_entire_semantically_invalid_batch() {
         sequence: JournalSequence(0),
         deltas: vec![
             DurableDelta::QueueAdded {
-                item: crate::QueueItem {
+                items: vec![crate::QueueItem {
                     id: QueueItemId(1),
                     input: PathBuf::from("video.mkv"),
                     operation: Operation::Convert,
@@ -3706,7 +3765,7 @@ fn replay_rejects_an_entire_semantically_invalid_batch() {
                     output_target: OutputTarget::Replace,
                     overwrite: OverwriteDecision::FollowSettings,
                     state: QueueItemState::Queued,
-                },
+                }],
             },
             DurableDelta::ItemRunning {
                 item_id: QueueItemId(1),
@@ -3729,10 +3788,10 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
     };
 
     let mut invalid_add = queue_added_delta(1, "one.mkv");
-    let DurableDelta::QueueAdded { item } = &mut invalid_add else {
+    let DurableDelta::QueueAdded { items } = &mut invalid_add else {
         panic!("queue fixture must add an item");
     };
-    item.output_target = invalid_target();
+    items.first_mut().expect("queue fixture item").output_target = invalid_target();
     let replayed = replay(
         &encode_record(&JournalEnvelope {
             sequence: JournalSequence(0),
@@ -3849,13 +3908,13 @@ fn recovery_covers_every_destructive_boundary() {
     let started_facts = FileSystemFacts {
         staging: DestructiveObservation::Present(destructive("empty", 0)),
         final_path: DestructiveObservation::Absent,
-        original: DestructiveObservation::Present(destructive("input", 10)),
+        original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: None,
     };
     assert!(matches!(
         recover_output(&started, &started_facts),
-        OutputRecoveryAction::Append(OutputDelta::AbandonStagingIntent { .. })
+        OutputRecoveryAction::Conflict(_)
     ));
     let changed_partial = FileSystemFacts {
         staging: DestructiveObservation::Present(DestructiveIdentity {
@@ -3867,7 +3926,7 @@ fn recovery_covers_every_destructive_boundary() {
     };
     assert!(matches!(
         recover_output(&started, &changed_partial),
-        OutputRecoveryAction::Append(OutputDelta::AbandonStagingIntent { .. })
+        OutputRecoveryAction::Conflict(_)
     ));
     let absent_staging = FileSystemFacts {
         staging: DestructiveObservation::Absent,
@@ -3911,7 +3970,7 @@ fn recovery_covers_every_destructive_boundary() {
     let before_rename = FileSystemFacts {
         staging: DestructiveObservation::Present(ready_identity.destructive.clone()),
         final_path: DestructiveObservation::Absent,
-        original: DestructiveObservation::Present(destructive("input", 10)),
+        original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: Some(ready_identity.clone()),
         final_artifact: None,
     };
@@ -3922,7 +3981,7 @@ fn recovery_covers_every_destructive_boundary() {
     let after_rename = FileSystemFacts {
         staging: DestructiveObservation::Absent,
         final_path: DestructiveObservation::Present(ready_identity.destructive.clone()),
-        original: DestructiveObservation::Present(destructive("input", 10)),
+        original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: Some(ready_identity.clone()),
     };
@@ -3942,7 +4001,7 @@ fn recovery_covers_every_destructive_boundary() {
         OutputRecoveryAction::DeleteOriginal { .. }
     ));
     let after_delete = FileSystemFacts {
-        original: DestructiveObservation::Absent,
+        original: Some(DestructiveObservation::Absent),
         ..after_rename
     };
     assert!(matches!(
@@ -3963,7 +4022,7 @@ proptest! {
                 add_command(PathBuf::from(format!("video-{index}.mkv"))),
             );
             let item_id = match added.durable.first() {
-                Some(DurableDelta::QueueAdded { item }) => item.id,
+                Some(DurableDelta::QueueAdded { items }) => items.first().expect("queue fixture item").id,
                 _ => panic!("expected an added item"),
             };
             emitted.extend(added.durable);
@@ -4009,6 +4068,7 @@ fn active_state() -> AppState {
     let _analysis = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -4018,8 +4078,15 @@ fn active_state() -> AppState {
     state
 }
 
+fn prepared_video() -> MediaObservation {
+    let mut observation = media_observation("fixture-source");
+    observation.binding.identity = destructive("input", 10);
+    observation.metadata.size_bytes = 10;
+    observation
+}
+
 fn reserve_and_prepare(state: &mut AppState) -> crate::Applied {
-    reserve_and_prepare_observed(state, None)
+    reserve_and_prepare_observed(state, Some(prepared_video()))
 }
 
 fn reserve_and_prepare_observed(
@@ -4080,12 +4147,7 @@ fn verdict_fixture(
                 claim_id: ClaimId(2),
                 run_id: RunId(run),
                 input: PathBuf::from("video.mkv"),
-                source: key.map(|key| {
-                    crate::SourceFacts::from_media(
-                        ContentKey(key.to_owned()),
-                        &media_observation(key).metadata,
-                    )
-                }),
+                source: key.map(|key| crate::PreparedSource::from(&media_observation(key))),
                 operation: Operation::Convert,
                 intent: AnalysisIntent::ReuseIfFresh,
                 output_target: OutputTarget::Replace,
@@ -4184,6 +4246,7 @@ fn decisive_outcomes_upsert_the_record_verdict() {
         &mut skipped,
         3,
         ItemOutcome::NotWorthwhile {
+            assessment: crate::SourceAssessment::Matched,
             attempts: Vec::new(),
         },
         6_000,
@@ -4219,6 +4282,7 @@ fn decisive_outcomes_upsert_the_record_verdict() {
         &mut keyless,
         3,
         ItemOutcome::NotWorthwhile {
+            assessment: crate::SourceAssessment::Matched,
             attempts: Vec::new(),
         },
         6_000,
@@ -4252,10 +4316,7 @@ fn latest_decisive_run_wins_the_verdict() {
                 claim_id: ClaimId(8),
                 run_id: RunId(9),
                 input: PathBuf::from("video.mkv"),
-                source: Some(crate::SourceFacts::from_media(
-                    ContentKey(key.to_owned()),
-                    &media_observation(key).metadata,
-                )),
+                source: Some(crate::PreparedSource::from(&media_observation(key))),
                 operation: Operation::Convert,
                 intent: AnalysisIntent::ReuseIfFresh,
                 output_target: OutputTarget::Replace,
@@ -4273,6 +4334,7 @@ fn latest_decisive_run_wins_the_verdict() {
             claim_id: ClaimId(8),
             run_id: RunId(9),
             outcome: ItemOutcome::NotWorthwhile {
+                assessment: crate::SourceAssessment::Matched,
                 attempts: Vec::new(),
             },
             at: UnixMillis(9_000),
@@ -4882,6 +4944,7 @@ fn enqueue_time_skip_reasons_are_never_terminal_outcomes() {
         },
     };
     let run = crate::ConversionRun {
+        search_assessment: None,
         spec,
         analysis: None,
         output_content_key: None,
@@ -4897,7 +4960,7 @@ fn enqueue_time_skip_reasons_are_never_terminal_outcomes() {
         },
     ] {
         assert!(
-            validate_terminal(
+            validate_terminal_evidence(
                 &run,
                 None,
                 &ItemOutcome::Skipped {
@@ -4943,12 +5006,11 @@ fn add_many_judges_each_request_and_reports_one_summary() {
         ],
     });
     let applied = apply_ok(&mut state, batch);
-    assert_eq!(applied.reply, SuccessReply::Accepted);
     let added_ids: Vec<QueueItemId> = state.durable.queue.iter().map(|item| item.id).collect();
     assert_eq!(added_ids, vec![QueueItemId(1), QueueItemId(2)]);
     assert_eq!(
-        applied.ephemeral,
-        vec![EphemeralDelta::QueueAddSummary {
+        applied.reply,
+        SuccessReply::QueueAdded(crate::QueueAddSummary {
             added: 2,
             skipped: vec![
                 (
@@ -4959,7 +5021,7 @@ fn add_many_judges_each_request_and_reports_one_summary() {
                 ),
                 (SkipReason::AlreadyQueued, 1),
             ],
-        }]
+        })
     );
 }
 
@@ -4993,13 +5055,12 @@ fn add_many_skips_paths_the_journal_cannot_store() {
             ],
         }),
     );
-    assert_eq!(applied.reply, SuccessReply::Accepted);
     assert_eq!(
-        applied.ephemeral,
-        vec![EphemeralDelta::QueueAddSummary {
+        applied.reply,
+        SuccessReply::QueueAdded(crate::QueueAddSummary {
             added: 1,
             skipped: vec![(SkipReason::PathNotPersistable, 2)],
-        }]
+        })
     );
     assert_eq!(
         state
@@ -5017,17 +5078,16 @@ fn add_many_skips_paths_the_journal_cannot_store() {
 fn add_many_skips_a_queued_path_until_it_finishes() {
     let mut state = AppState::default();
     let first = apply_ok(&mut state, add_command("video.mkv"));
-    assert_eq!(first.reply, SuccessReply::Accepted);
+    assert_eq!(first.reply, added_without_skips(1));
     // The path is pending: a re-add counts into the summary and adds nothing.
     let readd = apply_ok(&mut state, add_command("video.mkv"));
-    assert_eq!(readd.reply, SuccessReply::Accepted);
     assert!(readd.durable.is_empty());
     assert_eq!(
-        readd.ephemeral,
-        vec![EphemeralDelta::QueueAddSummary {
+        readd.reply,
+        SuccessReply::QueueAdded(crate::QueueAddSummary {
             added: 0,
             skipped: vec![(SkipReason::AlreadyQueued, 1)],
-        }]
+        })
     );
     // Once the standing item is finished, the same path enqueues again.
     state.durable.queue.first_mut().expect("queued item").state =
@@ -5052,7 +5112,13 @@ fn add_many_allocates_ids_only_for_accepted_requests() {
             ],
         }),
     );
-    assert_eq!(applied.reply, SuccessReply::Accepted);
+    assert_eq!(
+        applied.reply,
+        SuccessReply::QueueAdded(crate::QueueAddSummary {
+            added: 2,
+            skipped: vec![(SkipReason::AlreadyQueued, 2)]
+        })
+    );
     assert_eq!(
         state
             .durable
@@ -5070,7 +5136,7 @@ fn add_many_is_allowed_while_a_session_runs() {
     let mut state = active_state();
     assert_eq!(state.session, SessionState::Running);
     let applied = apply_ok(&mut state, add_command("late.mkv"));
-    assert_eq!(applied.reply, SuccessReply::Accepted);
+    assert_eq!(applied.reply, added_without_skips(1));
     assert_eq!(applied.durable.len(), 1);
 }
 
@@ -5094,7 +5160,7 @@ fn prepare_resolves_overwrite_from_the_item_not_the_settings() {
                 }],
             }),
         );
-        assert_eq!(added.reply, SuccessReply::Accepted);
+        assert_eq!(added.reply, added_without_skips(1));
         let _started = start_session(&mut state);
         let claimed = reserve_and_prepare(&mut state);
         let SuccessReply::Claimed(Some(job)) = claimed.reply else {
@@ -5116,7 +5182,7 @@ fn admin_fixture(third: QueueItemState, session: SessionState) -> AppState {
     let mut state = AppState::default();
     for id in 1..=5 {
         let added = apply_ok(&mut state, add_command(format!("clip-{id}.mkv")));
-        assert_eq!(added.reply, SuccessReply::Accepted);
+        assert_eq!(added.reply, added_without_skips(1));
     }
     state
         .durable
@@ -5276,6 +5342,7 @@ fn clear_completed_removes_every_terminal_outcome_except_failed() {
         ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
         ItemOutcome::Remuxed(CompletionEvidence::RecoveredAtStartup),
         ItemOutcome::NotWorthwhile {
+            assessment: crate::SourceAssessment::Matched,
             attempts: Vec::new(),
         },
         ItemOutcome::Stopped,
@@ -5288,7 +5355,7 @@ fn clear_completed_removes_every_terminal_outcome_except_failed() {
     for (index, outcome) in outcomes.into_iter().enumerate() {
         let id = u64::try_from(index).expect("small index") + 1;
         let added = apply_ok(&mut state, add_command(format!("clip-{id}.mkv")));
-        assert_eq!(added.reply, SuccessReply::Accepted);
+        assert_eq!(added.reply, added_without_skips(1));
         state
             .durable
             .queue
@@ -5455,7 +5522,7 @@ fn retry_flows_through_the_next_reservation_and_replays() {
     let mut sequence = 0;
     for input in ["first.mkv", "second.mkv"] {
         let added = apply_and_journal(&mut state, &mut bytes, &mut sequence, add_command(input));
-        assert_eq!(added.reply, SuccessReply::Accepted);
+        assert_eq!(added.reply, added_without_skips(1));
     }
     let started = start_session(&mut state);
     assert_eq!(started.reply, SuccessReply::Accepted);
@@ -5542,7 +5609,7 @@ fn edit_resolves_partial_patches_against_the_current_tuple() {
         &mut sequence,
         add_command("video.mkv"),
     );
-    assert_eq!(added.reply, SuccessReply::Accepted);
+    assert_eq!(added.reply, added_without_skips(1));
     let applied = apply_and_journal(
         &mut state,
         &mut bytes,
@@ -5666,7 +5733,7 @@ fn queue_targets_are_validated_before_add_edit_and_patched_retry() {
         assert!(state.durable.queue.is_empty());
 
         let accepted = apply_ok(&mut state, add_command("video.mkv"));
-        assert_eq!(accepted.reply, SuccessReply::Accepted);
+        assert_eq!(accepted.reply, added_without_skips(1));
         let _edited = apply_rejected(
             &mut state,
             Command::Queue(QueueCommand::Edit {
@@ -5718,7 +5785,7 @@ fn retry_and_remove_many_survive_compacted_snapshot() {
     let mut state = AppState::default();
     for id in 1..=3 {
         let added = apply_ok(&mut state, add_command(format!("clip-{id}.mkv")));
-        assert_eq!(added.reply, SuccessReply::Accepted);
+        assert_eq!(added.reply, added_without_skips(1));
     }
     state.durable.queue.first_mut().expect("queued item").state =
         QueueItemState::Finished(ItemOutcome::Stopped);
@@ -5949,6 +6016,7 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -6078,6 +6146,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
     let _rejected = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -6092,6 +6161,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -6124,6 +6194,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
     let _rejected = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(4),
             claim_id: ClaimId(4),
             run_id: RunId(5),
@@ -6140,6 +6211,7 @@ fn worker_rejections_preserve_the_reason() {
     let _claimed = reserve_and_prepare(&mut state);
     let record = |run_id| {
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id,
@@ -6209,7 +6281,7 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
-            observation: None,
+            observation: Some(Box::new(prepared_video())),
             import_paths: Vec::new(),
         }),
         Command::Worker(WorkerCommand::Started {
@@ -6219,6 +6291,7 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
             at: UnixMillis(1_000),
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -6250,13 +6323,27 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
     let _stale = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
+            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: identity("wrong", 5),
         })),
     );
 
-    // The encode retry's restage: a repeated StagingCreated moves the pin to
-    // the recreated staging artifact.
+    for delta in [
+        OutputDelta::RetryStaging {
+            run_id: RunId(2),
+            staging_identity: Some(destructive("empty", 0)),
+            next_path: PathBuf::from(".fresh.mkv"),
+        },
+        OutputDelta::StagingDiscarded { run_id: RunId(2) },
+    ] {
+        let _committed = apply_and_journal(
+            &mut state,
+            &mut bytes,
+            &mut sequence,
+            Command::Worker(WorkerCommand::Output(delta)),
+        );
+    }
     let restaged = apply_and_journal(
         &mut state,
         &mut bytes,
@@ -6284,6 +6371,7 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
+            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: ArtifactIdentity {
                 content_key: ContentKey("ck-retry".to_owned()),
@@ -6365,7 +6453,7 @@ fn file_record_round_trips_through_json() {
 }
 
 #[test]
-fn statistics_request_answers_on_the_stream_without_touching_state() {
+fn statistics_request_replies_without_publishing_or_touching_state() {
     let mut state = AppState::default();
     let applied = apply_ok(
         &mut state,
@@ -6373,12 +6461,12 @@ fn statistics_request_answers_on_the_stream_without_touching_state() {
             utc_offset_minutes: 60,
         }),
     );
-    assert_eq!(applied.reply, SuccessReply::Accepted);
     assert!(applied.durable.is_empty());
     assert!(applied.config.is_empty());
     assert!(applied.effects.is_empty());
-    let [EphemeralDelta::Statistics(payload)] = applied.ephemeral.as_slice() else {
-        panic!("expected exactly one statistics delta");
+    assert!(applied.ephemeral.is_empty());
+    let SuccessReply::Statistics(payload) = applied.reply else {
+        panic!("expected a statistics reply");
     };
     assert_eq!(payload.utc_offset_minutes, 60);
     assert_eq!(payload.converted_files, 0);
@@ -6410,9 +6498,8 @@ fn statistics_request_accepts_offsets_at_the_validation_boundaries() {
                 utc_offset_minutes: offset,
             }),
         );
-        assert_eq!(applied.reply, SuccessReply::Accepted);
-        let [EphemeralDelta::Statistics(payload)] = applied.ephemeral.as_slice() else {
-            panic!("expected exactly one statistics delta");
+        let SuccessReply::Statistics(payload) = applied.reply else {
+            panic!("expected a statistics reply");
         };
         assert_eq!(payload.utc_offset_minutes, offset);
         assert_eq!(state, AppState::default());
@@ -7148,6 +7235,7 @@ fn finished_verdict_absorbs_the_measured_summary() {
     crate::fold(
         &mut state,
         &DurableDelta::AnalysisRecorded {
+            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(3),
             result: Box::new(analysis()),
         },
@@ -7364,6 +7452,7 @@ fn not_worthwhile_terminal_validates_attempt_consistency() {
     // Every attempt sits inside the requested/floor fallback window (90..=95)
     // with a valid measurement, so the verdict is coherent with the job.
     let coherent = ItemOutcome::NotWorthwhile {
+        assessment: crate::SourceAssessment::Matched,
         attempts: vec![
             crate::AnalysisAttempt {
                 target: QualityTarget(95),
@@ -7375,22 +7464,24 @@ fn not_worthwhile_terminal_validates_attempt_consistency() {
             },
         ],
     };
-    assert!(validate_terminal(run, None, &coherent).is_ok());
+    assert!(validate_terminal_evidence(run, None, &coherent).is_ok());
 
     // An attempt above the requested target cannot belong to this job.
     let above_requested = ItemOutcome::NotWorthwhile {
+        assessment: crate::SourceAssessment::Matched,
         attempts: vec![crate::AnalysisAttempt {
             target: QualityTarget(96),
             last_measurement: None,
         }],
     };
-    assert!(validate_terminal(run, None, &above_requested).is_err());
+    assert!(validate_terminal_evidence(run, None, &above_requested).is_err());
 
     // No attempts at all is likewise inconsistent with a not-worthwhile claim.
     let no_attempts = ItemOutcome::NotWorthwhile {
+        assessment: crate::SourceAssessment::Matched,
         attempts: Vec::new(),
     };
-    assert!(validate_terminal(run, None, &no_attempts).is_err());
+    assert!(validate_terminal_evidence(run, None, &no_attempts).is_err());
 }
 
 #[test]
@@ -7412,7 +7503,7 @@ fn output_exists_skip_terminal_requires_producing_run_without_output() {
     };
     // An output-producing run that wrote nothing may skip because the target
     // already exists on disk.
-    assert!(validate_terminal(run, None, &skip).is_ok());
+    assert!(validate_terminal_evidence(run, None, &skip).is_ok());
 
     // A settled output transaction contradicts an output-exists skip.
     let committed = transaction(
@@ -7421,7 +7512,7 @@ fn output_exists_skip_terminal_requires_producing_run_without_output() {
         },
         Replacement::KeepOriginal,
     );
-    assert!(validate_terminal(run, Some(&committed), &skip).is_err());
+    assert!(validate_terminal_evidence(run, Some(&committed), &skip).is_err());
 }
 
 #[test]
@@ -7436,7 +7527,7 @@ fn recover_abandon_intent_deletes_staging_or_conflicts() {
     let base = FileSystemFacts {
         staging: DestructiveObservation::Absent,
         final_path: DestructiveObservation::Absent,
-        original: DestructiveObservation::Present(destructive("input", 10)),
+        original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: None,
     };
@@ -7466,7 +7557,7 @@ fn recover_abandon_intent_deletes_staging_or_conflicts() {
     };
     expect_conflict(
         recover_output(&abandon, &staging_changed),
-        "staging changed after abandonment intent",
+        "staging changed after discard intent",
     );
 }
 
@@ -7476,7 +7567,7 @@ fn recover_committed_branches_on_replacement_and_guards_identity() {
     let committed_facts = FileSystemFacts {
         staging: DestructiveObservation::Absent,
         final_path: DestructiveObservation::Present(final_identity.destructive.clone()),
-        original: DestructiveObservation::Present(destructive("input", 10)),
+        original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: Some(final_identity.clone()),
     };
@@ -7532,7 +7623,7 @@ fn recover_ready_promotes_commits_or_conflicts_on_mismatch() {
     let before_rename = FileSystemFacts {
         staging: DestructiveObservation::Present(ready_identity.destructive.clone()),
         final_path: DestructiveObservation::Absent,
-        original: DestructiveObservation::Present(destructive("input", 10)),
+        original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: Some(ready_identity.clone()),
         final_artifact: None,
     };
@@ -7545,7 +7636,7 @@ fn recover_ready_promotes_commits_or_conflicts_on_mismatch() {
     let after_rename = FileSystemFacts {
         staging: DestructiveObservation::Absent,
         final_path: DestructiveObservation::Present(ready_identity.destructive.clone()),
-        original: DestructiveObservation::Present(destructive("input", 10)),
+        original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: Some(ready_identity.clone()),
     };
@@ -7559,7 +7650,7 @@ fn recover_ready_promotes_commits_or_conflicts_on_mismatch() {
     let neither = FileSystemFacts {
         staging: DestructiveObservation::Present(ready_identity.destructive.clone()),
         final_path: DestructiveObservation::Absent,
-        original: DestructiveObservation::Present(destructive("input", 10)),
+        original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: None,
     };
@@ -7581,7 +7672,7 @@ fn recover_retire_intent_deletes_original_or_conflicts() {
     let with_final = FileSystemFacts {
         staging: DestructiveObservation::Absent,
         final_path: DestructiveObservation::Present(final_identity.destructive.clone()),
-        original: DestructiveObservation::Present(destructive("input", 10)),
+        original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: Some(final_identity.clone()),
     };
@@ -7594,7 +7685,7 @@ fn recover_retire_intent_deletes_original_or_conflicts() {
 
     // Original already gone: record the retirement.
     let original_gone = FileSystemFacts {
-        original: DestructiveObservation::Absent,
+        original: Some(DestructiveObservation::Absent),
         ..with_final.clone()
     };
     assert_eq!(
@@ -7616,13 +7707,20 @@ fn recover_retire_intent_deletes_original_or_conflicts() {
 
     // A different file now occupies the original's path: do not delete it.
     let original_changed = FileSystemFacts {
-        original: DestructiveObservation::Present(destructive("replaced", 42)),
+        original: Some(DestructiveObservation::Present(destructive("replaced", 42))),
         ..with_final
     };
-    expect_conflict(
+    assert!(matches!(
         recover_output(&retire, &original_changed),
-        "original changed before retirement",
-    );
+        OutputRecoveryAction::Append(OutputDelta::Retained {
+            artifact: crate::RetainedArtifact {
+                assessment: crate::SourceAssessment::IdentityDiffers,
+                location: crate::RetainedLocation::Destination,
+                ..
+            },
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -7630,7 +7728,7 @@ fn recover_settled_states_take_no_action() {
     let facts = FileSystemFacts {
         staging: DestructiveObservation::Present(destructive("anything", 1)),
         final_path: DestructiveObservation::Present(destructive("anything", 1)),
-        original: DestructiveObservation::Present(destructive("input", 10)),
+        original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: Some(identity("anything", 1)),
         final_artifact: Some(identity("anything", 1)),
     };
@@ -7654,12 +7752,12 @@ fn recover_settled_states_take_no_action() {
 }
 
 #[test]
-fn recover_started_abandons_absent_and_intends_or_conflicts_on_present_staging() {
+fn recover_started_refuses_to_delete_a_file_without_an_owner() {
     let started = transaction(OutputState::Started, Replacement::KeepOriginal);
     let base = FileSystemFacts {
         staging: DestructiveObservation::Absent,
         final_path: DestructiveObservation::Absent,
-        original: DestructiveObservation::Present(destructive("input", 10)),
+        original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: None,
     };
@@ -7672,10 +7770,6 @@ fn recover_started_abandons_absent_and_intends_or_conflicts_on_present_staging()
         })
     );
 
-    // Staging exists but the crash landed before `StagingCreated`, so no
-    // identity was ever journaled to compare against. The staging filename
-    // embeds this run id, so whatever sits there is ours to abandon under the
-    // identity observed now, whichever file it turns out to be.
     for occupant in [
         DestructiveIdentity {
             size: 123,
@@ -7685,16 +7779,13 @@ fn recover_started_abandons_absent_and_intends_or_conflicts_on_present_staging()
         destructive("hijack", 5),
     ] {
         let present = FileSystemFacts {
-            staging: DestructiveObservation::Present(occupant.clone()),
+            staging: DestructiveObservation::Present(occupant),
             ..base.clone()
         };
-        assert_eq!(
+        assert!(matches!(
             recover_output(&started, &present),
-            OutputRecoveryAction::Append(OutputDelta::AbandonStagingIntent {
-                run_id: started.run_id,
-                staging_identity: occupant,
-            })
-        );
+            OutputRecoveryAction::Conflict(_)
+        ));
     }
 }
 
@@ -7974,6 +8065,59 @@ fn snapshot_rejects_a_mark_below_retained_ids_or_above_wire_precision() {
 }
 
 #[test]
+fn snapshot_revalidates_terminal_evidence_and_the_derived_verdict()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut state = AppState::default();
+    apply_ok(&mut state, add_command("video.mkv"));
+    start_session(&mut state);
+    reserve_and_prepare(&mut state);
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::Terminal {
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
+            run_id: RunId(2),
+            outcome: ItemOutcome::NotWorthwhile {
+                attempts: vec![crate::AnalysisAttempt {
+                    target: crate::DEFAULT_VMAF_TARGET,
+                    last_measurement: None,
+                }],
+                assessment: crate::SourceAssessment::Matched,
+            },
+            at: UnixMillis(10),
+            phase_spans: Vec::new(),
+            final_telemetry: None,
+        }),
+    );
+    let read = |snapshot: &crate::DurableState| {
+        encode_snapshot("test", UnixMillis(20), JournalSequence(5), snapshot)
+            .map(|bytes| replay(&bytes))
+    };
+    assert_eq!(read(&state.durable)?.state, state.durable);
+
+    let mut altered = state.durable.clone();
+    let run = altered
+        .conversion_runs
+        .get_mut(&RunId(2))
+        .ok_or("missing run")?;
+    let Some(ItemOutcome::NotWorthwhile { assessment, .. }) = run.outcome.as_mut() else {
+        return Err("missing terminal outcome".into());
+    };
+    *assessment = crate::SourceAssessment::PropertiesChanged;
+    assert!(read(&altered)?.corruption.is_some());
+
+    let verdict = state
+        .durable
+        .records
+        .values_mut()
+        .find_map(|record| record.verdict.as_mut())
+        .ok_or("missing verdict")?;
+    verdict.decided_at = UnixMillis(11);
+    assert!(read(&state.durable)?.corruption.is_some());
+    Ok(())
+}
+
+#[test]
 #[expect(clippy::expect_used, reason = "fixture serialization")]
 fn snapshot_rejects_queue_ids_outside_the_mark_or_repeated() {
     let mut state = active_state();
@@ -8240,9 +8384,9 @@ fn interrupted_terminals_reject_output_evidence_and_replay_rejects_unsettled_fai
     let state = active_state();
     let run = state.durable.conversion_runs.values().next().expect("run");
     for outcome in [ItemOutcome::Incomplete, ItemOutcome::Stopped] {
-        assert!(validate_terminal(run, None, &outcome).is_ok());
+        assert!(validate_terminal_evidence(run, None, &outcome).is_ok());
         let abandoned = transaction(OutputState::Abandoned, Replacement::KeepOriginal);
-        assert!(validate_terminal(run, Some(&abandoned), &outcome).is_ok());
+        assert!(validate_terminal_evidence(run, Some(&abandoned), &outcome).is_ok());
         for output_state in [
             OutputState::Started,
             OutputState::Committed {
@@ -8254,7 +8398,7 @@ fn interrupted_terminals_reject_output_evidence_and_replay_rejects_unsettled_fai
             },
         ] {
             let output = transaction(output_state, Replacement::KeepOriginal);
-            assert!(validate_terminal(run, Some(&output), &outcome).is_err());
+            assert!(validate_terminal_evidence(run, Some(&output), &outcome).is_err());
         }
     }
     let mut unfinished = state.durable.clone();

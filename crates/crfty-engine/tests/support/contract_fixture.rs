@@ -5,7 +5,7 @@ use std::{
     error::Error,
     ffi::OsString,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{self, Command},
     thread,
@@ -154,6 +154,9 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
     match arguments.next().as_deref() {
         Some(argument) if argument == "run" => run_contract(arguments),
         Some(argument) if argument == "coordinate" => run_coordinator_contract(arguments),
+        Some(argument) if argument == "source-continuity" => {
+            run_source_continuity_contract(arguments)
+        }
         Some(argument) if argument == "ladder" => run_ladder_contract(arguments),
         Some(argument) if argument == "cleanup-ladder" => run_cleanup_ladder_contract(arguments),
         Some(argument) if argument == "cli-case" => run_cli_case(arguments),
@@ -325,7 +328,7 @@ fn run_coordinator_contract(
             .ok_or("ffprobe path is missing")?,
     };
     let engine = EngineRuntime::start(EngineConfig {
-        journal_path: output_dir.join("coordinator.jsonl"),
+        data_dir: output_dir.to_path_buf(),
         config_path: output_dir.join("config.json"),
         tools: fixed_tools(tools, &[]),
         execution: ExecutionSettings {
@@ -551,7 +554,7 @@ fn run_ladder_contract(
             .ok_or("ffprobe path is missing")?,
     };
     let engine = EngineRuntime::start(EngineConfig {
-        journal_path: output_dir.join("ladder.jsonl"),
+        data_dir: output_dir.to_path_buf(),
         config_path: output_dir.join("ladder-config.json"),
         tools: fixed_tools(tools, &[HardwareDecoder::H264Cuvid]),
         execution: ExecutionSettings {
@@ -760,11 +763,317 @@ fn wait_for_stopped(engine: &EngineRuntime) -> Result<(), Box<dyn Error>> {
 }
 
 fn accepted_reply(reply: crfty_core::Reply) -> Result<(), Box<dyn Error>> {
-    if reply == crfty_core::Reply::Accepted {
+    if matches!(
+        reply,
+        crfty_core::Reply::Accepted | crfty_core::Reply::QueueAdded(_)
+    ) {
         Ok(())
     } else {
         Err(format!("command was rejected: {reply:?}").into())
     }
+}
+
+fn read_after_source_change(input: &Path) -> Result<(), Box<dyn Error>> {
+    let mut source = fs::File::open(input)?;
+    fs::write(input.with_extension("opened"), b"opened")?;
+    wait_for_file(&input.with_extension("read"))?;
+    source.read_exact(&mut [0; 1])?;
+    Ok(())
+}
+
+fn run_source_continuity_contract(
+    mut arguments: impl Iterator<Item = OsString>,
+) -> Result<(), Box<dyn Error>> {
+    use crfty_core::{
+        Crf, DurableDelta, FailureKind, JobProgress, QualityScore, QualityTarget, SearchTrial,
+        SourceAssessment,
+    };
+    use crfty_engine::driver::DriverEvent;
+
+    let directory = arguments
+        .next()
+        .map(PathBuf::from)
+        .ok_or("missing data directory")?;
+    let ffmpeg = arguments
+        .next()
+        .map(PathBuf::from)
+        .ok_or("missing ffmpeg")?;
+    let ffprobe = arguments
+        .next()
+        .map(PathBuf::from)
+        .ok_or("missing ffprobe")?;
+    let config = EngineConfig {
+        data_dir: directory.to_path_buf(),
+        config_path: directory.join("config.json"),
+        tools: fixed_tools(
+            MediaTools {
+                ab_av1: env::current_exe()?,
+                ffmpeg,
+                ffprobe,
+            },
+            &[HardwareDecoder::H264Cuvid],
+        ),
+        execution: ExecutionSettings::production(AnalysisProfile::production(), false),
+    };
+    let mut engine = EngineRuntime::start(config.clone())?;
+    let mut retained_runs = Vec::new();
+    let mut interrupted_search = None;
+    let cases = [
+        ("change-during-search.mkv", 0, false),
+        ("change-during-encode.mkv", 1, true),
+        ("change-during-remux-already-av1.mp4", 0, true),
+        ("change-before-software-retry.mkv", 1, false),
+    ];
+    for (seed, (name, expected_analyses, retains_artifact)) in (1_u8..).zip(cases) {
+        let search_case = name == "change-during-search.mkv";
+        let fallback_target = QualityTarget(DEFAULT_VMAF_TARGET.0 - VMAF_FALLBACK_STEP);
+        let input = directory.join(name);
+        write_distinct_media(&input, seed)?;
+        accepted_reply(engine.commands.submit_queue(add_one(
+            &input,
+            Operation::Convert,
+            AnalysisIntent::Refresh,
+            OutputTarget::Suffix {
+                suffix: "_converted".to_owned(),
+            },
+        ))?)?;
+        accepted_reply(engine.commands.submit_session(SessionCommand::Start)?)?;
+        if search_case {
+            let (started_at, _) = wait_for_search_progress(&engine, DEFAULT_VMAF_TARGET, false)?;
+            if !engine.reconnect_events()? {
+                return Err("the desktop could not reconnect during a silent first trial".into());
+            }
+            let DriverEvent::ViewSnapshot(snapshot) =
+                engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)?
+            else {
+                return Err("the desktop received no reconnect snapshot".into());
+            };
+            let Some(JobProgress::Search {
+                target,
+                started_at: reconnected,
+                last_trial: None,
+            }) = snapshot.telemetry.map(|update| update.progress)
+            else {
+                return Err("the reconnect snapshot lost the active search".into());
+            };
+            assert_eq!((target, reconnected), (DEFAULT_VMAF_TARGET, started_at));
+
+            fs::write(input.with_extension("start-trial"), b"continue")?;
+            let (still_started, trial) =
+                wait_for_search_progress(&engine, DEFAULT_VMAF_TARGET, true)?;
+            assert_eq!(still_started, started_at);
+            assert_eq!(
+                trial,
+                Some(SearchTrial {
+                    completed: 1,
+                    crf: Crf(34_250),
+                    vmaf: QualityScore(9_400)
+                })
+            );
+
+            fs::write(input.with_extension("finish-trial"), b"continue")?;
+            let (fallback_started, _) = wait_for_search_progress(&engine, fallback_target, false)?;
+            assert_eq!(fallback_started, started_at);
+        }
+        wait_for_file(&input.with_extension("opened"))?;
+        let previous_size = fs::metadata(&input)?.len();
+        let mut file = fs::OpenOptions::new().append(true).open(&input)?;
+        file.write_all(b"external write")?;
+        drop(file);
+        let changed_size = fs::metadata(&input)?.len();
+        if changed_size <= previous_size {
+            return Err("fixture did not change the source".into());
+        }
+        fs::write(input.with_extension("read"), b"read")?;
+
+        let mut analysis_records = 0;
+        let run_id = loop {
+            match engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)? {
+                DriverEvent::Durable(DurableDelta::AnalysisRecorded { .. }) => {
+                    analysis_records += 1;
+                }
+                DriverEvent::Durable(DurableDelta::ItemFinished {
+                    run_id, outcome, ..
+                }) => {
+                    let ItemOutcome::Failed(facts) = outcome else {
+                        return Err(format!("unexpected terminal outcome for {name}").into());
+                    };
+                    if facts.kind
+                        != (FailureKind::SourceConflict {
+                            assessment: SourceAssessment::PropertiesChanged,
+                        })
+                    {
+                        return Err(format!("unexpected failure kind for {name}").into());
+                    }
+                    match (search_case, facts.unqualified_search) {
+                        (true, Some(search)) => {
+                            let [first, fallback] = search.attempts.as_slice() else {
+                                return Err("expected two unqualified search attempts".into());
+                            };
+                            if first.target != DEFAULT_VMAF_TARGET
+                                || fallback.target != fallback_target
+                                || first.last_measurement.is_none()
+                                || fallback.last_measurement.is_none()
+                            {
+                                return Err("unqualified search lost its measured attempts".into());
+                            }
+                            assert_eq!(
+                                facts.message,
+                                "The source's file size changed during quality search. Stopped before encoding. Retry once the file is stable."
+                            );
+                            assert!(facts.diagnostic.as_str().contains(&format!(
+                                "File size: {previous_size} bytes → {changed_size} bytes"
+                            )));
+                            interrupted_search = Some((run_id, search));
+                        }
+                        (false, None) => {}
+                        _ => {
+                            return Err("unqualified evidence was assigned to the wrong run".into());
+                        }
+                    }
+                    break run_id;
+                }
+                DriverEvent::Durable(DurableDelta::Output(_)) if search_case => {
+                    return Err(
+                        "encoding reached output staging after a search source change".into(),
+                    );
+                }
+                DriverEvent::Fatal { message } => return Err(message.into()),
+                _ => {}
+            }
+        };
+        if analysis_records != expected_analyses {
+            return Err("only the unaffected search may publish reusable evidence".into());
+        }
+        if retains_artifact {
+            retained_runs.push((run_id, expected_analyses > 0));
+        }
+        if input.with_extension("software").exists() {
+            return Err("software retry started after the baseline changed".into());
+        }
+        wait_for_idle(&engine)?;
+    }
+    engine.shutdown()?;
+
+    let restarted = EngineRuntime::start(config)?;
+    let DriverEvent::Snapshot(snapshot) = restarted.events.recv()? else {
+        return Err("missing recovered snapshot".into());
+    };
+    let compacted_bytes = crfty_core::encode_snapshot(
+        "fixture",
+        crfty_core::UnixMillis(10),
+        crfty_core::JournalSequence(1),
+        &snapshot.durable,
+    )?;
+    let compacted = crfty_core::replay(&compacted_bytes);
+    if compacted.corruption.is_some() {
+        return Err("compacted output records are invalid".into());
+    }
+    let (search_run, evidence) = interrupted_search.ok_or("missing interrupted search")?;
+    for state in [&snapshot.durable, &compacted.state] {
+        let run = state
+            .conversion_runs
+            .get(&search_run)
+            .ok_or("missing search run")?;
+        let Some(ItemOutcome::Failed(facts)) = &run.outcome else {
+            return Err("search conflict did not survive replay".into());
+        };
+        if facts.unqualified_search.as_deref() != Some(evidence.as_ref())
+            || run.analysis.is_some()
+            || state.outputs.contains_key(&search_run)
+        {
+            return Err("replay changed rejected search evidence or qualified it".into());
+        }
+    }
+    for (run_id, has_analysis) in retained_runs {
+        assert_retained_source_conflict(&snapshot.durable, run_id, has_analysis)?;
+        assert_retained_source_conflict(&compacted.state, run_id, has_analysis)?;
+    }
+    restarted.shutdown()?;
+    Ok(())
+}
+
+fn wait_for_search_progress(
+    engine: &EngineRuntime,
+    expected_target: crfty_core::QualityTarget,
+    trial_completed: bool,
+) -> Result<(std::time::Instant, Option<crfty_core::SearchTrial>), Box<dyn Error>> {
+    use crfty_core::{DurableDelta, EphemeralDelta, JobProgress};
+    use crfty_engine::driver::DriverEvent;
+
+    loop {
+        match engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)? {
+            DriverEvent::Ephemeral(EphemeralDelta::Telemetry(update)) => {
+                if let JobProgress::Search {
+                    target,
+                    started_at,
+                    last_trial,
+                } = update.progress
+                    && target == expected_target
+                    && last_trial.is_some() == trial_completed
+                {
+                    assert_eq!(update.phase, crfty_core::JobPhase::Analyzing);
+                    assert!(update.fps_centi.is_none() && update.eta_ms.is_none());
+                    return Ok((started_at, last_trial));
+                }
+            }
+            DriverEvent::Durable(
+                DurableDelta::AnalysisRecorded { .. } | DurableDelta::ItemFinished { .. },
+            ) => {
+                return Err(format!(
+                    "search finished before reporting progress for {expected_target:?}"
+                )
+                .into());
+            }
+            DriverEvent::Fatal { message } => return Err(message.into()),
+            _ => {}
+        }
+    }
+}
+
+fn assert_retained_source_conflict(
+    state: &crfty_core::DurableState,
+    run_id: crfty_core::RunId,
+    has_analysis: bool,
+) -> Result<(), Box<dyn Error>> {
+    use crfty_core::OutputState;
+
+    let transaction = state.outputs.get(&run_id).ok_or("missing output ledger")?;
+    let retained = transaction
+        .retained_path()
+        .ok_or("verified staging was not retained")?;
+    if !matches!(transaction.state, OutputState::Retained { .. })
+        || fs::metadata(retained)?.len() != 4096
+        || transaction.final_path.exists()
+    {
+        return Err("a source conflict must preserve staging without promoting it".into());
+    }
+    let run = state
+        .conversion_runs
+        .get(&run_id)
+        .ok_or("missing conversion run")?;
+    if run.analysis.is_some() != has_analysis || run.output_content_key.is_some() {
+        return Err(
+            "the failed encode must keep its qualified search and produce no verdict".into(),
+        );
+    }
+    let record = run
+        .spec
+        .content_key()
+        .and_then(|key| state.records.get(key));
+    if record.is_none_or(|record| record.verdict.is_some()) {
+        return Err(
+            "source conflict did not preserve the original undecided content record".into(),
+        );
+    }
+    if crfty_core::history_rows(state)
+        .iter()
+        .find(|row| row.source_run == Some(run_id))
+        .is_none_or(|row| row.input_size_bytes.is_some() || row.output_size_bytes.is_some())
+    {
+        return Err("source conflict sizes entered History".into());
+    }
+    Ok(())
 }
 
 fn fake_ffmpeg() -> Result<(), Box<dyn Error>> {
@@ -802,23 +1111,35 @@ fn fake_ffmpeg() -> Result<(), Box<dyn Error>> {
         eprintln!("[Parsed_libvmaf_0] VMAF score: 95.000000");
         return Ok(());
     }
-    // Ladder fixtures: hardware decode fails for every encode touching the
-    // search-ladder input, and for full (staging `.part.`) encodes of any
-    // input — sample encodes elsewhere succeed so a hardware analysis can be
-    // recorded and its reuse can then fail at the full encode.
-    if arguments
-        .iter()
-        .any(|argument| argument.to_string_lossy().contains("h264_cuvid"))
-    {
-        let mentions = |needle: &str| {
-            arguments
-                .iter()
-                .any(|argument| argument.to_string_lossy().contains(needle))
-        };
-        if mentions("search-ladder") || mentions(".part.") {
-            eprintln!("fixture: h264_cuvid failed to decode this stream");
-            return Err("fixture hardware decode failure".into());
+    let mentions = |needle: &str| {
+        arguments
+            .iter()
+            .any(|argument| argument.to_string_lossy().contains(needle))
+    };
+    let hardware = mentions("h264_cuvid");
+    if let Some(input) = arguments.windows(2).find_map(|pair| {
+        pair.first()
+            .filter(|argument| *argument == "-i")
+            .and_then(|_| pair.get(1))
+            .map(Path::new)
+    }) {
+        match input.file_name().and_then(|name| name.to_str()) {
+            Some("change-before-software-retry.mkv") if hardware => {
+                read_after_source_change(input)?;
+                return Err("fixture hardware decoder failed".into());
+            }
+            Some("change-before-software-retry.mkv") => {
+                fs::write(input.with_extension("software"), b"unexpected retry")?;
+            }
+            Some("change-during-encode.mkv") => read_after_source_change(input)?,
+            _ => {}
         }
+    }
+    if hardware
+        && (mentions("search-ladder") || (mentions(".part.") && !mentions("change-during-encode")))
+    {
+        eprintln!("fixture: h264_cuvid failed to decode this stream");
+        return Err("fixture hardware decode failure".into());
     }
 
     let output = arguments
@@ -896,6 +1217,12 @@ fn fake_remux(arguments: &[OsString]) -> Result<(), Box<dyn Error>> {
         .last()
         .map(PathBuf::from)
         .ok_or("remux output argument is missing")?;
+    if input
+        .file_name()
+        .is_some_and(|name| name == "change-during-remux-already-av1.mp4")
+    {
+        read_after_source_change(&input)?;
+    }
     if input.to_string_lossy().contains("incompatible") {
         if input.to_string_lossy().contains("noisy") {
             eprintln!("{}", "x".repeat(NOISY_STDERR_BYTES));
@@ -1219,6 +1546,22 @@ fn probe_should_hang(input: &Path) -> Result<bool, Box<dyn Error>> {
     Ok(false)
 }
 
+fn block_search_input(input: &Path, directive: &str) -> Result<(), Box<dyn Error>> {
+    let marker = input.with_extension("heartbeat");
+    if directive.starts_with("probe-") {
+        let status = Command::new("ffprobe")
+            .arg("heartbeat")
+            .arg(marker)
+            .status()?;
+        return Err(format!("blocked internal probe exited: {status}").into());
+    }
+    // Keep the writer open without supplying bytes, like a stalled input stream.
+    let (mut reader, _writer) = io::pipe()?;
+    let _heartbeat = thread::spawn(move || heartbeat(&marker).map_err(|error| error.to_string()));
+    reader.read_exact(&mut [0])?;
+    Err("blocked input read completed".into())
+}
+
 fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
     let input = arguments
@@ -1240,8 +1583,39 @@ fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
     if input.to_string_lossy().contains("cleanup-ladder") {
         return reject_with_locked_workspace(&arguments, &input);
     }
+    let mut retry_search_for_source_change = false;
+    if input
+        .file_name()
+        .is_some_and(|name| name == "change-during-search.mkv")
+    {
+        let target = arguments
+            .windows(2)
+            .find_map(|pair| {
+                if pair.first()?.as_os_str() == "--min-vmaf" {
+                    pair.get(1)?.to_str()?.parse::<f32>().ok()
+                } else {
+                    None
+                }
+            })
+            .ok_or("missing source-continuity search target")?;
+        retry_search_for_source_change = target == f32::from(DEFAULT_VMAF_TARGET.0);
+        if retry_search_for_source_change {
+            wait_for_file(&input.with_extension("start-trial"))?;
+        } else {
+            read_after_source_change(&input)?;
+        }
+    }
     let directive = env::var("CRFTY_CLI_CASE").unwrap_or_default();
-    if input.to_string_lossy().contains("cancel-search") || directive == "hang" {
+    let marker = env::current_exe()?.with_file_name("crfty-fixture-probe");
+    if input.ends_with("probe.mkv")
+        && fs::read_to_string(&marker).as_deref().ok() == Some("hang-search")
+    {
+        return block_search_input(&marker, "probe-before");
+    }
+    if input.ends_with("input.mkv") && directive.ends_with("-before") {
+        return block_search_input(&input, &directive);
+    }
+    if input.to_string_lossy().contains("cancel-search") {
         let _child = Command::new(env::current_exe()?)
             .arg("heartbeat")
             .arg(input.with_extension("heartbeat"))
@@ -1274,10 +1648,21 @@ fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
     if directive == "noisy" {
         eprintln!("{}", "x".repeat(128 * 1024));
     }
-    let outcome = serde_json::json!({"type":"sample-encode-done", "crf":34.25, "vmaf":95.0, "from_cache":false, "predicted_encode_size":4096, "predicted_encode_percent":50.0, "predicted_encode_seconds":5.0});
+    let vmaf = if retry_search_for_source_change {
+        94.0
+    } else {
+        95.0
+    };
+    let outcome = serde_json::json!({"type":"sample-encode-done", "crf":34.25, "vmaf":vmaf, "from_cache":false, "predicted_encode_size":4096, "predicted_encode_percent":50.0, "predicted_encode_seconds":5.0});
     println!("{outcome}");
     io::stdout().flush()?;
-    if directive == "reject" {
+    if input.ends_with("input.mkv") && directive.ends_with("-during") {
+        return block_search_input(&input, &directive);
+    }
+    if retry_search_for_source_change {
+        wait_for_file(&input.with_extension("finish-trial"))?;
+    }
+    if directive == "reject" || retry_search_for_source_change {
         println!("{{\"type\":\"crf-search-error\",\"message\":\"no good crf\"}}");
         return Err("no good CRF".into());
     }
@@ -1356,7 +1741,7 @@ fn run_cleanup_ladder_contract(
             .ok_or("ffprobe path is missing")?,
     };
     let engine = EngineRuntime::start(EngineConfig {
-        journal_path: output_dir.join("cleanup-ladder.jsonl"),
+        data_dir: output_dir.to_path_buf(),
         config_path: output_dir.join("cleanup-ladder-config.json"),
         tools: fixed_tools(tools, &[]),
         execution: ExecutionSettings {
@@ -1455,13 +1840,17 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
         ffprobe,
     };
     let runtime = AbAv1Runtime::start()?;
-    let job = runtime.start_search(tools, search_request(&input))?;
-    if mode == "hang" {
+    let job = runtime.start_search(tools.clone(), search_request(&input))?;
+    let blocked = matches!(
+        mode.to_str(),
+        Some("probe-before" | "probe-during" | "read-before" | "read-during")
+    );
+    if blocked {
         wait_for_file(&input.with_extension("heartbeat"))?;
         job.cancel(crfty_engine::ab_av1::CancelMode::Force);
     }
     let report = job.wait()?;
-    let expected = if mode == "hang" {
+    let expected = if blocked {
         matches!(report.terminal, JobTerminal::Cancelled)
     } else if mode == "reject" {
         matches!(
@@ -1479,12 +1868,20 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
     if !expected {
         return Err(format!("wrong {mode:?} terminal: {:?}", report.terminal).into());
     }
-    if mode == "hang" || mode == "orphan" {
+    if blocked || mode == "orphan" {
         let marker = input.with_extension("heartbeat");
         let before = fs::read(&marker)?;
         thread::sleep(Duration::from_millis(120));
         if before != fs::read(&marker)? {
             return Err("CLI descendant survived terminal publication".into());
+        }
+    }
+    if blocked {
+        let next = base.join("next.mkv");
+        fs::write(&next, b"next")?;
+        let report = runtime.start_search(tools, search_request(&next))?.wait()?;
+        if !matches!(report.terminal, JobTerminal::Completed(_)) {
+            return Err(format!("search after cancellation: {:?}", report.terminal).into());
         }
     }
     if mode == "route" {

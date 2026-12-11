@@ -7,20 +7,20 @@ date: 2026-07-19
 
 ## Context and problem statement
 
-The Python application relies on conventions to keep conversion logic independent of Tkinter. V3 needs dependency boundaries that prevent domain code, process code, and Tauri integration from becoming coupled.
+The Python application relies on conventions to keep conversion logic independent of Tkinter. V3 needs dependency boundaries that prevent domain code, process code, and desktop presentation from becoming coupled.
 
 ## Decision drivers
 
 * Enforce architecture through the crate graph
 * Keep domain logic deterministic and directly testable
-* Keep Tauri replaceable and presentation-only
+* Keep the desktop toolkit replaceable
 * Avoid a workspace split by topic rather than dependency boundary
 
 ## Considered options
 
 * One application crate
 * Many topic-oriented crates
-* Core, engine, and thin Tauri shell separated by dependency capability
+* Core, engine, and thin desktop shell separated by dependency capability
 * Run the engine as a separate daemon process (rejected: a tray-resident application would cover the same need at a fraction of the complexity)
 * Ship a headless CLI alongside the GUI (rejected: ab-av1 is already the headless tool, while CRFty's product value lies in bulk estimates and statistics; the crate graph alone enforces the engine-to-GUI boundary)
 
@@ -28,7 +28,7 @@ The Python application relies on conventions to keep conversion logic independen
 
 Chosen option: **Core, engine, and thin shell**, because each boundary removes an entire category of accidental dependency.
 
-`crfty-core` has no filesystem, process, clock, async-runtime, or UI dependency. `crfty-engine` may use processes and the filesystem but cannot depend on Tauri. The future shell may depend on both and contains only IPC and application wiring.
+`crfty-core` has no filesystem, process, clock, async-runtime, or UI dependency. `crfty-engine` may use processes and the filesystem but cannot depend on a GUI toolkit. The native desktop depends on both and owns presentation, interaction, and application wiring.
 
 ### Consequences
 

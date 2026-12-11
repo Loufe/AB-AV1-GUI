@@ -58,7 +58,7 @@ Read from source, across `main` and the current tree.
 
 The live ETA runs a different mechanism on different evidence yet answers the same user question as the pre-run estimate. Whether the two may disagree, and by how much, is unsettled.
 
-ab-av1's three predictions cross the IPC boundary and are consumed unevenly (read from source). `predicted_percent_basis_points` reaches the user in exactly one place: the explanation attached to a not-worthwhile outcome, which reports what the highest-saving attempt measured. That is retrospective justification of a decision already taken, not a forward-looking estimate. `predicted_size` and `predicted_duration_ms` reach no consumer at all. The most trustworthy estimate available, the encoder's own measurement of the file in front of the user, is therefore the one least surfaced.
+The native Analysis view shows the applicable search’s predicted size and duration. Its row details also show the measured CRF and score from that search. The highest-saving attempt explains a not-worthwhile verdict. These observations describe the specific search profile and content, while the historical estimators in this design address files before a search.
 
 ## Shipped position
 

@@ -36,7 +36,7 @@ use crate::{
     DecodeMode, DurableState, DurationMs, FailureKind, ImportedHistoryRecord, ItemOutcome,
     JobPhase, MetricScore, Operation, ParkedStatus, PhaseSpan, QualityMetric, QualityTarget, RunId,
     SearchMeasurement, ToolRevisions, TranslatedId, TranslatedObservation, TranslatedOutcome,
-    TranslatedQuality, TranslatedSource, UnixMillis, VideoCodec, VideoMeta,
+    TranslatedQuality, TranslatedSource, UnixMillis, UnqualifiedSearch, VideoCodec, VideoMeta,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,16 +85,14 @@ pub struct NativeObservation {
 
 /// The source as identified by content, with the media facts cohorts are
 /// built from. Width and height are post-rotation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceFacts {
     pub content_key: ContentKey,
     pub codec: VideoCodec,
     pub width: u32,
     pub height: u32,
-    #[specta(type = crate::JsNumber)]
     pub duration_ms: u64,
-    #[specta(type = crate::JsNumber)]
     pub size_bytes: u64,
 }
 
@@ -150,6 +148,7 @@ pub enum ObservedOutcome {
         /// Detailed operational errors may contain commands, paths, or other
         /// identifying prose. Immutable History retains only the closed kind.
         kind: FailureKind,
+        unqualified_search: Option<Box<UnqualifiedSearch>>,
     },
     Stopped,
     Incomplete,
@@ -231,10 +230,7 @@ impl MeasuredSizes {
     }
 }
 
-/// How the source compared across a phase's read interval, in the classes
-/// the source-continuity contract defines. `None` on an observation means
-/// the run was never assessed, which is every run recorded before the engine
-/// produced assessments; the `Option` disappears once it does.
+/// How the source compared with the prepared baseline across a phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceAssessment {
     Matched,
@@ -504,8 +500,11 @@ impl NativeObservation {
                 }
                 Ok(())
             }
+            ObservedOutcome::Failed {
+                kind,
+                unqualified_search,
+            } => kind.validate_search(unqualified_search.as_deref()),
             ObservedOutcome::Remuxed { .. }
-            | ObservedOutcome::Failed { .. }
             | ObservedOutcome::Stopped
             | ObservedOutcome::Incomplete => Ok(()),
             ObservedOutcome::NotWorthwhile {
@@ -721,7 +720,7 @@ fn matched(assessment: Option<SourceAssessment>) -> Option<()> {
 
 /// Terminal run outcomes counted across every conversion run, independent of
 /// the per-content current verdicts.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct RunTotals {
     pub analyzed: u32,
     pub converted: u32,
@@ -768,21 +767,16 @@ pub(crate) fn terminal_recording(
     state: &DurableState,
     delta: &crate::DurableDelta,
 ) -> Result<Option<NativeRecording>, &'static str> {
-    let crate::DurableDelta::ItemFinished {
-        run_id, outcome, ..
-    } = delta
-    else {
+    let crate::DurableDelta::ItemFinished { run_id, .. } = delta else {
         return Ok(None);
     };
-    if matches!(outcome, ItemOutcome::Skipped { .. }) {
-        return Ok(None);
-    }
     let Some(run) = state.conversion_runs.get(run_id) else {
         // A validated reservation-only terminal has no prepared run.
         return Ok(None);
     };
-    let observation = observe(state, run).ok_or("reportable terminal has no observation")?;
-    observation.validate()?;
+    let Some(observation) = checked_terminal_observation(state, run)? else {
+        return Ok(None);
+    };
     Ok(Some(NativeRecording {
         observation,
         paths: ObservationPaths {
@@ -794,6 +788,18 @@ pub(crate) fn terminal_recording(
                 .map(|output| output.final_path.clone()),
         },
     }))
+}
+
+pub(crate) fn checked_terminal_observation(
+    state: &DurableState,
+    run: &ConversionRun,
+) -> Result<Option<NativeObservation>, &'static str> {
+    if matches!(run.outcome, None | Some(ItemOutcome::Skipped { .. })) {
+        return Ok(None);
+    }
+    let observation = observe(state, run).ok_or("reportable terminal has no observation")?;
+    observation.validate()?;
+    Ok(Some(observation))
 }
 
 /// The latest decisive observation about `content_key` among
@@ -813,6 +819,11 @@ pub fn standing<'a>(
 }
 
 fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservation> {
+    let output_assessment = state
+        .outputs
+        .get(&run.spec.run_id)
+        .and_then(crate::OutputTransaction::settled_identity)
+        .map(|_| SourceAssessment::Matched);
     let outcome = match run.outcome.as_ref()? {
         ItemOutcome::Skipped { .. } => return None,
         ItemOutcome::Analyzed => ObservedOutcome::Analyzed {
@@ -840,7 +851,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
                 },
                 duration: phase_duration(&run.phase_spans, JobPhase::Encoding),
                 output_content_key: run.output_content_key.clone(),
-                assessment: None,
+                assessment: output_assessment,
             },
         },
         ItemOutcome::Remuxed(evidence) => ObservedOutcome::Remuxed {
@@ -861,16 +872,19 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
                     },
                 },
                 output_content_key: run.output_content_key.clone(),
-                assessment: None,
+                assessment: output_assessment,
             },
         },
-        ItemOutcome::NotWorthwhile { attempts } => ObservedOutcome::NotWorthwhile {
+        ItemOutcome::NotWorthwhile { attempts, .. } => ObservedOutcome::NotWorthwhile {
             metric: run.spec.execution.profile.metric,
             requested: run.spec.execution.requested_target,
             floor: run.spec.execution.fallback_floor,
             attempts: attempts.clone(),
         },
-        ItemOutcome::Failed(facts) => ObservedOutcome::Failed { kind: facts.kind },
+        ItemOutcome::Failed(facts) => ObservedOutcome::Failed {
+            kind: facts.kind,
+            unqualified_search: facts.unqualified_search.clone(),
+        },
         ItemOutcome::Stopped => ObservedOutcome::Stopped,
         ItemOutcome::Incomplete => ObservedOutcome::Incomplete,
     };
@@ -878,7 +892,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
     Some(NativeObservation {
         run_id: run.spec.run_id,
         operation: run.spec.operation,
-        source: run.spec.source.clone(),
+        source: run.spec.source.as_ref().map(|source| source.facts.clone()),
         revisions: ToolRevisions {
             ab_av1: profile.ab_av1_revision.clone(),
             ffmpeg: profile.ffmpeg_revision.clone(),
@@ -894,7 +908,7 @@ fn search_evidence(run: &ConversionRun) -> Option<SearchEvidence> {
     Some(SearchEvidence {
         analysis: run.analysis.clone()?,
         duration: phase_duration(&run.phase_spans, JobPhase::Analyzing),
-        assessment: None,
+        assessment: run.search_assessment,
     })
 }
 
@@ -979,6 +993,7 @@ mod tests {
 
     fn not_worthwhile() -> ItemOutcome {
         ItemOutcome::NotWorthwhile {
+            assessment: crate::SourceAssessment::Matched,
             attempts: vec![AnalysisAttempt {
                 target: QualityTarget(95),
                 last_measurement: None,
@@ -1104,6 +1119,7 @@ mod tests {
             *failed,
             &ObservedOutcome::Failed {
                 kind: FailureKind::EncodeRun,
+                unqualified_search: None,
             }
         );
         assert_eq!(*stopped, &ObservedOutcome::Stopped);
@@ -1131,7 +1147,13 @@ mod tests {
             let outcome = ItemOutcome::Failed(facts);
             let state = state_with(vec![run(1, "a", outcome.clone())]);
             let observation = only(&state);
-            assert_eq!(observation.outcome, ObservedOutcome::Failed { kind });
+            assert_eq!(
+                observation.outcome,
+                ObservedOutcome::Failed {
+                    kind,
+                    unqualified_search: None
+                }
+            );
             let encoded = serde_json::to_string(&observation)?;
             assert!(!encoded.contains(path));
             assert!(!encoded.contains("message"));

@@ -14,7 +14,7 @@ Windows searches the application and system directories before inherited PATH. C
 
 Quality search consumes `sample-encode-done`, `crf-search-done`, and `crf-search-error` NDJSON messages. Every line has a byte limit, values must be finite and valid, and terminal JSON must agree with exit status. A failed search retains its last completed trial for the quality-target ladder. Human stderr remains a bounded, scrubbed diagnostic rather than a parsed control protocol.
 
-Search telemetry reports completed trials. It has no frame rate, current sample, or continuous completion fraction; the UI shows an indeterminate phase. Encoding uses FFmpeg's machine progress protocol, validates its terminal marker, and retains the existing throughput and output-position telemetry.
+The coordinator announces each quality target at attempt start. The Queue uses the monotonic search clock and shows the count and last result of completed trials for that target. A fallback clears the previous target's trial display while the search clock continues. The pinned CLI provides completed trials, and progress between those messages is indeterminate. Encoding uses FFmpeg's machine progress protocol, validates its terminal marker, and retains the existing throughput and output-position telemetry.
 
 Search and encoding explicitly share encoder, preset, pixel format, keyframe interval, scene detection, and decoder settings. The CLI sample cache is disabled; History owns reuse. The selected ab-av1 executable content hash invalidates reuse when its inspected bytes change. It does not identify loaded libraries or prevent replacement of the executable after inspection.
 

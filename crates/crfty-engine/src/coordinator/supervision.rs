@@ -17,8 +17,8 @@ use crate::{
     tools::discovery,
 };
 
-use super::session::run_session;
 use super::{EngineConfig, ToolsConfig, located_tools};
+use super::{recovery::RecoveryWorker, session::run_session};
 
 /// The cancellation registry Force Stop reaches into. One run is active at a
 /// time; its scope owns the probe cancellation every ffprobe in the run
@@ -229,6 +229,7 @@ pub(super) fn supervise(
     runtime: Arc<AbAv1Runtime>,
     config: EngineConfig,
     tools_slot: Arc<Mutex<Option<LocatedTools>>>,
+    mut recovery: RecoveryWorker,
 ) {
     let cancellation = ActiveCancellation::new();
     let mut worker: Option<thread::JoinHandle<()>> = None;
@@ -299,7 +300,9 @@ pub(super) fn supervise(
                 let ToolsConfig::Discover(environment) = &config.tools else {
                     continue;
                 };
-                let availability = discovery::discover(environment, &configured);
+                let (availability, ffprobe) =
+                    discovery::discover_with_probe(environment, &configured);
+                recovery.ffprobe = ffprobe;
                 {
                     let mut slot = match tools_slot.lock() {
                         Ok(slot) => slot,
@@ -310,7 +313,7 @@ pub(super) fn supervise(
                 match commands.submit(Command::System(SystemCommand::ToolsDiscovered {
                     availability,
                 })) {
-                    Ok(Reply::Accepted) => {}
+                    Ok(Reply::Accepted) => recovery.settle(&commands),
                     Ok(reply) => tracing::error!("tool rediscovery was not accepted: {reply:?}"),
                     Err(error) => tracing::error!("failed to report rediscovered tools: {error}"),
                 }
@@ -322,10 +325,7 @@ pub(super) fn supervise(
                 );
                 break;
             }
-            Effect::StopDriver => {
-                cancellation.force(None);
-                break;
-            }
+            Effect::StopWorkers | Effect::StopDriver => break,
         }
     }
     // Reached on StopDriver (already force-flagged) or when the driver died

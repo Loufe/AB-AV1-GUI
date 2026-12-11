@@ -136,6 +136,30 @@ fn hardware_decode_ladders_retry_with_software() {
     fs::remove_dir_all(directory).expect("remove contract directory");
 }
 
+#[test]
+fn source_continuity_is_enforced_across_search_encode_and_restart()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_BIN_EXE_crfty-contract-fixture"));
+    let tools = directory.path().join("tools");
+    fs::create_dir(&tools)?;
+    let ffmpeg = copy_tool(fixture, &tools, "ffmpeg");
+    let ffprobe = copy_tool(fixture, &tools, "ffprobe");
+    let status = Command::new(fixture)
+        .arg("source-continuity")
+        .arg(directory.path())
+        .arg(ffmpeg)
+        .arg(ffprobe)
+        .env("XDG_CACHE_HOME", directory.path().join("cache"))
+        .env("LOCALAPPDATA", directory.path().join("cache"))
+        .status()?;
+    assert!(
+        status.success(),
+        "source continuity fixture failed: {status}"
+    );
+    Ok(())
+}
+
 #[expect(clippy::expect_used, reason = "fixture setup")]
 fn copy_tool(fixture: &Path, directory: &Path, name: &str) -> PathBuf {
     let destination = match fixture.extension() {

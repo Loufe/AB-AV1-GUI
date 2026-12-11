@@ -11,9 +11,7 @@ use crate::{
 const HALF_ROTATION_DEGREES: i16 = 180;
 const QUARTER_ROTATION_DEGREES: i16 = 90;
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PathHash(pub String);
 
 /// The normalized source-path key an imported history record is parked
@@ -21,19 +19,16 @@ pub struct PathHash(pub String);
 /// stripped, backslashes to slashes, lowercased) applied by the engine at
 /// import and at prepare time, so both sides of the match meet on the same
 /// spelling. Cleartext PII — a phase-5 scrub target.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ImportPath(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileStamp {
-    #[specta(type = crate::JsNumber)]
     pub size: u64,
     pub modified_ns: Option<crate::FileTimeNs>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathBinding {
     /// Full identity captured by the stable media observation. Queue and Basic
     /// Scan freshness compare it exactly and never degrade to size/mtime alone.
@@ -42,6 +37,10 @@ pub struct PathBinding {
 }
 
 impl PathBinding {
+    pub(crate) fn validate(&self, path_hash: &PathHash) -> Result<(), &'static str> {
+        validate_media_identity(path_hash, &self.content_key, &self.identity)
+    }
+
     #[must_use]
     pub fn stamp(&self) -> FileStamp {
         FileStamp {
@@ -51,9 +50,7 @@ impl PathBinding {
     }
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum VideoCodec {
     Av1,
     H264,
@@ -62,13 +59,13 @@ pub enum VideoCodec {
     Other(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaContainer {
     Matroska,
     Other(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AudioCodec {
     Aac,
     Ac3,
@@ -83,31 +80,33 @@ pub enum AudioCodec {
 /// One audio stream of the inspected file. Its only consumer today is the
 /// History projection; policy and remux read no audio facts, so this stays a
 /// summary rather than a full stream description.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioStreamMeta {
     pub codec: AudioCodec,
     pub channels: u16,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoMeta {
     pub codec: VideoCodec,
     pub container: MediaContainer,
     pub width: u32,
     pub height: u32,
     pub rotation_degrees: i16,
-    #[specta(type = crate::JsNumber)]
     pub duration_ms: u64,
     /// Byte size of the inspected file — a content fact and the authority for
     /// input size in views. `PathBinding.identity` is the freshness authority;
     /// bitrate is derived in views, never stored.
-    #[specta(type = crate::JsNumber)]
     pub size_bytes: u64,
     pub audio: Vec<AudioStreamMeta>,
     pub subtitle_count: u32,
 }
 
 impl VideoMeta {
+    pub(crate) fn validate_complete(&self) -> Result<(), &'static str> {
+        validate_media_dimensions(self.width, self.height, self.duration_ms)
+    }
+
     #[must_use]
     pub fn post_rotation_dimensions(&self) -> (u32, u32) {
         if self.rotation_degrees.rem_euclid(HALF_ROTATION_DEGREES) == QUARTER_ROTATION_DEGREES {
@@ -124,11 +123,49 @@ impl VideoMeta {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaObservation {
     pub path_hash: PathHash,
     pub binding: PathBinding,
+    pub changed_ns: Option<crate::FileTimeNs>,
     pub metadata: VideoMeta,
+}
+
+impl MediaObservation {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        self.binding.validate(&self.path_hash)?;
+        self.metadata.validate_complete()?;
+        validate_media_size(self.binding.identity.size, self.metadata.size_bytes)
+    }
+}
+
+pub(crate) fn validate_media_identity(
+    path_hash: &PathHash,
+    content_key: &ContentKey,
+    identity: &DestructiveIdentity,
+) -> Result<(), &'static str> {
+    if path_hash.0.is_empty() || content_key.0.is_empty() || identity.size == 0 {
+        return Err("media identity is incomplete");
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_media_size(expected: u64, observed: u64) -> Result<(), &'static str> {
+    if expected != observed {
+        return Err("media size disagrees with its identity");
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_media_dimensions(
+    width: u32,
+    height: u32,
+    duration_ms: u64,
+) -> Result<(), &'static str> {
+    if width == 0 || height == 0 || duration_ms == 0 {
+        return Err("media dimensions or duration are incomplete");
+    }
+    Ok(())
 }
 
 /// The record's standing judgment about this content: what the latest
@@ -140,7 +177,7 @@ pub struct MediaObservation {
 /// Lineage is derived, never stored: the runs that concern this content are
 /// `conversion_runs` filtered by the prepared source key, ordered by the monotonic
 /// `RunId`. `source_run` links the verdict into that chain.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verdict {
     pub kind: VerdictKind,
     /// `None`: decided before this app existed — the verdict was adopted
@@ -156,15 +193,13 @@ pub struct Verdict {
 /// never branch on provenance; every summary field is nullable because a
 /// history import — and a crash-recovered native success — cannot honestly
 /// supply it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VerdictKind {
     Converted {
         /// `None`: adopted from a history import — the produced output was
         /// never content-hashed.
         output_content_key: Option<ContentKey>,
-        #[specta(type = Option<crate::JsNumber>)]
         input_size: Option<u64>,
-        #[specta(type = Option<crate::JsNumber>)]
         output_size: Option<u64>,
         encoding_time: Option<DurationMs>,
         crf: Option<Crf>,
@@ -178,9 +213,7 @@ pub enum VerdictKind {
         /// Required: imports never carry remuxes, so every remux verdict
         /// names a settled, content-hashed output.
         output_content_key: ContentKey,
-        #[specta(type = Option<crate::JsNumber>)]
         input_size: Option<u64>,
-        #[specta(type = Option<crate::JsNumber>)]
         output_size: Option<u64>,
     },
     NotWorthwhile {
@@ -196,11 +229,10 @@ pub enum VerdictKind {
 pub(crate) type AnalysisIndexEntries =
     Vec<(AnalysisProfile, BTreeMap<QualityTarget, AnalysisResult>)>;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileRecord {
     pub metadata: VideoMeta,
     #[serde(with = "analysis_index")]
-    #[specta(type = AnalysisIndexEntries)]
     pub analyses: BTreeMap<AnalysisProfile, BTreeMap<QualityTarget, AnalysisResult>>,
     pub verdict: Option<Verdict>,
     /// The deterministic imported summary retained for History/Statistics
@@ -253,9 +285,7 @@ impl FileRecord {
 }
 
 /// The decisive standing of an imported history record.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ParkedStatus {
     Scanned,
     Analyzed,
@@ -270,21 +300,18 @@ pub enum ParkedStatus {
 /// carries what the source record actually said, nothing synthesized.
 /// Fixed-point integers only: durable state derives `Eq`, so any float
 /// representation is the converter script's problem, never this crate's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportedHistoryRecord {
     pub status: ParkedStatus,
     /// Byte size of the source file when the record was decided: both the
     /// freshness-stamp probe and the input size for a converted record's
     /// summary.
-    #[specta(type = Option<crate::JsNumber>)]
     pub size: Option<u64>,
     pub modified_ns: Option<crate::FileTimeNs>,
     pub video_codec: Option<VideoCodec>,
     pub width: Option<u32>,
     pub height: Option<u32>,
-    #[specta(type = Option<crate::JsNumber>)]
     pub duration_ms: Option<u64>,
-    #[specta(type = Option<crate::JsNumber>)]
     pub output_size: Option<u64>,
     pub encoding_time: Option<DurationMs>,
     pub crf: Option<Crf>,
@@ -333,7 +360,7 @@ impl ImportedHistoryRecord {
 
 /// The one deterministic imported summary retained on a content record.
 /// Every adopted path is guarded separately by `DurableState::adopted_imports`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportedProvenance {
     pub import_path: ImportPath,
     pub record: ImportedHistoryRecord,

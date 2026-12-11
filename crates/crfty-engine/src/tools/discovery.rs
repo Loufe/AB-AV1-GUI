@@ -51,6 +51,13 @@ pub fn discover(
     environment: &DiscoveryEnvironment,
     configured: &ToolPathSettings,
 ) -> ToolAvailability {
+    discover_with_probe(environment, configured).0
+}
+
+pub(crate) fn discover_with_probe(
+    environment: &DiscoveryEnvironment,
+    configured: &ToolPathSettings,
+) -> (ToolAvailability, Option<PathBuf>) {
     let ab_av1 = locate(
         MediaTool::AbAv1,
         environment.ab_av1_override.as_deref(),
@@ -69,7 +76,8 @@ pub fn discover(
         configured.ffprobe.as_deref(),
         environment.search_path.as_deref(),
     );
-    match (ab_av1, ffmpeg, ffprobe) {
+    let recovery_probe = ffprobe.as_ref().ok().map(|tool| tool.path.clone());
+    let availability = match (ab_av1, ffmpeg, ffprobe) {
         (Ok(ab_av1), Ok(ffmpeg), Ok(ffprobe)) => ToolAvailability::Located {
             tools: LocatedTools {
                 ab_av1,
@@ -84,7 +92,8 @@ pub fn discover(
                 .flatten()
                 .collect(),
         },
-    }
+    };
+    (availability, recovery_probe)
 }
 
 fn locate(

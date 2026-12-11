@@ -34,7 +34,7 @@ jobs:
       - name: Check Markdown structure
         run: rumdl check . --deny-config-warnings
       - name: Check authored prose
-        run: vale --glob='!{**/AGENTS.md,**/CLAUDE.md,docs/templates/*.md}' --minAlertLevel=error README.md ui/README.md docs
+        run: vale --glob='!{**/AGENTS.md,**/CLAUDE.md,docs/templates/*.md}' --minAlertLevel=error README.md docs
       - name: Report Flesch-Kincaid scores
         if: always()
-        run: vale --glob='!{**/AGENTS.md,**/CLAUDE.md,docs/templates/*.md}' --filter='.Name == "CRFty.Readability"' --minAlertLevel=suggestion --no-exit README.md ui/README.md docs
+        run: vale --glob='!{**/AGENTS.md,**/CLAUDE.md,docs/templates/*.md}' --filter='.Name == "CRFty.Readability"' --minAlertLevel=suggestion --no-exit README.md docs

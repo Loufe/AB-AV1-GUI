@@ -1,0 +1,1012 @@
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use crfty_core::{AnalysisGenerationId, SessionState, ToolsCommand};
+use crfty_engine::{
+    coordinator::{EngineRuntime, UserCommandSender},
+    os_actions::OsActionError,
+};
+use eframe::egui;
+
+use crate::{
+    analysis::AnalysisView,
+    history::HistoryView,
+    queue::QueueView,
+    runtime::{Health, Model, NoticeSeverity, Task, accepted, start_engine},
+    settings::{PathField, SettingsView},
+    statistics::StatisticsView,
+};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum View {
+    #[default]
+    Queue,
+    Analysis,
+    History,
+    Statistics,
+    Settings,
+}
+
+impl View {
+    const ALL: [Self; 5] = [
+        Self::Queue,
+        Self::Analysis,
+        Self::History,
+        Self::Statistics,
+        Self::Settings,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Queue => "Queue",
+            Self::Analysis => "Analysis",
+            Self::History => "History",
+            Self::Statistics => "Statistics",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+pub(crate) enum Completion {
+    Done,
+    Message(String),
+    Path(PathField, Option<PathBuf>),
+    Queued(crfty_core::QueueAddSummary),
+    Statistics(Box<crfty_core::StatisticsPayload>),
+}
+
+struct ActionTask {
+    view: View,
+    generation: Option<AnalysisGenerationId>,
+    task: Task<Completion>,
+}
+
+struct Feedback {
+    generation: Option<AnalysisGenerationId>,
+    result: Result<String, String>,
+}
+
+enum Lane {
+    Control,
+    Analysis(AnalysisGenerationId),
+    Files,
+}
+
+#[derive(Default)]
+pub(crate) struct Actions {
+    commands: Option<UserCommandSender>,
+    control: Option<ActionTask>,
+    files: Option<ActionTask>,
+    feedback: BTreeMap<View, Feedback>,
+}
+
+impl Actions {
+    pub(crate) fn can_control(&self) -> bool {
+        self.commands.is_some() && self.control.is_none()
+    }
+
+    pub(crate) fn can_use_files(&self) -> bool {
+        self.commands.is_some() && self.files.is_none()
+    }
+
+    pub(crate) fn command(
+        &mut self,
+        ctx: &egui::Context,
+        view: View,
+        name: &'static str,
+        work: impl FnOnce(UserCommandSender) -> Result<Completion, String> + Send + 'static,
+    ) -> bool {
+        self.submit(Lane::Control, ctx, view, name, work)
+    }
+
+    pub(crate) fn recheck_tools(&mut self, ctx: &egui::Context, view: View) {
+        self.command(ctx, view, "discover media tools", |sender| {
+            accepted(sender.submit_tools(ToolsCommand::Rediscover))?;
+            Ok(Completion::Done)
+        });
+    }
+
+    pub(crate) fn analysis_command(
+        &mut self,
+        ctx: &egui::Context,
+        generation: AnalysisGenerationId,
+        name: &'static str,
+        work: impl FnOnce(UserCommandSender) -> Result<Completion, String> + Send + 'static,
+    ) {
+        self.submit(Lane::Analysis(generation), ctx, View::Analysis, name, work);
+    }
+
+    pub(crate) fn files(
+        &mut self,
+        ctx: &egui::Context,
+        view: View,
+        name: &'static str,
+        work: impl FnOnce(UserCommandSender) -> Result<Completion, String> + Send + 'static,
+    ) {
+        self.submit(Lane::Files, ctx, view, name, work);
+    }
+
+    pub(crate) fn open_path(
+        &mut self,
+        ctx: &egui::Context,
+        view: View,
+        path: PathBuf,
+        action: fn(&Path) -> Result<(), OsActionError>,
+    ) {
+        self.files(ctx, view, "open path", move |_| {
+            action(&path).map_err(|error| error.to_string())?;
+            Ok(Completion::Done)
+        });
+    }
+
+    fn submit(
+        &mut self,
+        lane: Lane,
+        ctx: &egui::Context,
+        view: View,
+        name: &'static str,
+        work: impl FnOnce(UserCommandSender) -> Result<Completion, String> + Send + 'static,
+    ) -> bool {
+        let (slot, generation) = match lane {
+            Lane::Control => (&mut self.control, None),
+            Lane::Analysis(generation) => (&mut self.control, Some(generation)),
+            Lane::Files => (&mut self.files, None),
+        };
+        if slot.is_some() {
+            return false;
+        }
+        let Some(sender) = self.commands.clone() else {
+            return false;
+        };
+        self.feedback.remove(&view);
+        match Task::spawn(ctx, name, move || work(sender)) {
+            Ok(task) => {
+                *slot = Some(ActionTask {
+                    view,
+                    generation,
+                    task,
+                });
+                true
+            }
+            Err(error) => {
+                self.feedback.insert(
+                    view,
+                    Feedback {
+                        generation,
+                        result: Err(error),
+                    },
+                );
+                false
+            }
+        }
+    }
+
+    fn settle(&mut self, context: &egui::Context, settings: &mut SettingsView, model: &mut Model) {
+        let current = model.analysis.current.as_ref().map(|current| current.id);
+        self.feedback
+            .retain(|_, feedback| feedback.generation.is_none() || feedback.generation == current);
+        for slot in [&mut self.control, &mut self.files] {
+            let Some(action) = slot.as_mut() else {
+                continue;
+            };
+            let Some(result) = action.task.poll(context) else {
+                continue;
+            };
+            let ActionTask {
+                view, generation, ..
+            } = *action;
+            *slot = None;
+            if generation.is_some() && generation != current {
+                continue;
+            }
+            let mut show_result = |result| {
+                self.feedback.insert(view, Feedback { generation, result });
+            };
+            match result {
+                Ok(Completion::Done) => {}
+                Ok(Completion::Message(message)) => show_result(Ok(message)),
+                Ok(Completion::Path(field, path)) => settings.choose_path(field, path),
+                Ok(Completion::Queued(summary)) => {
+                    use std::fmt::Write as _;
+                    let mut message = format!("Added {} to the queue", summary.added);
+                    for (reason, count) in summary.skipped {
+                        let _ = write!(
+                            message,
+                            "\n{count} skipped · {}",
+                            crate::display::skip_reason(&reason)
+                        );
+                    }
+                    model.notice("Queue", NoticeSeverity::Info, message);
+                }
+                Ok(Completion::Statistics(statistics)) => model.statistics = Some(*statistics),
+                Err(error) => show_result(Err(error)),
+            }
+        }
+    }
+
+    fn show_feedback(&self, ui: &mut egui::Ui, view: View) {
+        match self.feedback.get(&view).map(|feedback| &feedback.result) {
+            Some(Ok(message)) => crate::display::status(ui, message, false),
+            Some(Err(message)) => crate::display::status(ui, message, true),
+            None if [&self.control, &self.files]
+                .into_iter()
+                .flatten()
+                .any(|action| action.view == view) =>
+            {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Working…");
+                });
+            }
+            None => {}
+        }
+    }
+}
+
+pub(crate) fn file_dialog(start: Option<PathBuf>) -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new();
+    match start {
+        Some(path) => dialog.set_directory(path),
+        None => dialog,
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Close {
+    #[default]
+    Open,
+    Confirm,
+    StopAfterFile,
+    ForceStop,
+    WaitingForWorkers,
+    Ready,
+}
+
+#[derive(Default)]
+pub(crate) struct Desktop {
+    actions: Actions,
+    startup: Option<Task<EngineRuntime>>,
+    model: Model,
+    view: View,
+    queue: QueueView,
+    analysis: AnalysisView,
+    history: HistoryView,
+    statistics: StatisticsView,
+    settings: SettingsView,
+    close: Close,
+    notices_open: bool,
+    // Drop the engine after its workers have settled.
+    engine: Option<EngineRuntime>,
+}
+
+impl Desktop {
+    pub(crate) fn new(context: &egui::Context) -> Self {
+        let (startup, model) = match start_engine(context) {
+            Ok(startup) => (Some(startup), Model::default()),
+            Err(error) => (
+                None,
+                Model {
+                    health: Health::Fatal(error),
+                    ..Default::default()
+                },
+            ),
+        };
+        context.all_styles_mut(|style| {
+            style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+            style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        });
+        Self {
+            startup,
+            model,
+            ..Self::default()
+        }
+    }
+
+    fn poll(&mut self, context: &egui::Context) {
+        if let Some(startup) = self.startup.as_mut()
+            && let Some(result) = startup.poll(context)
+        {
+            match result {
+                Ok(engine) => {
+                    self.actions.commands = Some(engine.commands.clone());
+                    self.engine = Some(engine);
+                }
+                Err(error) => self.model.health = Health::Fatal(error),
+            }
+            self.startup = None;
+        }
+        if let Some(engine) = &mut self.engine
+            && !self.model.drain_events(&engine.events, context)
+            && !matches!(self.model.health, Health::Fatal(_))
+        {
+            self.model.health = Health::Reconnecting;
+            match engine.reconnect_events() {
+                Ok(true) => {}
+                Ok(false) => context.request_repaint_after(std::time::Duration::from_millis(50)),
+                Err(error) => {
+                    tracing::error!(%error, "Engine event stream could not reconnect");
+                    self.model.health =
+                        Health::Fatal("The engine stopped unexpectedly.".to_owned());
+                }
+            }
+        }
+        self.actions
+            .settle(context, &mut self.settings, &mut self.model);
+        self.settings.submit_tool_edit(context, &mut self.actions);
+        self.history.poll(
+            context,
+            self.engine.as_ref(),
+            std::mem::take(&mut self.model.history_browse_changed),
+            self.view == View::History
+                && self.close == Close::Open
+                && !context.input(|input| input.viewport().close_requested()),
+        );
+        self.poll_close(context);
+    }
+
+    fn poll_close(&mut self, context: &egui::Context) {
+        let working = matches!(self.model.health, Health::Reconnecting)
+            || self.startup.is_some()
+            || self.actions.control.is_some()
+            || self.actions.files.is_some()
+            || self.history.reading();
+        let session_running = self.model.session != SessionState::Idle
+            && !matches!(self.model.health, Health::Fatal(_));
+        if context.input(|input| input.viewport().close_requested()) && self.close != Close::Ready {
+            if session_running {
+                context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if matches!(self.close, Close::Open | Close::WaitingForWorkers) {
+                    self.close = Close::Confirm;
+                }
+            } else if working {
+                context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.close = Close::WaitingForWorkers;
+            }
+        }
+        match self.close {
+            Close::StopAfterFile | Close::ForceStop if !session_running => {
+                self.close = Close::WaitingForWorkers;
+            }
+            Close::StopAfterFile | Close::ForceStop
+                if self
+                    .actions
+                    .feedback
+                    .get(&View::Queue)
+                    .is_some_and(|feedback| feedback.result.is_err()) =>
+            {
+                self.close = Close::Open;
+                self.view = View::Queue;
+            }
+            _ => {}
+        }
+        if self.close == Close::WaitingForWorkers {
+            if session_running {
+                self.close = Close::Confirm;
+            } else if !working {
+                self.close = Close::Ready;
+                context.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn health(&mut self, ui: &mut egui::Ui) {
+        match &self.model.health {
+            Health::Starting => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Opening application data…");
+                });
+            }
+            Health::Ready => {}
+            Health::Reconnecting => {
+                ui.label("Refreshing engine state…");
+            }
+            Health::Fatal(message) => crate::display::status(ui, message, true),
+            Health::Degraded(reason) => crate::display::status(
+                ui,
+                &format!("Queue and conversion are unavailable. {reason}"),
+                true,
+            ),
+        }
+    }
+
+    fn show_notices(&mut self, context: &egui::Context) {
+        egui::Window::new("Notices")
+            .open(&mut self.notices_open)
+            .default_width(420.0)
+            .show(context, |ui| {
+                if self.model.notices.is_empty() {
+                    ui.label("No notices yet");
+                    return;
+                }
+                if ui.button("Clear notices").clicked() {
+                    self.model.notices.clear();
+                    self.model.show_notice = false;
+                    return;
+                }
+                let zone = jiff::tz::TimeZone::system();
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for notice in self.model.notices.iter().rev() {
+                            let severity = match notice.severity {
+                                NoticeSeverity::Info => "Info",
+                                NoticeSeverity::Warning => "Warning",
+                                NoticeSeverity::Error => "Error",
+                            };
+                            let at = notice.at.to_zoned_datetime(zone.clone());
+                            ui.strong(format!(
+                                "{} · {severity} · {}",
+                                notice.source,
+                                at.strftime("%H:%M:%S")
+                            ));
+                            ui.label(&notice.message);
+                            ui.separator();
+                        }
+                    });
+            });
+    }
+
+    fn close_dialog(&mut self, ui: &mut egui::Ui) {
+        if self.close == Close::WaitingForWorkers {
+            let response =
+                egui::Modal::new(egui::Id::unique("close-after-workers")).show(ui.ctx(), |ui| {
+                    ui.heading("Finishing the current operation");
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("CRFty will close when the operation finishes.");
+                    });
+                    if ui.button("Keep open").clicked() {
+                        ui.close();
+                    }
+                });
+            if response.should_close() {
+                self.close = Close::Open;
+            }
+            return;
+        }
+        if self.close != Close::Confirm {
+            return;
+        }
+        let response =
+            egui::Modal::new(egui::Id::unique("close-during-session")).show(ui.ctx(), |ui| {
+                ui.heading("A queue session is running");
+                ui.label("Choose when to close CRFty.");
+                ui.horizontal(|ui| {
+                    if ui.button("Keep open").clicked() {
+                        ui.close();
+                    }
+                    let enabled = self.actions.can_control();
+                    for (label, command, close) in [
+                        (
+                            "Close after this file",
+                            crfty_core::SessionCommand::StopAfterCurrent,
+                            Close::StopAfterFile,
+                        ),
+                        (
+                            "Stop now and close",
+                            crfty_core::SessionCommand::ForceStop,
+                            Close::ForceStop,
+                        ),
+                    ] {
+                        if ui.add_enabled(enabled, egui::Button::new(label)).clicked()
+                            && self.actions.command(
+                                ui.ctx(),
+                                View::Queue,
+                                "stop queue",
+                                move |sender| {
+                                    accepted(sender.submit_session(command))?;
+                                    Ok(Completion::Done)
+                                },
+                            )
+                        {
+                            self.close = close;
+                        }
+                    }
+                });
+            });
+        if self.close == Close::Confirm && response.should_close() {
+            self.close = Close::Open;
+        }
+    }
+}
+
+impl eframe::App for Desktop {
+    fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        if context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
+            context.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.poll(context);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render(ui);
+    }
+}
+
+impl Desktop {
+    fn render(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("navigation").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("CRFty");
+                ui.separator();
+                for view in View::ALL {
+                    if ui
+                        .selectable_label(self.view == view, view.label())
+                        .clicked()
+                    {
+                        if self.view == View::Settings && view != View::Settings {
+                            self.settings.finish_tool_edit(ui.ctx(), &mut self.actions);
+                        }
+                        self.view = view;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("Theme")
+                        .on_hover_text("Switch between light and dark")
+                        .clicked()
+                    {
+                        let theme = if ui.visuals().dark_mode {
+                            egui::Theme::Light
+                        } else {
+                            egui::Theme::Dark
+                        };
+                        ui.ctx().set_theme(theme);
+                    }
+                    let notices = format!("Notices ({})", self.model.notices.len());
+                    if ui.selectable_label(self.notices_open, notices).clicked() {
+                        self.notices_open = !self.notices_open;
+                    }
+                });
+            });
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.health(ui);
+            self.actions.show_feedback(ui, self.view);
+            if self.model.show_notice
+                && let Some(notice) = self.model.notices.back()
+            {
+                let dismiss = ui
+                    .horizontal_wrapped(|ui| {
+                        ui.label(&notice.message);
+                        ui.small_button("Dismiss").clicked()
+                    })
+                    .inner;
+                if dismiss {
+                    self.model.show_notice = false;
+                }
+            }
+            match self.view {
+                View::Queue => self.queue.show(ui, &self.model, &mut self.actions),
+                View::Analysis => self.analysis.show(ui, &self.model, &mut self.actions),
+                View::History if self.engine.is_some() => self.history.show(ui, &mut self.actions),
+                View::History => {}
+                View::Statistics => self.statistics.show(ui, &self.model, &mut self.actions),
+                View::Settings => self.settings.show(ui, &self.model, &mut self.actions),
+            }
+            if self.notices_open {
+                self.show_notices(ui.ctx());
+            }
+            self.close_dialog(ui);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn analysis_replacement_clears_feedback_and_late_command_errors() -> Result<(), String> {
+        use std::time::{Duration, Instant};
+
+        let mut actions = Actions::default();
+        let context = egui::Context::default();
+        let first = AnalysisGenerationId(1);
+        let replacement = AnalysisGenerationId(2);
+        let mut model = Model::default();
+        model.analysis.current = Some(crfty_core::AnalysisGeneration {
+            id: first,
+            activity: crfty_core::AnalysisActivity::Discovered,
+            roots: Vec::new(),
+            rows: BTreeMap::new(),
+        });
+        let mut settings = SettingsView::default();
+        actions.feedback.insert(
+            View::Analysis,
+            Feedback {
+                generation: Some(first),
+                result: Ok("Added 1 to the queue".to_owned()),
+            },
+        );
+        actions.settle(&context, &mut settings, &mut model);
+        assert!(actions.feedback.contains_key(&View::Analysis));
+
+        let current = model
+            .analysis
+            .current
+            .as_mut()
+            .ok_or("missing generation")?;
+        current.id = replacement;
+        actions.control = Some(ActionTask {
+            view: View::Analysis,
+            generation: Some(first),
+            task: Task::spawn(&egui::Context::default(), "fixture", || {
+                Err("stale cancellation".to_owned())
+            })?,
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while actions.control.is_some() && Instant::now() < deadline {
+            actions.settle(&context, &mut settings, &mut model);
+            std::thread::yield_now();
+        }
+        assert!(actions.control.is_none());
+        assert!(!actions.feedback.contains_key(&View::Analysis));
+        Ok(())
+    }
+
+    #[test]
+    fn committing_tool_paths_and_rechecking_enable_queue_in_the_same_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crfty_core::{AnalysisIntent, ExecutionSettings, Operation};
+        use crfty_engine::{
+            coordinator::{EngineConfig, ToolsConfig},
+            tools::discovery::DiscoveryEnvironment,
+        };
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        use std::time::{Duration, Instant};
+
+        let directory = tempfile::tempdir()?;
+        let engine = EngineRuntime::start(EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+            execution: ExecutionSettings::default(),
+        })?;
+        let source = directory.path().join("synthetic.mkv");
+        std::fs::write(&source, b"queue fixture")?;
+        let added = engine.commands.queue_add_paths(
+            vec![source],
+            Operation::Convert,
+            AnalysisIntent::ReuseIfFresh,
+        )?;
+        assert_eq!(added.added, 1);
+        let desktop = Desktop {
+            actions: Actions {
+                commands: Some(engine.commands.clone()),
+                ..Actions::default()
+            },
+            engine: Some(engine),
+            ..Desktop::default()
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(900.0, 520.0))
+            .build_ui_state(
+                |ui, desktop: &mut Desktop| {
+                    desktop.poll(ui.ctx());
+                    match desktop.view {
+                        View::Settings => {
+                            desktop
+                                .settings
+                                .show(ui, &desktop.model, &mut desktop.actions);
+                        }
+                        _ => desktop.queue.show(ui, &desktop.model, &mut desktop.actions),
+                    }
+                },
+                desktop,
+            );
+        let wait_for = |harness: &mut Harness<'_, Desktop>, ready: &dyn Fn(&Desktop) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                harness.step();
+                if ready(harness.state()) {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err("desktop did not receive the expected tool state")
+        };
+        let ready = |desktop: &Desktop| {
+            desktop.model.tools.blocking_summary().is_none() && desktop.actions.can_control()
+        };
+        wait_for(&mut harness, &|desktop| {
+            desktop.model.writable() && desktop.model.snapshot.durable.queue.len() == 1
+        })?;
+        assert!(
+            harness
+                .get_by_role_and_label(egui::Role::Button, "Start queue")
+                .accesskit_node()
+                .is_disabled()
+        );
+
+        harness.state_mut().view = View::Settings;
+        harness.run();
+        let starting_folder = directory.path().join("media");
+        harness
+            .state_mut()
+            .settings
+            .choose_path(PathField::Input, Some(starting_folder));
+        let ffprobe = directory.path().join("ffprobe");
+        for (label, key, path) in [
+            (
+                "ab-av1 executable",
+                egui::Key::Enter,
+                directory.path().join("ab-av1"),
+            ),
+            (
+                "FFmpeg executable",
+                egui::Key::Tab,
+                directory.path().join("ffmpeg"),
+            ),
+            ("ffprobe executable", egui::Key::Enter, ffprobe.clone()),
+        ] {
+            std::fs::write(&path, b"tool discovery fixture")?;
+            harness
+                .get_by_role_and_label(egui::Role::TextInput, label)
+                .click();
+            harness.run();
+            harness.event(egui::Event::Text(path.to_string_lossy().into_owned()));
+            harness.run();
+            harness.key_press(key);
+            wait_for(&mut harness, &|desktop| {
+                let tools = &desktop.model.snapshot.settings.tools;
+                [
+                    tools.ab_av1.as_ref(),
+                    tools.ffmpeg.as_ref(),
+                    tools.ffprobe.as_ref(),
+                ]
+                .contains(&Some(&path))
+                    && desktop.actions.can_control()
+            })?;
+        }
+        wait_for(&mut harness, &ready)?;
+        assert!(
+            harness
+                .state()
+                .model
+                .snapshot
+                .settings
+                .last_input_folder
+                .is_none()
+        );
+        assert!(
+            !harness
+                .get_by_role_and_label(egui::Role::Button, "Save settings")
+                .accesskit_node()
+                .is_disabled()
+        );
+
+        std::fs::remove_file(&ffprobe)?;
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Recheck tool locations")
+            .click();
+        wait_for(&mut harness, &|desktop| {
+            desktop.model.tools.blocking_summary().is_some() && desktop.actions.can_control()
+        })?;
+
+        harness.state_mut().view = View::Queue;
+        harness.run();
+        assert!(
+            harness
+                .get_by_role_and_label(egui::Role::Button, "Start queue")
+                .accesskit_node()
+                .is_disabled()
+        );
+        std::fs::write(ffprobe, b"restored tool discovery fixture")?;
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Recheck tools")
+            .click();
+        wait_for(&mut harness, &ready)?;
+        assert!(
+            !harness
+                .get_by_role_and_label(egui::Role::Button, "Start queue")
+                .accesskit_node()
+                .is_disabled()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn closing_waits_for_an_in_flight_file_action() -> Result<(), String> {
+        let context = egui::Context::default();
+        let mut desktop = Desktop::default();
+        let (release, wait) = mpsc::channel();
+        desktop.actions.files = Some(ActionTask {
+            view: View::History,
+            generation: None,
+            task: Task::spawn(&context, "fixture", move || {
+                wait.recv().map_err(|error| error.to_string())?;
+                Ok(Completion::Done)
+            })?,
+        });
+
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let during = context.run_logic(&input, |ctx| desktop.poll(ctx));
+        assert!(desktop.close == Close::WaitingForWorkers);
+        let commands = during
+            .viewport_commands
+            .get(&egui::ViewportId::ROOT)
+            .ok_or("Missing viewport")?;
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        assert!(!commands.contains(&egui::ViewportCommand::Close));
+
+        release.send(()).map_err(|error| error.to_string())?;
+        let timeout = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < timeout {
+            let settled = context.run_logic(&egui::RawInput::default(), |ctx| desktop.poll(ctx));
+            if desktop.close == Close::Ready {
+                let commands = settled
+                    .viewport_commands
+                    .get(&egui::ViewportId::ROOT)
+                    .ok_or("Missing viewport")?;
+                assert!(commands.contains(&egui::ViewportCommand::Close));
+                assert!(desktop.actions.files.is_none());
+                return Ok(());
+            }
+            std::thread::yield_now();
+        }
+        Err("Desktop did not close after the file action settled".to_owned())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn blocked_filesystem_read_allows_control_repaint_and_defers_close()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::{
+            fs::{self, File, OpenOptions},
+            io::{Read, Write},
+            process::Command,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        use crfty_core::{AnalysisIntent, ExecutionSettings, Operation};
+        use crfty_engine::{
+            coordinator::{EngineConfig, ToolsConfig},
+            tools::discovery::DiscoveryEnvironment,
+        };
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        const FILES: usize = 128;
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("media");
+        fs::create_dir(&folder)?;
+        for index in 0..FILES {
+            fs::write(folder.join(format!("fixture-{index}.mkv")), b"video")?;
+        }
+        let fifo = directory.path().join("io-gate");
+        assert!(Command::new("mkfifo").arg(&fifo).status()?.success());
+
+        let config = EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+            execution: ExecutionSettings::default(),
+        };
+        let engine = EngineRuntime::start(config.clone())?;
+        let desktop = Desktop {
+            actions: Actions {
+                commands: Some(engine.commands.clone()),
+                ..Actions::default()
+            },
+            engine: Some(engine),
+            ..Desktop::default()
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(900.0, 520.0))
+            .build_ui_state(
+                |ui, desktop: &mut Desktop| {
+                    desktop.poll(ui.ctx());
+                    desktop.render(ui);
+                },
+                desktop,
+            );
+        let ctx = harness.ctx.clone();
+        let (repaint, repaints) = mpsc::channel();
+        let renderer = thread::current().id();
+        ctx.set_repaint_observer(move |_| {
+            if thread::current().id() != renderer {
+                let _ = repaint.send(());
+            }
+        });
+        let (opened, reading) = mpsc::channel();
+        // A read/write endpoint keeps the FIFO open without a second worker.
+        // Dropping it on test failure releases the reader with EOF.
+        let mut writer = OpenOptions::new().read(true).write(true).open(&fifo)?;
+        let mut reader = File::open(fifo)?;
+        harness.state_mut().actions.files(
+            &ctx,
+            View::Queue,
+            "expand folder fixture",
+            move |sender| {
+                opened.send(()).map_err(|error| error.to_string())?;
+                reader
+                    .read_exact(&mut [0])
+                    .map_err(|error| error.to_string())?;
+                sender
+                    .queue_add_paths(
+                        vec![folder],
+                        Operation::Convert,
+                        AnalysisIntent::ReuseIfFresh,
+                    )
+                    .map(Completion::Queued)
+            },
+        );
+        reading.recv_timeout(TIMEOUT)?;
+        harness.step();
+        harness.get_by_label("Working…");
+        harness.get_by_label("Statistics").click();
+        harness.step();
+        repaints.recv_timeout(TIMEOUT)?;
+        let deadline = Instant::now() + TIMEOUT;
+        while harness.state().model.statistics.is_none() && Instant::now() < deadline {
+            harness.step();
+            thread::yield_now();
+        }
+        assert!(harness.state().model.statistics.is_some());
+        assert!(harness.state().actions.files.is_some());
+        assert!(harness.state().model.snapshot.durable.queue.is_empty());
+
+        harness
+            .input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        harness.step();
+        assert!(harness.state().close == Close::WaitingForWorkers);
+        assert!(
+            harness
+                .output()
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|output| output
+                    .commands
+                    .contains(&egui::ViewportCommand::CancelClose))
+        );
+        harness.step();
+        assert!(harness.state().close == Close::WaitingForWorkers);
+        harness.get_by_label("Finishing the current operation");
+
+        writer.write_all(&[1])?;
+        repaints.recv_timeout(TIMEOUT)?;
+        let deadline = Instant::now() + TIMEOUT;
+        while harness.state().close != Close::Ready && Instant::now() < deadline {
+            harness.step();
+            thread::yield_now();
+        }
+        assert!(harness.state().close == Close::Ready);
+        assert!(harness.state().actions.files.is_none());
+        assert!(
+            harness
+                .output()
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|output| output.commands.contains(&egui::ViewportCommand::Close))
+        );
+
+        drop(harness);
+        let restarted = EngineRuntime::start(config)?;
+        let mut model = Model::default();
+        model.drain_events(&restarted.events, &ctx);
+        assert_eq!(model.snapshot.durable.queue.len(), FILES);
+        restarted.shutdown()?;
+        Ok(())
+    }
+}

@@ -8,7 +8,7 @@ use crate::{
     MIN_VMAF_FALLBACK_TARGET, QueueItemId, RunId, VMAF_FALLBACK_STEP, VMAF_SCORE_FIXED_SCALE,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Operation {
     Analyze,
     Convert,
@@ -18,23 +18,19 @@ pub enum Operation {
 /// its execution settings. `Refresh` forces a fresh search even when a cached
 /// result qualifies; the new result still lands in the record's analysis
 /// index like any other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnalysisIntent {
     ReuseIfFresh,
     Refresh,
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DecodePreference {
     SoftwareOnly,
     HardwarePreferred,
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum HardwareDecoder {
     H264Cuvid,
     H264Qsv,
@@ -60,15 +56,13 @@ impl HardwareDecoder {
     ];
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DecodeMode {
     Software,
     Hardware(HardwareDecoder),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutputTarget {
     Replace,
     Suffix {
@@ -120,7 +114,7 @@ impl OutputTarget {
 /// `Allow` and `Deny` pin the item's behavior regardless of later settings
 /// changes. This is how an `OutputExists` skip becomes resolvable without
 /// touching an active job: edit the item to `Allow` and retry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OverwriteDecision {
     FollowSettings,
     Allow,
@@ -131,27 +125,23 @@ pub enum OverwriteDecision {
 /// Bare [`QualityTarget`] and [`QualityScore`] values have units only under
 /// the metric of the record that holds them, so each record names its metric
 /// once: an analysis through its profile, a verdict or observation on itself.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum QualityMetric {
     Vmaf,
 }
 
 /// A requested quality level in whole points of the enclosing metric.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct QualityTarget(pub u8);
 
 /// A measured quality in the enclosing metric's fixed-point scale: VMAF
 /// scores are hundredths of a point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QualityScore(pub u16);
 
 /// A score read outside the record that measured it, carrying that record's
 /// metric with it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MetricScore {
     pub metric: QualityMetric,
     pub score: QualityScore,
@@ -199,16 +189,14 @@ impl QualityMetric {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Crf(pub u32);
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AnalysisProfile {
     pub preset: u8,
     pub max_encoded_percent_basis_points: u32,
-    #[specta(type = Option<crate::JsNumber>)]
     pub samples: Option<u64>,
-    #[specta(type = crate::JsNumber)]
     pub sample_duration_ms: u64,
     pub thorough: bool,
     /// Part of the analysis identity (ADR-022): every target and score in
@@ -228,7 +216,7 @@ pub struct AnalysisProfile {
     pub encoder_revision: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolRevisions {
     pub ab_av1: String,
     pub ffmpeg: String,
@@ -301,7 +289,7 @@ impl AnalysisProfile {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionSettings {
     pub requested_target: QualityTarget,
     pub fallback_floor: QualityTarget,
@@ -356,14 +344,12 @@ impl ExecutionSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchMeasurement {
     pub crf: Crf,
     pub score: QualityScore,
-    #[specta(type = crate::JsNumber)]
     pub predicted_size: u64,
     pub predicted_percent_basis_points: u32,
-    #[specta(type = crate::JsNumber)]
     pub predicted_duration_ms: u64,
     pub from_cache: bool,
 }
@@ -374,13 +360,13 @@ impl SearchMeasurement {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisAttempt {
     pub target: QualityTarget,
     pub last_measurement: Option<SearchMeasurement>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisResult {
     pub requested_target: QualityTarget,
     pub successful_target: QualityTarget,
@@ -458,7 +444,7 @@ impl AnalysisResult {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobAction {
     Analyze {
         selected_analysis: Option<Box<AnalysisResult>>,
@@ -489,7 +475,29 @@ impl JobAction {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreparedSource {
+    pub facts: crate::SourceFacts,
+    pub path_hash: crate::PathHash,
+    pub changed_ns: Option<crate::FileTimeNs>,
+    pub identity: crate::DestructiveIdentity,
+}
+
+impl From<&crate::MediaObservation> for PreparedSource {
+    fn from(observation: &crate::MediaObservation) -> Self {
+        Self {
+            facts: crate::SourceFacts::from_media(
+                observation.binding.content_key.clone(),
+                &observation.metadata,
+            ),
+            path_hash: observation.path_hash.clone(),
+            changed_ns: observation.changed_ns,
+            identity: observation.binding.identity.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobSpec {
     pub item_id: QueueItemId,
     pub claim_id: ClaimId,
@@ -497,7 +505,7 @@ pub struct JobSpec {
     pub input: PathBuf,
     /// Preparation binds media facts to their key so later scans cannot
     /// replace the source evidence of this run.
-    pub source: Option<crate::SourceFacts>,
+    pub source: Option<PreparedSource>,
     pub operation: Operation,
     pub intent: AnalysisIntent,
     pub output_target: OutputTarget,
@@ -506,13 +514,46 @@ pub struct JobSpec {
 }
 
 impl JobSpec {
+    pub(crate) fn matches_queue_item(&self, item: &crate::QueueItem) -> bool {
+        self.item_id == item.id
+            && self.input == item.input
+            && self.operation == item.operation
+            && self.intent == item.intent
+            && self.output_target == item.output_target
+    }
+
+    pub(crate) fn validate_prepared(&self, run_id: crate::RunId) -> Result<(), &'static str> {
+        if self.run_id != run_id || !crate::state::runtime_pair_matches(self.claim_id, run_id) {
+            return Err("prepared run has inconsistent identities");
+        }
+        self.output_target.validate()?;
+        self.execution.validate()?;
+        if let Some(source) = &self.source {
+            crate::media::validate_media_identity(
+                &source.path_hash,
+                &source.facts.content_key,
+                &source.identity,
+            )?;
+            crate::media::validate_media_dimensions(
+                source.facts.width,
+                source.facts.height,
+                source.facts.duration_ms,
+            )?;
+            crate::media::validate_media_size(source.identity.size, source.facts.size_bytes)?;
+        }
+        if let Some(selected) = self.action.selected_analysis() {
+            selected.validate_reusable_for(&self.execution)?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn content_key(&self) -> Option<&crate::ContentKey> {
-        self.source.as_ref().map(|source| &source.content_key)
+        self.source.as_ref().map(|source| &source.facts.content_key)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReservedJob {
     pub item_id: QueueItemId,
     pub claim_id: ClaimId,
@@ -523,12 +564,12 @@ pub struct ReservedJob {
     pub output_target: OutputTarget,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimedJob {
     pub spec: JobSpec,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobPhase {
     Preparing,
     Analyzing,

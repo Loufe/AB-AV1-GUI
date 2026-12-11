@@ -44,10 +44,12 @@ fn metric() -> Shape {
     variants!("Vmaf": Shape::Unit)
 }
 
+fn source_assessment() -> Shape {
+    variants!("Matched": Shape::Unit, "IdentityDiffers": Shape::Unit, "PropertiesChanged": Shape::Unit, "Absent": Shape::Unit, "Unassessable": Shape::Unit)
+}
+
 fn assessment() -> Shape {
-    optional(
-        variants!("Matched": Shape::Unit, "IdentityDiffers": Shape::Unit, "PropertiesChanged": Shape::Unit, "Absent": Shape::Unit, "Unassessable": Shape::Unit),
-    )
+    optional(source_assessment())
 }
 
 fn decode() -> Shape {
@@ -112,8 +114,11 @@ static OBSERVATION: LazyLock<Shape> = LazyLock::new(|| {
                     "SearchStart": Shape::Unit, "SearchRun": Shape::Unit, "EncodeStart": Shape::Unit,
                     "EncodeRun": Shape::Unit, "RemuxStart": Shape::Unit, "RemuxRun": Shape::Unit,
                     "AdapterPanicked": object!("cleanup_failed": Shape::Bool), "OutputPrepare": Shape::Unit,
-                    "OutputPromote": Shape::Unit, "OutputConflict": Shape::Unit, "Internal": Shape::Unit
-                )),
+                    "OutputPromote": Shape::Unit, "OutputConflict": Shape::Unit,
+                    "SourceConflict": object!("assessment": source_assessment()), "Internal": Shape::Unit
+                ), "unqualified_search": optional(object!(
+                    "metric": metric(), "decode": decode(), "attempts": Shape::Attempts
+                ))),
                 "Stopped": Shape::Unit, "Incomplete": Shape::Unit
             ),
             "started_at": optional(Shape::Number), "finished_at": optional(Shape::Number)

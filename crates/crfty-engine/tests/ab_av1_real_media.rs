@@ -71,6 +71,36 @@ fn real_search_encode_cancel_panic_and_reuse() {
 
     let runtime = AbAv1Runtime::start().expect("start adapter runtime");
 
+    let blocked = directory.join("hang-claim tést.mkv");
+    fs::hard_link(&short, &blocked).expect("link blocked input");
+    let marker = blocked.with_extension("heartbeat");
+    let mut stalled = tools.clone();
+    stalled.ffprobe = directory.join(format!("ffprobe{}", env::consts::EXE_SUFFIX));
+    fs::copy(
+        env!("CARGO_BIN_EXE_crfty-contract-fixture"),
+        &stalled.ffprobe,
+    )
+    .expect("install blocking inspector");
+    let job = runtime
+        .start_search(stalled, search_request(&blocked))
+        .expect("start blocked search");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "internal probe did not start"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    job.cancel(crfty_engine::ab_av1::CancelMode::Force);
+    assert_eq!(job.expect_report().terminal, JobTerminal::Cancelled);
+    let stopped = fs::read(&marker).expect("heartbeat at settlement");
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        fs::read(marker).expect("heartbeat after settlement"),
+        stopped
+    );
+
     let cancelled_search = runtime
         .start_search(tools.clone(), search_request(&long))
         .expect("start cancellable search");
@@ -172,11 +202,19 @@ fn real_coordinator_analyzes_encodes_verifies_and_promotes() {
         .commands
         .submit_session(SessionCommand::Start)
         .expect("start command");
-    loop {
+    let run_id = loop {
+        let event = engine
+            .events
+            .recv_timeout(Duration::from_secs(60))
+            .expect("coordinator event");
+        if let crfty_engine::driver::DriverEvent::Fatal { message } = &event {
+            panic!("{message}");
+        }
         if let crfty_engine::driver::DriverEvent::Durable(DurableDelta::ItemFinished {
+            run_id,
             outcome,
             ..
-        }) = engine.events.recv().expect("coordinator event")
+        }) = event
         {
             assert!(
                 matches!(
@@ -187,12 +225,47 @@ fn real_coordinator_analyzes_encodes_verifies_and_promotes() {
                 ),
                 "unexpected outcome: {outcome:?}"
             );
-            break;
+            break run_id;
         }
-    }
+    };
     let output = directory.join("input_av1.mkv");
     assert_eq!(probe_codec(&tools.ffprobe, &output), "av1");
     engine.shutdown().expect("coordinator shutdown");
+
+    let restarted =
+        EngineRuntime::start(real_engine_config(&directory, &tools)).expect("restart coordinator");
+    let crfty_engine::driver::DriverEvent::Snapshot(snapshot) =
+        restarted.events.recv().expect("restart snapshot")
+    else {
+        panic!("expected a restart snapshot");
+    };
+    assert!(matches!(
+        snapshot
+            .durable
+            .conversion_runs
+            .get(&run_id)
+            .and_then(|run| run.outcome.as_ref()),
+        Some(crfty_core::ItemOutcome::Converted(_))
+    ));
+    restarted
+        .shutdown()
+        .expect("shutdown restarted coordinator");
+
+    let mut store =
+        crfty_engine::history_store::HistoryStore::open(&directory).expect("open stored History");
+    let entry = store
+        .detail(&crfty_core::ObservationId::Native(run_id))
+        .expect("read History")
+        .expect("find committed History observation");
+    let crfty_core::Observation::Native(observation) = entry.observation else {
+        panic!("expected a native observation");
+    };
+    assert!(matches!(
+        observation.outcome,
+        crfty_core::ObservedOutcome::Converted { .. }
+    ));
+    assert_eq!(entry.paths.expect("recorded paths").source, input);
+    drop(store);
     fs::remove_dir_all(directory).expect("remove coordinator directory");
 }
 
@@ -338,7 +411,7 @@ fn generate_av1_mp4_fixture(ffmpeg: &Path, output: &Path) {
 
 fn real_engine_config(directory: &Path, tools: &MediaTools) -> EngineConfig {
     EngineConfig {
-        journal_path: directory.join("state.jsonl"),
+        data_dir: directory.to_path_buf(),
         config_path: directory.join("config.json"),
         tools: crfty_engine::coordinator::ToolsConfig::Fixed(
             crfty_engine::coordinator::FixedTools {

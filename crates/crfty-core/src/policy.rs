@@ -9,12 +9,10 @@ use crate::{
 
 pub(crate) const MIN_VIDEO_PIXELS: u64 = 921_600;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SkipReason {
     LowResolution {
-        #[specta(type = crate::JsNumber)]
         pixels: u64,
-        #[specta(type = crate::JsNumber)]
         minimum: u64,
     },
     AlreadyAv1Matroska,

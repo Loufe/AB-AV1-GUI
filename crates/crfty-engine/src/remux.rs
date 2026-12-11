@@ -1,5 +1,4 @@
 use std::{
-    collections::VecDeque,
     fmt,
     io::{BufRead, BufReader, Read},
     path::PathBuf,
@@ -12,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use crate::process::ContainedChild;
+use crate::{process::ContainedChild, process_supervisor::BoundedTail};
 
 const PROCESS_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_STDERR_TAIL_BYTES: usize = 16 * 1024;
@@ -215,37 +214,49 @@ fn run(
         spawn_progress_reader(stdout, Arc::clone(&progress), Arc::clone(&telemetry));
     let stderr_reader = spawn_stderr_reader(stderr);
 
-    let status = loop {
+    let waited = loop {
         match cancellation.recv_timeout(PROCESS_STATUS_POLL_INTERVAL) {
-            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let _status = child.terminate_and_wait();
-                let _progress_result = progress_reader.join();
-                let _stderr_result = stderr_reader.join();
-                return RemuxReport {
-                    terminal: RemuxTerminal::Cancelled,
-                    final_telemetry: latest_telemetry(&telemetry),
-                };
-            }
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break Ok(None),
             Err(mpsc::RecvTimeoutError::Timeout) => match child.try_wait() {
-                Ok(Some(status)) => break status,
                 Ok(None) => {}
-                Err(error) => {
-                    let _status = child.terminate_and_wait();
-                    let stderr_tail = join_stderr(stderr_reader);
-                    let _progress_result = progress_reader.join();
-                    return failed(
-                        format!("failed to wait for FFmpeg remux: {error}"),
-                        stderr_tail,
-                        latest_telemetry(&telemetry),
-                    );
-                }
+                result => break result,
             },
         }
     };
-
+    let cleanup = child.terminate_group_and_wait();
     let progress_joined = progress_reader.join().is_ok();
     let stderr_tail = join_stderr(stderr_reader);
     let final_telemetry = latest_telemetry(&telemetry);
+    let status = match (waited, cleanup) {
+        (Ok(Some(status)), Ok(_)) => status,
+        (Ok(None), Ok(_)) => {
+            return RemuxReport {
+                terminal: RemuxTerminal::Cancelled,
+                final_telemetry,
+            };
+        }
+        (Err(error), Ok(_)) => {
+            return failed(
+                format!("failed to wait for FFmpeg remux: {error}"),
+                stderr_tail,
+                final_telemetry,
+            );
+        }
+        (Err(error), Err(cleanup)) => {
+            return failed(
+                format!("failed to wait for FFmpeg remux: {error}; cleanup: {cleanup}"),
+                stderr_tail,
+                final_telemetry,
+            );
+        }
+        (Ok(_), Err(error)) => {
+            return failed(
+                format!("failed to settle FFmpeg remux: {error}"),
+                stderr_tail,
+                final_telemetry,
+            );
+        }
+    };
     if !status.success() {
         return failed(
             format!("FFmpeg remux exited with {status}"),
@@ -386,17 +397,14 @@ fn set_progress_error(progress: &Mutex<ProgressState>, error: String) {
 fn spawn_stderr_reader(stderr: std::process::ChildStderr) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         let mut reader = BufReader::new(stderr);
-        let mut buffer = vec![0_u8; STDERR_READ_BUFFER_BYTES];
-        let mut tail: VecDeque<u8> = VecDeque::with_capacity(MAX_STDERR_TAIL_BYTES);
+        let mut buffer = [0_u8; STDERR_READ_BUFFER_BYTES];
+        let mut tail = BoundedTail::new(MAX_STDERR_TAIL_BYTES);
         loop {
             match reader.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(count) => {
                     if let Some(chunk) = buffer.get(..count) {
                         tail.extend(chunk);
-                        while tail.len() > MAX_STDERR_TAIL_BYTES {
-                            let _discarded = tail.pop_front();
-                        }
                     }
                 }
                 Err(error) => {
@@ -406,7 +414,7 @@ fn spawn_stderr_reader(stderr: std::process::ChildStderr) -> thread::JoinHandle<
                 }
             }
         }
-        String::from_utf8_lossy(&tail.into_iter().collect::<Vec<_>>()).into_owned()
+        String::from_utf8_lossy(&tail.into_bytes()).into_owned()
     })
 }
 
@@ -443,8 +451,11 @@ fn failed_after_termination(
     stderr_tail: String,
     final_telemetry: Option<RemuxTelemetry>,
 ) -> RemuxReport {
-    let _status = child.terminate_and_wait();
-    failed(message.to_owned(), stderr_tail, final_telemetry)
+    let message = match child.terminate_group_and_wait() {
+        Ok(_) => message.to_owned(),
+        Err(error) => format!("{message}; cleanup: {error}"),
+    };
+    failed(message, stderr_tail, final_telemetry)
 }
 
 #[cfg(test)]

@@ -43,7 +43,7 @@ Mechanics, fixed by this record:
 Exact filesystem identity means equality of the observed file ID, size, and modification time. Each observation reads those fields from one object:
 
 * On Unix, one `stat` of the path supplies device, inode, size, and times. Opening the path instead would block on a named pipe and require read permission.
-* On Windows, stable `Metadata` carries no file ID, so the path is opened once without data access, and both the metadata and the file ID are queried on that handle. The ID query comes from the `file-id` fork described below. It prefers the 128-bit `FileIdInfo` ID with its volume serial and falls back to the 64-bit file index only when the filesystem rejects `FileIdInfo` as unsupported.
+* On Windows, stable `Metadata` carries no file ID, so the path is opened once without data access, and both the metadata and the file ID are queried on that handle. The ID query comes from the `file-id` crate. It prefers the 128-bit `FileIdInfo` ID with its volume serial and falls back to the 64-bit file index only when the filesystem rejects `FileIdInfo` as unsupported.
 * The fallback index carries less identifying information, especially on ReFS, and on File Allocation Table (FAT) volumes it follows the directory entry's position. The two ID variants never compare equal.
 
 Change time is assessment evidence only. Unix `ctime` is recorded with each observation, but it never enters the content digest, inspection stability, or destructive identity, because renames, permission changes, and link-count changes move it without touching content. The safe Windows handle query exposes no `ChangeTime`, so Windows observations carry none.
@@ -72,7 +72,7 @@ The sampled key names observed content; it does not qualify every later result r
 * Good: A restored or migrated data directory still matches the media it describes
 * Bad: Equality is probabilistic, because files differing only outside the sampled regions collide, so every destructive path must carry its own exact-identity check
 * Bad: The header includes probe-reported duration, codec, and dimensions, so a probe reporting different values for unchanged bytes yields a different key and a re-analysis
-* Bad: The key is deterministic and unsalted, so anyone holding a history file plus candidate media can test which media it describes; it identifies content rather than location, and it crosses IPC as the record map key, so it is not treated as a secret
+* Bad: The key is deterministic and unsalted, so anyone holding a history file plus candidate media can test which media it describes; it identifies content rather than location, so the record map key is treated as pseudonymous
 
 ## More information
 
@@ -80,7 +80,7 @@ Implementation: the digest and its stability guards are in `crates/crfty-engine/
 
 The construction is pinned by golden fixtures (`ck1_matches_independent_golden_fixtures`), so changing the digest is a deliberate act with a visible diff rather than an accident. `crates/crfty-engine/tests/source_observation.rs` asserts the restored-timestamp and replace-and-restore limits on Windows and Linux.
 
-The Windows file ID query pins commit [`33e1f19`](https://github.com/notify-rs/notify/commit/33e1f19264da0aacdf46acaeddaee083e7b5137d), a CRFty patch to notify's `file-id` crate that upstream has not merged. Its base, `74c0e72`, already carries unreleased changes after the 0.2.3 release while keeping that version number. The patch adds a safe `get_file_id_from_file` over an opened handle and limits the fallback to `ERROR_INVALID_PARAMETER` and `ERROR_NOT_SUPPORTED`. It adds no unsafe code beyond upstream's. No branch or tag in `notify-rs/notify` references the commit. Cargo can fetch it by hash only because GitHub serves objects shared across a repository's fork network, and nothing guarantees that it keeps serving them. The pinned hash guarantees content, not availability. Return to a crates.io release once one exposes a handle-based query, or to the standard library once `MetadataExt::file_index` stabilizes.
+The Windows file ID query pins [the upstream handle API](https://github.com/notify-rs/notify/commit/69eac3104220ddd365979798f0e6e1efd5ee7b53). The combined helper retries with a lower resolution on any error. CRFty calls the high-resolution helper first and retries on the same handle only for `ERROR_INVALID_PARAMETER` or `ERROR_NOT_SUPPORTED`. Other errors stop the identity check. Use a crates.io release once it exposes both handle queries.
 
 Related: ADR-004 (the journal these records persist to), ADR-007 (what a reusable analysis must match beyond content), ADR-015 (the projections that read these records), and ADR-017 (row identity in Analysis, which restates the probabilistic limit for large files).
 

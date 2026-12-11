@@ -1,8 +1,4 @@
-//! Temporary engine comparison for the shared operational and History store.
-//!
-//! Candidate adapters share SQL, numeric encodings, and transaction semantics.
-//! They remain separate from the application's file-journal driver until the
-//! workload proves the replacement (ADR-004).
+//! SQLite storage for immutable History and the operational record log.
 
 mod database;
 mod mapping;
@@ -14,10 +10,9 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use database::Candidate;
 pub use operational::OperationalState;
 pub use query::{Cursor, Direction, Order, OutcomeClass, Page, PageRequest};
-pub use store::{Entry, HistoryStore, ImportError, PairPage};
+pub use store::{BrowsePage, Entry, HistoryReader, HistoryStore, ImportError, PairPage};
 
 use std::fmt;
 
@@ -25,7 +20,7 @@ use std::fmt;
 pub struct StoreError(String);
 
 impl StoreError {
-    fn context(context: &str, error: impl fmt::Display) -> Self {
+    pub(crate) fn context(context: &str, error: impl fmt::Display) -> Self {
         Self(format!("{context}: {error}"))
     }
 }
@@ -39,3 +34,13 @@ impl fmt::Display for StoreError {
 impl std::error::Error for StoreError {}
 
 type Result<T> = std::result::Result<T, StoreError>;
+
+/// Proof that a durable operational batch committed.
+#[derive(Debug)]
+pub struct DurabilityToken(());
+
+impl DurabilityToken {
+    pub(crate) fn new() -> Self {
+        Self(())
+    }
+}

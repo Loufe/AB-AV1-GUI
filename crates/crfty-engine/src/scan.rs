@@ -9,7 +9,7 @@
 use std::{
     collections::{BTreeSet, VecDeque},
     ffi::OsStr,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -60,49 +60,137 @@ pub(crate) fn expand_inputs(
 fn expand_folder(root: &Path, extensions: &BTreeSet<VideoExtension>, files: &mut Vec<ScannedFile>) {
     let mut pending = VecDeque::from([root.to_path_buf()]);
     while let Some(directory) = pending.pop_front() {
-        let entries = match fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(error) => {
+        let contents = match read_video_directory(&directory, extensions, || false) {
+            Ok(Some(contents)) => contents,
+            Ok(None) => break,
+            Err(DirectoryReadError::Unreadable(error)) => {
                 tracing::warn!(
                     "skipping unreadable directory {}: {error}",
                     directory.display()
                 );
                 continue;
             }
-        };
-        let mut children: Vec<(PathBuf, fs::FileType)> = Vec::new();
-        for entry in entries {
-            match entry.and_then(|entry| Ok((entry.path(), entry.file_type()?))) {
-                Ok(child) => children.push(child),
-                Err(error) => {
-                    tracing::warn!(
-                        "skipping unreadable entry in {}: {error}",
-                        directory.display()
-                    );
-                }
-            }
-        }
-        children.sort_by(|left, right| left.0.cmp(&right.0));
-        for (path, file_type) in children {
-            if file_type.is_symlink() {
+            Err(DirectoryReadError::TraversalRefused) => {
+                tracing::warn!("skipping linked directory {}", directory.display());
                 continue;
             }
-            if file_type.is_dir() {
-                pending.push_back(path);
-            } else if matches_extension(&path, extensions) {
-                files.push(scanned(path, Some(root.to_path_buf())));
+        };
+        if let Some((error, count)) = contents.errors {
+            tracing::warn!(
+                "skipping {count} unreadable entries in {}: {error}",
+                directory.display()
+            );
+        }
+        for entry in contents.entries {
+            if entry.is_directory {
+                pending.push_back(entry.path);
+            } else {
+                files.push(scanned(entry.path, Some(root.to_path_buf())));
             }
         }
     }
 }
 
-fn matches_extension(path: &Path, extensions: &BTreeSet<VideoExtension>) -> bool {
-    let Some(extension) = path.extension().and_then(OsStr::to_str) else {
-        return false;
+pub(crate) struct VideoEntry {
+    pub path: PathBuf,
+    pub is_directory: bool,
+}
+
+pub(crate) struct VideoDirectory {
+    pub entries: Vec<VideoEntry>,
+    pub errors: Option<(io::Error, u32)>,
+}
+
+pub(crate) enum DirectoryReadError {
+    TraversalRefused,
+    Unreadable(io::Error),
+}
+
+pub(crate) fn read_video_directory(
+    path: &Path,
+    extensions: &BTreeSet<VideoExtension>,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<Option<VideoDirectory>, DirectoryReadError> {
+    if is_cancelled() {
+        return Ok(None);
+    }
+    let metadata = fs::symlink_metadata(path).map_err(DirectoryReadError::Unreadable)?;
+    if is_link_or_reparse(&metadata) {
+        return Err(DirectoryReadError::TraversalRefused);
+    }
+    if !metadata.is_dir() {
+        return Err(DirectoryReadError::Unreadable(
+            io::ErrorKind::NotADirectory.into(),
+        ));
+    }
+    if is_cancelled() {
+        return Ok(None);
+    }
+    let entries = fs::read_dir(path).map_err(DirectoryReadError::Unreadable)?;
+    let mut contents = VideoDirectory {
+        entries: Vec::new(),
+        errors: None,
     };
-    extensions
-        .iter()
-        .any(|candidate| extension.eq_ignore_ascii_case(candidate.as_extension()))
+    for entry in entries {
+        if is_cancelled() {
+            return Ok(None);
+        }
+        match entry.and_then(|entry| video_entry(&entry, extensions)) {
+            Ok(Some(entry)) => contents.entries.push(entry),
+            Ok(None) => {}
+            Err(error) => {
+                let (_, count) = contents.errors.get_or_insert((error, 0));
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+    contents
+        .entries
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(Some(contents))
+}
+
+fn video_entry(
+    entry: &fs::DirEntry,
+    extensions: &BTreeSet<VideoExtension>,
+) -> io::Result<Option<VideoEntry>> {
+    let file_type = entry.file_type()?;
+    if file_type.is_symlink() {
+        return Ok(None);
+    }
+    let path = entry.path();
+    #[cfg(windows)]
+    if is_link_or_reparse(&fs::symlink_metadata(&path)?) {
+        return Ok(None);
+    }
+    let is_directory = file_type.is_dir();
+    Ok(
+        (is_directory || file_type.is_file() && is_discoverable_video(&path, extensions))
+            .then_some(VideoEntry { path, is_directory }),
+    )
+}
+
+#[cfg(not(windows))]
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
+}
+
+#[cfg(windows)]
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    metadata.file_type().is_symlink()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+}
+
+fn is_discoverable_video(path: &Path, extensions: &BTreeSet<VideoExtension>) -> bool {
+    !crate::output::is_staging_file(path)
+        && path.extension().is_some_and(|extension| {
+            extensions.iter().any(|candidate| {
+                extension.eq_ignore_ascii_case(OsStr::new(candidate.as_extension()))
+            })
+        })
 }
 
 fn scanned(path: PathBuf, source_root: Option<PathBuf>) -> ScannedFile {
@@ -180,6 +268,8 @@ mod tests {
         fs::create_dir(root.join("alpha")).expect("alpha");
         fs::write(root.join("alpha").join("d.wmv"), b"dddd").expect("d.wmv");
         fs::create_dir(root.join("alpha").join("empty")).expect("empty");
+
+        fs::write(root.join(".b.crfty-71.part.mkv"), b"retained").expect("retained staging");
 
         let files = expand_inputs(std::slice::from_ref(&root), &all_extensions());
 
@@ -265,6 +355,7 @@ mod tests {
         let files = expand_inputs(std::slice::from_ref(&root), &all_extensions());
         let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
         assert_eq!(paths, vec![root.join("kept.mkv")]);
+        assert!(expand_inputs(&[root.join("loop")], &all_extensions()).is_empty());
         fs::remove_dir_all(root).expect("remove fixture directory");
         fs::remove_dir_all(real).expect("remove target directory");
     }

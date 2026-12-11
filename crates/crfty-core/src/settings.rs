@@ -4,9 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const DEFAULT_OUTPUT_SUFFIX: &str = "_av1";
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoExtension {
     Mp4,
@@ -29,7 +27,7 @@ impl VideoExtension {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DefaultOutputMode {
     Replace,
@@ -37,7 +35,7 @@ pub enum DefaultOutputMode {
     SeparateFolder,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputSettings {
     pub default_mode: DefaultOutputMode,
@@ -53,26 +51,28 @@ impl OutputSettings {
         &self,
         source_root: Option<PathBuf>,
     ) -> Result<crate::OutputTarget, &'static str> {
-        match self.default_mode {
-            DefaultOutputMode::Replace => Ok(crate::OutputTarget::Replace),
-            DefaultOutputMode::Suffix => Ok(crate::OutputTarget::Suffix {
+        let target = match self.default_mode {
+            DefaultOutputMode::Replace => crate::OutputTarget::Replace,
+            DefaultOutputMode::Suffix => crate::OutputTarget::Suffix {
                 suffix: self.suffix.clone(),
-            }),
-            DefaultOutputMode::SeparateFolder => Ok(crate::OutputTarget::SeparateFolder {
+            },
+            DefaultOutputMode::SeparateFolder => crate::OutputTarget::SeparateFolder {
                 directory: self
                     .separate_folder
                     .clone()
                     .ok_or("default separate output folder is required")?,
                 source_root,
-            }),
-        }
+            },
+        };
+        target.validate()?;
+        Ok(target)
     }
 }
 
 impl Default for OutputSettings {
     fn default() -> Self {
         Self {
-            default_mode: DefaultOutputMode::Replace,
+            default_mode: DefaultOutputMode::Suffix,
             suffix: DEFAULT_OUTPUT_SUFFIX.to_owned(),
             separate_folder: None,
             overwrite_existing: false,
@@ -80,7 +80,7 @@ impl Default for OutputSettings {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrivacySettings {
     pub anonymize_logs: bool,
@@ -90,7 +90,7 @@ pub struct PrivacySettings {
 /// Operator-configured locations of the external media tools. A configured
 /// path is an explicit choice: discovery uses it as given and fails closed
 /// when it does not name a file, never falling through to the search path.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolPathSettings {
     pub ab_av1: Option<PathBuf>,
@@ -125,7 +125,7 @@ impl ToolPathSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub last_input_folder: Option<PathBuf>,
@@ -139,20 +139,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.output.default_mode == DefaultOutputMode::Suffix
-            && self.output.suffix.trim().is_empty()
-        {
-            return Err("default output suffix must not be empty in suffix mode");
-        }
-        if self.output.default_mode == DefaultOutputMode::SeparateFolder
-            && self
-                .output
-                .separate_folder
-                .as_ref()
-                .is_none_or(|path| path.as_os_str().is_empty())
-        {
-            return Err("default separate output folder is required in separate-folder mode");
-        }
+        self.output.target(None)?;
         self.tools.validate()
     }
 }
@@ -187,6 +174,13 @@ mod tests {
     fn enqueue_target_uses_only_the_selected_default_and_source_root() -> Result<(), &'static str> {
         let source = PathBuf::from("source");
         let mut output = OutputSettings::default();
+        assert_eq!(
+            output.target(Some(source.clone()))?,
+            OutputTarget::Suffix {
+                suffix: DEFAULT_OUTPUT_SUFFIX.to_owned()
+            }
+        );
+        output.default_mode = DefaultOutputMode::Replace;
         assert_eq!(output.target(Some(source.clone()))?, OutputTarget::Replace);
         output.default_mode = DefaultOutputMode::Suffix;
         output.suffix = "_encoded".to_owned();
@@ -209,5 +203,27 @@ mod tests {
             );
         }
         Ok(())
+    }
+    #[test]
+    fn settings_and_enqueue_reject_the_same_invalid_output() {
+        let mut settings = Settings::default();
+        settings.output.default_mode = DefaultOutputMode::Suffix;
+        for suffix in ["", "  ", "../escaped", "encoded."] {
+            settings.output.suffix = suffix.to_owned();
+            let error = settings.validate();
+            assert!(error.is_err(), "{suffix:?}");
+            assert_eq!(error, settings.output.target(None).map(|_| ()));
+        }
+
+        settings.output.default_mode = DefaultOutputMode::SeparateFolder;
+        for directory in [None, Some("".into()), Some("  ".into())] {
+            settings.output.separate_folder = directory;
+            let error = settings.validate();
+            assert!(error.is_err());
+            assert_eq!(error, settings.output.target(None).map(|_| ()));
+        }
+
+        settings.output.default_mode = DefaultOutputMode::Replace;
+        assert!(settings.validate().is_ok());
     }
 }

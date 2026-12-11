@@ -146,10 +146,12 @@ impl AnalysisRuntime {
             Reply::Rejected { reason } => Err(AnalysisError::Rejected(reason)),
             Reply::DurabilityUnknown { reason } => Err(AnalysisError::DurabilityUnknown(reason)),
             Reply::Accepted
+            | Reply::QueueAdded(_)
             | Reply::AnalysisStarted { .. }
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::Statistics(_)
             | Reply::Imported { .. } => Err(AnalysisError::UnexpectedReply),
         }
     }
@@ -206,10 +208,12 @@ impl AnalysisRuntime {
                 return Err(AnalysisError::Rejected(reason));
             }
             Reply::Accepted
+            | Reply::QueueAdded(_)
             | Reply::AnalysisQueued(_)
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::Statistics(_)
             | Reply::Imported { .. } => {
                 return Err(AnalysisError::UnexpectedReply);
             }
@@ -291,47 +295,54 @@ impl AnalysisRuntime {
         Ok(())
     }
 
-    pub(crate) fn cancel(&self) -> Result<(), AnalysisError> {
+    pub(crate) fn cancel(&self, generation: AnalysisGenerationId) -> Result<(), AnalysisError> {
         let _gate = lock(&self.start_gate);
-        let generation = {
+        {
             let mut state = lock(&self.control.state);
             if state.shutting_down {
                 return Err(AnalysisError::ShuttingDown);
             }
-            let generation = state
+            if !state
                 .current_registry
                 .as_ref()
-                .map(|registry| lock(registry).generation);
-            if generation.is_some() && state.cancelled_generation == generation {
+                .is_some_and(|registry| lock(registry).generation == generation)
+            {
+                return Err(AnalysisError::Rejected(
+                    "Cancel scan names a stale Analysis generation".to_owned(),
+                ));
+            }
+            if state.cancelled_generation == Some(generation) {
                 return Ok(());
             }
             if let Some(pending) = state.pending.take() {
                 pending.cancellation().cancel();
             }
-            if let Some((_, active)) = &state.active {
+            if let Some((active_generation, active)) = &state.active
+                && *active_generation == generation
+            {
                 active.cancel();
             }
-            state.cancelled_generation = generation;
-            generation
-        };
-        let Some(generation) = generation else {
-            return Ok(());
-        };
+        }
         match self
             .commands
             .submit(Command::Analysis(AnalysisCommand::SetActivity {
                 generation,
                 activity: AnalysisActivity::Cancelled,
             }))? {
-            Reply::Accepted => Ok(()),
+            Reply::Accepted => {
+                lock(&self.control.state).cancelled_generation = Some(generation);
+                Ok(())
+            }
             Reply::Rejected { reason } | Reply::DurabilityUnknown { reason } => {
                 Err(AnalysisError::Rejected(reason))
             }
             Reply::AnalysisStarted { .. }
+            | Reply::QueueAdded(_)
             | Reply::AnalysisQueued(_)
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::Statistics(_)
             | Reply::Imported { .. } => Err(AnalysisError::UnexpectedReply),
         }
     }
@@ -409,11 +420,8 @@ mod tests {
         }
         fs::write(second_root.join("current.mkv"), b"current").expect("current video");
 
-        let mut driver = DriverHandle::start(
-            data.path().join("journal.jsonl"),
-            data.path().join("config.json"),
-        )
-        .expect("driver");
+        let mut driver =
+            DriverHandle::start(data.path(), data.path().join("config.json")).expect("driver");
         let events = driver.take_events().expect("events");
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(2)),

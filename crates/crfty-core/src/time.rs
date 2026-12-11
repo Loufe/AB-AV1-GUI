@@ -1,30 +1,22 @@
-//! Wire-safe time newtypes. Two clocks, never nanoseconds on the wire:
-//! instants are wall-clock milliseconds stamped by the engine, durations are
-//! monotonic measurements shipped as milliseconds. Filesystem modification
-//! times keep nanosecond precision but cross serde as strings because
-//! epoch-nanoseconds exceed JavaScript's exact-integer range.
+//! Wall-clock instants and monotonic durations use milliseconds. Filesystem
+//! modification times preserve nanoseconds as decimal strings in storage.
 
 use serde::{Deserialize, Serialize};
 
 /// A wall-clock instant in milliseconds since the Unix epoch. Stamped by the
 /// engine (core has no clock) and delivered inside command payloads.
 /// Readings may move backward; elapsed durations use a monotonic clock.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type,
-)]
-pub struct UnixMillis(#[specta(type = crate::JsNumber)] pub u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct UnixMillis(pub u64);
 
 /// A duration in milliseconds, measured engine-side with a monotonic clock.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type,
-)]
-pub struct DurationMs(#[specta(type = crate::JsNumber)] pub u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct DurationMs(pub u64);
 
 /// A filesystem modification time in nanoseconds since the Unix epoch.
-/// Serialized as a JSON string: the value routinely exceeds 2^53, which a
-/// JavaScript `number` would silently round. The frontend treats it as opaque.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, specta::Type)]
-pub struct FileTimeNs(#[specta(type = String)] pub u64);
+/// The journal stores this value as an exact decimal string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FileTimeNs(pub u64);
 
 impl Serialize for FileTimeNs {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

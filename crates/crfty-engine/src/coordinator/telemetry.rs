@@ -3,41 +3,41 @@
 
 use crfty_core::{
     CRF_FIXED_SCALE, Crf, JobProgress, MAX_VMAF_SCORE, PERCENT_BASIS_POINTS_SCALE, QualityMetric,
-    QualityScore, SearchMeasurement, VMAF_SCORE_FIXED_SCALE,
+    QualityScore, SearchMeasurement, SearchTrial, VMAF_SCORE_FIXED_SCALE,
 };
 
 use crate::{
-    ab_av1::{SearchOutcome, Telemetry as AdapterTelemetry},
+    ab_av1::{EncodeTelemetry, SearchOutcome, SearchTelemetry, Telemetry as AdapterTelemetry},
     rate::RateSample,
     remux::RemuxTelemetry,
 };
 
-pub(super) const NORMALIZED_PROGRESS_MAX: f32 = 1.0;
-
-/// Normalizes one adapter update for the rate window: search progress runs
-/// toward [`NORMALIZED_PROGRESS_MAX`] with a reported fps gauge, an encode's
-/// output position runs toward the input duration with a frame counter (the
-/// reported gauge covers the window's first sample).
-pub(super) fn rate_sample(update: &AdapterTelemetry) -> RateSample {
-    match update {
-        AdapterTelemetry::Search(_) => RateSample {
-            frames: None,
-            fps_gauge: None,
-            work_done: 0.0,
-        },
-        AdapterTelemetry::Encode(encode) => RateSample {
-            frames: Some(encode.frame),
-            fps_gauge: Some(encode.fps),
-            work_done: encode.position.as_millis() as f64,
-        },
+pub(super) fn encode_rate_sample(encode: &EncodeTelemetry) -> RateSample {
+    RateSample {
+        frames: Some(encode.frame),
+        fps_gauge: Some(encode.fps),
+        work_done: encode.position.as_millis() as f64,
     }
 }
 
-pub(super) fn telemetry_progress(telemetry: &AdapterTelemetry) -> JobProgress {
+pub(super) fn output_position(encode: &EncodeTelemetry) -> JobProgress {
+    JobProgress::OutputPositionMs(encode.position.as_millis().try_into().unwrap_or(u64::MAX))
+}
+
+pub(super) fn encode_progress(telemetry: &AdapterTelemetry) -> Option<JobProgress> {
     match telemetry {
-        AdapterTelemetry::Search(_) => JobProgress::Phase,
-        AdapterTelemetry::Encode(encode) => JobProgress::OutputPositionMs(
-            encode.position.as_millis().try_into().unwrap_or(u64::MAX),
+        AdapterTelemetry::Encode(encode) => Some(output_position(encode)),
+        AdapterTelemetry::Search(_) => None,
+    }
+}
+
+pub(super) fn search_trial(telemetry: &SearchTelemetry) -> SearchTrial {
+    // The adapter validates CRF and VMAF ranges before publishing a trial.
+    SearchTrial {
+        completed: telemetry.completed_trials,
+        crf: Crf((telemetry.last.crf * CRF_FIXED_SCALE as f32).round() as u32),
+        vmaf: QualityScore(
+            (telemetry.last.vmaf * f32::from(VMAF_SCORE_FIXED_SCALE)).round() as u16,
         ),
     }
 }

@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeSet, VecDeque},
     ffi::OsStr,
-    fs, io,
+    io,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -16,7 +16,10 @@ use crfty_core::{
     Reply, VideoExtension,
 };
 
-use crate::driver::CommandSender;
+use crate::{
+    driver::CommandSender,
+    scan::{DirectoryReadError, read_video_directory},
+};
 
 use super::runtime::{AnalysisGenerationRegistry, Cancellation};
 use super::{NativeEntryKind, lock};
@@ -109,11 +112,6 @@ struct DirectoryTask {
     parent: Option<AnalysisRowId>,
 }
 
-struct ChildEntry {
-    path: PathBuf,
-    kind: NativeEntryKind,
-}
-
 fn discover(
     request: &DiscoveryRequest,
     batch_size: NonZeroUsize,
@@ -154,80 +152,30 @@ fn discover(
         if request.cancellation.is_cancelled() {
             return DiscoveryOutcome::Cancelled;
         }
-        let metadata = match fs::symlink_metadata(&directory.path) {
-            Ok(metadata) => metadata,
+        let contents = match read_video_directory(&directory.path, &request.extensions, || {
+            request.cancellation.is_cancelled()
+        }) {
+            Ok(Some(contents)) => contents,
+            Ok(None) => return DiscoveryOutcome::Cancelled,
             Err(error) => {
-                if !emit_directory_failure(request, &directory, failure_for(error), &mut emit) {
+                let failure = match error {
+                    DirectoryReadError::TraversalRefused => {
+                        AnalysisDirectoryFailure::TraversalRefused
+                    }
+                    DirectoryReadError::Unreadable(error) => failure_for(error),
+                };
+                if !emit_directory_failure(request, &directory, failure, &mut emit) {
                     return DiscoveryOutcome::Cancelled;
                 }
                 continue;
             }
         };
-        if is_link_or_reparse(&metadata) {
-            if !emit_directory_failure(
-                request,
-                &directory,
-                AnalysisDirectoryFailure::TraversalRefused,
-                &mut emit,
-            ) {
-                return DiscoveryOutcome::Cancelled;
-            }
-            continue;
-        }
-        if !metadata.is_dir() {
-            if !emit_directory_failure(
-                request,
-                &directory,
-                AnalysisDirectoryFailure::NotDirectory,
-                &mut emit,
-            ) {
-                return DiscoveryOutcome::Cancelled;
-            }
-            continue;
-        }
-        if request.cancellation.is_cancelled() {
-            return DiscoveryOutcome::Cancelled;
-        }
-        let entries = match fs::read_dir(&directory.path) {
-            Ok(entries) => entries,
-            Err(error) => {
-                if !emit_directory_failure(request, &directory, failure_for(error), &mut emit) {
-                    return DiscoveryOutcome::Cancelled;
-                }
-                continue;
-            }
-        };
-
-        let mut children = Vec::new();
-        let mut entry_error_count = 0_u32;
-        let mut first_entry_error = None;
-        for entry in entries {
-            if request.cancellation.is_cancelled() {
-                return DiscoveryOutcome::Cancelled;
-            }
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    entry_error_count = entry_error_count.saturating_add(1);
-                    first_entry_error.get_or_insert_with(|| error.to_string());
-                    continue;
-                }
+        for child in contents.entries {
+            let kind = if child.is_directory {
+                NativeEntryKind::Folder
+            } else {
+                NativeEntryKind::File
             };
-            match classify_entry(&entry, &request.extensions) {
-                Ok(Some(kind)) => children.push(ChildEntry {
-                    path: entry.path(),
-                    kind,
-                }),
-                Ok(None) => {}
-                Err(error) => {
-                    entry_error_count = entry_error_count.saturating_add(1);
-                    first_entry_error.get_or_insert_with(|| error.to_string());
-                }
-            }
-        }
-        children.sort_by(|left, right| left.path.cmp(&right.path));
-
-        for child in children {
             if request.cancellation.is_cancelled() {
                 return DiscoveryOutcome::Cancelled;
             }
@@ -236,19 +184,13 @@ fn discover(
                 child.path.clone(),
                 directory.source_root.clone(),
                 Some(directory.id),
-                child.kind,
+                kind,
             ) {
                 Ok(id) => id,
                 Err(()) => return DiscoveryOutcome::RowIdExhausted,
             };
-            batch.push(public_row(
-                id,
-                Some(directory.id),
-                child.kind,
-                &child.path,
-                None,
-            ));
-            if child.kind == NativeEntryKind::Folder {
+            batch.push(public_row(id, Some(directory.id), kind, &child.path, None));
+            if kind == NativeEntryKind::Folder {
                 pending.push_back(DirectoryTask {
                     id,
                     path: child.path,
@@ -263,13 +205,13 @@ fn discover(
         if !batch.is_empty() && !emit_batch(request, &mut emit, &mut batch) {
             return DiscoveryOutcome::Cancelled;
         }
-        if let Some(detail) = first_entry_error
+        if let Some((error, count)) = contents.errors
             && !emit_directory_failure(
                 request,
                 &directory,
                 AnalysisDirectoryFailure::EntriesUnavailable {
-                    count: entry_error_count,
-                    detail,
+                    count,
+                    detail: error.to_string(),
                 },
                 &mut emit,
             )
@@ -359,49 +301,6 @@ pub(super) fn deduplicate_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn classify_entry(
-    entry: &fs::DirEntry,
-    extensions: &BTreeSet<VideoExtension>,
-) -> io::Result<Option<NativeEntryKind>> {
-    let file_type = entry.file_type()?;
-    if file_type.is_symlink() {
-        return Ok(None);
-    }
-    #[cfg(windows)]
-    if is_link_or_reparse(&fs::symlink_metadata(entry.path())?) {
-        return Ok(None);
-    }
-    if file_type.is_dir() {
-        Ok(Some(NativeEntryKind::Folder))
-    } else if file_type.is_file() && matches_extension(&entry.path(), extensions) {
-        Ok(Some(NativeEntryKind::File))
-    } else {
-        Ok(None)
-    }
-}
-
-fn matches_extension(path: &Path, extensions: &BTreeSet<VideoExtension>) -> bool {
-    path.extension().is_some_and(|extension| {
-        extensions
-            .iter()
-            .any(|candidate| extension.eq_ignore_ascii_case(OsStr::new(candidate.as_extension())))
-    })
-}
-
-#[cfg(not(windows))]
-fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
-    metadata.file_type().is_symlink()
-}
-
-#[cfg(windows)]
-fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-
-    metadata.file_type().is_symlink()
-        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
 fn failure_for(error: io::Error) -> AnalysisDirectoryFailure {
     match error.kind() {
         io::ErrorKind::NotFound => AnalysisDirectoryFailure::Missing,
@@ -460,6 +359,8 @@ mod tests {
         fs::write(root.join("zeta/c.avi"), b"c").expect("c.avi");
         fs::create_dir(root.join("alpha")).expect("alpha");
         fs::write(root.join("alpha/d.wmv"), b"d").expect("d.wmv");
+
+        fs::write(root.join(".b.crfty-71.part.mkv"), b"retained").expect("retained staging");
 
         let first_request = request(vec![root.clone()]);
         let first = collect(&first_request, 3);

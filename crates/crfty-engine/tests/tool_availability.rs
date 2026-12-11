@@ -18,12 +18,12 @@ use std::{
 
 use crfty_core::{
     AnalysisIntent, AnalysisProfile, AnalysisResult, AppState, ClaimId, Command, Crf, DurableDelta,
-    EphemeralDelta, ExecutionSettings, ItemOutcome, LocatedTool, LocatedTools, MediaTool,
-    Operation, OutputDelta, OutputTarget, OverwriteDecision, ProbeFailure, QualityScore,
-    QueueAddRequest, QueueCommand, QueueItemId, QueueItemState, Replacement, Reply, RunId,
-    SearchMeasurement, SessionCommand, SessionState, Settings, SettingsCommand, ToolAvailability,
-    ToolCapability, ToolLocationFailure, ToolPathSettings, ToolRevisions, ToolSource,
-    ToolVerification, ToolsCommand, UnixMillis, WorkerCommand, apply,
+    EphemeralDelta, ExecutionSettings, LocatedTool, LocatedTools, MediaTool, Operation,
+    OutputDelta, OutputTarget, OverwriteDecision, ProbeFailure, QualityScore, QueueAddRequest,
+    QueueCommand, QueueItemId, QueueItemState, Replacement, Reply, RunId, SearchMeasurement,
+    SessionCommand, SessionState, Settings, SettingsCommand, ToolAvailability, ToolCapability,
+    ToolLocationFailure, ToolPathSettings, ToolRevisions, ToolSource, ToolVerification,
+    ToolsCommand, UnixMillis, WorkerCommand, apply,
 };
 
 fn add_one(input: PathBuf) -> QueueCommand {
@@ -41,9 +41,9 @@ fn add_one(input: PathBuf) -> QueueCommand {
     }
 }
 use crfty_engine::{
-    coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
+    coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
     driver::{DriverEvent, DriverHandle},
-    journal::JournalWriter,
+    history_store::HistoryStore,
     output::{FixtureByteInspector, OutputManager},
     tools::{
         MediaTools,
@@ -144,7 +144,7 @@ impl Drop for TestDirectory {
 
 fn engine_config(directory: &TestDirectory, tools: ToolsConfig) -> EngineConfig {
     EngineConfig {
-        journal_path: directory.path().join("state.jsonl"),
+        data_dir: directory.path().to_path_buf(),
         config_path: directory.path().join("config.json"),
         tools,
         execution: ExecutionSettings::default(),
@@ -156,14 +156,14 @@ fn engine_config(directory: &TestDirectory, tools: ToolsConfig) -> EngineConfig 
 fn startup_without_tools_replays_and_serves_non_media_commands() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("tool-free-startup");
-    let journal_path = directory.path().join("state.jsonl");
+    let data_dir = directory.path();
     let config_path = directory.path().join("config.json");
 
     let settings = Settings {
         hardware_decode: false,
         ..Settings::default()
     };
-    let seeder = DriverHandle::start(&journal_path, &config_path).expect("seeding driver");
+    let seeder = DriverHandle::start(data_dir, &config_path).expect("seeding driver");
     let _snapshot = seeder
         .events()
         .expect("event receiver")
@@ -174,7 +174,10 @@ fn startup_without_tools_replays_and_serves_non_media_commands() {
             .commands
             .submit(Command::Queue(add_one(PathBuf::from("video.mkv"))))
             .expect("seed add reply"),
-        Reply::Accepted
+        Reply::QueueAdded(crfty_core::QueueAddSummary {
+            added: 1,
+            skipped: Vec::new()
+        })
     );
     assert_eq!(
         seeder
@@ -225,7 +228,10 @@ fn startup_without_tools_replays_and_serves_non_media_commands() {
             .commands
             .submit_queue(add_one(PathBuf::from("another.mkv")))
             .expect("tool-free add reply"),
-        Reply::Accepted
+        Reply::QueueAdded(crfty_core::QueueAddSummary {
+            added: 1,
+            skipped: Vec::new()
+        })
     );
     let mut updated = settings.clone();
     updated.output.overwrite_existing = true;
@@ -263,12 +269,12 @@ fn startup_without_tools_replays_and_serves_non_media_commands() {
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn startup_recovery_without_ffprobe_defers_output_settlement() {
+fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("tool-free-recovery");
-    let journal_path = directory.path().join("state.jsonl");
+    let data_dir = directory.path();
     let input = directory.path().join("input.mp4");
-    let final_path = directory.path().join("input.mkv");
+    let final_path = directory.path().join("already-av1.mkv");
     fs::write(&input, b"input bytes").expect("input fixture");
     let manager = OutputManager::new(FixtureByteInspector);
     let transaction = manager
@@ -283,8 +289,17 @@ fn startup_recovery_without_ffprobe_defers_output_settlement() {
     let initial = manager
         .create_staging(&transaction)
         .expect("create staging");
-    fs::write(&transaction.staging, b"crash-left partial bytes").expect("partial staging");
+    fs::write(&transaction.staging, vec![1_u8; 8192]).expect("partial staging");
 
+    let media_tools = fixture_media(&fixture_path_directory(&directory));
+    let inspector = crfty_engine::media::MediaInspector::new(media_tools.ffprobe.clone());
+    let cancellation = crfty_engine::process_supervisor::ProcessCancellation::new();
+    let observation = inspector
+        .observe(&input, &cancellation)
+        .expect("prepare source");
+    let staging_identity = inspector
+        .inspect_artifact(&transaction.staging, &cancellation)
+        .expect("stage artifact");
     let settings = execution();
     let mut state = AppState::default();
     let mut durable = Vec::new();
@@ -299,7 +314,7 @@ fn startup_recovery_without_ffprobe_defers_output_settlement() {
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
-            observation: None,
+            observation: Some(Box::new(observation)),
             import_paths: Vec::new(),
         }),
         Command::Worker(WorkerCommand::Started {
@@ -309,6 +324,7 @@ fn startup_recovery_without_ffprobe_defers_output_settlement() {
             at: UnixMillis(1_000),
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crfty_core::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -336,14 +352,21 @@ fn startup_recovery_without_ffprobe_defers_output_settlement() {
             run_id: RunId(2),
             initial,
         })),
+        Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
+            run_id: RunId(2),
+            staging_identity,
+            assessment: crfty_core::SourceAssessment::Matched,
+        })),
     ] {
         let Ok(applied) = apply(&mut state, command) else {
             panic!("fixture command was rejected");
         };
         durable.extend(applied.durable);
     }
-    let (mut writer, _replay) = JournalWriter::open(&journal_path).expect("journal writer");
-    writer.append_batch(&durable).expect("crash fixture batch");
+    let mut writer = HistoryStore::open(data_dir).expect("operational store");
+    writer
+        .append_operations(&durable, true)
+        .expect("crash fixture batch");
     drop(writer);
 
     let deferred =
@@ -365,38 +388,48 @@ fn startup_recovery_without_ffprobe_defers_output_settlement() {
         .expect("deferred transaction");
     assert!(!deferred_transaction.is_settled());
     assert!(transaction.staging.exists(), "staging must be untouched");
-    deferred.shutdown().expect("deferred shutdown");
-
-    let executable = std::env::current_exe().expect("test executable");
-    let recovered = EngineRuntime::start(engine_config(
-        &directory,
-        ToolsConfig::Fixed(FixedTools {
-            tools: located(
-                &MediaTools {
-                    ab_av1: std::path::PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
-                    ffmpeg: executable.clone(),
-                    ffprobe: executable,
-                },
-                ToolSource::SearchPath,
-            ),
-            revisions: fixture_revisions(),
-            hardware_decoders: std::collections::BTreeSet::new(),
-        }),
-    ))
-    .expect("recovery with tools");
-    let DriverEvent::Snapshot(snapshot) = recovered.events.recv().expect("recovered snapshot")
-    else {
-        panic!("expected recovered snapshot");
-    };
-    assert!(
-        matches!(
-            snapshot.durable.queue.first().expect("queued item").state,
-            QueueItemState::Finished(ItemOutcome::Incomplete)
-        ),
-        "deferred recovery must complete once tools exist: {snapshot:?}"
+    assert!(matches!(
+        deferred.commands.submit_session(SessionCommand::Start),
+        Ok(Reply::Rejected { .. })
+    ));
+    let mut settings = Settings::default();
+    settings.tools.ffprobe = Some(media_tools.ffprobe);
+    assert_eq!(
+        deferred
+            .commands
+            .submit_settings(SettingsCommand::Set { settings })
+            .expect("restore ffprobe"),
+        Reply::Accepted
     );
-    assert!(!transaction.staging.exists());
-    recovered.shutdown().expect("recovered shutdown");
+    loop {
+        match deferred
+            .events
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("recovery event")
+        {
+            DriverEvent::Durable(DurableDelta::ItemFinished {
+                run_id: RunId(2),
+                outcome,
+                ..
+            }) => {
+                assert!(matches!(
+                    outcome,
+                    crfty_core::ItemOutcome::Converted(
+                        crfty_core::CompletionEvidence::RecoveredAtStartup
+                    )
+                ));
+                break;
+            }
+            DriverEvent::Fatal { message } => panic!("recovery stopped the driver: {message}"),
+            _ => {}
+        }
+    }
+    assert!(!input.exists());
+    assert_eq!(
+        fs::read(final_path).expect("promoted output"),
+        vec![1_u8; 8192]
+    );
+    deferred.shutdown().expect("recovered shutdown");
 }
 
 /// A PATH-style directory holding contract-fixture copies that answer the
@@ -695,7 +728,10 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
             .commands
             .submit_queue(add_one(input))
             .expect("add reply"),
-        Reply::Accepted
+        Reply::QueueAdded(crfty_core::QueueAddSummary {
+            added: 1,
+            skipped: Vec::new()
+        })
     );
     assert_eq!(
         engine
@@ -777,7 +813,10 @@ fn incapable_tools_fail_verification_and_never_reserve_an_item() {
             .commands
             .submit_queue(add_one(input))
             .expect("add reply"),
-        Reply::Accepted
+        Reply::QueueAdded(crfty_core::QueueAddSummary {
+            added: 1,
+            skipped: Vec::new()
+        })
     );
     assert_eq!(
         engine
@@ -979,9 +1018,21 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn force_stop_cancels_the_session_probe_before_a_run_exists_and_allows_restart() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("probe-force-stop");
+    assert_session_probe_settles("hang", true);
+}
+
+#[test]
+#[expect(clippy::expect_used, reason = "test assertion")]
+fn synthetic_search_deadline_settles_internal_probe_and_allows_restart() {
+    let _serial = ENGINE_GUARD.lock().expect("engine guard");
+    assert_session_probe_settles("hang-search", false);
+}
+
+#[expect(clippy::expect_used, reason = "test assertion")]
+fn assert_session_probe_settles(directive: &str, cancel: bool) {
+    let directory = TestDirectory::new(directive);
     let path_dir = fixture_path_directory(&directory);
-    write_probe_marker(&path_dir, "hang");
+    write_probe_marker(&path_dir, directive);
     let engine = EngineRuntime::start(engine_config(
         &directory,
         ToolsConfig::Discover(search_path_environment(&path_dir)),
@@ -1001,13 +1052,39 @@ fn force_stop_cancels_the_session_probe_before_a_run_exists_and_allows_restart()
         assert!(std::time::Instant::now() < deadline, "probe did not start");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::ForceStop)
-            .expect("stop"),
-        Reply::Accepted
-    );
+    if cancel {
+        assert_eq!(
+            engine
+                .commands
+                .submit_session(SessionCommand::ForceStop)
+                .expect("stop"),
+            Reply::Accepted
+        );
+    } else {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(45);
+        loop {
+            let event = engine
+                .events
+                .recv_timeout(limit.saturating_duration_since(std::time::Instant::now()))
+                .expect("search deadline");
+            if let DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(
+                ToolAvailability::Located {
+                    verification: ToolVerification::Failed(failure),
+                    ..
+                },
+            )) = event
+            {
+                assert_eq!(
+                    failure,
+                    ProbeFailure::TimedOut {
+                        capability: ToolCapability::AbAv1Json
+                    }
+                );
+                break;
+            }
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     wait_for_session(&engine.events, SessionState::Idle);
     loop {
         let before = fs::read(&heartbeat).expect("heartbeat");
@@ -1017,7 +1094,7 @@ fn force_stop_cancels_the_session_probe_before_a_run_exists_and_allows_restart()
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "force stop did not settle probe descendants"
+            "probe descendants did not settle"
         );
     }
     write_probe_marker(&path_dir, "");

@@ -1,33 +1,50 @@
 # CRFty
 
-CRFty is a desktop application for quality-targeted AV1 conversion. It analyzes video content, selects encoding parameters that meet a perceptual quality target, and manages batch analysis, conversion, history, and statistics.
+CRFty batches video analysis and AV1 conversion around a perceptual quality target. It uses ab-av1 to search for an encoding setting and FFmpeg to produce the video.
 
-This branch contains the Rust rewrite planned for V3. The current Python application remains on [`main`](https://github.com/Loufe/AB-AV1-GUI/tree/main) until the rewrite reaches feature parity. The design record lives in [docs/PLAN.md](docs/PLAN.md) and [docs/adr/](docs/adr/).
+This branch contains the Rust rewrite for V3. The Python application remains on [main](https://github.com/Loufe/AB-AV1-GUI/tree/main). The [alpha scope](docs/design/alpha.md) defines the release acceptance criteria. The [rewrite plan](docs/PLAN.md) describes the remaining work.
 
-## Status
+## Run the desktop application
 
-The rewrite has its workspace foundation, official ab-av1 CLI integration, durable job coordinator, Tauri shell, and web UI. Queue claims, content-keyed media records, analysis reuse, hardware-decode selection, analysis and encode lifecycle, force cancellation, atomic journal replay, MKV-only lossless remux for existing AV1, output promotion, and crash recovery have unit and real-process contract coverage. The event stream publishes each command's ephemeral deltas before its durable deltas, so a finished item's final telemetry and telemetry clear always precede its finish event. ab-av1, FFmpeg, and ffprobe are user-supplied: the engine discovers each from an environment override, Settings paths, or PATH and verifies the encoder and quality filter with a capability probe at every session start (ADR-023). It starts without media tools: missing or incapable tools surface as typed availability on the stream, with install guidance in Settings, and gate media sessions while the queue, history, and settings stay fully usable. The frontend folds that stream into its stores against golden fixtures generated from the Rust fold. The durable domain model includes structured failure facts, wall-clock run instants with monotonic phase spans, and evidence-carrying success outcomes derived from the settled output ledger, including crash recovery. It also includes expanded probe metadata, content verdicts with derived lineage and a frozen reuse policy, per-item analysis intent, and the hardware→software retry ladders for search and encode. The queue command surface is complete. Batch adds expand folders through the engine scanner and filter ineligible files at enqueue into one typed summary (ADR-013). Decided verdicts and content duplicates short-circuit at claim as visible skipped rows, while items support per-item edit, retry, clear, and clear-completed. Sessions publish running aggregate totals and live speed/ETA telemetry, and open/reveal desktop actions round out the shell commands. The bounded public event stream severs observably on overflow instead of blocking the driver, with reconnect-and-refold as the recovery. Queue, History, Statistics, and Settings have production views over the current model. Analysis exposes generation-scoped streaming discovery, the bounded cancellable Basic Scan, selected and bulk queue actions, and labelled search predictions through its [production flat-table workflow](docs/ANALYSIS.md#production-view).
+Download your platform's archive from the [desktop artifact workflow](https://github.com/Loufe/AB-AV1-GUI/actions/workflows/desktop-artifacts.yml) and extract it to a folder of your choice.
 
-The [alpha scope](docs/design/alpha.md) defines the first installable workflow and its reliability requirements. Known probe cancellation, Windows spawn cleanup, and terminal identity defects remain. The [alpha issues](https://github.com/Loufe/AB-AV1-GUI/issues?q=is%3Aissue%20is%3Aopen%20label%3Aalpha) identify the acceptance gate and required work; [the plan](docs/PLAN.md) records the branch state and remaining V3 direction.
+- Windows: open `crfty.exe`. Keep the included `crfty-media-relay.exe` next to it so ab-av1 uses the configured FFmpeg and ffprobe.
+- Linux: run `./crfty` from the extracted folder. The build targets Ubuntu 24.04 and uses a Wayland or X11 desktop with OpenGL. The Linux build links to the system D-Bus library (libdbus-1). Native file pickers use the system’s desktop portal. With Mesa, `LIBGL_ALWAYS_SOFTWARE=1 ./crfty` selects software OpenGL if the hardware path fails. The archive includes a desktop entry and icon for application menus. Install the executable on your PATH, put the entry in `~/.local/share/applications`, and put the icon in `~/.local/share/icons/hicolor/256x256/apps`.
+
+To see your installed version or open the GitHub releases page in your browser, go to **Settings → About**.
+
+Settings, the queue, and History use the OS application data directory under `io.github.loufe.crfty`. Set `CRFTY_DATA_DIR` to an absolute directory to exercise a fresh instance with separate data. The engine locks each data directory to a single instance.
+
+This preview stores the queue and terminal History in `history.db`. If you have a data directory from the file-journal preview, settle pending work in that build, then point `CRFTY_DATA_DIR` at a fresh directory. CRFty preserves the earlier directory and refuses to start over its journal.
+
+## Media tools
+
+Install [ab-av1 0.11.7](https://github.com/alexheretic/ab-av1/releases/tag/v0.11.7), which provides the required JSON search output. Install [FFmpeg and ffprobe](https://ffmpeg.org/download.html) from a build with `libsvtav1` and `libvmaf`. BtbN publishes [Linux and Windows FFmpeg builds](https://github.com/BtbN/FFmpeg-Builds/releases) with those capabilities in the GPL variants.
+
+Put the executables on PATH or set their absolute paths in Settings. Choose a file, press Enter after typing a path, or move focus to another field to apply the path and recheck the tools in the current session. Use **Recheck tools** in Queue after installing a previously missing executable. The `CRFTY_AB_AV1`, `CRFTY_FFMPEG`, and `CRFTY_FFPROBE` environment overrides take precedence. CRFty opens with the queue and settings available when tools are missing. Starting the queue verifies capabilities before it claims an item.
+
+Open folders in Analysis to discover files without probing them. Basic Scan reads media metadata. Select rows and add them to the queue, or choose a bulk action. Use Queue to run, monitor, stop, edit, and retry items. History displays recorded outcomes and imports V2 data through [the History converter](docs/HISTORY_IMPORT.md).
+
+## Build from source
+
+Install stable Rust. On Ubuntu, install the native build prerequisites:
+
+```bash
+sudo apt install build-essential pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libegl-dev libgl-dev
+cargo run --locked -p crfty-desktop --bin crfty
+```
+
+On Windows, install Microsoft’s C++ build tools and use the default Windows Rust toolchain:
+
+```powershell
+cargo build --locked -p crfty-engine --bin crfty-media-relay
+cargo run --locked -p crfty-desktop --bin crfty
+```
 
 ## Workspace
 
-- `crates/crfty-core`: pure domain logic; no processes, filesystem, clock, or UI
-- `crates/crfty-engine`: process and filesystem integration, including the isolated ab-av1 adapter; no Tauri dependency
-- `crates/crfty-shell`: thin Tauri bridge between the engine's command and event surface and the webview; no domain logic
-- `ui/`: Vite + React + TypeScript + Tailwind frontend, pnpm-managed (see `ui/README.md`)
+- `crates/crfty-core` owns domain types, the reducer, shared folds, and projections.
+- `crates/crfty-engine` owns external processes, filesystem work, and persistence.
+- `crates/crfty-desktop` is the native egui application and uses the engine's Rust command and event types.
 
-## Development
-
-Install the current stable Rust toolchain with Rustfmt and Clippy, then run:
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked
-cargo deny check
-```
-
-CRFty is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
-
-Media setup requires official ab-av1 0.11.7 with JSON search output plus FFmpeg and ffprobe. Select their executables in Settings or set `CRFTY_AB_AV1`, `CRFTY_FFMPEG`, and `CRFTY_FFPROBE`. The application never downloads media tools. Windows artifacts must include `crfty-media-relay.exe` beside CRFty; conflicting tools found before the private PATH aliases are reported rather than silently used.
+See [testing](docs/TESTING.md) for the verification commands and [LICENSE](LICENSE) for the GPL-3.0-or-later terms.

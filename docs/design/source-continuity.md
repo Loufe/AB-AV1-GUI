@@ -1,6 +1,6 @@
 # Source continuity and output settlement
 
-Status: selected alpha contract; implementation gaps and unresolved observation details are explicit below.
+Status: selected alpha contract. Source checks and verified artifact retention are implemented.
 
 ## Contract and ownership
 
@@ -10,17 +10,13 @@ ADR-019 owns content identity and its limits. ADR-020 owns output publication, d
 
 The alpha policy rejects ordinary success when required source evidence changes or cannot be assessed. It preserves a verified output with a typed reason when settlement cannot proceed. A source conflict affects that item; unrelated queue work can continue once processes and output ownership are settled. Uncertain journal durability remains a driver failure under the existing durability contract.
 
-## Shipped gaps
+## Current behaviour
 
-The prepared `JobSpec` retains the source key and frozen media facts but no source filesystem observation. The coordinator records a search result before output planning, which inspects the source again without comparing it with the evidence that justified the search. A later source can therefore become the transaction baseline while the run still names the earlier content.
+Preparation records the source identity and media facts on the run. Search checks the prepared source before and after each attempt. Encoding and remuxing check before starting, after successful reads, and before settling the output. Software retries use the original baseline.
 
-The coherent observation selected below closes split-object identity assembly in preparation, sampling, and the existing ADR-020 destructive guards. It does not yet provide the source phase gates. Stable Rust exposes no Windows file index or change time from an open handle: [`MetadataExt::file_index`][rust-by-handle] and [`MetadataExt::change_time`][rust-change-time] are nightly-only, so the file ID query uses a pinned, narrow fork of the [file-id crate][file-id] with a safe handle-based entry point. ADR-019 records the fork and its exit condition.
+The ledger distinguishes source-preserving output, same-path replacement, and separate retirement. Recovery requires the original to match before promoting a verified stage or authorizing retirement. After a same-path rename, recovery identifies the promoted artifact by its durable staging evidence. Verified output retained after a source conflict keeps its identity and location in the ledger and is available from Queue details. Folder scans omit CRFty staging files.
 
-`recover_ready` checks staging and the destination preimage but not the original source. Distinct-path output can promote after source replacement, disappearance, or metadata change. Retirement rejects a changed present original, but accepts an absent original without distinguishing external disappearance from deletion after a durable retirement intent.
-
-`Replacement::KeepOriginal` also represents same-path replacement of a Matroska input. It means that no separate retirement step is required. Source-preserving output, same-path promotion, and separate retirement need distinct policy treatment.
-
-`AnalysisRecorded` immediately admits results to the reusable analysis index. Completion evidence and History projections obtain input size from the transaction or other fallbacks without a source-continuity qualification. `Conflict` retains a reason but no structured artifact identity in its folded state. These gaps require engine, core, recovery, and consumer changes together.
+Adapter checks require file identity, size, and modification time to match. They also compare Unix change time when available at preparation. Recovery checks the original's recorded destructive identity. On Windows, the safe handle query supplies no change time. Neither check establishes continuous byte-level identity.
 
 ## Separate judgments
 
@@ -56,7 +52,7 @@ ADR-019's limit table describes limits rather than permission to publish uncerta
 
 The prepared source baseline remains authoritative. Search, output planning, and retries validate it; they do not replace it with whatever occupies the path later. Processing a changed source requires fresh preparation.
 
-Search publication requires an assessment of its own read interval. A detected change prevents reusable analysis and a decisive not-worthwhile verdict. Retained attempt evidence stays distinct from evidence eligible to suppress work. A later matching observation cannot erase an earlier detected discontinuity in that interval.
+Search publication requires an assessment of its own read interval. A detected change prevents reusable analysis and a decisive not-worthwhile verdict. Failed searches can retain attempted targets and measurements with the search metric and decode mode. History keeps that evidence on the failure, where it cannot qualify for reuse or estimation. A later matching observation cannot erase an earlier detected discontinuity in that interval. Queue identifies the changed property and explains that the search stopped before encoding when applicable. The failure's bounded diagnostic records the observed values for size and timestamps without including source paths.
 
 Encode and remux validate the source before starting and after their readers settle. Hardware-to-software retries also validate the baseline. A valid search can remain associated with its original content when only a later encode interval fails assessment; a later failure does not invalidate earlier, independently qualified evidence.
 
@@ -108,22 +104,15 @@ Crash cases cover readiness before promotion, rename before commit acknowledgeme
 
 Filesystem cases include same-size writes, restored modification times, metadata-only changes, missing or coarse timestamps, inspection failures, hardlink writes, path aliases, and replacement followed by restoration. Tests for changes invisible to the selected observations document the limitation rather than asserting detection. Windows and Linux require separate executable evidence.
 
-## Unresolved observation details
+## Remaining validation
 
-- Which missing or coarse fields prevent qualification, and which weaker observations remain acceptable under an explicitly stated policy?
-- Which phase observations need their own durable representation, and which can be carried atomically with result publication or output readiness?
-- What typed retained-artifact state preserves ownership after conflict without allowing later automatic promotion or cleanup?
-
-An immutable-input guarantee requires a distinct decision about snapshots or other input isolation. Full-file hashing, mandatory copies, watchers, and settling delays are not selected mechanisms. Source mutation does not trigger an automatic rerun against a new baseline.
+Validate coarse timestamps and the retained-output workflow on representative Windows and Linux filesystems. Stronger input isolation requires a separate design. Source mutations do not trigger an automatic rerun.
 
 [rsync]: https://download.samba.org/pub/rsync/rsync.1#--remove-source-files
 [borg-doc]: https://borgbackup.readthedocs.io/en/1.4.5/usage/create.html
 [borg-source]: https://github.com/borgbackup/borg/blob/1.4.5/src/borg/archive.py
 [restic]: https://restic.readthedocs.io/en/stable/040_backup.html#file-change-detection
 [windows-basic]: https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_basic_info
-[file-id]: https://docs.rs/file-id/0.2.3/file_id/
-[rust-by-handle]: https://github.com/rust-lang/rust/issues/63010
-[rust-change-time]: https://github.com/rust-lang/rust/issues/121478
 [syncthing]: https://docs.syncthing.net/users/syncing
 [unmanic]: https://github.com/Unmanic/unmanic/blob/1c324b8fc3974ffce3d7cc945adb938fe7182910/unmanic/libs/postprocessor.py
 [tdarr]: https://github.com/HaveAGitGat/Tdarr_Plugins/blob/26c97a52f9dcf5fc6faeb751071cb82cdf97ca4e/FlowPluginsTs/CommunityFlowPlugins/file/replaceOriginalFile/1.0.0/index.ts

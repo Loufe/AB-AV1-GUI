@@ -150,13 +150,34 @@ fn cancelling_basic_scan_drops_queued_work_and_joins_running_probes() {
     wait_for_probe_marker(&media_root);
     engine
         .commands
-        .cancel_analysis()
+        .cancel_analysis(generation)
         .expect("cancel Basic Scan");
     wait_for_activity(
         &engine,
         &mut snapshot,
         generation,
         AnalysisActivity::Cancelled,
+    );
+    engine
+        .commands
+        .cancel_analysis(generation)
+        .expect("repeat cancellation");
+    let replacement_root = fixture.path().join("replacement");
+    fs::create_dir(&replacement_root).expect("replacement root");
+    fs::write(replacement_root.join("current.mkv"), b"replacement").expect("replacement media");
+    let replacement = engine
+        .commands
+        .begin_analysis_discovery(vec![replacement_root])
+        .expect("replace cancelled generation");
+    assert!(matches!(
+        engine.commands.cancel_analysis(generation),
+        Err(crfty_engine::analysis::AnalysisError::Rejected(reason)) if reason.contains("stale")
+    ));
+    wait_for_activity(
+        &engine,
+        &mut snapshot,
+        replacement,
+        AnalysisActivity::Discovered,
     );
     engine.shutdown().expect("engine shutdown");
     let completed = fs::read_to_string(media_root.join("scan-concurrency.log"))
@@ -298,7 +319,7 @@ fn config(directory: &Path, ffmpeg: PathBuf, ffprobe: PathBuf) -> EngineConfig {
     };
     let profile = AnalysisProfile::production();
     EngineConfig {
-        journal_path: directory.join("journal.jsonl"),
+        data_dir: directory.to_path_buf(),
         config_path: directory.join("config.json"),
         tools: ToolsConfig::Fixed(FixedTools {
             tools: LocatedTools {

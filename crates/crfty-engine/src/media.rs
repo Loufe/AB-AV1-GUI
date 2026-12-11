@@ -202,13 +202,14 @@ impl MediaInspector {
         cancellation: &ProcessCancellation,
     ) -> Result<MediaObservation, MediaError> {
         let path_hash = path_hash(path)?;
-        let (metadata, identity) = self.inspect(path, cancellation)?;
+        let (metadata, identity, changed_ns) = self.inspect(path, cancellation)?;
         Ok(MediaObservation {
             path_hash,
             binding: PathBinding {
                 identity: identity.destructive,
                 content_key: identity.content_key,
             },
+            changed_ns,
             metadata,
         })
     }
@@ -219,7 +220,7 @@ impl MediaInspector {
         cancellation: &ProcessCancellation,
     ) -> Result<ArtifactIdentity, MediaError> {
         self.inspect(path, cancellation)
-            .map(|(_, identity)| identity)
+            .map(|(_, identity, _)| identity)
     }
 
     pub fn verify_av1(
@@ -235,7 +236,7 @@ impl MediaInspector {
                 minimum_bytes: minimum_size,
             });
         }
-        let (video, identity) = self.inspect(path, cancellation)?;
+        let (video, identity, _) = self.inspect(path, cancellation)?;
         if video.codec != VideoCodec::Av1 {
             return Err(MediaError::OutputNotAv1 { codec: video.codec });
         }
@@ -246,16 +247,16 @@ impl MediaInspector {
         &self,
         path: &Path,
         cancellation: &ProcessCancellation,
-    ) -> Result<(VideoMeta, ArtifactIdentity), MediaError> {
-        let before_probe = destructive_identity(path)?;
-        let metadata = self.probe(path, before_probe.size, cancellation)?;
-        let after_probe = destructive_identity(path)?;
+    ) -> Result<(VideoMeta, ArtifactIdentity, Option<FileTimeNs>), MediaError> {
+        let before_probe = source_observation(path)?;
+        let metadata = self.probe(path, before_probe.destructive.size, cancellation)?;
+        let after_probe = source_observation(path)?;
         if before_probe != after_probe {
             return Err(MediaError::ChangedAfterProbe);
         }
-        let identity = sampled_identity(path, &metadata, cancellation)?;
-        match observation_stability(&before_probe, &after_probe, &identity.destructive) {
-            ObservationStability::Stable => Ok((metadata, identity)),
+        let (identity, after_sampling) = sampled_identity(path, &metadata, cancellation)?;
+        match observation_stability(&before_probe, &after_probe, &after_sampling) {
+            ObservationStability::Stable => Ok((metadata, identity, after_sampling.changed_ns)),
             ObservationStability::ChangedAfterProbe => Err(MediaError::ChangedAfterProbe),
             ObservationStability::ChangedDuringSampling => Err(MediaError::ChangedDuringSampling),
         }
@@ -435,11 +436,11 @@ pub fn source_observation(path: &Path) -> io::Result<SourceObservation> {
 #[cfg(windows)]
 pub fn source_observation(path: &Path) -> io::Result<SourceObservation> {
     use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt as _};
-    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 
     let file = OpenOptions::new()
         .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
         .open(path)?;
     observe_open_file(&file)
 }
@@ -475,16 +476,17 @@ fn sampled_identity(
     path: &Path,
     header: &VideoMeta,
     cancellation: &ProcessCancellation,
-) -> Result<ArtifactIdentity, MediaError> {
+) -> Result<(ArtifactIdentity, SourceObservation), MediaError> {
     if cancellation.is_cancelled() {
         return Err(MediaError::Cancelled);
     }
     let mut file = std::fs::File::open(path)?;
-    let before = observe_open_file(&file)?.destructive;
+    let before = observe_open_file(&file)?;
+    let size = before.destructive.size;
     let mut digest = Blake2bVar::new(DIGEST_BYTES)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
     digest.update(CONTENT_KEY_SCHEMA);
-    digest.update(&before.size.to_le_bytes());
+    digest.update(&size.to_le_bytes());
     digest.update(&header.duration_ms.to_le_bytes());
     let codec = codec_header(&header.codec);
     digest.update(&(codec.len() as u64).to_le_bytes());
@@ -492,7 +494,7 @@ fn sampled_identity(
     digest.update(&header.width.to_le_bytes());
     digest.update(&header.height.to_le_bytes());
 
-    if before.size <= WHOLE_FILE_LIMIT {
+    if size <= WHOLE_FILE_LIMIT {
         let mut bytes = [0_u8; READ_BUFFER_BYTES];
         loop {
             if cancellation.is_cancelled() {
@@ -509,27 +511,28 @@ fn sampled_identity(
     } else {
         hash_region(&mut digest, &mut file, 0, EDGE_SAMPLE, cancellation)?;
         for numerator in QUARTER_SAMPLE_NUMERATORS {
-            let raw = before.size.saturating_mul(numerator) / SAMPLE_QUARTERS;
+            let raw = size.saturating_mul(numerator) / SAMPLE_QUARTERS;
             let offset = raw / SAMPLE_ALIGNMENT_BYTES * SAMPLE_ALIGNMENT_BYTES;
             hash_region(&mut digest, &mut file, offset, MIDDLE_SAMPLE, cancellation)?;
         }
         hash_region(
             &mut digest,
             &mut file,
-            before.size.saturating_sub(EDGE_SAMPLE as u64),
+            size.saturating_sub(EDGE_SAMPLE as u64),
             EDGE_SAMPLE,
             cancellation,
         )?;
     }
-    let after_handle = observe_open_file(&file)?.destructive;
-    let after_path = destructive_identity(path)?;
+    let after_handle = observe_open_file(&file)?;
+    let after_path = source_observation(path)?;
     if before != after_handle || before != after_path {
         return Err(MediaError::ChangedDuringSampling);
     }
-    Ok(ArtifactIdentity {
+    let artifact = ArtifactIdentity {
         content_key: ContentKey(finalize_hex(digest, CONTENT_KEY_TEXT_PREFIX)?),
-        destructive: after_path,
-    })
+        destructive: after_path.destructive.clone(),
+    };
+    Ok((artifact, after_path))
 }
 
 fn codec_header(codec: &VideoCodec) -> &str {
@@ -673,7 +676,18 @@ fn observe_open_file(file: &File) -> io::Result<SourceObservation> {
 
 #[cfg(windows)]
 fn windows_file_id(file: &File) -> io::Result<FileSystemId> {
-    Ok(match file_id::get_file_id_from_file(file)? {
+    use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, WIN32_ERROR};
+
+    // A permission or I/O failure must never downgrade the identity used for replacement.
+    let id = file_id::get_high_res_file_id_from_file(file).or_else(|error| {
+        match error.raw_os_error().map(|code| WIN32_ERROR(code as u32)) {
+            Some(ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED) => {
+                file_id::get_low_res_file_id_from_file(file)
+            }
+            _ => Err(error),
+        }
+    })?;
+    Ok(match id {
         file_id::FileId::LowRes {
             volume_serial_number,
             file_index,
@@ -873,7 +887,7 @@ mod tests {
         let directory = test_directory("ck1-golden");
         let small = directory.join("small.bin");
         fs::write(&small, b"test").expect("small fixture");
-        let small_identity = sampled_identity(
+        let (small_identity, _) = sampled_identity(
             &small,
             &VideoMeta {
                 codec: VideoCodec::Av1,
@@ -899,7 +913,7 @@ mod tests {
             .map(|index| u8::try_from(index % 251).expect("bounded byte"))
             .collect();
         fs::write(&large, bytes).expect("large fixture");
-        let large_identity = sampled_identity(
+        let (large_identity, _) = sampled_identity(
             &large,
             &VideoMeta {
                 codec: VideoCodec::H264,

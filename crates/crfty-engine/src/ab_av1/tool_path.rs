@@ -14,16 +14,7 @@ pub(super) fn configure(
         #[cfg(windows)]
         {
             check_windows_precedence(&tools.ab_av1, name, tool)?;
-            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-            let parent = executable.parent().ok_or("missing executable directory")?;
-            let relay = if parent.file_name().is_some_and(|name| name == "deps") {
-                parent
-                    .parent()
-                    .ok_or("missing Cargo binary directory")?
-                    .join("crfty-media-relay.exe")
-            } else {
-                parent.join("crfty-media-relay.exe")
-            };
+            let relay = relay_path()?;
             std::fs::copy(relay, directory.join(format!("{name}.exe")))
                 .map_err(|e| format!("cannot prepare media relay: {e}"))?;
         }
@@ -41,6 +32,18 @@ pub(super) fn configure(
         .env("CRFTY_RELAY_FFMPEG", &tools.ffmpeg)
         .env("CRFTY_RELAY_FFPROBE", &tools.ffprobe);
     Ok(())
+}
+
+#[cfg(windows)]
+fn relay_path() -> Result<std::path::PathBuf, String> {
+    // Cargo places test executables outside the directory containing the binaries.
+    #[cfg(feature = "contract-test-fixture")]
+    if let Some(path) = std::env::var_os("CARGO_BIN_EXE_crfty-media-relay") {
+        return Ok(path.into());
+    }
+    std::env::current_exe()
+        .map(|path| path.with_file_name("crfty-media-relay.exe"))
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(windows)]

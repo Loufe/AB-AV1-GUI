@@ -45,9 +45,9 @@ The decided guardrail is first paint under 100 milliseconds at 50,000 records. S
 
 Timed operations, each reported as median and 95th percentile over repeated runs:
 
-1. Reopen after restart and read the first default page, which is `Date` descending with the default outcome filter and a limit of 100. This is the storage part of first paint only; the 100 millisecond guardrail is measured end to end, through the shell bridge and the rendered view, once the History view is connected.
+1. Reopen after restart and read the first default page, which is `Date` descending with the default outcome filter and a limit of 100. This is the storage part of first paint only; the 100 millisecond guardrail is measured end to end, through the native command interface and rendered view, once the History view is connected.
 2. The first page under each order key in both directions.
-3. The 400th consecutive page under `Date` descending, reached through cursors.
+3. The 400th page under `Date` descending. Walk the preceding pages once, then time reads from the resulting cursor.
 4. A search matching roughly 1 percent of rows.
 5. A detail lookup by native and by translated identifier.
 6. Reading every prediction pair in pages of 500.
@@ -55,9 +55,32 @@ Timed operations, each reported as median and 95th percentile over repeated runs
 8. Importing 15,000 new translated records as one batch, re-importing the same batch, and importing it again with 150 conflicting records.
 9. A scrub of every path row.
 
+Run the [workload](../../crates/crfty-engine/tests/history_storage_workload.rs) on each target platform with its temporary directory on the filesystem under test.
+
+```bash
+cargo test -p crfty-engine --release --locked --features contract-test-fixture --test history_storage_workload -- --ignored --test-threads=1 --nocapture
+```
+
 Correctness under crash is proven separately from timing. A terminal recording and an import batch are each interrupted before and after their durability boundary, and the reopened store holds all or none of each. A driver-level terminal test restarts the operational row log and asserts the terminal and observation together; the storage-only `AbortedRecord` step does not prove this boundary. Failure points also cover startup recovery, uncertain import retry, and operational compaction.
 
 Candidates must round-trip full-range `u64` facts and prove every numeric order and continuation without precision loss. Additional boundary cases include `Date` and recording sequence across the signed 64-bit limit and `Change` with before 1 and after `i64::MAX`, whose negative result exceeds signed 64-bit range. A populated History store with an unsupported operational payload must remain browsable while operational writes stop. Runtime-ID continuity includes reservations that have no History observation.
+
+## Linux release measurements
+
+Both candidates completed the 50,000-record workload in release builds on Debian 13 and ext4 with four available CPUs on a Ryzen 5 5600X host. Both used synchronized write-ahead logging. The closed databases occupied 78,929,920 bytes with rusqlite and 78,942,208 bytes with Turso. Turso also left a 32-byte log.
+
+| Operation | Rusqlite median / p95 | Turso median / p95 |
+| --- | ---: | ---: |
+| Reopen and read the first page | 10.6 / 11.6 ms | 14.9 / 15.3 ms |
+| Read page 400 from its cursor | 12.8 / 13.2 ms | 28.0 / 28.5 ms |
+| Search about 1 percent of rows | 31.6 / 33.3 ms | 56.9 / 58.3 ms |
+| Import 15,000 new records | 8.26 / 8.30 s | 132.29 / 135.86 s |
+| Re-import the same records | 2.37 / 2.41 s | 14.90 / 14.95 s |
+| Import with 150 conflicts | 2.35 / 2.37 s | 14.71 / 14.86 s |
+| Record one terminal observation | 15.4 / 27.6 ms | 32.0 / 32.5 ms |
+| Scrub every path | 94.6 / 97.5 ms | 165.4 / 165.6 ms |
+
+Reads used 21 trials per operation and writes used three. End-to-end first paint, Windows packaging, and migration rehearsals remain acceptance checks.
 
 ## Candidate mappings
 
