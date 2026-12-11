@@ -60,7 +60,7 @@ impl HistoryView {
             self.restart();
         }
         if let Some(task) = self.task.as_mut()
-            && let Some(result) = task.poll()
+            && let Some(result) = task.poll(context)
         {
             self.task = None;
             if self.requested {
@@ -534,7 +534,10 @@ impl TableDelegate for Rows<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
 
     use crfty_core::{
         ExecutionSettings, NativeObservation, ObservationId, ObservationPaths, Operation, RunId,
@@ -675,10 +678,45 @@ mod tests {
         harness.state_mut().changed = true;
         wait_for_page(&mut harness, first_page)?;
 
+        let reader = harness.state().engine.history_reader();
+        let context = harness.ctx.clone();
+        let (loaded, loaded_page) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
+        let view = &mut harness.state_mut().view;
+        view.request_page();
+        view.requested = true;
+        view.task = Some(Task::spawn(
+            &context,
+            "read stale History page",
+            move || {
+                let page = reader
+                    .browse(PageRequest {
+                        order: Order::Date,
+                        direction: Direction::Descending,
+                        outcomes: Some(BTreeSet::from([HistoryOutcome::Stopped])),
+                        search: Some("movie-002".to_owned()),
+                        after: None,
+                        limit: PAGE_SIZE,
+                    })
+                    .map_err(|error| error.to_string())?;
+                loaded
+                    .send(page.matched)
+                    .map_err(|error| error.to_string())?;
+                wait.recv_timeout(Duration::from_secs(3))
+                    .map_err(|error| error.to_string())?;
+                Ok(page)
+            },
+        )?);
+        assert_eq!(loaded_page.recv_timeout(Duration::from_secs(3))?, 1);
         harness
             .get_by_role_and_label(egui::Role::TextInput, "Search file names")
             .click();
         harness.event(egui::Event::Text("MOVIE-001".to_owned()));
+        harness.step();
+        assert_eq!(harness.state().view.search, "MOVIE-001");
+        assert!(harness.state().view.page.is_none());
+        assert!(harness.state().view.reading());
+        release.send(())?;
         wait_for_page(&mut harness, |page| page.matched == 1)?;
         harness.get_by_role_and_label(egui::Role::Row, "movie-001.mkv, Stopped");
 
