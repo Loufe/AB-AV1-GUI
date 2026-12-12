@@ -182,8 +182,7 @@ pub(super) fn run_session(
                 | Reply::Statistics(_)
                 | Reply::AnalysisQueued(_)
                 | Reply::BasicScan(_)
-                | Reply::Claimed(_)
-                | Reply::Imported { .. },
+                | Reply::Claimed(_),
             ) => {
                 return Err("reservation command returned an invalid reply".to_owned());
             }
@@ -218,15 +217,11 @@ pub(super) fn run_session(
             )?;
             continue;
         }
-        // The observed file's normalized spellings, matched against the
-        // parked import inbox by the reducer during preparation.
-        let import_paths = crate::history_import::import_path_candidates(&reserved.input);
         let prepared = commands.submit(Command::Worker(WorkerCommand::PrepareReserved {
             item_id: reserved.item_id,
             claim_id,
             run_id,
             observation,
-            import_paths,
         }));
         let job = prepared_job(prepared, |reason| {
             require_accepted(

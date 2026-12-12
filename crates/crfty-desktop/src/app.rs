@@ -12,11 +12,11 @@ use eframe::egui;
 
 use crate::{
     analysis::AnalysisView,
-    history::HistoryView,
+    history::{HistoryView, import::ImportSummary},
     queue::QueueView,
     runtime::{EventDrain, Health, Model, NoticeSeverity, Task, accepted, start_engine},
     settings::{PathField, SettingsView},
-    statistics::StatisticsView,
+    statistics::{Statistics, StatisticsView},
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,7 +54,13 @@ pub(crate) enum Completion {
     Message(String),
     Path(PathField, Option<PathBuf>),
     Queued(crfty_core::QueueAddSummary),
-    Statistics(Box<crfty_core::StatisticsPayload>),
+    HistoryImport(Result<ImportSummary, &'static str>),
+    Statistics(Statistics),
+}
+
+enum ActionSuccess {
+    Message(String),
+    HistoryImport(ImportSummary),
 }
 
 struct ActionTask {
@@ -65,7 +71,7 @@ struct ActionTask {
 
 struct Feedback {
     generation: Option<AnalysisGenerationId>,
-    result: Result<String, String>,
+    result: Result<ActionSuccess, String>,
 }
 
 enum Lane {
@@ -171,11 +177,12 @@ impl Actions {
                 true
             }
             Err(error) => {
+                tracing::warn!(%error, name, "Could not start desktop action");
                 self.feedback.insert(
                     view,
                     Feedback {
                         generation,
-                        result: Err(error),
+                        result: Err(format!("Could not start {name}. Try again.")),
                     },
                 );
                 false
@@ -215,7 +222,9 @@ impl Actions {
             };
             match result {
                 Ok(Completion::Done) => {}
-                Ok(Completion::Message(message)) => show_result(Ok(message)),
+                Ok(Completion::Message(message)) => {
+                    show_result(Ok(ActionSuccess::Message(message)))
+                }
                 Ok(Completion::Path(field, path)) => settings.choose_path(field, path),
                 Ok(Completion::Queued(summary)) => {
                     use std::fmt::Write as _;
@@ -229,7 +238,20 @@ impl Actions {
                     }
                     model.notice("Queue", NoticeSeverity::Info, message);
                 }
-                Ok(Completion::Statistics(statistics)) => model.statistics = Some(*statistics),
+                Ok(Completion::HistoryImport(Ok(summary))) => {
+                    let severity = if summary.has_conflicts() {
+                        NoticeSeverity::Warning
+                    } else {
+                        NoticeSeverity::Info
+                    };
+                    model.notice("History", severity, summary.message());
+                    show_result(Ok(ActionSuccess::HistoryImport(summary)));
+                }
+                Ok(Completion::HistoryImport(Err(message))) => {
+                    model.notice("History", NoticeSeverity::Warning, message.to_owned());
+                    show_result(Err(message.to_owned()));
+                }
+                Ok(Completion::Statistics(statistics)) => model.statistics = Some(statistics),
                 Err(error) => {
                     show_result(Err(error));
                     model.notice(
@@ -244,7 +266,8 @@ impl Actions {
 
     fn show_feedback(&self, ui: &mut egui::Ui, view: View) {
         match self.feedback.get(&view).map(|feedback| &feedback.result) {
-            Some(Ok(message)) => crate::display::status(ui, message, false),
+            Some(Ok(ActionSuccess::Message(message))) => crate::display::status(ui, message, false),
+            Some(Ok(ActionSuccess::HistoryImport(summary))) => summary.show(ui),
             Some(Err(message)) => crate::display::status(ui, message, true),
             None if [&self.control, &self.files]
                 .into_iter()
@@ -622,7 +645,11 @@ impl Desktop {
             match self.view {
                 View::Queue => self.queue.show(ui, &self.model, &mut self.actions),
                 View::Analysis => self.analysis.show(ui, &self.model, &mut self.actions),
-                View::History if self.engine.is_some() => self.history.show(ui, &mut self.actions),
+                View::History if self.engine.is_some() => self.history.show(
+                    ui,
+                    &mut self.actions,
+                    self.model.writable() && self.model.session == SessionState::Idle,
+                ),
                 View::History => {}
                 View::Statistics => self.statistics.show(ui, &self.model, &mut self.actions),
                 View::Settings => self.settings.show(ui, &self.model, &mut self.actions),
@@ -634,6 +661,9 @@ impl Desktop {
         });
     }
 }
+
+#[cfg(test)]
+mod history_import_tests;
 
 #[cfg(test)]
 mod notice_tests;
@@ -681,7 +711,7 @@ mod tests {
             View::Analysis,
             Feedback {
                 generation: Some(first),
-                result: Ok("Added 1 to the queue".to_owned()),
+                result: Ok(ActionSuccess::Message("Added 1 to the queue".to_owned())),
             },
         );
         actions.settle(&context, &mut settings, &mut model, true);
@@ -754,7 +784,10 @@ mod tests {
             .feedback
             .get(&View::Analysis)
             .ok_or("missing feedback")?;
-        assert_eq!(feedback.result, Err(REASON.to_owned()));
+        assert_eq!(
+            feedback.result.as_ref().err().map(String::as_str),
+            Some(REASON)
+        );
         assert_eq!(model.notices.len(), 1);
         let notice = model.notices.front().ok_or("missing action notice")?;
         assert_eq!(notice.source, "Analysis");

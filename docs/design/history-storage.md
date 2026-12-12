@@ -1,6 +1,6 @@
 # History storage
 
-Status: SQLite backs production operations and native terminal recording. Bounded desktop browsing, translated import, and released-version migrations remain open.
+SQLite backs production operations, native terminal recording, bounded desktop browsing, and translated import. Released-version migrations remain open.
 
 The synchronous driver is the only writer. It uses rusqlite to commit an operational delta row log and relational History tables in one database (ADR-004). Core owns fold and replay.
 

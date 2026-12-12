@@ -29,8 +29,8 @@ Crates split by dependency boundary under ADR-001. The synchronous driver and re
 | Job lifecycle, cancellation, and output settlement | `docs/design/lifecycle.md`; ADR-018 (unify job cancellation and completion; proposed), ADR-020 (own output promotion as a journaled transaction) |
 | ab-av1 adapter | ADR-003 (official CLI JSON search and direct FFmpeg encoding); ADR-021 (owned media processes) |
 | Desktop commands and events | [Desktop commands and events](design/event-stream.md); ADR-006 (use a native desktop frontend) |
-| History and statistics | `docs/HISTORY.md`; `docs/design/history-storage.md`; ADR-004 (persist state in an append-only journal); ADR-015 (project imported history separately) |
-| V2 history import | `docs/HISTORY_IMPORT.md`; ADR-015 (project imported history separately); ADR-025 (import history as keyed translated observations) |
+| History and statistics | `docs/HISTORY.md`; `docs/design/history-storage.md`; ADR-004 (persist state in an append-only journal) |
+| V2 history import | `docs/HISTORY_IMPORT.md`; ADR-025 (import history as keyed translated observations) |
 | Media tools | this file; ADR-023 (require a user-supplied FFmpeg toolchain) |
 | Privacy and logging | ADR-014 (scrub paths inside the log sink) |
 | Single-instance ownership | ADR-008 (take an engine-owned data-directory lock) |

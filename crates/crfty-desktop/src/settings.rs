@@ -191,13 +191,8 @@ impl SettingsView {
                 ui.heading("Privacy and maintenance");
                 path_field(ui, actions, PathField::Logs, &mut draft.log_folder);
                 ui.checkbox(&mut draft.privacy.anonymize_logs, "Anonymize paths in logs");
-                ui.add_enabled(
-                    false,
-                    egui::Checkbox::new(
-                        &mut draft.privacy.anonymize_history,
-                        "Anonymize History (unavailable)",
-                    ),
-                );
+                ui.checkbox(&mut draft.privacy.anonymize_history, "Omit file paths from new History entries and imports");
+                ui.label("Existing History and operational paths are unchanged.");
                 if ui
                     .add_enabled(actions.can_use_files(), egui::Button::new("Scrub existing logs…"))
                     .clicked()

@@ -18,19 +18,17 @@ use crate::{
     ContentKey, ConversionRun, Crf, CurrentFileIdentity, DecodeMode, DecodePreference,
     DefaultOutputMode, DestructiveIdentity, DestructiveObservation, DurableDelta, DurationMs,
     Effect, EphemeralDelta, ExecutionSettings, FailureFacts, FailureKind, FileRecord,
-    FileSystemFacts, FileSystemId, FileTimeNs, HistoryCommand, ImportPath, ImportedHistoryRecord,
-    ImportedProvenance, ItemOutcome, JobAction, JobPhase, JobProgress, JournalEnvelope,
-    JournalSequence, LocatedTool, LocatedTools, MediaContainer, MediaObservation, MediaTool,
-    Operation, OutputDelta, OutputRecoveryAction, OutputState, OutputTarget, OutputTransaction,
-    OverwriteDecision, ParkedResolution, ParkedStatus, PathBinding, PathHash, PhaseSpan,
-    ProbeFailure, ProjectionCommand, QualityMetric, QualityScore, QualityTarget, QueueAddRequest,
-    QueueCommand, QueueItemEdit, QueueItemId, QueueItemState, Replacement, RunId,
-    SearchMeasurement, SessionAggregates, SessionCommand, SessionState, Settings, SettingsCommand,
-    SkipReason, SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolCapability,
-    ToolLocationFailure, ToolPathSettings, ToolRevisions, ToolSource, ToolVerification,
-    ToolsCommand, UnixMillis, VideoCodec, VideoMeta, WorkerCommand, compaction_due,
-    compaction_quiescent, encode_record, encode_snapshot, observations, permitted_profiles,
-    recover_output, replay, resolve_parked, select_job_action,
+    FileSystemFacts, FileSystemId, FileTimeNs, ItemOutcome, JobAction, JobPhase, JobProgress,
+    JournalEnvelope, JournalSequence, LocatedTool, LocatedTools, MediaContainer, MediaObservation,
+    MediaTool, Operation, OutputDelta, OutputRecoveryAction, OutputState, OutputTarget,
+    OutputTransaction, OverwriteDecision, PathBinding, PathHash, PhaseSpan, ProbeFailure,
+    ProjectionCommand, QualityMetric, QualityScore, QualityTarget, QueueAddRequest, QueueCommand,
+    QueueItemEdit, QueueItemId, QueueItemState, Replacement, RunId, SearchMeasurement,
+    SessionAggregates, SessionCommand, SessionState, Settings, SettingsCommand, SkipReason,
+    SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolCapability, ToolLocationFailure,
+    ToolPathSettings, ToolRevisions, ToolSource, ToolVerification, ToolsCommand, UnixMillis,
+    VideoCodec, VideoMeta, WorkerCommand, compaction_due, compaction_quiescent, encode_record,
+    encode_snapshot, observations, permitted_profiles, recover_output, replay, select_job_action,
 };
 
 fn apply_ok(state: &mut AppState, command: Command) -> crate::Applied {
@@ -340,7 +338,6 @@ fn preparation_requires_verified_tools() {
             claim_id: job.claim_id,
             run_id: job.run_id,
             observation: None,
-            import_paths: Vec::new(),
         }),
     );
     assert!(prepared.reason.contains("not been verified"));
@@ -964,7 +961,6 @@ fn basic_scan_cache_hit_has_no_durable_write_and_stale_work_is_rejected() {
             path_hash: observation.path_hash.clone(),
             current: CurrentFileIdentity::Present(observation.binding.identity.clone()),
             timestamp_reliability: crate::TimestampReliability::Reliable,
-            import_paths: Vec::new(),
         }),
     );
     assert_eq!(
@@ -992,7 +988,6 @@ fn basic_scan_cache_hit_has_no_durable_write_and_stale_work_is_rejected() {
             path_hash: observation.path_hash,
             current: CurrentFileIdentity::Present(observation.binding.identity),
             timestamp_reliability: crate::TimestampReliability::Reliable,
-            import_paths: Vec::new(),
         }),
     );
 }
@@ -1017,7 +1012,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
         .expect("source record")
         .verdict = Some(crate::Verdict {
         kind: crate::VerdictKind::Converted {
-            output_content_key: Some(output.content_key.clone()),
+            output_content_key: output.content_key.clone(),
             input_size: Some(source.metadata.size_bytes),
             output_size: Some(output.destructive.size),
             encoding_time: None,
@@ -1026,7 +1021,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
             score: None,
             target: None,
         },
-        source_run: Some(run_id),
+        source_run: run_id,
         decided_at: UnixMillis(1_000),
     });
     state.durable.conversion_runs.insert(
@@ -1070,7 +1065,6 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
             path_hash: source.path_hash,
             current: CurrentFileIdentity::Present(output.destructive.clone()),
             timestamp_reliability: crate::TimestampReliability::Reliable,
-            import_paths: Vec::new(),
         }),
     );
     assert_eq!(
@@ -1096,11 +1090,6 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
             && output_content_key == &output.content_key
     ));
 
-    let import_path = ImportPath("root/movie.mkv".to_owned());
-    let mut imported = parked_record(ParkedStatus::Converted);
-    imported.size = Some(output.destructive.size);
-    imported.modified_ns = output.destructive.modified_ns;
-    state.durable.parked.insert(import_path.clone(), imported);
     let mut output_metadata = source.metadata.clone();
     output_metadata.codec = VideoCodec::Av1;
     output_metadata.size_bytes = output.destructive.size;
@@ -1113,67 +1102,12 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
         },
         metadata: output_metadata,
     };
-    assert_eq!(
-        apply_ok(
-            &mut state,
-            Command::Analysis(AnalysisCommand::ObserveFile {
-                generation: AnalysisGenerationId(1),
-                row_id: AnalysisRowId(1),
-                observation: Box::new(observed_output),
-                import_paths: vec![import_path],
-            }),
-        )
-        .reply,
-        SuccessReply::BasicScan(BasicScanDisposition::Complete)
-    );
-    let source_record = state
-        .durable
-        .records
-        .get(&source.binding.content_key)
-        .expect("source record after output observation");
-    assert!(source_record.imported.is_some());
-    assert_eq!(
-        source_record
-            .verdict
-            .as_ref()
-            .and_then(|verdict| verdict.source_run),
-        Some(run_id)
-    );
-    assert!(
-        state
-            .durable
-            .records
-            .get(&output.content_key)
-            .is_some_and(|record| record.imported.is_none())
-    );
-    assert_eq!(crate::statistics(&state.durable, 0).converted_files, 1);
-}
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn basic_scan_observation_adopts_import_after_media_write() {
-    let mut state = basic_scan_state();
-    let observation = media_observation("imported");
-    let import_path = ImportPath("root/movie.mkv".to_owned());
-    let mut parked = parked_record(ParkedStatus::Analyzed);
-    parked.size = Some(observation.metadata.size_bytes);
-    parked.modified_ns = observation.binding.identity.modified_ns;
-    parked.video_codec = Some(observation.metadata.codec.clone());
-    parked.width = Some(observation.metadata.width);
-    parked.height = Some(observation.metadata.height);
-    parked.duration_ms = Some(observation.metadata.duration_ms);
-    state
-        .durable
-        .parked
-        .insert(import_path.clone(), parked.clone());
-
     let applied = apply_ok(
         &mut state,
         Command::Analysis(AnalysisCommand::ObserveFile {
             generation: AnalysisGenerationId(1),
             row_id: AnalysisRowId(1),
-            observation: Box::new(observation.clone()),
-            import_paths: vec![import_path.clone()],
+            observation: Box::new(observed_output),
         }),
     );
     assert_eq!(
@@ -1182,75 +1116,27 @@ fn basic_scan_observation_adopts_import_after_media_write() {
     );
     assert!(matches!(
         applied.durable.as_slice(),
-        [
-            DurableDelta::MediaObserved { .. },
-            DurableDelta::ParkedAdopted { import_path: adopted, imported, .. }
-        ] if adopted == &import_path && imported == &parked
+        [DurableDelta::MediaObserved { .. }]
     ));
-    assert!(!state.durable.parked.contains_key(&import_path));
-    let record = state
+    let source_record = state
         .durable
         .records
-        .get(&observation.binding.content_key)
-        .expect("adopted record");
+        .get(&source.binding.content_key)
+        .expect("source record after output observation");
     assert_eq!(
-        record
-            .imported
+        source_record
+            .verdict
             .as_ref()
-            .map(|provenance| &provenance.record),
-        Some(&parked)
+            .map(|verdict| verdict.source_run),
+        Some(run_id)
     );
-    assert!(record.analyses.is_empty());
-}
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn basic_scan_adopts_sparse_conversion_without_manufacturing_summary_fields() {
-    let mut state = basic_scan_state();
-    let observation = media_observation("sparse-import");
-    let import_path = ImportPath("root/movie.mkv".to_owned());
-    let mut parked = parked_record(ParkedStatus::Converted);
-    parked.output_size = None;
-    parked.encoding_time = None;
-    parked.crf = None;
-    parked.vmaf = None;
-    parked.target = None;
-    parked.video_codec = None;
-    parked.width = None;
-    parked.height = None;
-    parked.duration_ms = None;
-    state.durable.parked.insert(import_path.clone(), parked);
-
-    assert_eq!(
-        apply_ok(
-            &mut state,
-            Command::Analysis(AnalysisCommand::ObserveFile {
-                generation: AnalysisGenerationId(1),
-                row_id: AnalysisRowId(1),
-                observation: Box::new(observation.clone()),
-                import_paths: vec![import_path],
-            }),
-        )
-        .reply,
-        SuccessReply::BasicScan(BasicScanDisposition::Complete)
+    assert!(
+        state
+            .durable
+            .records
+            .get(&output.content_key)
+            .is_some_and(|record| record.metadata.codec == VideoCodec::Av1)
     );
-    let verdict = state
-        .durable
-        .records
-        .get(&observation.binding.content_key)
-        .and_then(|record| record.verdict.as_ref())
-        .expect("sparse adopted verdict");
-    assert!(matches!(
-        verdict.kind,
-        crate::VerdictKind::Converted {
-            output_size: None,
-            encoding_time: None,
-            crf: None,
-            score: None,
-            target: None,
-            ..
-        }
-    ));
 }
 
 #[test]
@@ -1264,7 +1150,6 @@ fn basic_scan_refresh_failure_keeps_the_previous_success() {
                 generation: AnalysisGenerationId(1),
                 row_id: AnalysisRowId(1),
                 observation: Box::new(observation.clone()),
-                import_paths: Vec::new(),
             }),
         )
         .reply,
@@ -1335,7 +1220,6 @@ fn observe_row(
             generation: AnalysisGenerationId(1),
             row_id: AnalysisRowId(row_id),
             observation: Box::new(observation.clone()),
-            import_paths: Vec::new(),
         }),
     );
     assert_eq!(
@@ -1495,57 +1379,6 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
     );
     assert_eq!(finished.reply, SuccessReply::Accepted);
     assert!(analysis_rows_in(&finished).is_empty());
-}
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn an_adopted_verdict_is_published_in_the_row_it_arrives_with() {
-    let mut state = basic_scan_state();
-    let observation = media_observation("imported");
-    let import_path = ImportPath("root/movie.mkv".to_owned());
-    let mut parked = parked_record(ParkedStatus::NotWorthwhile);
-    parked.size = Some(observation.metadata.size_bytes);
-    parked.modified_ns = observation.binding.identity.modified_ns;
-    parked.requested_target = Some(state.execution.requested_target);
-    parked.floor_target = Some(state.execution.fallback_floor);
-    state.durable.parked.insert(import_path.clone(), parked);
-
-    let applied = apply_ok(
-        &mut state,
-        Command::Analysis(AnalysisCommand::ObserveFile {
-            generation: AnalysisGenerationId(1),
-            row_id: AnalysisRowId(1),
-            observation: Box::new(observation),
-            import_paths: vec![import_path],
-        }),
-    );
-    assert!(matches!(
-        applied.durable.as_slice(),
-        [
-            DurableDelta::MediaObserved { .. },
-            DurableDelta::ParkedAdopted { .. }
-        ]
-    ));
-    let rows = analysis_rows_in(&applied);
-    assert_eq!(rows.len(), 1);
-    let published = rows
-        .first()
-        .and_then(|rows| rows.first())
-        .and_then(|row| match &row.entry {
-            AnalysisRowEntry::File {
-                scan: AnalysisFileScan::Scanned { status, .. },
-            } => Some(status.as_ref().clone()),
-            _ => None,
-        })
-        .expect("published scanned row");
-    assert_eq!(
-        published.convert,
-        crate::RowEligibility::Skip {
-            reason: SkipReason::NotWorthwhile { source_run: None },
-        }
-    );
-    assert_eq!(published.historical, crate::HistoricalLevel::Analyzed);
-    assert_eq!(row_status(&state, 1), Some(published));
 }
 
 #[test]
@@ -1819,7 +1652,6 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(moved_observation)),
-            import_paths: Vec::new(),
         }),
     );
     assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
@@ -1860,7 +1692,6 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
             claim_id: ClaimId(3),
             run_id: RunId(4),
             observation: Some(Box::new(media_observation("same-content"))),
-            import_paths: Vec::new(),
         }),
     );
     let SuccessReply::Claimed(Some(job)) = prepared.reply else {
@@ -2210,7 +2041,6 @@ fn media_record_and_analysis_checkpoint_replay_as_one_state() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(media_observation("durable-content"))),
-            import_paths: Vec::new(),
         }),
     );
     let _recorded = apply_and_journal(
@@ -2373,7 +2203,6 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(observation)),
-            import_paths: Vec::new(),
         }),
     );
     assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
@@ -2661,7 +2490,6 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(observation)),
-            import_paths: Vec::new(),
         }),
     );
     assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
@@ -2893,7 +2721,6 @@ fn failed_terminal_invariants_check_conflict_state_and_diagnostic_bound() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(media_observation("failed-content"))),
-            import_paths: Vec::new(),
         }),
     );
     assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
@@ -3046,7 +2873,6 @@ fn incomplete_media_and_content_size_changes_fail_live_replay_and_snapshots()
                 generation: AnalysisGenerationId(1),
                 row_id: AnalysisRowId(1),
                 observation: invalid,
-                import_paths: Vec::new(),
             }),
             delta.clone(),
             false,
@@ -3202,7 +3028,6 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(prepared_video())),
-            import_paths: Vec::new(),
         }),
     );
     assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
@@ -3349,7 +3174,6 @@ fn started_requires_the_same_prepared_claim_in_live_state_and_replay()
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: None,
-            import_paths: Vec::new(),
         }),
     );
     assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
@@ -3893,37 +3717,6 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn replay_rejects_adoption_when_carried_facts_do_not_match_parked_record() {
-    let import_path = ImportPath("c:/videos/imported.mkv".to_owned());
-    let parked = parked_record(ParkedStatus::Converted);
-    let mut mismatched = parked.clone();
-    mismatched.output_size = Some(123);
-    let observation = media_observation("imported-content");
-    let envelope = JournalEnvelope {
-        sequence: JournalSequence(0),
-        deltas: vec![
-            DurableDelta::HistoryImported {
-                records: vec![(import_path.clone(), parked)],
-            },
-            DurableDelta::MediaObserved {
-                observation: Box::new(observation.clone()),
-            },
-            DurableDelta::ParkedAdopted {
-                import_path,
-                content_key: observation.binding.content_key,
-                imported: mismatched,
-                verdict: None,
-            },
-        ],
-    };
-
-    let replayed = replay(&encode_record(&envelope).expect("journal record"));
-    assert!(replayed.corruption.is_some());
-    assert_eq!(replayed.state, crate::DurableState::default());
-}
-
-#[test]
 fn recovery_covers_every_destructive_boundary() {
     let started = transaction(OutputState::Started, Replacement::KeepOriginal);
     let started_facts = FileSystemFacts {
@@ -4127,7 +3920,6 @@ fn reserve_and_prepare_observed(
             claim_id: job.claim_id,
             run_id: job.run_id,
             observation: observation.map(Box::new),
-            import_paths: Vec::new(),
         }),
     )
 }
@@ -4239,7 +4031,7 @@ fn decisive_outcomes_upsert_the_record_verdict() {
         record_verdict(&state),
         Some(crate::Verdict {
             kind: crate::VerdictKind::Converted {
-                output_content_key: Some(ContentKey("ck-out".to_owned())),
+                output_content_key: ContentKey("ck-out".to_owned()),
                 input_size: None,
                 output_size: None,
                 encoding_time: None,
@@ -4248,7 +4040,7 @@ fn decisive_outcomes_upsert_the_record_verdict() {
                 score: None,
                 target: None,
             },
-            source_run: Some(RunId(3)),
+            source_run: RunId(3),
             decided_at: UnixMillis(5_000),
         })
     );
@@ -4282,7 +4074,7 @@ fn decisive_outcomes_upsert_the_record_verdict() {
                 requested: execution().requested_target,
                 floor: execution().fallback_floor,
             },
-            source_run: Some(RunId(3)),
+            source_run: RunId(3),
             decided_at: UnixMillis(6_000),
         })
     );
@@ -4371,7 +4163,7 @@ fn latest_decisive_run_wins_the_verdict() {
         .verdict
         .clone()
         .expect("standing verdict");
-    assert_eq!(verdict.source_run, Some(RunId(9)));
+    assert_eq!(verdict.source_run, RunId(9));
     assert!(matches!(
         verdict.kind,
         crate::VerdictKind::NotWorthwhile { .. }
@@ -4382,7 +4174,7 @@ fn latest_decisive_run_wins_the_verdict() {
 fn verdict_freshness_is_a_full_identity_match_against_the_settled_output() {
     let converted = crate::Verdict {
         kind: crate::VerdictKind::Converted {
-            output_content_key: Some(ContentKey("ck-out".to_owned())),
+            output_content_key: ContentKey("ck-out".to_owned()),
             input_size: None,
             output_size: None,
             encoding_time: None,
@@ -4391,7 +4183,7 @@ fn verdict_freshness_is_a_full_identity_match_against_the_settled_output() {
             score: None,
             target: None,
         },
-        source_run: Some(RunId(3)),
+        source_run: RunId(3),
         decided_at: UnixMillis(5_000),
     };
     let settled = destructive("out", 42);
@@ -4468,7 +4260,7 @@ fn verdict_freshness_is_a_full_identity_match_against_the_settled_output() {
             requested: QualityTarget(95),
             floor: QualityTarget(90),
         },
-        source_run: Some(RunId(3)),
+        source_run: RunId(3),
         decided_at: UnixMillis(5_000),
     };
     assert!(crate::verdict_applies(
@@ -4510,7 +4302,7 @@ fn enqueue_fixture(
 fn converted_verdict(source_run: RunId) -> crate::Verdict {
     crate::Verdict {
         kind: crate::VerdictKind::Converted {
-            output_content_key: Some(ContentKey("ck-out".to_owned())),
+            output_content_key: ContentKey("ck-out".to_owned()),
             input_size: None,
             output_size: None,
             encoding_time: None,
@@ -4519,7 +4311,7 @@ fn converted_verdict(source_run: RunId) -> crate::Verdict {
             score: None,
             target: None,
         },
-        source_run: Some(source_run),
+        source_run,
         decided_at: UnixMillis(5_000),
     }
 }
@@ -4532,7 +4324,7 @@ fn not_worthwhile_verdict(source_run: RunId) -> crate::Verdict {
             requested: execution.requested_target,
             floor: execution.fallback_floor,
         },
-        source_run: Some(source_run),
+        source_run,
         decided_at: UnixMillis(5_000),
     }
 }
@@ -4564,7 +4356,7 @@ fn enqueue_disposition_is_verdict_aware_and_identity_gated() {
             Operation::Convert,
             AnalysisIntent::ReuseIfFresh,
             Some(SkipReason::NotWorthwhile {
-                source_run: Some(RunId(9)),
+                source_run: RunId(9),
             }),
         ),
         // Analyze adds are never verdict-filtered.
@@ -4630,7 +4422,7 @@ fn enqueue_disposition_is_verdict_aware_and_identity_gated() {
             AnalysisIntent::ReuseIfFresh,
         ),
         Some(SkipReason::ProbableDuplicate {
-            source_run: Some(RunId(9)),
+            source_run: RunId(9),
         })
     );
     for reliability in [
@@ -4677,7 +4469,7 @@ fn enqueue_recognizes_the_replace_mode_output_without_a_fresh_binding() {
             AnalysisIntent::ReuseIfFresh,
         ),
         Some(SkipReason::AlreadyConverted {
-            source_run: Some(RunId(9)),
+            source_run: RunId(9),
         })
     );
     for reliability in [
@@ -4833,7 +4625,7 @@ fn claim_short_circuits_content_with_a_decisive_verdict() {
         ),
         JobAction::Skip {
             reason: SkipReason::ProbableDuplicate {
-                source_run: Some(RunId(4)),
+                source_run: RunId(4),
             },
         }
     );
@@ -4896,7 +4688,7 @@ fn claim_short_circuits_content_with_a_decisive_verdict() {
         ),
         JobAction::Skip {
             reason: SkipReason::ProbableDuplicate {
-                source_run: Some(RunId(4)),
+                source_run: RunId(4),
             },
         }
     );
@@ -4929,7 +4721,7 @@ fn claim_not_worthwhile_skip_respects_the_fallback_floor() {
         ),
         JobAction::Skip {
             reason: SkipReason::NotWorthwhile {
-                source_run: Some(RunId(4)),
+                source_run: RunId(4),
             },
         }
     );
@@ -4979,7 +4771,7 @@ fn enqueue_time_skip_reasons_are_never_terminal_outcomes() {
     for reason in [
         SkipReason::AlreadyQueued,
         SkipReason::AlreadyConverted {
-            source_run: Some(RunId(9)),
+            source_run: RunId(9),
         },
     ] {
         assert!(
@@ -5038,7 +4830,7 @@ fn add_many_judges_each_request_and_reports_one_summary() {
             skipped: vec![
                 (
                     SkipReason::ProbableDuplicate {
-                        source_run: Some(RunId(9))
+                        source_run: RunId(9)
                     },
                     1
                 ),
@@ -5565,7 +5357,6 @@ fn retry_flows_through_the_next_reservation_and_replays() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: None,
-            import_paths: Vec::new(),
         }),
     );
     assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
@@ -6031,7 +5822,6 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(media_observation("refresh-content"))),
-            import_paths: Vec::new(),
         }),
     );
     let _recorded = apply_and_journal(
@@ -6086,7 +5876,6 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
             claim_id: ClaimId(3),
             run_id: RunId(4),
             observation: Some(Box::new(media_observation("refresh-content"))),
-            import_paths: Vec::new(),
         }),
     );
     let SuccessReply::Claimed(Some(job)) = prepared.reply else {
@@ -6152,7 +5941,6 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(media_observation("ladder-content"))),
-            import_paths: Vec::new(),
         }),
     );
     let SuccessReply::Claimed(Some(job)) = prepared.reply else {
@@ -6305,7 +6093,6 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(prepared_video())),
-            import_paths: Vec::new(),
         }),
         Command::Worker(WorkerCommand::Started {
             item_id: QueueItemId(1),
@@ -6465,7 +6252,7 @@ fn file_record_round_trips_through_json() {
             input_size: Some(10_000),
             output_size: Some(9_500),
         },
-        source_run: Some(RunId(11)),
+        source_run: RunId(11),
         decided_at: UnixMillis(4_000),
     });
     // serde_json rejects non-string map keys, so the profile-keyed index must
@@ -6527,721 +6314,6 @@ fn statistics_request_accepts_offsets_at_the_validation_boundaries() {
         assert_eq!(payload.utc_offset_minutes, offset);
         assert_eq!(state, AppState::default());
     }
-}
-/// A parked record whose stamp matches `media_observation` (size 10_000,
-/// mtime 1 ns) with a full summary.
-fn parked_record(status: ParkedStatus) -> ImportedHistoryRecord {
-    ImportedHistoryRecord {
-        status,
-        size: Some(10_000),
-        modified_ns: Some(FileTimeNs(1)),
-        video_codec: Some(VideoCodec::H264),
-        width: Some(1_280),
-        height: Some(720),
-        duration_ms: Some(60_000),
-        output_size: Some(4_000),
-        encoding_time: Some(DurationMs(120_000)),
-        crf: Some(Crf(30_000)),
-        vmaf: Some(QualityScore(9_512)),
-        target: Some(QualityTarget(95)),
-        requested_target: Some(QualityTarget(94)),
-        floor_target: Some(QualityTarget(91)),
-        decided_at: UnixMillis(1_000),
-    }
-}
-
-#[test]
-fn resolve_parked_adopts_on_stamp_match_by_status() {
-    let observation = media_observation("adopt-content");
-
-    // Decisive statuses adopt their verdict with an import-shaped summary.
-    let converted = resolve_parked(&parked_record(ParkedStatus::Converted), &observation);
-    let ParkedResolution::Adopt {
-        verdict: Some(verdict),
-    } = converted
-    else {
-        panic!("converted stamp match must adopt a verdict");
-    };
-    assert_eq!(verdict.source_run, None);
-    assert_eq!(verdict.decided_at, UnixMillis(1_000));
-    assert_eq!(
-        verdict.kind,
-        crate::VerdictKind::Converted {
-            output_content_key: None,
-            input_size: Some(10_000),
-            output_size: Some(4_000),
-            encoding_time: Some(DurationMs(120_000)),
-            crf: Some(Crf(30_000)),
-            metric: QualityMetric::Vmaf,
-            score: Some(QualityScore(9_512)),
-            target: Some(QualityTarget(95)),
-        }
-    );
-
-    let not_worthwhile = resolve_parked(&parked_record(ParkedStatus::NotWorthwhile), &observation);
-    let ParkedResolution::Adopt {
-        verdict: Some(verdict),
-    } = not_worthwhile
-    else {
-        panic!("not-worthwhile stamp match must adopt a verdict");
-    };
-    assert_eq!(
-        verdict.kind,
-        crate::VerdictKind::NotWorthwhile {
-            metric: QualityMetric::Vmaf,
-            requested: QualityTarget(94),
-            floor: QualityTarget(91),
-        }
-    );
-
-    // Indecisive statuses adopt provenance only.
-    for status in [ParkedStatus::Scanned, ParkedStatus::Analyzed] {
-        assert_eq!(
-            resolve_parked(&parked_record(status), &observation),
-            ParkedResolution::Adopt { verdict: None }
-        );
-    }
-
-    // A missing end takes its default, clamped against the end present.
-    let mut requested_only = parked_record(ParkedStatus::NotWorthwhile);
-    requested_only.requested_target = Some(QualityTarget(85));
-    requested_only.floor_target = None;
-    let ParkedResolution::Adopt {
-        verdict: Some(verdict),
-    } = resolve_parked(&requested_only, &observation)
-    else {
-        panic!("a requested-only record adopts");
-    };
-    assert_eq!(
-        verdict.kind,
-        crate::VerdictKind::NotWorthwhile {
-            metric: QualityMetric::Vmaf,
-            requested: QualityTarget(85),
-            floor: QualityTarget(85),
-        }
-    );
-
-    // Missing targets fall back to the default target constants.
-    let mut bare = parked_record(ParkedStatus::NotWorthwhile);
-    bare.requested_target = None;
-    bare.floor_target = None;
-    let ParkedResolution::Adopt {
-        verdict: Some(verdict),
-    } = resolve_parked(&bare, &observation)
-    else {
-        panic!("missing targets still adopt");
-    };
-    assert_eq!(
-        verdict.kind,
-        crate::VerdictKind::NotWorthwhile {
-            metric: QualityMetric::Vmaf,
-            requested: crate::DEFAULT_VMAF_TARGET,
-            floor: crate::MIN_VMAF_FALLBACK_TARGET,
-        }
-    );
-}
-
-#[test]
-fn parked_not_worthwhile_range_stays_ordered() {
-    let mut record = parked_record(ParkedStatus::NotWorthwhile);
-    for (requested, floor, expected) in [
-        (Some(94), Some(91), (94, 91)),
-        (Some(85), None, (85, 85)),
-        (Some(97), None, (97, 90)),
-        (None, Some(97), (97, 97)),
-        (None, Some(80), (95, 80)),
-        (None, None, (95, 90)),
-    ] {
-        record.requested_target = requested.map(QualityTarget);
-        record.floor_target = floor.map(QualityTarget);
-        assert!(record.validate().is_ok());
-        assert_eq!(
-            record.not_worthwhile_range(),
-            (QualityTarget(expected.0), QualityTarget(expected.1))
-        );
-    }
-}
-
-#[test]
-fn parked_record_validation_rejects_out_of_range_quality() {
-    let valid = parked_record(ParkedStatus::Converted);
-    assert!(valid.validate().is_ok());
-    let mut inverted = valid.clone();
-    inverted.requested_target = Some(QualityTarget(90));
-    inverted.floor_target = Some(QualityTarget(95));
-    let mut score = valid.clone();
-    score.vmaf = Some(QualityScore(10_001));
-    let mut target = valid;
-    target.target = Some(QualityTarget(101));
-    for record in [inverted, score, target] {
-        assert!(record.validate().is_err());
-    }
-}
-
-#[test]
-fn resolve_parked_stamp_tolerance_and_retirement() {
-    let observation = media_observation("adopt-content");
-
-    // Modification time within one second still matches.
-    let mut drifted = parked_record(ParkedStatus::Scanned);
-    drifted.modified_ns = Some(FileTimeNs(1 + crate::IMPORT_MTIME_TOLERANCE_NS));
-    assert_eq!(
-        resolve_parked(&drifted, &observation),
-        ParkedResolution::Adopt { verdict: None }
-    );
-    let mut beyond = parked_record(ParkedStatus::Scanned);
-    beyond.modified_ns = Some(FileTimeNs(2 + crate::IMPORT_MTIME_TOLERANCE_NS));
-    assert_eq!(
-        resolve_parked(&beyond, &observation),
-        ParkedResolution::Retire
-    );
-
-    // A record missing either stamp half never matches.
-    let mut sizeless = parked_record(ParkedStatus::Scanned);
-    sizeless.size = None;
-    assert_eq!(
-        resolve_parked(&sizeless, &observation),
-        ParkedResolution::Retire
-    );
-    let mut timeless = parked_record(ParkedStatus::Scanned);
-    timeless.modified_ns = None;
-    assert_eq!(
-        resolve_parked(&timeless, &observation),
-        ParkedResolution::Retire
-    );
-
-    // Replace-mode: a converted record whose stamp mismatches still adopts
-    // when the file now at the path is AV1 — it IS the conversion's output.
-    let mut replaced = parked_record(ParkedStatus::Converted);
-    replaced.size = Some(99_999);
-    let mut av1_observation = media_observation("adopt-content");
-    av1_observation.metadata.codec = VideoCodec::Av1;
-    let ParkedResolution::Adopt {
-        verdict: Some(verdict),
-    } = resolve_parked(&replaced, &av1_observation)
-    else {
-        panic!("replace-mode output must adopt the converted verdict");
-    };
-    assert!(matches!(verdict.kind, crate::VerdictKind::Converted { .. }));
-    // The same mismatch against a non-AV1 file retires the claim.
-    assert_eq!(
-        resolve_parked(&replaced, &observation),
-        ParkedResolution::Retire
-    );
-}
-
-#[test]
-fn imported_provenance_priority_is_total_and_deterministic() {
-    let current = ImportedProvenance {
-        import_path: ImportPath("c:/videos/z.mkv".to_owned()),
-        record: parked_record(ParkedStatus::Analyzed),
-    };
-    let stronger = ImportedProvenance {
-        import_path: ImportPath("c:/videos/y.mkv".to_owned()),
-        record: parked_record(ParkedStatus::Converted),
-    };
-    assert!(stronger.outranks(&current));
-
-    let smaller_path = ImportedProvenance {
-        import_path: ImportPath("c:/videos/a.mkv".to_owned()),
-        record: parked_record(ParkedStatus::Converted),
-    };
-    assert!(smaller_path.outranks(&stronger));
-
-    let mut newest = parked_record(ParkedStatus::Scanned);
-    newest.decided_at = UnixMillis(1_001);
-    let newer = ImportedProvenance {
-        import_path: ImportPath("c:/videos/zz.mkv".to_owned()),
-        record: newest,
-    };
-    assert!(newer.outranks(&smaller_path));
-}
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn history_deltas_fold_park_adopt_and_retire() {
-    let mut state = crate::DurableState::default();
-    let key_a = ImportPath("c:/videos/a.mkv".to_owned());
-    let key_b = ImportPath("c:/videos/b.mkv".to_owned());
-    crate::fold(
-        &mut state,
-        &DurableDelta::HistoryImported {
-            records: vec![
-                (key_a.clone(), parked_record(ParkedStatus::Converted)),
-                (key_b.clone(), parked_record(ParkedStatus::Scanned)),
-            ],
-        },
-    );
-    assert_eq!(state.parked.len(), 2);
-
-    let observation = media_observation("adopt-content");
-    crate::fold(
-        &mut state,
-        &DurableDelta::MediaObserved {
-            observation: Box::new(observation.clone()),
-        },
-    );
-    let adopted_verdict = crate::Verdict {
-        kind: crate::VerdictKind::NotWorthwhile {
-            metric: QualityMetric::Vmaf,
-            requested: QualityTarget(95),
-            floor: QualityTarget(90),
-        },
-        source_run: None,
-        decided_at: UnixMillis(1_000),
-    };
-    crate::fold(
-        &mut state,
-        &DurableDelta::ParkedAdopted {
-            import_path: key_a.clone(),
-            content_key: observation.binding.content_key.clone(),
-            imported: parked_record(ParkedStatus::Converted),
-            verdict: Some(adopted_verdict.clone()),
-        },
-    );
-    let record = state
-        .records
-        .get(&observation.binding.content_key)
-        .expect("content record");
-    assert_eq!(
-        record
-            .imported
-            .as_ref()
-            .map(|imported| &imported.import_path),
-        Some(&key_a)
-    );
-    assert_eq!(record.verdict, Some(adopted_verdict.clone()));
-    assert!(!state.parked.contains_key(&key_a));
-
-    // Adoption without a verdict keeps the standing one.
-    crate::fold(
-        &mut state,
-        &DurableDelta::ParkedAdopted {
-            import_path: key_b.clone(),
-            content_key: observation.binding.content_key.clone(),
-            imported: parked_record(ParkedStatus::Scanned),
-            verdict: None,
-        },
-    );
-    let record = state
-        .records
-        .get(&observation.binding.content_key)
-        .expect("content record");
-    assert_eq!(
-        record
-            .imported
-            .as_ref()
-            .map(|imported| &imported.import_path),
-        Some(&key_a)
-    );
-    assert_eq!(record.verdict, Some(adopted_verdict));
-    assert!(state.parked.is_empty());
-    assert_eq!(state.adopted_imports.len(), 2);
-    assert!(state.adopted_imports.contains(&key_a));
-    assert!(state.adopted_imports.contains(&key_b));
-
-    let encoded = serde_json::to_string(&state).expect("serialize adopted import guards");
-    let restarted: crate::DurableState =
-        serde_json::from_str(&encoded).expect("deserialize adopted import guards");
-    assert_eq!(restarted.adopted_imports, state.adopted_imports);
-
-    // Retirement just drops the parked entry.
-    let key_c = ImportPath("c:/videos/c.mkv".to_owned());
-    crate::fold(
-        &mut state,
-        &DurableDelta::HistoryImported {
-            records: vec![(key_c.clone(), parked_record(ParkedStatus::Scanned))],
-        },
-    );
-    crate::fold(
-        &mut state,
-        &DurableDelta::ParkedRetired { import_path: key_c },
-    );
-    assert!(state.parked.is_empty());
-}
-
-fn imports_with_invalid_quality() -> [ImportedHistoryRecord; 2] {
-    [
-        ImportedHistoryRecord {
-            vmaf: Some(QualityScore(10_001)),
-            ..parked_record(ParkedStatus::Converted)
-        },
-        ImportedHistoryRecord {
-            requested_target: Some(QualityTarget(90)),
-            floor_target: Some(QualityTarget(95)),
-            ..parked_record(ParkedStatus::NotWorthwhile)
-        },
-    ]
-}
-
-#[test]
-fn import_quality_agrees_at_live_batch_and_replay_boundaries()
--> Result<(), Box<dyn std::error::Error>> {
-    for (record, accepted) in imports_with_invalid_quality()
-        .into_iter()
-        .map(|record| (record, false))
-        .chain(std::iter::once((
-            parked_record(ParkedStatus::Converted),
-            true,
-        )))
-    {
-        let records = vec![(ImportPath("/fixtures/import.mkv".to_owned()), record)];
-        let mut state = AppState::default();
-        let before = state.clone();
-        let live = crate::apply(
-            &mut state,
-            Command::History(HistoryCommand::Import {
-                records: records.clone(),
-            }),
-        );
-        let delta = DurableDelta::HistoryImported { records };
-        let batch = crate::apply_durable_batch(&before.durable, std::slice::from_ref(&delta));
-        let bytes = encode_record(&JournalEnvelope {
-            sequence: JournalSequence(0),
-            deltas: vec![delta.clone()],
-        })?;
-        let restored = replay(&bytes);
-        assert_eq!(live.is_ok(), accepted);
-        assert_eq!(batch.is_ok(), accepted);
-        assert_eq!(restored.corruption.is_none(), accepted);
-        if accepted {
-            let applied = live.map_err(|rejection| rejection.reason)?;
-            assert_eq!(
-                applied.reply,
-                SuccessReply::Imported {
-                    parked: 1,
-                    skipped: 0,
-                }
-            );
-            assert_eq!(applied.durable, vec![delta]);
-            let batch = batch?;
-            assert_eq!(batch.state, state.durable);
-            assert!(batch.recordings.is_empty());
-            assert_eq!(restored.state, state.durable);
-            assert_eq!(restored.next_sequence, JournalSequence(1));
-        } else {
-            assert_eq!(state, before);
-            assert_eq!(restored.state, before.durable);
-            assert_eq!(restored.next_sequence, JournalSequence(0));
-            assert_eq!(restored.valid_prefix_len, 0);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn import_quality_rejects_the_whole_batch_when_a_record_is_invalid()
--> Result<(), Box<dyn std::error::Error>> {
-    for invalid in imports_with_invalid_quality() {
-        let mut state = AppState::default();
-        apply_ok(
-            &mut state,
-            Command::History(HistoryCommand::Import {
-                records: vec![(
-                    ImportPath("/fixtures/existing.mkv".to_owned()),
-                    parked_record(ParkedStatus::Converted),
-                )],
-            }),
-        );
-        let before = state.clone();
-        let records = vec![
-            (
-                ImportPath("/fixtures/valid.mkv".to_owned()),
-                parked_record(ParkedStatus::Converted),
-            ),
-            (ImportPath("/fixtures/invalid.mkv".to_owned()), invalid),
-        ];
-        let rejected = apply_rejected(
-            &mut state,
-            Command::History(HistoryCommand::Import {
-                records: records.clone(),
-            }),
-        );
-        assert!(rejected.reason.starts_with("invalid imported history:"));
-        assert_eq!(state, before);
-        let delta = DurableDelta::HistoryImported { records };
-        assert!(crate::apply_durable_batch(&before.durable, std::slice::from_ref(&delta)).is_err());
-        let mut bytes =
-            encode_snapshot("test", UnixMillis(0), JournalSequence(7), &before.durable)?;
-        let valid_prefix_len = bytes.len();
-        bytes.extend(encode_record(&JournalEnvelope {
-            sequence: JournalSequence(7),
-            deltas: vec![delta],
-        })?);
-        let restored = replay(&bytes);
-        assert!(restored.corruption.is_some());
-        assert_eq!(restored.state, before.durable);
-        assert_eq!(restored.next_sequence, JournalSequence(7));
-        assert_eq!(restored.valid_prefix_len, valid_prefix_len);
-    }
-    Ok(())
-}
-
-#[test]
-fn import_quality_is_validated_in_parked_and_adopted_snapshots() -> Result<(), serde_json::Error> {
-    for (record, accepted) in imports_with_invalid_quality()
-        .into_iter()
-        .map(|record| (record, false))
-        .chain(std::iter::once((
-            parked_record(ParkedStatus::Converted),
-            true,
-        )))
-    {
-        for adopted in [false, true] {
-            let mut state = crate::DurableState::default();
-            let import_path = ImportPath("/fixtures/import.mkv".to_owned());
-            if adopted {
-                let observation = media_observation("snapshot-import");
-                let mut content = FileRecord::new(observation.metadata);
-                content.imported = Some(ImportedProvenance {
-                    import_path: import_path.clone(),
-                    record: record.clone(),
-                });
-                state
-                    .records
-                    .insert(observation.binding.content_key, content);
-                state.adopted_imports.insert(import_path);
-            } else {
-                state.parked.insert(import_path, record.clone());
-            }
-            let bytes = encode_snapshot("test", UnixMillis(0), JournalSequence(7), &state)?;
-            let restored = replay(&bytes);
-            assert_eq!(restored.corruption.is_none(), accepted);
-            if accepted {
-                assert_eq!(restored.state, state);
-                assert_eq!(restored.next_sequence, JournalSequence(7));
-            } else {
-                assert_eq!(restored.state, crate::DurableState::default());
-                assert_eq!(restored.next_sequence, JournalSequence(0));
-                assert_eq!(restored.valid_prefix_len, 0);
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn import_parks_fresh_records_and_skips_known_keys() {
-    let mut state = AppState::default();
-    let key_a = ImportPath("c:/videos/a.mkv".to_owned());
-    let key_b = ImportPath("c:/videos/b.mkv".to_owned());
-    let batch = vec![
-        (key_a.clone(), parked_record(ParkedStatus::Converted)),
-        (key_b.clone(), parked_record(ParkedStatus::Scanned)),
-        // A duplicate inside one batch is skipped, not double-parked.
-        (key_a.clone(), parked_record(ParkedStatus::Scanned)),
-    ];
-    let imported = apply_ok(
-        &mut state,
-        Command::History(HistoryCommand::Import {
-            records: batch.clone(),
-        }),
-    );
-    assert_eq!(
-        imported.reply,
-        SuccessReply::Imported {
-            parked: 2,
-            skipped: 1
-        }
-    );
-    assert_eq!(imported.durable.len(), 1);
-    assert_eq!(state.durable.parked.len(), 2);
-
-    // A full re-import is a counted no-op with no durable write.
-    let again = apply_ok(
-        &mut state,
-        Command::History(HistoryCommand::Import { records: batch }),
-    );
-    assert_eq!(
-        again.reply,
-        SuccessReply::Imported {
-            parked: 0,
-            skipped: 3
-        }
-    );
-    assert!(again.durable.is_empty());
-
-    // An adopted key stays skipped even after its parked entry is gone.
-    let observation = media_observation("adopt-content");
-    crate::fold(
-        &mut state.durable,
-        &DurableDelta::MediaObserved {
-            observation: Box::new(observation.clone()),
-        },
-    );
-    crate::fold(
-        &mut state.durable,
-        &DurableDelta::ParkedAdopted {
-            import_path: key_a.clone(),
-            content_key: observation.binding.content_key,
-            imported: parked_record(ParkedStatus::Converted),
-            verdict: None,
-        },
-    );
-    let after_adoption = apply_ok(
-        &mut state,
-        Command::History(HistoryCommand::Import {
-            records: vec![(key_a, parked_record(ParkedStatus::Converted))],
-        }),
-    );
-    assert_eq!(
-        after_adoption.reply,
-        SuccessReply::Imported {
-            parked: 0,
-            skipped: 1
-        }
-    );
-}
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn prepare_resolves_parked_records_after_the_observation() {
-    let mut state = AppState::default();
-    let matching = ImportPath("c:/videos/match.mkv".to_owned());
-    let weaker_match = ImportPath("c:/videos/also-match.mkv".to_owned());
-    let stale = ImportPath("c:/videos/stale.mkv".to_owned());
-    let mut stale_record = parked_record(ParkedStatus::Scanned);
-    stale_record.size = Some(99_999);
-    let imported = apply_ok(
-        &mut state,
-        Command::History(HistoryCommand::Import {
-            records: vec![
-                (matching.clone(), parked_record(ParkedStatus::Converted)),
-                (weaker_match.clone(), parked_record(ParkedStatus::Analyzed)),
-                (stale.clone(), stale_record),
-            ],
-        }),
-    );
-    assert!(matches!(
-        imported.reply,
-        SuccessReply::Imported { parked: 3, .. }
-    ));
-
-    apply_ok(&mut state, add_command("video.mkv"));
-    start_session(&mut state);
-    let reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
-    assert!(matches!(reserved.reply, SuccessReply::Reserved(Some(_))));
-    let observation = media_observation("adopt-content");
-    let prepared = apply_ok(
-        &mut state,
-        Command::Worker(WorkerCommand::PrepareReserved {
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
-            observation: Some(Box::new(observation.clone())),
-            import_paths: vec![weaker_match.clone(), stale.clone(), matching.clone()],
-        }),
-    );
-    assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
-    // The observation folds before any adoption delta.
-    let observed_at = prepared
-        .durable
-        .iter()
-        .position(|delta| matches!(delta, DurableDelta::MediaObserved { .. }))
-        .expect("media observed");
-    let adopted_at = prepared
-        .durable
-        .iter()
-        .position(|delta| matches!(delta, DurableDelta::ParkedAdopted { .. }))
-        .expect("parked adopted");
-    assert!(observed_at < adopted_at);
-    assert!(
-        prepared
-            .durable
-            .iter()
-            .any(|delta| matches!(delta, DurableDelta::ParkedRetired { .. }))
-    );
-
-    assert!(state.durable.parked.is_empty());
-    assert!(state.durable.adopted_imports.contains(&matching));
-    assert!(state.durable.adopted_imports.contains(&weaker_match));
-    let record = state
-        .durable
-        .records
-        .get(&observation.binding.content_key)
-        .expect("content record");
-    assert_eq!(
-        record
-            .imported
-            .as_ref()
-            .map(|imported| &imported.import_path),
-        Some(&matching)
-    );
-    let verdict = record.verdict.clone().expect("adopted verdict");
-    assert_eq!(verdict.source_run, None);
-    assert!(matches!(
-        verdict.kind,
-        crate::VerdictKind::Converted {
-            output_content_key: None,
-            ..
-        }
-    ));
-}
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn adoption_never_overwrites_a_native_verdict() {
-    let mut state = AppState::default();
-    let key = ImportPath("c:/videos/native.mkv".to_owned());
-    apply_ok(
-        &mut state,
-        Command::History(HistoryCommand::Import {
-            records: vec![(key.clone(), parked_record(ParkedStatus::Converted))],
-        }),
-    );
-    // The content is already natively decided.
-    let observation = media_observation("adopt-content");
-    crate::fold(
-        &mut state.durable,
-        &DurableDelta::MediaObserved {
-            observation: Box::new(observation.clone()),
-        },
-    );
-    let native = crate::Verdict {
-        kind: crate::VerdictKind::NotWorthwhile {
-            metric: QualityMetric::Vmaf,
-            requested: QualityTarget(95),
-            floor: QualityTarget(90),
-        },
-        source_run: Some(RunId(6)),
-        decided_at: UnixMillis(9_000),
-    };
-    state
-        .durable
-        .records
-        .get_mut(&observation.binding.content_key)
-        .expect("content record")
-        .verdict = Some(native.clone());
-
-    apply_ok(&mut state, add_command("video.mkv"));
-    start_session(&mut state);
-    apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
-    let prepared = apply_ok(
-        &mut state,
-        Command::Worker(WorkerCommand::PrepareReserved {
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
-            observation: Some(Box::new(observation.clone())),
-            import_paths: vec![key.clone()],
-        }),
-    );
-    assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
-    let record = state
-        .durable
-        .records
-        .get(&observation.binding.content_key)
-        .expect("content record");
-    // Provenance lands, the native verdict stands, the inbox empties.
-    assert_eq!(
-        record
-            .imported
-            .as_ref()
-            .map(|imported| &imported.import_path),
-        Some(&key)
-    );
-    assert_eq!(record.verdict, Some(native));
-    assert!(state.durable.parked.is_empty());
 }
 
 #[test]
@@ -7305,7 +6377,7 @@ fn finished_verdict_absorbs_the_measured_summary() {
     assert_eq!(
         verdict.kind,
         crate::VerdictKind::Converted {
-            output_content_key: Some(ContentKey("ck-out".to_owned())),
+            output_content_key: ContentKey("ck-out".to_owned()),
             input_size: Some(10_000),
             output_size: Some(4_000),
             encoding_time: Some(DurationMs(120_000)),
@@ -7356,40 +6428,18 @@ fn finished_verdict_absorbs_the_measured_summary() {
 }
 
 #[test]
-fn adopted_verdicts_apply_only_by_content_identity() {
-    let adopted_converted = crate::Verdict {
-        kind: crate::VerdictKind::Converted {
-            output_content_key: None,
-            input_size: Some(10_000),
-            output_size: Some(4_000),
-            encoding_time: None,
-            crf: None,
-            metric: QualityMetric::Vmaf,
-            score: None,
-            target: None,
-        },
-        source_run: None,
-        decided_at: UnixMillis(1_000),
-    };
-    // No transaction can ever be resolved for an adopted conversion, so it
-    // never vouches for the file at a path.
-    assert!(!crate::verdict_applies(
-        &adopted_converted,
-        None,
-        Some(&destructive("adopted-output", 4_000)),
-        crate::TimestampReliability::Reliable,
-    ));
-    let adopted_not_worthwhile = crate::Verdict {
+fn not_worthwhile_verdict_applies_by_content_without_output() {
+    let verdict = crate::Verdict {
         kind: crate::VerdictKind::NotWorthwhile {
             metric: QualityMetric::Vmaf,
             requested: QualityTarget(95),
             floor: QualityTarget(90),
         },
-        source_run: None,
+        source_run: RunId(2),
         decided_at: UnixMillis(1_000),
     };
     assert!(crate::verdict_applies(
-        &adopted_not_worthwhile,
+        &verdict,
         None,
         None,
         crate::TimestampReliability::Unknown,

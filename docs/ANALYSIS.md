@@ -24,18 +24,11 @@ Discovery reads scan extensions directly from committed engine Settings through 
 * cancellation drops unscheduled jobs, signals every running process group or Windows job, drains both pipes, and joins every worker before the generation runtime moves on;
 * one file's failure becomes typed row state and does not fail its siblings.
 
-Every worker first submits current path hash, destructive identity, timestamp reliability, and import-path candidates to the core reducer. Core owns the freshness decision. A reliable exact cache hit publishes the cached media facts without another durable write. Unknown, coarse, recent, touched, replaced, or unbound files go through supervised ffprobe and cancellable content sampling. Identity is checked before probing, after probing, and after sampling; a change at either boundary publishes no observation.
+Every worker first submits current path hash, destructive identity, and timestamp reliability to the core reducer. Core owns the freshness decision. A reliable exact cache hit publishes the cached media facts without another durable write. Unknown, coarse, recent, touched, replaced, or unbound files go through supervised ffprobe and cancellable content sampling. Identity is checked before probing, after probing, and after sampling; a change at either boundary publishes no observation.
 
-The successful observation command is atomic at the reducer boundary:
+The reducer records `MediaObserved` when the binding or metadata changes, then publishes the row update. Translated History records never affect this decision.
 
-1. write `MediaObserved` when the path binding or content metadata changed;
-2. resolve matching parked imports using the same helper as queue preparation;
-3. write adoption or retirement deltas;
-4. publish the row update after those durable deltas.
-
-This order makes replay and the UI stream agree. Imported `Analyzed` facts stay display-only provenance and never enter the reusable native analysis index. When an observed artifact is a settled native output, imported provenance is attached to the source-content relationship so its native verdict continues to outrank the import and statistics do not count a second conversion. Steps 2 and 3 disappear once History stores translated observations, because ADR-025 removes adoption.
-
-Replace-mode recognition follows ADR-017. With a reliable timestamp, an exact settled destructive identity is recognized before the stale source-path binding and needs no ffprobe. Unknown/coarse/recent timestamps reobserve and recognize the output only after stable probable-content comparison. A parked import also forces that observation when the fast path has no trustworthy output metadata; the implementation never substitutes source metadata for output metadata.
+Replace-mode recognition follows ADR-017. With a reliable timestamp, an exact settled destructive identity is recognized before the stale source-path binding and needs no ffprobe. Unknown/coarse/recent timestamps reobserve and recognize the output only after stable probable-content comparison.
 
 ## Row contract
 
@@ -44,12 +37,12 @@ A file row is one of four scan states: `Discovered` (no observation yet), `Scann
 The status has four fields.
 
 * `applicable`: the tier a claim would reuse. `Scanned` carries a reuse standing (`Unanalyzed`, `Inapplicable` when searches exist under other profiles or targets, or `ToolchainUnverified` while the located tools have not been probed). `Analyzed` carries the ab-av1 prediction of the search a claim would reuse. `Converted` carries the measured summary of the verdict that decided the content.
-* `historical`: the highest tier the content is known to have reached, from native searches, verdicts, and imported provenance alike. It is never below `applicable`, and imported provenance never raises `applicable`.
+* `historical`: the highest tier reached through native searches and verdicts. It is never below `applicable`.
 * `analyze` and `convert`: what a claim for each operation would do before any filesystem check: `Eligible`, `Remux`, or `Skip` with the same typed reason a claim reports.
 
 The status is a projection, never a stored fact. It is computed by `project_row_status` from the same two functions a claim runs: `compose_execution` builds the execution from the configured base, the verified tool facts, and Settings, and `select_job_action` decides the action and the reusable analysis. Eligibility reads only the fallback floor from that execution, which the base already carries, so unverified tools never hide a skip. A settled output row reports the source content's conversion together with the output file's own eligibility.
 
-Statuses are refreshed inside `apply`, after every delta of a command has folded, so a published row always reflects the facts it was published after. A media observation, an adopted import, a recorded analysis, or a finished job refreshes the rows observing that content; a tool change, a base execution change, or a hardware decode setting change refreshes every row. Only rows whose status changed are published, in batches of at most 128 rows, and a row the same command already published is patched in that delta rather than sent twice. New row ids are accepted only while the generation is discovering or scanning; a `Discovered` or `Ready` generation refreshes the rows it has, and a cancelled or failed generation is left exactly as it ended.
+Statuses are refreshed inside `apply`, after every delta of a command has folded, so a published row always reflects the facts it was published after. A media observation, a recorded analysis, or a finished job refreshes the rows observing that content; a tool change, a base execution change, or a hardware decode setting change refreshes every row. Only rows whose status changed are published, in batches of at most 128 rows, and a row the same command already published is patched in that delta rather than sent twice. New row ids are accepted only while the generation is discovering or scanning; a `Discovered` or `Ready` generation refreshes the rows it has, and a cancelled or failed generation is left exactly as it ended.
 
 The desktop folds Analysis updates with `crfty_core::fold_analysis`. The native table uses the generation and row identities to keep selection tied to discovered files.
 
@@ -77,4 +70,4 @@ The design deliberately follows established bounded-work patterns:
 * [The Rust Book's thread-pool chapter](https://doc.rust-lang.org/stable/book/ch21-02-multithreaded.html) demonstrates fixed workers consuming shared queued jobs and joining them at shutdown.
 * [ffprobe's JSON output documentation](https://ffmpeg.org/ffprobe.html) defines the machine-readable contract used here; human-oriented output is never parsed as media data.
 
-Avoid unbounded task spawning, detached children or reader threads, size-only cache hits, fake metadata for sparse imports, filesystem access in projections, and row updates emitted before their durable observation/adoption facts.
+Avoid unbounded task spawning, detached children or reader threads, size-only cache hits, fake metadata for sparse imports, filesystem access in projections, and row updates emitted before their durable observations.

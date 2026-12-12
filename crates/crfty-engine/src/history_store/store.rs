@@ -42,6 +42,56 @@ impl HistoryReader {
         }
     }
 
+    /// Keep one read revision across all batches without loading paths or
+    /// blocking the operational writer while the desktop aggregates facts.
+    pub(crate) fn imported_statistics(
+        &self,
+        offset: i32,
+    ) -> Result<Option<Box<crfty_core::StatisticsPayload>>> {
+        let mut database = Database::open_reader(&self.database_path)?;
+        let transaction = database.transaction(false)?;
+        let columns: Vec<_> = mapping::columns(false).into_keys().collect();
+        let sql = format!(
+            "SELECT seq,identity,{} FROM observations
+            WHERE fact_tag='Translated' AND seq>? ORDER BY seq LIMIT 200",
+            columns.join(",")
+        );
+        let mut totals = crfty_core::ImportedStatistics::new(offset);
+        let mut after = number::unsigned(0);
+        loop {
+            let rows = transaction
+                .database
+                .query(&sql, &[Value::Blob(after.clone())])?;
+            if rows.is_empty() {
+                break;
+            }
+            for row in rows {
+                let mut values = row.into_iter();
+                let (Some(Value::Blob(seq)), Some(Value::Text(identity))) =
+                    (values.next(), values.next())
+                else {
+                    return Err(StoreError(
+                        "Invalid translated observation identity".to_owned(),
+                    ));
+                };
+                after = seq;
+                let facts = columns.iter().cloned().zip(values).collect();
+                let observation = mapping::unpack(&facts, &Children::new())?;
+                if observation.id() != parse_identity(&identity)? {
+                    return Err(StoreError(
+                        "History identity disagrees with its facts".to_owned(),
+                    ));
+                }
+                let fact = observation
+                    .imported_fact()
+                    .ok_or_else(|| StoreError("Expected a translated observation".to_owned()))?;
+                totals.add(&fact);
+            }
+        }
+        transaction.commit()?;
+        Ok(totals.finish().map(Box::new))
+    }
+
     /// The rows and their path details must agree with the page revision,
     /// including when a scrub commits while the page is being read.
     pub fn browse(&self, request: PageRequest<'_>) -> Result<BrowsePage> {
@@ -176,7 +226,7 @@ impl HistoryStore {
         before_commit: impl FnOnce(),
     ) -> std::result::Result<ImportReport, ImportError> {
         // Validation precedes any reads or writes, including batch duplicates.
-        plan_import(batch.clone(), |_| None).map_err(ImportError::Rejected)?;
+        crfty_core::validate_import(&batch).map_err(ImportError::Rejected)?;
         let transaction = self.database.transaction(true)?;
         let mut existing = BTreeMap::new();
         for candidate in &batch {

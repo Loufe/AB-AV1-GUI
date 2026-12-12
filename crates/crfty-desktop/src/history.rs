@@ -18,6 +18,8 @@ use crate::{
     runtime::Task,
 };
 
+pub(crate) mod import;
+
 const PAGE_SIZE: usize = 50;
 const OUTCOMES: [HistoryOutcome; 7] = [
     HistoryOutcome::Converted,
@@ -135,11 +137,20 @@ impl HistoryView {
         self.scroll_to_start = true;
     }
 
-    pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: &mut Actions, can_import: bool) {
         let previous_outcome = self.outcome;
         let previous_sort = self.sort;
         let mut search_changed = false;
         ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    can_import && actions.can_use_files(),
+                    egui::Button::new("Import V2 History…"),
+                )
+                .clicked()
+            {
+                import::pick(ui, actions);
+            }
             let label = ui.label("Search file names");
             search_changed = ui
                 .text_edit_singleline(&mut self.search)
@@ -278,7 +289,10 @@ fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
             }
             _ => None,
         },
-        Observation::Translated(_) => None,
+        Observation::Translated(_) => {
+            ui.label("Imported from V2 History");
+            None
+        }
     };
     let source = Source::of(&entry.observation);
     let facts = HistoryBrowseFacts::of(&entry.observation);

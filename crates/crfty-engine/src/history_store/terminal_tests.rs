@@ -394,7 +394,7 @@ fn invalid_media_and_verdicts_preserve_the_committed_generation_and_history() ->
                 input_size: None,
                 output_size: None,
             },
-            source_run: None,
+            source_run: RUN_ID,
             decided_at: UnixMillis(100),
         });
     }

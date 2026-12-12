@@ -3,21 +3,19 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::history::prepare_import_adoptions;
 use crate::state::ConversionRun;
 use crate::{
     AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisFileScan, AnalysisIntent,
     AnalysisMutationError, AnalysisResult, AnalysisRow, AnalysisRowEntry, AppState,
     BasicScanDisposition, ClaimId, ClaimedJob, CompletionEvidence, ConfigDelta, ContentKey,
-    CurrentFileIdentity, DurableDelta, ExecutionSettings, FreshnessDecision, ImportPath,
-    ImportedHistoryRecord, ItemOutcome, JobAction, JobSpec, LocatedTools, MediaObservation,
-    MediaTool, Operation, OutputDelta, OutputTarget, OverwriteDecision, PathHash, PhaseSpan,
-    QueueItem, QueueItemId, QueueItemState, ReservedJob, RunId, ScanFacts, SessionAggregates,
-    SessionState, Settings, SkipReason, StatisticsPayload, Telemetry, ToolAvailability,
-    ToolPathSettings, ToolVerification, UnixMillis, VideoMeta, apply_analysis_mutation,
-    begin_analysis_generation, compose_execution, decide_freshness, evaluate_enqueue, fold_config,
-    project_row_status, refresh_analysis_rows, refresh_scope, select_job_action, statistics,
-    validate_analysis_mutation,
+    CurrentFileIdentity, DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome,
+    JobAction, JobSpec, LocatedTools, MediaObservation, MediaTool, Operation, OutputDelta,
+    OutputTarget, OverwriteDecision, PathHash, PhaseSpan, QueueItem, QueueItemId, QueueItemState,
+    ReservedJob, RunId, ScanFacts, SessionAggregates, SessionState, Settings, SkipReason,
+    StatisticsPayload, Telemetry, ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis,
+    VideoMeta, apply_analysis_mutation, begin_analysis_generation, compose_execution,
+    decide_freshness, evaluate_enqueue, fold_config, project_row_status, refresh_analysis_rows,
+    refresh_scope, select_job_action, statistics, validate_analysis_mutation,
 };
 
 /// Sanity bound for a requester-supplied UTC offset: one day in minutes.
@@ -33,22 +31,7 @@ pub enum Command {
     Worker(WorkerCommand),
     Tools(ToolsCommand),
     Projection(ProjectionCommand),
-    History(HistoryCommand),
     System(SystemCommand),
-}
-
-/// Durable history-surface operations. Deliberately NOT a [`SystemCommand`]:
-/// system commands emit no durable deltas and stay usable over a corrupt
-/// journal, while history operations must be refused by the driver's
-/// degraded gate like any other durable write.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HistoryCommand {
-    /// Park a parsed import batch. Keys already parked or already adopted
-    /// are skipped; an all-known batch is still accepted (a re-import is a
-    /// counted no-op, not an error).
-    Import {
-        records: Vec<(ImportPath, ImportedHistoryRecord)>,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,11 +187,6 @@ pub enum WorkerCommand {
         claim_id: ClaimId,
         run_id: RunId,
         observation: Option<Box<MediaObservation>>,
-        /// Normalized path spellings of the observed file (at most two:
-        /// canonical and merely-absolute), computed by the engine with the
-        /// same rule the import uses. Any that are parked resolve to
-        /// adoption or retirement alongside the observation.
-        import_paths: Vec<ImportPath>,
     },
     ReleaseReservation {
         item_id: QueueItemId,
@@ -334,10 +312,6 @@ pub enum SuccessReply {
     BasicScan(BasicScanDisposition),
     Reserved(Option<Box<ReservedJob>>),
     Claimed(Option<Box<ClaimedJob>>),
-    Imported {
-        parked: u32,
-        skipped: u32,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -352,10 +326,6 @@ pub enum Reply {
     BasicScan(BasicScanDisposition),
     Reserved(Option<Box<ReservedJob>>),
     Claimed(Option<Box<ClaimedJob>>),
-    Imported {
-        parked: u32,
-        skipped: u32,
-    },
     Rejected {
         reason: String,
     },
@@ -375,7 +345,6 @@ impl From<SuccessReply> for Reply {
             SuccessReply::BasicScan(disposition) => Self::BasicScan(disposition),
             SuccessReply::Reserved(job) => Self::Reserved(job),
             SuccessReply::Claimed(job) => Self::Claimed(job),
-            SuccessReply::Imported { parked, skipped } => Self::Imported { parked, skipped },
         }
     }
 }
@@ -484,7 +453,6 @@ pub fn apply(state: &mut AppState, command: Command) -> Result<Applied, Rejectio
                 ..Applied::accepted()
             })
         }
-        Command::History(command) => apply_history(state, command),
         Command::System(SystemCommand::BeginShutdown) => {
             state.closing = true;
             let mut applied = if matches!(
@@ -603,7 +571,6 @@ fn apply_analysis_command(
             path_hash,
             current,
             timestamp_reliability,
-            import_paths,
         } => inspect_analysis_file(
             state,
             generation,
@@ -611,14 +578,12 @@ fn apply_analysis_command(
             path_hash,
             current,
             timestamp_reliability,
-            &import_paths,
         ),
         AnalysisCommand::ObserveFile {
             generation,
             row_id,
             observation,
-            import_paths,
-        } => observe_analysis_file(state, generation, row_id, *observation, &import_paths),
+        } => observe_analysis_file(state, generation, row_id, *observation),
         other => apply_analysis_state_command(state, other),
     }
 }
@@ -706,7 +671,6 @@ fn inspect_analysis_file(
     path_hash: PathHash,
     current: CurrentFileIdentity,
     timestamp_reliability: crate::TimestampReliability,
-    import_paths: &[ImportPath],
 ) -> Result<Applied, Rejection> {
     if let Err(reason) = validate_analysis_file(state, generation, row_id) {
         return rejected(reason);
@@ -731,14 +695,6 @@ fn inspect_analysis_file(
         FreshnessDecision::Unavailable => Ok(basic_scan_reply(BasicScanDisposition::Unavailable)),
         FreshnessDecision::Reobserve(_) => Ok(basic_scan_reply(BasicScanDisposition::Observe)),
         FreshnessDecision::RecognizeSettledOutput => {
-            // Imported stamps need real output metadata before they can be
-            // adopted honestly. Do not manufacture it from the source row.
-            if import_paths
-                .iter()
-                .any(|path| state.durable.parked.contains_key(path))
-            {
-                return Ok(basic_scan_reply(BasicScanDisposition::Observe));
-            }
             let Some((source_content_key, output_content_key, _)) = settled else {
                 return rejected("settled output recognition lost its matching output");
             };
@@ -762,25 +718,12 @@ fn inspect_analysis_file(
             let Some(record) = state.durable.records.get(&binding.content_key) else {
                 return Ok(basic_scan_reply(BasicScanDisposition::Observe));
             };
-            let observation = MediaObservation {
-                changed_ns: None,
-                path_hash,
-                binding: binding.clone(),
-                metadata: record.metadata.clone(),
-            };
-            let prepared = prepare_import_adoptions(
-                &state.durable,
-                Some(&observation),
-                import_paths,
-                Some(&binding.content_key),
-                Some(record),
-            );
             upsert_scanned_row(
                 state,
                 generation,
                 row_id,
                 scanned_scan(state, binding.content_key.clone(), record.metadata.clone()),
-                prepared.deltas,
+                Vec::new(),
             )
         }
     }
@@ -791,7 +734,6 @@ fn observe_analysis_file(
     generation: crate::AnalysisGenerationId,
     row_id: crate::AnalysisRowId,
     observation: MediaObservation,
-    import_paths: &[ImportPath],
 ) -> Result<Applied, Rejection> {
     if let Err(reason) = validate_analysis_file(state, generation, row_id) {
         return rejected(reason);
@@ -800,17 +742,6 @@ fn observe_analysis_file(
         artifact.content_key == observation.binding.content_key
             && artifact.destructive == observation.binding.identity
     });
-    let adoption_content_key = settled
-        .as_ref()
-        .map_or(&observation.binding.content_key, |(source, _, _)| source);
-    let record = state.durable.records.get(adoption_content_key);
-    let prepared = prepare_import_adoptions(
-        &state.durable,
-        Some(&observation),
-        import_paths,
-        Some(adoption_content_key),
-        record,
-    );
     let path_changed = state
         .durable
         .paths
@@ -827,7 +758,6 @@ fn observe_analysis_file(
             observation: Box::new(observation.clone()),
         });
     }
-    durable.extend(prepared.deltas);
     let scan = settled.map_or_else(
         || {
             scanned_scan(
@@ -1363,45 +1293,6 @@ fn tools_transition(state: &AppState, next: ToolAvailability) -> Result<Applied,
     Ok(applied)
 }
 
-fn apply_history(state: &AppState, command: HistoryCommand) -> Result<Applied, Rejection> {
-    match command {
-        HistoryCommand::Import { records } => {
-            if let Some(reason) = records
-                .iter()
-                .find_map(|(_, record)| record.validate().err())
-            {
-                return rejected(format!("invalid imported history: {reason}"));
-            }
-            let mut applied = Applied::accepted();
-            let mut known: std::collections::BTreeSet<ImportPath> = state
-                .durable
-                .parked
-                .keys()
-                .cloned()
-                .chain(state.durable.adopted_imports.iter().cloned())
-                .collect();
-            let mut fresh: Vec<(ImportPath, ImportedHistoryRecord)> = Vec::new();
-            let mut skipped: u32 = 0;
-            for (import_path, parked) in records {
-                if known.contains(&import_path) {
-                    skipped = skipped.saturating_add(1);
-                } else {
-                    known.insert(import_path.clone());
-                    fresh.push((import_path, parked));
-                }
-            }
-            let parked = u32::try_from(fresh.len()).unwrap_or(u32::MAX);
-            if !fresh.is_empty() {
-                applied
-                    .durable
-                    .push(DurableDelta::HistoryImported { records: fresh });
-            }
-            applied.reply = SuccessReply::Imported { parked, skipped };
-            Ok(applied)
-        }
-    }
-}
-
 fn apply_session(state: &AppState, command: SessionCommand) -> Result<Applied, Rejection> {
     match command {
         SessionCommand::Start if state.session == SessionState::Idle => {
@@ -1495,7 +1386,6 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             claim_id,
             run_id,
             observation,
-            import_paths,
         } => {
             let Some(item) = find_item(state, item_id) else {
                 return rejected("queue item does not exist");
@@ -1509,12 +1399,10 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             ) {
                 return rejected("worker preparation has a stale reservation");
             }
-            let content_key = observation
+            let record = observation
                 .as_ref()
-                .map(|observed| observed.binding.content_key.clone());
-            let record = content_key
-                .as_ref()
-                .and_then(|key| state.durable.records.get(key));
+                .and_then(|observed| state.durable.records.get(&observed.binding.content_key));
+            let metadata = observation.as_ref().map(|observed| &observed.metadata);
             // The claim's decode mode follows the observed codec; without an
             // observation there is no codec to pick a decoder for.
             let execution = match compose_execution(
@@ -1522,9 +1410,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 &state.tools,
                 &state.settings,
                 item.overwrite,
-                observation
-                    .as_ref()
-                    .map(|observed| &observed.metadata.codec),
+                metadata.map(|metadata| &metadata.codec),
             ) {
                 Ok(execution) => execution,
                 Err(unavailable) => {
@@ -1534,28 +1420,8 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                     ));
                 }
             };
-            // Compute import effects before selecting the action: replay
-            // validation recomputes that action after these deltas fold, so
-            // the live decision must observe the same post-adoption record.
-            let prepared_imports = prepare_import_adoptions(
-                &state.durable,
-                observation.as_deref(),
-                &import_paths,
-                content_key.as_ref(),
-                record,
-            );
-            let record_for_action = prepared_imports.effective_record.as_ref().or(record);
-            let metadata = observation
-                .as_ref()
-                .map(|observed| &observed.metadata)
-                .or_else(|| record_for_action.map(|known| &known.metadata));
-            let action = select_job_action(
-                metadata,
-                record_for_action,
-                item.operation,
-                item.intent,
-                &execution,
-            );
+            let action =
+                select_job_action(metadata, record, item.operation, item.intent, &execution);
             let spec = JobSpec {
                 item_id,
                 claim_id,
@@ -1585,9 +1451,6 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                         .durable
                         .push(DurableDelta::MediaObserved { observation });
                 }
-                // The adoption deltas land AFTER MediaObserved so the
-                // content record exists when an adoption folds.
-                applied.durable.extend(prepared_imports.deltas);
             }
             applied.durable.push(DurableDelta::ItemPrepared {
                 spec: Box::new(spec.clone()),

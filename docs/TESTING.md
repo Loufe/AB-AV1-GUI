@@ -5,6 +5,7 @@ Pure Rust tests cover the reducer, shared folds, projections, and validation. En
 ## Local checks
 
 ```bash
+uvx pytest tools/test_export_history_v3.py
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked

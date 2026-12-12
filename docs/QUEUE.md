@@ -64,7 +64,7 @@ The supervisor joins any previous session worker before replacing it. The worker
 
 Preparation selects `Skip`, `Analyze`, `Encode`, or `Remux` using the observed content, current policy, analysis intent, and resolved execution. A qualifying cached analysis can satisfy Analyze immediately or let Encode omit search. A fresh successful search is recorded durably before Analyze completes or Encode starts.
 
-The current preparation path can also adopt matching parked import facts. That shipped path is described in [History import](HISTORY_IMPORT.md); [ADR-025, import history as keyed translated observations](adr/025-import-history-as-keyed-translated-observations.md) selects its replacement.
+Queue preparation uses native evidence only. [Imported History](HISTORY_IMPORT.md) never changes eligibility, even when the source path matches.
 
 ## Phases and output boundary
 

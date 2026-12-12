@@ -212,13 +212,8 @@ pub struct ImportRejection {
     pub reason: &'static str,
 }
 
-/// Plans one batch against the translated observations already stored.
-/// Paths never take part in the comparison, so a duplicate writes nothing,
-/// and a re-import after a scrub restores no readable path.
-pub fn plan_import<'a>(
-    batch: Vec<ImportCandidate>,
-    existing: impl Fn(&TranslatedId) -> Option<&'a TranslatedObservation>,
-) -> Result<ImportPlan, ImportRejection> {
+/// Checks all records before the store looks up any existing keys.
+pub fn validate_import(batch: &[ImportCandidate]) -> Result<(), ImportRejection> {
     if let Some(rejection) = batch.iter().enumerate().find_map(|(index, candidate)| {
         candidate
             .observation
@@ -228,6 +223,17 @@ pub fn plan_import<'a>(
     }) {
         return Err(rejection);
     }
+    Ok(())
+}
+
+/// Plans one batch against the translated observations already stored.
+/// Paths never take part in the comparison, so a duplicate writes nothing,
+/// and a re-import after a scrub restores no readable path.
+pub fn plan_import<'a>(
+    batch: Vec<ImportCandidate>,
+    existing: impl Fn(&TranslatedId) -> Option<&'a TranslatedObservation>,
+) -> Result<ImportPlan, ImportRejection> {
+    validate_import(&batch)?;
     let mut planned: BTreeMap<TranslatedId, usize> = BTreeMap::new();
     let mut inserts: Vec<ImportCandidate> = Vec::new();
     let mut duplicates = 0;

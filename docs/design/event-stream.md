@@ -6,6 +6,8 @@ The synchronous driver owns application state. The native desktop calls `UserCom
 
 The engine wakes the desktop when it publishes an event or disconnects. The window drains a bounded batch per update and schedules another frame while events remain. On overflow, the window keeps the last complete state visible while it subscribes again. The driver publishes a fresh snapshot after the current batch has committed, with the latest published telemetry for the active run. The new stream delivers subsequent events in order. The existing command channel stays independent of the event buffer. If the driver has stopped and cannot accept a snapshot request, the desktop disables submissions and reports the disconnect. Normal shutdown joins the engine after the window stops polling.
 
+A panic in the wake callback is logged and leaves the forwarding loop available for subsequent events. A committed import with new records publishes `HistoryChanged` to refresh History and Statistics.
+
 Each frame processes up to 256 events. A full batch schedules another frame. The desktop defers close decisions and Analysis results tied to a generation until it drains the backlog and receives any requested snapshot. This keeps an old session or generation from deciding the outcome.
 
 ## Publication and durability

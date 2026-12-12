@@ -35,7 +35,7 @@ The complete ownership split is:
 
 | State | Authority | Lifetime | Contents | Startup behaviour |
 | --- | --- | --- | --- | --- |
-| Durable facts | Core `DurableState` | Journaled across restarts | Stable media observations, full path bindings, content records, native analyses, verdicts, runs, outputs, imported provenance | Included in `AppSnapshot` |
+| Durable facts | Core `DurableState` | Journaled across restarts | Stable media observations, full path bindings, content records, native analyses, verdicts, runs, outputs | Included in `AppSnapshot` |
 | Analysis standing model | Core `AppState.analysis` | Process-local, not journaled | Current generation id, activity, public row facts, projected row statuses | A fresh engine starts without a generation |
 | Analysis execution | Engine generation registry | Current generation only | Untouched native `PathBuf`s, row allocation, cancellation source, pending work, permits, child processes | Not replayed; a process restart has no generation |
 | Analysis presentation | Desktop read model | Window lifetime | Core fold of row updates and activity | Defaults to an empty generation |
@@ -76,12 +76,11 @@ Every `Scanned` or `SettledOutput` row carries an `AnalysisRowStatus` projected 
 | Stable record, no native search | `Scanned` with `Unanalyzed` | `Scanned` |
 | Searches exist, none under the profile and targets a claim composes now | `Scanned` with `Inapplicable` | `Analyzed` |
 | Located tools not yet verified | `Scanned` with `ToolchainUnverified` | Unchanged |
-| Adopted imported `Analyzed`, `NotWorthwhile`, or `Converted` provenance | Unchanged | `Analyzed` or `Converted` |
 | Native search satisfying the current reuse contract | `Analyzed` with its prediction | `Analyzed` |
-| Native or adopted `NotWorthwhile` verdict | Does not establish reusable `Analyzed`; `convert` is `Skip` when the request's floor is at or above the recorded one | `Analyzed` |
+| Native `NotWorthwhile` verdict | `convert` is `Skip` when the request's floor is at or above the recorded one | `Analyzed` |
 | Converted or Remuxed content verdict | `Converted` with the measured summary | `Converted` |
 
-Historical level is the maximum of native analyses, verdicts, and adopted provenance. Imported analysis is never inserted into `FileRecord.analyses`, and a row exists only for an observed file, so the parked inbox is never a row input. ADR-025 removes adoption once History stores translated observations, and imported evidence then raises neither level.
+Historical level is the maximum supported by native analyses and verdicts. A row requires an observed file. Translated observations belong to History and contribute to the separate imported Statistics cohort (ADR-025).
 
 Native analysis reuse is exact except for the documented target relation:
 
@@ -98,7 +97,7 @@ Native analysis reuse is exact except for the documented target relation:
 | Overwrite/output settings | Do not affect a CRF-search measurement |
 | `AnalysisIntent::Refresh` | Explicitly bypasses reuse even when the applicable level is `Analyzed` |
 
-Statuses refresh inside `apply` after a command's deltas fold. Content facts (observation, adoption, recorded analysis, finished job) refresh the rows observing that content; tool, base execution, or hardware decode changes refresh every row. Changed rows are published in batches of at most 128 rows. Historical estimates and confidence remain outside this record.
+Statuses refresh inside `apply` after a command's deltas fold. A stable content observation, recorded analysis, or finished job refreshes the rows observing that content. Tool, base execution, or hardware decode changes refresh every row. Changed rows are published in batches of at most 128 rows. Historical estimates and confidence remain outside this record.
 
 ### Consequences
 
@@ -111,7 +110,7 @@ Statuses refresh inside `apply` after a command's deltas fold. Content facts (ob
 
 ## More information
 
-See ADR-002, ADR-004, ADR-006, ADR-007, and ADR-015 (which carries the projection and imported-history provenance decisions).
+See ADR-002, ADR-004, ADR-006, ADR-007, and ADR-025.
 
 Implementation references:
 

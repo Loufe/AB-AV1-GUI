@@ -20,7 +20,6 @@ use crfty_core::{
 
 use crate::{
     driver::CommandSender,
-    history_import,
     media::{self, MediaError, MediaInspector},
 };
 
@@ -204,7 +203,6 @@ fn scan_one_file(
             );
         }
     };
-    let import_paths = history_import::import_path_candidates(&task.path);
     let reliability = media::timestamp_reliability(&current, std::time::SystemTime::now());
     let disposition = match commands.submit(Command::Analysis(AnalysisCommand::InspectFile {
         generation,
@@ -212,7 +210,6 @@ fn scan_one_file(
         path_hash,
         current: CurrentFileIdentity::Present(current),
         timestamp_reliability: reliability,
-        import_paths: import_paths.clone(),
     })) {
         Ok(Reply::BasicScan(disposition)) => disposition,
         Ok(Reply::Rejected { reason: _ }) if cancellation.is_cancelled() => return Ok(()),
@@ -257,14 +254,10 @@ fn scan_one_file(
         }
     };
     // Canonical spelling can change along with a replaced/rebound path.
-    // Recompute candidates after the stable observation rather than adopting
-    // against the pre-probe target's spelling.
-    let import_paths = history_import::import_path_candidates(&task.path);
     match commands.submit(Command::Analysis(AnalysisCommand::ObserveFile {
         generation,
         row_id: task.row_id,
         observation: Box::new(observation),
-        import_paths,
     })) {
         Ok(Reply::BasicScan(BasicScanDisposition::Complete)) => Ok(()),
         Ok(Reply::Rejected { .. }) if cancellation.is_cancelled() => Ok(()),

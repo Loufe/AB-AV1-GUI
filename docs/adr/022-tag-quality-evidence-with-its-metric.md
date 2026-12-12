@@ -33,7 +33,7 @@ Mechanics, fixed by this record:
 * `QualityTarget` and `QualityScore` are bare values whose units come from the enclosing record's `QualityMetric`, which owns their range checks and normalization.
 * The metric is a field of `AnalysisProfile`, part of the analysis identity alongside decode mode (ADR-007). Every target and score in an analysis or execution is in the profile's metric, and reuse requires profile equality, so a result recorded under one metric is never returned for a request under another.
 * Verdicts and native observations that carry quality values name their metric once. A value read outside its record travels as a `MetricScore`.
-* V2-origin evidence (parked imports and translated observations) is VMAF by origin: `ImportOrigin::quality_metric` states it once, and readers tag those values with it.
+* Translated V2 evidence uses VMAF. `ImportOrigin::quality_metric` supplies the metric when readers tag its values.
 * Statistics aggregate per metric and never blend scores across metrics.
 * No second metric variant, code path, or UI exists until a consumer asks. Adapter boundaries match on the metric exhaustively, so adding a variant fails to compile at each place that must handle it.
 

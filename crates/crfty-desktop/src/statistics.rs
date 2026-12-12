@@ -8,6 +8,11 @@ use crate::{
     runtime::Model,
 };
 
+pub(crate) struct Statistics {
+    native: Box<StatisticsPayload>,
+    imported: Option<Box<StatisticsPayload>>,
+}
+
 #[derive(Default)]
 pub(crate) struct StatisticsView {
     requested_revision: Option<u64>,
@@ -34,44 +39,17 @@ impl StatisticsView {
             ui.label("Statistics appear after History contains reportable results.");
             return;
         };
-        egui::ScrollArea::vertical().id_salt("statistics").show(ui, |ui| {
-            ui.heading("Conversion results");
-            egui::Grid::new("statistics-totals").striped(true).show(ui, |ui| {
-                metric(ui, "Converted", statistics.converted_files);
-                metric(ui, "Remuxed", statistics.remuxed_files);
-                metric(ui, "Not worthwhile", statistics.not_worthwhile_files);
-                metric(ui, "Converted input", bytes(statistics.total_input_bytes));
-                metric(ui, "Converted output", bytes(statistics.total_output_bytes));
-                metric(ui, "Conversion size reduction", signed_bytes(statistics.total_reduction_bytes));
-                metric(ui, "Remux size reduction", signed_bytes(statistics.remux_reduction_bytes));
-                metric(ui, "Processing time", duration(statistics.total_time_ms));
-                if let Some(rate) = statistics.gigabytes_per_hour {
-                    metric(ui, "Throughput", format!("{rate:.2} GB/h"));
-                }
-                if let Some(spread) = &statistics.reduction_percent {
-                    metric(ui, "Size reduction", format!("{:.1}% average · {:.1}% to {:.1}%", spread.average, spread.minimum, spread.maximum));
-                }
-                if let Some(spread) = &statistics.crf {
-                    metric(ui, "CRF", format!("{:.2} average · {:.2} to {:.2}", spread.average, spread.minimum, spread.maximum));
-                }
-                for quality in &statistics.quality {
-                    let spread = &quality.spread;
-                    metric(ui, format!("{:?}", quality.metric), format!("{:.2} average · {:.2} to {:.2}", spread.average, spread.minimum, spread.maximum));
+        egui::ScrollArea::vertical()
+            .id_salt("statistics")
+            .show(ui, |ui| {
+                ui.heading("Native conversion results");
+                ui.push_id("native", |ui| show_results(ui, &statistics.native, false));
+                if let Some(imported) = &statistics.imported {
+                    ui.separator();
+                    ui.heading("Imported V2 History");
+                    ui.push_id("imported", |ui| show_results(ui, imported, true));
                 }
             });
-            ui.separator();
-            let runs = &statistics.runs;
-            ui.label(format!("Recorded runs · {} analyzed · {} converted · {} remuxed · {} not worthwhile · {} skipped · {} stopped · {} interrupted · {} failed", runs.analyzed, runs.converted, runs.remuxed, runs.not_worthwhile, runs.skipped, runs.stopped, runs.incomplete, runs.failed));
-            if statistics.sized_converted_files > 0 {
-                charts(ui, statistics);
-            }
-            if !statistics.codecs.is_empty() {
-                ui.heading("Source codecs");
-                for entry in &statistics.codecs {
-                    ui.label(format!("{} · {}", codec(&entry.codec), entry.count));
-                }
-            }
-        });
     }
 
     fn request(&mut self, ui: &egui::Ui, model: &Model, actions: &mut Actions) {
@@ -81,12 +59,88 @@ impl StatisticsView {
             View::Statistics,
             "read statistics",
             move |sender| {
-                sender
-                    .read_statistics(utc_offset_minutes)
-                    .map(Completion::Statistics)
+                Ok(Completion::Statistics(Statistics {
+                    native: sender.read_statistics(utc_offset_minutes)?,
+                    imported: sender.read_imported_statistics(utc_offset_minutes)?,
+                }))
             },
         ) {
             self.requested_revision = Some(model.history_revision);
+        }
+    }
+}
+
+fn show_results(ui: &mut egui::Ui, statistics: &StatisticsPayload, imported: bool) {
+    egui::Grid::new("statistics-totals")
+        .striped(true)
+        .show(ui, |ui| {
+            metric(ui, "Converted", statistics.converted_files);
+            if imported {
+                metric(ui, "Analyzed", statistics.imported_analyzed);
+            } else {
+                metric(ui, "Remuxed", statistics.remuxed_files);
+                metric(
+                    ui,
+                    "Remux size reduction",
+                    signed_bytes(statistics.remux_reduction_bytes),
+                );
+            }
+            metric(ui, "Not worthwhile", statistics.not_worthwhile_files);
+            metric(ui, "Converted input", bytes(statistics.total_input_bytes));
+            metric(ui, "Converted output", bytes(statistics.total_output_bytes));
+            metric(
+                ui,
+                "Conversion size reduction",
+                signed_bytes(statistics.total_reduction_bytes),
+            );
+            metric(ui, "Processing time", duration(statistics.total_time_ms));
+            if let Some(rate) = statistics.gigabytes_per_hour {
+                metric(ui, "Throughput", format!("{rate:.2} GB/h"));
+            }
+            if let Some(spread) = &statistics.reduction_percent {
+                metric(
+                    ui,
+                    "Size reduction",
+                    format!(
+                        "{:.1}% average · {:.1}% to {:.1}%",
+                        spread.average, spread.minimum, spread.maximum
+                    ),
+                );
+            }
+            if let Some(spread) = &statistics.crf {
+                metric(
+                    ui,
+                    "CRF",
+                    format!(
+                        "{:.2} average · {:.2} to {:.2}",
+                        spread.average, spread.minimum, spread.maximum
+                    ),
+                );
+            }
+            for quality in &statistics.quality {
+                let spread = &quality.spread;
+                metric(
+                    ui,
+                    format!("{:?}", quality.metric),
+                    format!(
+                        "{:.2} average · {:.2} to {:.2}",
+                        spread.average, spread.minimum, spread.maximum
+                    ),
+                );
+            }
+        });
+    ui.separator();
+    if !imported {
+        let runs = &statistics.runs;
+        ui.label(format!("Recorded runs · {} analyzed · {} converted · {} remuxed · {} not worthwhile · {} skipped · {} stopped · {} interrupted · {} failed", runs.analyzed, runs.converted, runs.remuxed, runs.not_worthwhile, runs.skipped, runs.stopped, runs.incomplete, runs.failed));
+    }
+    if statistics.sized_converted_files > 0 {
+        charts(ui, statistics);
+    }
+    if !statistics.codecs.is_empty() {
+        ui.heading("Source codecs");
+        for entry in &statistics.codecs {
+            ui.label(format!("{} · {}", codec(&entry.codec), entry.count));
         }
     }
 }

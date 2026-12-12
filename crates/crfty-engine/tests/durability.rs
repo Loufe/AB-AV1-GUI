@@ -15,13 +15,12 @@ use crfty_core::{
     AnalysisIntent, AnalysisProfile, AnalysisResult, AppState, ArtifactIdentity, AudioCodec,
     AudioStreamMeta, ClaimId, Command, ContentKey, Crf, DestructiveIdentity, DurableDelta,
     DurableState, EphemeralDelta, ExecutionSettings, FailureFacts, FailureKind, FileSystemId,
-    FileTimeNs, HistoryCommand, ItemOutcome, JobPhase, JobProgress, LocatedTool, LocatedTools,
-    MediaContainer, MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision,
-    PathBinding, PathHash, QualityScore, QualityTarget, QueueAddRequest, QueueCommand, QueueItemId,
-    Replacement, Reply, RunId, SearchMeasurement, SessionCommand, SessionState, Settings,
-    SettingsCommand, SystemCommand, Telemetry, ToolAvailability, ToolRevisions, ToolSource,
-    ToolVerification, UnixMillis, VerdictKind, VideoCodec, VideoMeta, WorkerCommand, apply, fold,
-    replay,
+    FileTimeNs, ItemOutcome, JobPhase, JobProgress, LocatedTool, LocatedTools, MediaContainer,
+    MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision, PathBinding,
+    PathHash, QualityScore, QueueAddRequest, QueueCommand, QueueItemId, Replacement, Reply, RunId,
+    SearchMeasurement, SessionCommand, SessionState, Settings, SettingsCommand, SystemCommand,
+    Telemetry, ToolAvailability, ToolRevisions, ToolSource, ToolVerification, UnixMillis,
+    VideoCodec, VideoMeta, WorkerCommand, apply, fold, replay,
 };
 use crfty_engine::{
     coordinator::{
@@ -423,37 +422,7 @@ fn driver_persists_settings_and_restores_them_after_restart() {
     restarted.shutdown().expect("restarted shutdown");
 }
 
-/// The import-file fixture per `docs/HISTORY_IMPORT.md`: one converted record
-/// whose stamp matches [`imported_media_observation`], and one scanned record
-/// that stays parked.
-fn import_fixture_json() -> &'static str {
-    r#"{
-        "import_version": 1,
-        "records": [
-            {
-                "path": "C:\\Videos\\Movie.mkv",
-                "status": "converted",
-                "size": 10000,
-                "modified_ns": "1",
-                "video_codec": "h264",
-                "width": 1280,
-                "height": 720,
-                "duration_ms": 60000,
-                "output_size": 4000,
-                "encoding_time_ms": 88000,
-                "crf_thousandths": 30000,
-                "vmaf_hundredths": 9550,
-                "target": 95,
-                "decided_at_ms": 1700000000000
-            },
-            { "path": "/mnt/media/other.mkv", "status": "scanned" }
-        ]
-    }"#
-}
-
-/// An observation whose stamp (size 10 000, mtime 1 ns) matches the converted
-/// record in [`import_fixture_json`], so preparation adopts its verdict.
-fn imported_media_observation() -> MediaObservation {
+fn synthetic_media_observation() -> MediaObservation {
     MediaObservation {
         changed_ns: None,
         path_hash: PathHash("path-imported-movie".to_owned()),
@@ -485,205 +454,127 @@ fn imported_media_observation() -> MediaObservation {
     }
 }
 
-/// The import adoption arc: an import parks records durably, the
-/// forced compaction folds it into a fresh snapshot generation while the
-/// driver runs, a restart replays it, preparation adopts the matching record
-/// onto the observed content, and re-imports are counted no-ops both before
-/// and after adoption.
+const IMPORT_JSON: &str = r#"{"import_version":1,"records":[
+    {"record_key":"0123456789abcdef","status":"converted","size":1000,"output_size":300,"path":"/synthetic/video.mkv"},
+    {"record_key":"1123456789abcdef","status":"analyzed"},
+    {"record_key":"0123456789abcdef","status":"converted","size":1000,"output_size":300},
+    {"record_key":"0123456789abcdef","status":"converted","size":1000,"output_size":301}
+]}"#;
+
+fn import_config(path: &Path) -> EngineConfig {
+    EngineConfig {
+        data_dir: path.to_owned(),
+        config_path: path.join("config.json"),
+        tools: ToolsConfig::Discover(Default::default()),
+        execution: ExecutionSettings::default(),
+    }
+}
+
 #[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn history_import_parks_compacts_adopts_and_reimports_as_noop() {
-    let directory = TestDirectory::new("history-import");
-    let data_dir = directory.path();
-    let config_path = directory.path().join("config.json");
-    let import_file = directory.path().join("history-import.json");
-    fs::write(&import_file, import_fixture_json()).expect("write import fixture");
-    let records = crfty_engine::history_import::load_import_file(&import_file, UnixMillis(500))
-        .expect("load import fixture");
-    assert_eq!(records.len(), 2);
-
-    let driver = DriverHandle::start(data_dir, &config_path).expect("driver");
-    let _snapshot = driver
-        .events()
-        .expect("event receiver")
-        .recv()
-        .expect("snapshot");
+fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crfty_engine::coordinator::ImportFailure;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path();
+    let file = path.join("history-import.json");
+    let start = || EngineRuntime::start(import_config(path));
+    let engine = start()?;
+    let mut settings = Settings::default();
+    settings.privacy.anonymize_history = false;
     assert_eq!(
-        driver
-            .commands
-            .submit(add("video-1.mkv"))
-            .expect("add reply"),
-        Reply::QueueAdded(crfty_core::QueueAddSummary {
-            added: 1,
-            skipped: Vec::new()
+        engine.commands.submit_settings(SettingsCommand::Set {
+            settings: settings.clone()
+        })?,
+        Reply::Accepted
+    );
+    fs::write(&file, IMPORT_JSON.replace("1123456789abcdef", "invalid"))?;
+    assert!(matches!(
+        engine.commands.import_history(&file),
+        Err(ImportFailure::Invalid(_))
+    ));
+    assert!(engine.commands.read_imported_statistics(0)?.is_none());
+    fs::write(&file, IMPORT_JSON)?;
+    let report = engine
+        .commands
+        .import_history(&file)
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(
+        (report.inserted, report.duplicates, report.conflicts.len()),
+        (2, 1, 1)
+    );
+    while !matches!(
+        engine.events.recv_timeout(Duration::from_secs(3))?,
+        DriverEvent::HistoryChanged
+    ) {}
+    let page = || {
+        engine.history_reader().browse(PageRequest {
+            order: Order::Recorded,
+            direction: Direction::Ascending,
+            outcomes: None,
+            search: None,
+            after: None,
+            limit: 50,
         })
-    );
-    assert_eq!(
-        driver
-            .commands
-            .submit(Command::History(HistoryCommand::Import {
-                records: records.clone(),
-            }))
-            .expect("import reply"),
-        Reply::Imported {
-            parked: 2,
-            skipped: 0
-        }
-    );
-
-    let database = rusqlite::Connection::open_with_flags(
-        directory.path().join("history.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .expect("open read-only compaction observer");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let compacted = database
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM operational_snapshot) AND NOT EXISTS (SELECT 1 FROM operational_log)",
-                [],
-                |row| row.get::<_, bool>(0),
-            )
-            .expect("observe compaction");
-        if compacted {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "forced compaction did not run"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-
-    drop(database);
-
-    // Re-importing the same file on the live driver parks nothing.
-    assert_eq!(
-        driver
-            .commands
-            .submit(Command::History(HistoryCommand::Import {
-                records: records.clone(),
-            }))
-            .expect("re-import reply"),
-        Reply::Imported {
-            parked: 0,
-            skipped: 2
-        }
-    );
-    driver.shutdown().expect("driver shutdown");
-
-    // A restart replays the compacted generation with the inbox intact.
-    let driver = DriverHandle::start(data_dir, &config_path).expect("restarted driver");
-    let DriverEvent::Snapshot(snapshot) = driver
-        .events()
-        .expect("event receiver")
-        .recv()
-        .expect("restart snapshot")
-    else {
-        panic!("expected restart snapshot");
     };
-    assert_eq!(snapshot.durable.parked.len(), 2);
-
-    // Prepare the queued item under the converted record's spelling: the
-    // stamps match, so the parked verdict is adopted onto the content.
-    for command in [
-        Command::System(SystemCommand::ToolsDiscovered {
-            availability: fixture_available(),
-        }),
-        Command::Session(SessionCommand::Start),
-    ] {
-        assert_eq!(
-            driver.commands.submit(command).expect("setup reply"),
-            Reply::Accepted
-        );
-    }
-    assert!(matches!(
-        driver
-            .commands
-            .submit(Command::Worker(WorkerCommand::ReserveNext))
-            .expect("reservation reply"),
-        Reply::Reserved(Some(_))
-    ));
-    let movie_key = crfty_engine::history_import::normalize_import_path(r"C:\Videos\Movie.mkv");
-    assert!(matches!(
-        driver
-            .commands
-            .submit(Command::Worker(WorkerCommand::PrepareReserved {
-                item_id: QueueItemId(1),
-                claim_id: ClaimId(1),
-                run_id: RunId(2),
-                observation: Some(Box::new(imported_media_observation())),
-                import_paths: vec![movie_key.clone()],
-            }))
-            .expect("preparation reply"),
-        Reply::Claimed(Some(_))
-    ));
-    driver.shutdown().expect("mid-claim shutdown");
-
-    // The adoption is durable: the parked record is consumed and the observed
-    // content carries the adopted verdict and import provenance.
-    let driver = DriverHandle::start(data_dir, &config_path).expect("post-adoption driver");
-    let DriverEvent::Snapshot(snapshot) = driver
-        .events()
-        .expect("event receiver")
-        .recv()
-        .expect("post-adoption snapshot")
-    else {
-        panic!("expected post-adoption snapshot");
-    };
-    assert_eq!(snapshot.durable.parked.len(), 1);
-    assert!(!snapshot.durable.parked.contains_key(&movie_key));
-    let record = snapshot
-        .durable
-        .records
-        .get(&ContentKey("imported-movie".to_owned()))
-        .expect("adopted record");
-    assert_eq!(
-        record
-            .imported
-            .as_ref()
-            .map(|imported| &imported.import_path),
-        Some(&movie_key)
+    assert!(
+        page()?
+            .entries
+            .first()
+            .is_some_and(|row| row.paths.is_some())
     );
-    let verdict = record.verdict.as_ref().expect("adopted verdict");
-    assert_eq!(verdict.source_run, None);
-    assert_eq!(verdict.decided_at, UnixMillis(1_700_000_000_000));
-    match &verdict.kind {
-        VerdictKind::Converted {
-            output_content_key,
-            input_size,
-            output_size,
-            encoding_time,
-            crf,
-            metric,
-            score,
-            target,
-        } => {
-            assert_eq!(*output_content_key, None);
-            assert_eq!(*input_size, Some(10_000));
-            assert_eq!(*output_size, Some(4_000));
-            assert_eq!(*encoding_time, Some(crfty_core::DurationMs(88_000)));
-            assert_eq!(*crf, Some(Crf(30_000)));
-            assert_eq!(*metric, crfty_core::QualityMetric::Vmaf);
-            assert_eq!(*score, Some(QualityScore(9_550)));
-            assert_eq!(*target, Some(QualityTarget(95)));
-        }
-        other => panic!("expected an adopted converted verdict, got {other:?}"),
-    }
-
-    // A re-import now dedups against the still-parked record and the adopted
-    // provenance — still a complete no-op.
+    assert_eq!(engine.commands.read_statistics(0)?.converted_files, 0);
+    let imported = engine
+        .commands
+        .read_imported_statistics(0)?
+        .ok_or("missing imported statistics")?;
     assert_eq!(
-        driver
-            .commands
-            .submit(Command::History(HistoryCommand::Import { records }))
-            .expect("post-adoption re-import reply"),
-        Reply::Imported {
-            parked: 0,
-            skipped: 2
-        }
+        (
+            imported.converted_files,
+            imported.imported_analyzed,
+            imported.total_reduction_bytes
+        ),
+        (1, 1, 700)
     );
-    driver.shutdown().expect("final shutdown");
+    assert_eq!(imported.first_epoch_day, None);
+    engine.shutdown()?;
+    HistoryStore::open(path)?.scrub()?;
+    let engine = start()?;
+    let report = engine
+        .commands
+        .import_history(&file)
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(
+        (report.inserted, report.duplicates, report.conflicts.len()),
+        (0, 3, 1)
+    );
+    settings.privacy.anonymize_history = true;
+    assert_eq!(
+        engine
+            .commands
+            .submit_settings(SettingsCommand::Set { settings })?,
+        Reply::Accepted
+    );
+    fs::write(
+        &file,
+        IMPORT_JSON.replace("0123456789abcdef", "2123456789abcdef"),
+    )?;
+    let report = engine
+        .commands
+        .import_history(&file)
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(report.inserted, 1);
+    let page = engine.history_reader().browse(PageRequest {
+        order: Order::Recorded,
+        direction: Direction::Ascending,
+        outcomes: None,
+        search: None,
+        after: None,
+        limit: 50,
+    })?;
+    assert_eq!(page.matched, 3);
+    assert!(page.entries.iter().all(|row| row.paths.is_none()));
+    engine.shutdown()?;
+    Ok(())
 }
 
 /// Over a corrupt journal an import cannot be made durable; history commands
@@ -701,21 +592,14 @@ fn history_import_is_rejected_while_degraded() {
         .expect("seed queue");
     driver.shutdown().expect("shutdown seed driver");
     damage_operational_records(path);
-    let driver =
-        DriverHandle::start(path, directory.path().join("config.json")).expect("degraded driver");
-    let events = driver.events().expect("event receiver");
-    let _snapshot = events.recv().expect("snapshot");
-    let _degraded = events.recv().expect("degraded event");
-    let import_file = directory.path().join("history-import.json");
-    fs::write(&import_file, import_fixture_json()).expect("write import fixture");
-    let records = crfty_engine::history_import::load_import_file(&import_file, UnixMillis(500))
-        .expect("load import fixture");
-    let reply = driver
-        .commands
-        .submit(Command::History(HistoryCommand::Import { records }))
-        .expect("degraded import reply");
-    assert!(matches!(reply, Reply::Rejected { .. }));
-    driver.shutdown().expect("degraded shutdown");
+    let engine = EngineRuntime::start(import_config(path)).expect("degraded engine");
+    let file = path.join("import.json");
+    fs::write(&file, IMPORT_JSON).expect("synthetic import");
+    assert!(matches!(
+        engine.commands.import_history(&file),
+        Err(crfty_engine::coordinator::ImportFailure::Unavailable)
+    ));
+    engine.shutdown().expect("degraded shutdown");
 }
 
 #[test]
@@ -770,7 +654,6 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
                 claim_id: ClaimId(1),
                 run_id: RunId(2),
                 observation: None,
-                import_paths: Vec::new(),
             }))
             .expect("preparation reply"),
         Reply::Claimed(Some(_))
@@ -837,7 +720,6 @@ fn terminal_publishes_final_telemetry_and_clear_before_item_finished() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: None,
-            import_paths: Vec::new(),
         }),
     ] {
         let reply = driver.commands.submit(command).expect("setup reply");
@@ -921,7 +803,6 @@ fn restart_after_committed_terminal_folds_to_finished_snapshot() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: None,
-            import_paths: Vec::new(),
         }),
         Command::Worker(WorkerCommand::Started {
             item_id: QueueItemId(1),
@@ -1255,7 +1136,7 @@ fn startup_releases_reserved_ids_and_keeps_the_next_pair_after_compaction()
 }
 
 fn observe_transaction_input(transaction: &crfty_core::OutputTransaction) -> MediaObservation {
-    let mut observation = imported_media_observation();
+    let mut observation = synthetic_media_observation();
     observation.binding.identity = transaction.input_identity.clone();
     observation.metadata.size_bytes = transaction.input_identity.size;
     observation
@@ -1285,7 +1166,6 @@ fn seed_active_output_run(
             claim_id: ClaimId(1),
             run_id,
             observation: Some(Box::new(observe_transaction_input(transaction))),
-            import_paths: Vec::new(),
         }),
         Command::Worker(WorkerCommand::Started {
             item_id: QueueItemId(1),
@@ -1567,10 +1447,13 @@ fn bulk_queue_add_reaches_a_paused_event_consumer_as_one_delta() {
 
 #[test]
 #[expect(clippy::expect_used, reason = "test fixture and assertions")]
-fn a_stalled_desktop_resubscribes_at_a_committed_boundary() {
+fn a_stalled_desktop_resubscribes_after_its_wake_callback_panics() {
+    use std::cell::Cell;
+
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("desktop-resubscribe");
     let (wake, wakes) = std::sync::mpsc::channel();
+    let first_wake = Cell::new(true);
     let mut engine = EngineRuntime::start_with_event_waker(
         EngineConfig {
             data_dir: directory.path().to_path_buf(),
@@ -1581,6 +1464,7 @@ fn a_stalled_desktop_resubscribes_at_a_committed_boundary() {
         None,
         move || {
             let _ = wake.send(());
+            assert!(!first_wake.replace(false), "synthetic first wake failure");
         },
     )
     .expect("engine startup");
@@ -1751,7 +1635,6 @@ fn seed_output_recovery(
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(observe_transaction_input(&transaction))),
-            import_paths: Vec::new(),
         }),
         Command::Worker(WorkerCommand::Started {
             item_id: QueueItemId(1),

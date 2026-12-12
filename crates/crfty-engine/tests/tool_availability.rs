@@ -315,7 +315,6 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(observation)),
-            import_paths: Vec::new(),
         }),
         Command::Worker(WorkerCommand::Started {
             item_id: QueueItemId(1),

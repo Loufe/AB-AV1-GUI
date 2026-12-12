@@ -12,7 +12,6 @@ mod constants;
 mod estimation;
 mod execution;
 mod failure;
-mod history;
 mod history_browse;
 mod job;
 mod journal;
@@ -71,11 +70,9 @@ pub use journal::{
     JournalReplay, apply_durable_batch, compaction_due, compaction_quiescent, encode_record,
     encode_snapshot, replay,
 };
-pub(crate) use media::FileStamp;
 pub use media::{
-    AudioCodec, AudioStreamMeta, FileRecord, ImportPath, ImportedHistoryRecord, ImportedProvenance,
-    MediaContainer, MediaObservation, ParkedStatus, PathBinding, PathHash, Verdict, VerdictKind,
-    VideoCodec, VideoMeta,
+    AudioCodec, AudioStreamMeta, FileRecord, MediaContainer, MediaObservation, PathBinding,
+    PathHash, Verdict, VerdictKind, VideoCodec, VideoMeta,
 };
 pub(crate) use observation::phase_duration;
 pub use observation::{
@@ -93,15 +90,16 @@ pub use output::{
     FileSystemId, OutputDelta, OutputState, OutputTransaction, Replacement, RetainedArtifact,
     RetainedLocation,
 };
-pub(crate) use policy::{ParkedResolution, evaluate_enqueue, resolve_parked, select_job_action};
 pub use policy::{SkipReason, permitted_profiles, verdict_applies};
+pub(crate) use policy::{evaluate_enqueue, select_job_action};
 pub(crate) use projection::statistics;
-pub use projection::{HistoryRow, HistoryRowKey, HistoryStatus, StatisticsPayload, history_rows};
+pub use projection::{
+    HistoryRow, HistoryStatus, ImportedStatistics, StatisticsPayload, history_rows,
+};
 pub use reducer::{
-    Applied, Command, Effect, EphemeralDelta, HistoryCommand, ProjectionCommand, QueueAddRequest,
-    QueueAddSummary, QueueCommand, QueueItemEdit, Rejection, Reply, ReservationDisposition,
-    SessionCommand, SettingsCommand, SuccessReply, SystemCommand, ToolsCommand, WorkerCommand,
-    apply,
+    Applied, Command, Effect, EphemeralDelta, ProjectionCommand, QueueAddRequest, QueueAddSummary,
+    QueueCommand, QueueItemEdit, Rejection, Reply, ReservationDisposition, SessionCommand,
+    SettingsCommand, SuccessReply, SystemCommand, ToolsCommand, WorkerCommand, apply,
 };
 pub use settings::{DefaultOutputMode, Settings, ToolPathSettings, VideoExtension};
 pub use state::{
@@ -115,7 +113,7 @@ pub use time::{DurationMs, FileTimeNs, UnixMillis};
 pub use translated::{
     ImportCandidate, ImportOrigin, ImportPlan, ImportRejection, ImportReport, RecordKey,
     TranslatedId, TranslatedObservation, TranslatedOutcome, TranslatedQuality, TranslatedSource,
-    plan_import,
+    plan_import, validate_import,
 };
 
 #[cfg(test)]
@@ -129,5 +127,4 @@ pub use constants::{
 };
 pub(crate) use constants::{
     DEFAULT_ENCODING_PRESET, DEFAULT_MAX_ENCODED_PERCENT_BASIS_POINTS, DEFAULT_SAMPLE_DURATION_MS,
-    IMPORT_MTIME_TOLERANCE_NS,
 };

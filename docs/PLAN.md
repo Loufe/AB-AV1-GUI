@@ -6,7 +6,7 @@ Living state of the V3 rewrite. Decisions get an ADR; long-form design goes in `
 
 The branch has the official ab-av1 CLI adapter, job coordinator, SQLite-backed queue and restart recovery, queue commands, and the native desktop interface. Queue, History, Statistics, and Settings have production views over the current model. Analysis has a production flat table connecting streaming discovery, bounded Basic Scan, deterministic selected and bulk queue actions, and applicable search predictions (`docs/ANALYSIS.md`). Queue additions and reservations allocate durable identities, startup releases unprepared work, and prepared interruptions have distinct outcomes. CRFty's own media inspection and capability probes are bounded and cancellable; ab-av1's internal probes stop with the outer CLI process (`docs/AB_AV1_PROBES.md`). Process containment uses the maintained `process-wrap` dependency, with failed-spawn and application-exit contracts (`docs/PROCESS_CONTAINMENT.md`). Search and output use the prepared source baseline. The ledger preserves verified output on source conflict and exposes its location in Queue. Source conflicts can retain unqualified search attempts in History. Compacted snapshots revalidate terminal evidence and derived verdicts.
 
-The delivery target is the runnable alpha defined in [the alpha delivery scope](design/alpha.md). It combines a usable Analysis-to-Queue workflow with durable terminal observations, History browsing, and clean Windows and Linux installation. Native terminal observations commit with operational state, and the desktop browses them through bounded SQLite queries. Clean setup and installed workflow tests take priority. V2 import, historical estimation, and richer collectors remain V3 work beyond alpha.
+The delivery target is the runnable alpha defined in [the alpha delivery scope](design/alpha.md). It combines a usable Analysis-to-Queue workflow with durable terminal observations, History browsing, and clean Windows and Linux installation. Native terminal observations commit with operational state, and the desktop browses them through bounded SQLite queries. Clean setup and installed workflow tests take priority. Historical estimation, and richer collectors remain V3 work beyond alpha.
 
 ## Decided
 
@@ -14,9 +14,9 @@ The delivery target is the runnable alpha defined in [the alpha delivery scope](
 - SQLite persists the operational journal and History together. Quiescent compaction replaces the operational snapshot and covered rows: ADR-004 and ADR-009
 - Official ab-av1 CLI for quality search with directly supervised FFmpeg encodes; user-supplied ab-av1, FFmpeg, and ffprobe verified by a capability probe: ADR-003, ADR-023
 - In-process native Rust desktop, with egui, eframe, and shared domain folds: ADR-006
-- The desktop reads bounded History pages from SQLite. Statistics derive from observations and still project legacy imported summaries separately: ADR-015, `docs/HISTORY.md`
+- History shows bounded SQLite pages. Statistics separate native and imported observations. See `docs/HISTORY.md`.
 - One immutable observation per terminal run with file standing derived; History owns eligibility and estimation owns weighting: ADR-024
-- Imported history becomes translated observations keyed by their V2 record key, imported strictly and idempotently and never adopted onto current files: ADR-025
+- V2 History import uses the original record keys for idempotent writes under ADR-025. See `docs/HISTORY_IMPORT.md`.
 - The History logical model: immutable observations beside a deletable path row, a writer-assigned recording sequence and revision, atomic terminal recording, and bounded keyset browsing (`docs/HISTORY.md`, Logical model)
 - History survives released-version upgrades from 3.0.0; pre-release builds may require a fresh data directory. One database transaction commits operational completion and History, with exact numeric storage and persistent runtime-ID continuity (`docs/design/history-storage.md`)
 - Analysis identity pins decode mode; queue adds filter at enqueue: ADR-007, ADR-013

@@ -50,7 +50,7 @@ fn harness(engine: EngineRuntime, outcome: Option<HistoryOutcome>) -> Harness<'s
                     std::mem::take(&mut fixture.changed),
                     true,
                 );
-                fixture.view.show(ui, &mut fixture.actions);
+                fixture.view.show(ui, &mut fixture.actions, true);
             },
             Fixture {
                 view: HistoryView {

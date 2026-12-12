@@ -15,7 +15,9 @@ To see your installed version or open the GitHub releases page in your browser, 
 
 Settings, the queue, and History use the OS application data directory under `io.github.loufe.crfty`. Set `CRFTY_DATA_DIR` to an absolute directory to exercise a fresh instance with separate data. The engine locks each data directory to a single instance.
 
-This preview stores the queue and terminal History in `history.db`. If you have a data directory from the file-journal preview, settle pending work in that build, then point `CRFTY_DATA_DIR` at a fresh directory. CRFty preserves the earlier directory and refuses to start over its journal.
+This preview stores the queue and terminal History in `history.db`. The operational schema has changed. Settle pending work in the earlier preview before switching builds. Keep the earlier data directory intact and point `CRFTY_DATA_DIR` at a fresh directory.
+
+To bring over V2 records, follow the [History import guide](docs/HISTORY_IMPORT.md). Both archives include the Python converter and guide.
 
 ## Media tools
 

@@ -2,8 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnalysisIntent, AnalysisProfile, AnalysisResult, DecodeMode, DestructiveIdentity, DurableState,
-    ExecutionSettings, FileRecord, FileStamp, IMPORT_MTIME_TOLERANCE_NS, ImportedHistoryRecord,
-    JobAction, MediaContainer, MediaObservation, Operation, ParkedStatus, PathHash, RunId,
+    ExecutionSettings, FileRecord, JobAction, MediaContainer, Operation, PathHash, RunId,
     TimestampReliability, Verdict, VerdictKind, VideoCodec, VideoMeta,
 };
 
@@ -21,20 +20,18 @@ pub enum SkipReason {
     /// full destructive identity as the settled output of `source_run` (replace-mode output at
     /// the input path).
     AlreadyConverted {
-        source_run: Option<RunId>,
+        source_run: RunId,
     },
     /// The content's standing verdict says a search already bottomed out at
-    /// (or below) the floor this request would try. `source_run: None`: the
-    /// verdict was adopted from a history import.
+    /// (or below) the floor this request would try.
     NotWorthwhile {
-        source_run: Option<RunId>,
+        source_run: RunId,
     },
     /// Claim-time: the observed content carries a Converted/Remuxed verdict —
     /// this file is bytewise identical to content that was already processed,
-    /// wherever it now lives. `source_run: None`: the verdict was adopted
-    /// from a history import.
+    /// wherever it now lives.
     ProbableDuplicate {
-        source_run: Option<RunId>,
+        source_run: RunId,
     },
     /// Add-summary only: the path is already queued and not finished. Never a
     /// terminal outcome.
@@ -118,12 +115,6 @@ pub(crate) fn select_analysis(
 ///   record by `ContentKey`, so content match is already established; the
 ///   verdict applies regardless of path state. Whether its targets satisfy a
 ///   NEW request is `select_analysis`/target policy, not freshness.
-///
-/// An adopted verdict (`source_run: None`) has no transaction to resolve, so
-/// callers pass `settled_output: None`: its Converted form never applies
-/// (the imported output was never content-hashed, so the file on disk cannot
-/// be proven to be it), while NotWorthwhile applies by content identity as
-/// usual.
 #[must_use]
 pub fn verdict_applies(
     verdict: &Verdict,
@@ -142,96 +133,6 @@ pub fn verdict_applies(
             current.modified_ns.is_some() && current == settled
         }
         VerdictKind::NotWorthwhile { .. } => true,
-    }
-}
-
-/// What becomes of a parked import record once its file is actually
-/// observed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ParkedResolution {
-    /// The record describes this content. `verdict: None` for records that
-    /// decided nothing (scanned/analyzed) — the file still gains import
-    /// provenance and the parked entry retires.
-    Adopt { verdict: Option<Verdict> },
-    /// The record no longer describes the file at its path.
-    Retire,
-}
-
-/// Decide a parked import record against a fresh observation of the file at
-/// the path the record was keyed under:
-///
-/// - Stamp match (equal size, mtime within [`IMPORT_MTIME_TOLERANCE_NS`];
-///   a record missing either stamp half never matches): the record describes
-///   the observed content — decisive statuses adopt their verdict, scanned/
-///   analyzed adopt provenance only.
-/// - Stamp mismatch, status Converted, observed codec AV1: the replace-mode
-///   case — the file now at the path IS the conversion's output, so the
-///   Converted verdict adopts onto the observed (output) content.
-/// - Anything else: the content changed; the imported claim retires.
-///
-/// Adopted verdicts carry `source_run: None` and whatever summary fields the
-/// imported record supplied. Missing NotWorthwhile targets fall back to
-/// [`DEFAULT_VMAF_TARGET`] / [`MIN_VMAF_FALLBACK_TARGET`].
-#[must_use]
-pub(crate) fn resolve_parked(
-    parked: &ImportedHistoryRecord,
-    observation: &MediaObservation,
-) -> ParkedResolution {
-    if parked_stamp_matches(parked, &observation.binding.stamp()) {
-        let verdict = match parked.status {
-            ParkedStatus::Converted => Some(converted_verdict(parked)),
-            ParkedStatus::NotWorthwhile => Some(not_worthwhile_verdict(parked)),
-            ParkedStatus::Scanned | ParkedStatus::Analyzed => None,
-        };
-        return ParkedResolution::Adopt { verdict };
-    }
-    if parked.status == ParkedStatus::Converted && observation.metadata.codec == VideoCodec::Av1 {
-        return ParkedResolution::Adopt {
-            verdict: Some(converted_verdict(parked)),
-        };
-    }
-    ParkedResolution::Retire
-}
-
-fn parked_stamp_matches(parked: &ImportedHistoryRecord, current: &FileStamp) -> bool {
-    let (Some(size), Some(modified)) = (parked.size, parked.modified_ns) else {
-        return false;
-    };
-    if size != current.size {
-        return false;
-    }
-    current
-        .modified_ns
-        .is_some_and(|now| now.0.abs_diff(modified.0) <= IMPORT_MTIME_TOLERANCE_NS)
-}
-
-fn converted_verdict(parked: &ImportedHistoryRecord) -> Verdict {
-    Verdict {
-        kind: VerdictKind::Converted {
-            output_content_key: None,
-            input_size: parked.size,
-            output_size: parked.output_size,
-            encoding_time: parked.encoding_time,
-            crf: parked.crf,
-            metric: ImportedHistoryRecord::METRIC,
-            score: parked.vmaf,
-            target: parked.target,
-        },
-        source_run: None,
-        decided_at: parked.decided_at,
-    }
-}
-
-fn not_worthwhile_verdict(parked: &ImportedHistoryRecord) -> Verdict {
-    let (requested, floor) = parked.not_worthwhile_range();
-    Verdict {
-        kind: VerdictKind::NotWorthwhile {
-            metric: ImportedHistoryRecord::METRIC,
-            requested,
-            floor,
-        },
-        source_run: None,
-        decided_at: parked.decided_at,
     }
 }
 
@@ -287,9 +188,7 @@ pub(crate) fn evaluate_enqueue(
         )
         && verdict_applies(
             verdict,
-            verdict
-                .source_run
-                .and_then(|run| settled_output_identity(durable, run)),
+            settled_output_identity(durable, verdict.source_run),
             identity,
             timestamp_reliability,
         )
