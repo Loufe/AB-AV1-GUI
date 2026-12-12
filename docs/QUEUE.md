@@ -45,7 +45,7 @@ Analysis actions enqueue selected rows or all published files from one current g
 
 Add, remove, unpatched retry, and reorder remain available during a session within these rules. A prepared job's parameters cannot be edited, and active or finished rows never participate in reorder. Removing a finished queue row does not remove its run or content facts.
 
-Frontend moves produce one complete pending order for the reducer to validate. A selected block keeps its authoritative relative order. The drag adapter translates dnd-kit's optimistic single-row index into a block destination, following D6 in the [UI verdicts](design/ui-verdicts.md). Folder headers represent contiguous presentation groups; they do not add durable hierarchy. Drag feedback does not write engine state, and a rejected or superseded submission returns to the authoritative order.
+The desktop uses selected row IDs and the drop position to move a [stable block](../DESIGN.md#view-conventions). It submits the complete pending order for the reducer to validate. Drag feedback leaves engine state unchanged. If the move is rejected or superseded, the table shows the authoritative order.
 
 ## Session and run sequence
 

@@ -63,6 +63,7 @@ No external consumers exist. Change APIs and schemas directly, update all call s
 
 ## Design discipline
 
+- For desktop UI changes, read the [design guide](DESIGN.md) and [responsive layout proposal](docs/design/responsive-layout.md). Update the guide when a shared convention changes.
 - Prefer idiomatic Rust that makes invalid states unrepresentable. Two implementations kept equivalent by a test harness is a defect to eliminate, not a pattern to maintain.
 - No mechanism ahead of measurement. Delta streams, mirrors, caches, debouncing, and concurrency tokens require an observed problem on real hardware, not an anticipated one. Start boring (send the whole state, recompute on request); an ADR introducing such machinery must cite the measurement.
 - Parity preserves intentional semantics only. Never freeze accidental V2 behavior as spec.

@@ -24,7 +24,7 @@ Labels are stable and cited bare.
 
 **E1, no fabricated estimate.** An estimate is emitted only when evidence supports it. Where it does not, the value is absent, and absence is a display state rather than a failure. V2's terminal fallback to a hardcoded reduction constant is prohibited and must not reappear in any form, including as a seeded default, a placeholder, or a clamped floor. The boundary of this verdict is open; see sufficiency below.
 
-**E2, point uncertainty.** An estimate reaches the user as a point value through the three-state presentation ramp in `docs/design/ui-verdicts.md`. No interval is shown; the ramp's states, not a number, carry confidence.
+**E2, point uncertainty.** Show a point value when available. The [design guide](../../DESIGN.md#files-and-results) distinguishes predictions, estimates and missing data.
 
 **E3, estimator family.** The estimator family is the kernel-weighted quantile successor recorded under Shipped position, built first rather than after a shipped median ladder. The ladder survives only as the evaluation comparator, and adoption still passes the evaluation contract below.
 

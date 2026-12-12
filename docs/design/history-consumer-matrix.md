@@ -6,7 +6,7 @@ Status: working design note; the proposals below are recorded as decided in `doc
 
 This note records the V2-to-V3 consumer matrix for History and Statistics: each user-visible result, the evidence it requires, and the stage where that evidence becomes available. It restates the decided consumer floor, records the field dispositions that fall out, and derives the enriched import scope as their delta.
 
-It selects no storage engine, designs no estimator (`docs/design/estimation.md`), sets no budgets (`docs/design/history-collection-budgets.md`), and decides no presentation (D11 in `docs/design/ui-verdicts.md`). V2 facts are read from source on `main`; V3 facts are read from source on the current tree.
+It selects no storage engine, designs no estimator (`docs/design/estimation.md`), sets no budgets (`docs/design/history-collection-budgets.md`), and leaves presentation to the [design guide](../../DESIGN.md#files-and-results). V2 facts are read from source on `main`; V3 facts are read from source on the current tree.
 
 ## Evidence labels
 
