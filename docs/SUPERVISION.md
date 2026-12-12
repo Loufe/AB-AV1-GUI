@@ -1,0 +1,31 @@
+# Job supervision
+
+The engine gives each search, encode, and remux a fresh cancellation source. The controller can request cancellation repeatedly. The operation sees a sticky read-only signal and publishes its latest progress separately. Synchronous probes use the same signal inside their owning run or Analysis request. Force Stop can arrive before an adapter or session capability probe registers. Its scope retains the request and applies it on registration. [The queue contract](QUEUE.md#stopping-and-containment) defines how the reducer handles Stop After File and Force Stop.
+
+## Terminal reports
+
+A job publishes its report once, after the operation returns. The media operation validates its machine output, settles its process containment, joins both pipe readers, and accounts for temporary files it owns. The coordinator separately settles staging and updates durable state. A progress snapshot can be partial. Only a validated terminal result can authorize durable analysis or conversion evidence.
+
+| Observation | Outcome |
+| --- | --- |
+| Cancellation is already requested on entry | The supervisor does not spawn the tool. |
+| Cancellation and process exit can both be observed in the same poll | The process supervisor checks cancellation first. |
+| Exit is observed first | That exit remains authoritative through cleanup. The operation validates it before reporting success. |
+| An operation deadline and exit are both observable | The supervisor checks exit before classifying the invocation as timed out. |
+| The controller's report wait times out | The controller still owns the job. It can keep waiting, cancel, or drop the handle. |
+| A process cleanup failure follows cancellation, exit, or timeout | Cleanup failure takes priority. Observed reader failures and any earlier supervision failure remain in the error. |
+| Synchronization disconnects or a worker panics before publishing | The wait reports an infrastructure failure. A panic observed after joining a dedicated worker receives its own error. |
+
+## Ownership and shutdown
+
+A dedicated remux handle joins its worker when it gets a report. Dropping an unfinished handle requests cancellation and joins a dedicated worker. The encoder runtime owns its shared thread even if a caller drops a search or encode handle. It cancels the active job, closes admission, and joins at shutdown. A synchronous probe returns to its caller only after process settlement and reader joins.
+
+Engine shutdown closes admission, asks active work to stop, and joins Analysis and session workers before stopping the driver. If it cannot send the usual stop command, closing the driver effect channel stops the supervisor. Driver exit closes the event bridge. The encoder runtime then joins its own worker. A failed join does not skip the remaining owners. Partial startup uses the same cleanup order. Explicit shutdown preserves cleanup errors, and Drop logs them. The engine holds the data lock through cleanup.
+
+Shutdown intentionally waits for owned workers, including ones that miss a cooperative cancellation point. A caller's report timeout cannot detach a worker. On Unix a descendant outside the process group can keep a reader blocked until the pipe closes. See [Process containment](PROCESS_CONTAINMENT.md) for the Unix and Windows boundaries.
+
+## Verification
+
+The process poll interval is 20 ms. The dual-pipe pressure fixture requires both streams to drain at least 2 MiB, retain only their bounded head or tail, and settle within 1 second of cancellation. The 1 second threshold covers scheduling, process termination, and reader joins in the fixture. Ten single-CPU runs on Linux on an AMD Ryzen 5 5600X settled in 9.6–24.2 ms and drained 2.3–2.6 MB per pipe. The fixture exercises continuous concurrent output. The measurement applies to processes inside the platform containment unit.
+
+Native process contracts exercise cancellation with inherited pipes, process-tree cleanup, and Windows Job Object settlement. The Unix `setsid()` fixture retains inherited pipes in a new session and confirms that group cancellation cannot close them. It releases the descendant through a fixture signal with a finite lifetime. Fixture deadlines and outer report waits bound these checks.

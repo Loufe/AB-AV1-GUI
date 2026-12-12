@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg(feature = "contract-test-fixture")]
-use crfty_engine::process_supervisor::{ProcessCancellation, ProcessLimits, ProcessTerminal, run};
+use crfty_engine::job::CancellationSource;
+use crfty_engine::process_supervisor::{ProcessLimits, ProcessTerminal, run};
 use std::{path::PathBuf, process::Command, time::Duration};
 
 #[test]
@@ -32,7 +33,7 @@ fn official_cli_boundary_rejects_invalid_protocol_and_settles_descendants()
                     "CRFTY_ROUTING_MARKER",
                     directory.path().join("routing.marker"),
                 ),
-            &ProcessCancellation::new(),
+            &CancellationSource::new().token(),
             ProcessLimits::new(Some(Duration::from_secs(10)), 4096, 4096),
         );
         assert!(
@@ -56,7 +57,7 @@ fn windows_adjacent_decoy_cannot_override_the_configured_tool()
             .arg("cli-case")
             .arg("decoy")
             .arg(directory.path()),
-        &ProcessCancellation::new(),
+        &CancellationSource::new().token(),
         ProcessLimits::new(Some(Duration::from_secs(10)), 4096, 4096),
     );
     assert!(

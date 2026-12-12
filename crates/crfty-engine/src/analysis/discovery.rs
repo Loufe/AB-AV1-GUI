@@ -21,8 +21,9 @@ use crate::{
     scan::{DirectoryReadError, read_video_directory},
 };
 
-use super::runtime::{AnalysisGenerationRegistry, Cancellation};
+use super::runtime::AnalysisGenerationRegistry;
 use super::{NativeEntryKind, lock};
+use crate::job::CancellationSource;
 
 const DISCOVERY_BATCH_SIZE: usize = 128;
 
@@ -31,7 +32,7 @@ pub(super) struct DiscoveryRequest {
     pub(super) roots: Vec<PathBuf>,
     pub(super) extensions: BTreeSet<VideoExtension>,
     pub(super) registry: Arc<Mutex<AnalysisGenerationRegistry>>,
-    pub(super) cancellation: Cancellation,
+    pub(super) cancellation: CancellationSource,
 }
 
 pub(super) fn run_discovery_request(request: &DiscoveryRequest, commands: &CommandSender) {
@@ -40,7 +41,7 @@ pub(super) fn run_discovery_request(request: &DiscoveryRequest, commands: &Comma
     };
     let mut batch_error = None;
     let outcome = discover(request, batch_size, |rows| {
-        if request.cancellation.is_cancelled() {
+        if request.cancellation.token().is_cancelled() {
             return false;
         }
         match commands.submit(Command::Analysis(AnalysisCommand::UpsertRows {
@@ -62,7 +63,7 @@ pub(super) fn run_discovery_request(request: &DiscoveryRequest, commands: &Comma
             }
         }
     });
-    if request.cancellation.is_cancelled() {
+    if request.cancellation.token().is_cancelled() {
         return;
     }
     let activity = if let Some(detail) = batch_error {
@@ -120,7 +121,7 @@ fn discover(
     let mut pending = VecDeque::new();
     let mut batch = Vec::with_capacity(batch_size.get());
     for root in &request.roots {
-        if request.cancellation.is_cancelled() {
+        if request.cancellation.token().is_cancelled() {
             return DiscoveryOutcome::Cancelled;
         }
         let id = match insert_native_row(
@@ -149,11 +150,11 @@ fn discover(
     }
 
     while let Some(directory) = pending.pop_front() {
-        if request.cancellation.is_cancelled() {
+        if request.cancellation.token().is_cancelled() {
             return DiscoveryOutcome::Cancelled;
         }
         let contents = match read_video_directory(&directory.path, &request.extensions, || {
-            request.cancellation.is_cancelled()
+            request.cancellation.token().is_cancelled()
         }) {
             Ok(Some(contents)) => contents,
             Ok(None) => return DiscoveryOutcome::Cancelled,
@@ -176,7 +177,7 @@ fn discover(
             } else {
                 NativeEntryKind::File
             };
-            if request.cancellation.is_cancelled() {
+            if request.cancellation.token().is_cancelled() {
                 return DiscoveryOutcome::Cancelled;
             }
             let id = match insert_native_row(
@@ -227,7 +228,7 @@ fn emit_batch(
     emit: &mut impl FnMut(Vec<AnalysisRow>) -> bool,
     batch: &mut Vec<AnalysisRow>,
 ) -> bool {
-    if request.cancellation.is_cancelled() {
+    if request.cancellation.token().is_cancelled() {
         return false;
     }
     emit(std::mem::take(batch))
@@ -239,7 +240,7 @@ fn emit_directory_failure(
     failure: AnalysisDirectoryFailure,
     emit: &mut impl FnMut(Vec<AnalysisRow>) -> bool,
 ) -> bool {
-    if request.cancellation.is_cancelled() {
+    if request.cancellation.token().is_cancelled() {
         return false;
     }
     emit(vec![public_row(
@@ -327,7 +328,7 @@ mod tests {
             registry: Arc::new(Mutex::new(AnalysisGenerationRegistry::new(
                 AnalysisGenerationId(1),
             ))),
-            cancellation: Cancellation::new(),
+            cancellation: CancellationSource::new(),
         }
     }
 

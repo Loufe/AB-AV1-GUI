@@ -26,7 +26,7 @@ Crates split by dependency boundary under ADR-001. The synchronous driver and re
 | Content identity and durable facts | ADR-019 (key durable facts by sampled content identity) |
 | Analysis pipeline | `docs/ANALYSIS.md`; ADR-016 (scope analysis work to ephemeral generations), ADR-017 (keep analysis paths engine-native) |
 | Queue and job coordination | [Queue contract](QUEUE.md); ADR-002 (centralize mutation in a driver reducer), ADR-013 (filter queue adds at enqueue) |
-| Job lifecycle, cancellation, and output settlement | `docs/design/lifecycle.md`; ADR-018 (unify job cancellation and completion; proposed), ADR-020 (own output promotion as a journaled transaction) |
+| Job lifecycle, cancellation, and output settlement | [App lifecycle](design/lifecycle.md); [Supervision contract](SUPERVISION.md); ADR-018 (unify job cancellation and completion), ADR-020 (own output promotion as a journaled transaction) |
 | ab-av1 adapter | ADR-003 (official CLI JSON search and direct FFmpeg encoding); ADR-021 (owned media processes) |
 | Desktop commands and events | [Desktop commands and events](design/event-stream.md); ADR-006 (use a native desktop frontend) |
 | History and statistics | `docs/HISTORY.md`; `docs/design/history-storage.md`; ADR-004 (persist state in an append-only journal) |

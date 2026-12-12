@@ -12,6 +12,7 @@ pub mod coordinator;
 pub mod driver;
 pub mod history_import;
 pub mod history_store;
+pub mod job;
 pub mod lock;
 pub mod logging;
 pub mod media;
@@ -26,6 +27,7 @@ pub mod tools;
 
 mod clock;
 mod failure;
+mod ffmpeg_progress;
 mod filesystem;
 #[cfg(target_os = "linux")]
 mod linux_desktop;

@@ -3,6 +3,7 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    sync::mpsc,
     thread,
     time::Duration,
 };
@@ -14,6 +15,22 @@ const EXPECTED_MAX_STDERR_TAIL_BYTES: usize = 16 * 1024;
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn native_remux_process_contract() {
+    let (finished, settled) = mpsc::sync_channel(1);
+    let worker = thread::spawn(move || {
+        exercise_remux_contract();
+        finished.send(())
+    });
+    settled
+        .recv_timeout(Duration::from_secs(15))
+        .expect("remux fixture did not settle");
+    worker
+        .join()
+        .expect("remux fixture panicked")
+        .expect("fixture receiver disconnected");
+}
+
+#[expect(clippy::expect_used, reason = "test assertion")]
+fn exercise_remux_contract() {
     let fixture = PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture"));
     let directory = env::temp_dir().join(format!(
         "crfty-remux-contract-{}-{}",
@@ -61,7 +78,7 @@ fn native_remux_process_contract() {
     let heartbeat = cancelled.with_extension("heartbeat");
     let job = start(request(&ffmpeg, &input, &cancelled)).expect("start cancellable remux");
     wait_for_file(&heartbeat);
-    job.cancellation_handle().cancel();
+    job.cancel();
     let cancelled_report = job.wait().expect("wait for cancelled remux");
     assert_eq!(cancelled_report.terminal, RemuxTerminal::Cancelled);
     let heartbeat_value = fs::read(&heartbeat).expect("read heartbeat");

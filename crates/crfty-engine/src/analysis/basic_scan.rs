@@ -23,8 +23,9 @@ use crate::{
     media::{self, MediaError, MediaInspector},
 };
 
-use super::runtime::{AnalysisGenerationRegistry, Cancellation};
+use super::runtime::AnalysisGenerationRegistry;
 use super::{NativeEntryKind, lock};
+use crate::job::CancellationSource;
 
 const MIN_SCAN_WORKERS: usize = 4;
 
@@ -37,7 +38,7 @@ pub(super) struct BasicScanRequest {
     pub(super) generation: AnalysisGenerationId,
     pub(super) registry: Arc<Mutex<AnalysisGenerationRegistry>>,
     pub(super) ffprobe: PathBuf,
-    pub(super) cancellation: Cancellation,
+    pub(super) cancellation: CancellationSource,
 }
 
 #[derive(Clone)]
@@ -80,7 +81,8 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
     for index in 0..workers {
         let receiver = Arc::clone(&task_rx);
         let worker_commands = commands.clone();
-        let cancellation = request.cancellation.clone();
+        let source = request.cancellation.clone();
+        let cancellation = source.token();
         let ffprobe = request.ffprobe.clone();
         let failed = Arc::clone(&infrastructure_failed);
         let generation = request.generation;
@@ -110,7 +112,7 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
                                 "Basic Scan worker stopped: {detail}"
                             );
                             failed.store(true, Ordering::Release);
-                            cancellation.cancel();
+                            source.cancel();
                         }
                         return;
                     }
@@ -128,7 +130,7 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
     }
     let mut pending = VecDeque::from(tasks);
     while let Some(task) = pending.pop_front() {
-        if request.cancellation.is_cancelled() {
+        if request.cancellation.token().is_cancelled() {
             break;
         }
         match task_tx.try_send(task) {
@@ -155,7 +157,7 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
                 detail: "Basic Scan could not complete its bounded worker pool".to_owned(),
             },
         );
-    } else if !request.cancellation.is_cancelled() {
+    } else if !request.cancellation.token().is_cancelled() {
         match commands.submit(Command::Analysis(AnalysisCommand::FinishBasicScan {
             generation: request.generation,
         })) {
@@ -171,7 +173,7 @@ fn scan_one_file(
     generation: AnalysisGenerationId,
     task: &BasicScanTask,
     inspector: &MediaInspector,
-    cancellation: &Cancellation,
+    cancellation: &crate::job::Cancellation,
 ) -> Result<(), String> {
     if cancellation.is_cancelled() {
         return Ok(());
@@ -248,7 +250,7 @@ fn scan_one_file(
         }
         BasicScanDisposition::Observe => {}
     }
-    let observation = match inspector.observe(&task.path, &cancellation.process) {
+    let observation = match inspector.observe(&task.path, cancellation) {
         Ok(observation) => observation,
         Err(MediaError::Cancelled) => return Ok(()),
         Err(error) => {

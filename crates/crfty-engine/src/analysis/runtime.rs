@@ -15,7 +15,7 @@ use crfty_core::{
     Command, LocatedTools, Reply,
 };
 
-use crate::{driver::CommandSender, process_supervisor::ProcessCancellation};
+use crate::{driver::CommandSender, job::CancellationSource};
 
 use super::basic_scan::{BasicScanRequest, run_basic_scan_request};
 use super::discovery::{DiscoveryRequest, deduplicate_roots, display_text, run_discovery_request};
@@ -59,27 +59,6 @@ impl AnalysisGenerationRegistry {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct Cancellation {
-    pub(super) process: ProcessCancellation,
-}
-
-impl Cancellation {
-    pub(super) fn new() -> Self {
-        Self {
-            process: ProcessCancellation::new(),
-        }
-    }
-
-    pub(super) fn cancel(&self) {
-        self.process.cancel();
-    }
-
-    pub(super) fn is_cancelled(&self) -> bool {
-        self.process.is_cancelled()
-    }
-}
-
 enum AnalysisRequest {
     Discovery(DiscoveryRequest),
     BasicScan(BasicScanRequest),
@@ -93,7 +72,7 @@ impl AnalysisRequest {
         }
     }
 
-    fn cancellation(&self) -> &Cancellation {
+    fn cancellation(&self) -> &CancellationSource {
         match self {
             Self::Discovery(request) => &request.cancellation,
             Self::BasicScan(request) => &request.cancellation,
@@ -104,7 +83,7 @@ impl AnalysisRequest {
 struct ControlState {
     shutting_down: bool,
     pending: Option<AnalysisRequest>,
-    active: Option<(AnalysisGenerationId, Cancellation)>,
+    active: Option<(AnalysisGenerationId, CancellationSource)>,
     current_registry: Option<Arc<Mutex<AnalysisGenerationRegistry>>>,
     cancelled_generation: Option<AnalysisGenerationId>,
 }
@@ -223,7 +202,7 @@ impl AnalysisRuntime {
             roots,
             extensions,
             registry: Arc::clone(&registry),
-            cancellation: Cancellation::new(),
+            cancellation: CancellationSource::new(),
         };
         let mut state = lock(&self.control.state);
         if let Some(pending) = state.pending.take() {
@@ -298,7 +277,7 @@ impl AnalysisRuntime {
             generation,
             registry,
             ffprobe,
-            cancellation: Cancellation::new(),
+            cancellation: CancellationSource::new(),
         };
         let mut state = lock(&self.control.state);
         if let Some(pending) = state.pending.take() {

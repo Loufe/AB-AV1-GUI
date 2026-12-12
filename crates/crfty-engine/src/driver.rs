@@ -442,9 +442,17 @@ impl DriverHandle {
     }
 
     pub fn shutdown(mut self) -> Result<(), DriverStartError> {
-        let _reply = self
-            .commands
-            .submit(Command::System(SystemCommand::Shutdown));
+        self.stop_and_join()
+    }
+
+    fn stop_and_join(&mut self) -> Result<(), DriverStartError> {
+        if self.worker.is_some()
+            && let Err(error) = self
+                .commands
+                .submit(Command::System(SystemCommand::Shutdown))
+        {
+            tracing::warn!(%error, "driver disconnected during shutdown");
+        }
         self.join()
     }
 
@@ -460,11 +468,8 @@ impl DriverHandle {
 
 impl Drop for DriverHandle {
     fn drop(&mut self) {
-        if self.worker.is_some() {
-            let _reply = self
-                .commands
-                .submit(Command::System(SystemCommand::Shutdown));
-            let _result = self.join();
+        if let Err(error) = self.stop_and_join() {
+            tracing::error!(%error, "driver shutdown failed");
         }
     }
 }

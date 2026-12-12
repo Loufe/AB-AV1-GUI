@@ -12,6 +12,7 @@ use std::{
 };
 
 const CHUNK_BYTES: usize = 4 * 1024;
+const FIXTURE_LIFETIME: Duration = Duration::from_secs(10);
 
 fn main() {
     if let Err(error) = dispatch() {
@@ -34,22 +35,59 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
             emit(stdout_bytes, stderr_bytes)?;
             process::exit(exit_code);
         }
-        Some(command) if command == "sleep" => loop {
-            thread::sleep(Duration::from_secs(1));
-        },
+        Some(command) if command == "flood" => {
+            let marker = arguments.next().ok_or("pressure marker is missing")?;
+            let batch = parse_usize(arguments.next(), "bytes per pipe")?;
+            emit(batch, batch)?;
+            fs::write(marker, b"drained")?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                emit(batch, batch)?;
+            }
+            Ok(())
+        }
+        #[cfg(unix)]
+        Some(command) if command == "spawn-session-escape" => {
+            use process_wrap::std::{CommandWrap, ProcessSession};
+
+            let marker = arguments.next().ok_or("heartbeat path is missing")?;
+            let release = arguments.next().ok_or("release path is missing")?;
+            let mut command = Command::new(env::current_exe()?);
+            command.arg("bounded-heartbeat").arg(marker).arg(release);
+            let mut child = CommandWrap::from(command).wrap(ProcessSession).spawn()?;
+            child.wait()?;
+            Ok(())
+        }
+        #[cfg(unix)]
+        Some(command) if command == "bounded-heartbeat" => {
+            let marker = arguments.next().ok_or("heartbeat path is missing")?;
+            let release = arguments.next().ok_or("release path is missing")?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut counter = 0_u64;
+            while !Path::new(&release).exists() && std::time::Instant::now() < deadline {
+                fs::write(&marker, counter.to_string())?;
+                counter += 1;
+                thread::sleep(Duration::from_millis(20));
+            }
+            Ok(())
+        }
+        Some(command) if command == "sleep" => {
+            thread::sleep(FIXTURE_LIFETIME);
+            Ok(())
+        }
         Some(command) if command == "spawn-heartbeat" => {
             let marker = arguments.next().ok_or("heartbeat path is missing")?;
             let _child = Command::new(env::current_exe()?)
                 .arg("heartbeat")
                 .arg(marker)
                 .spawn()?;
-            loop {
-                thread::sleep(Duration::from_secs(1));
-            }
+            thread::sleep(FIXTURE_LIFETIME);
+            Ok(())
         }
         #[cfg(windows)]
         Some(command) if command == "exit-with-running-tree" => {
-            use crfty_engine::process_supervisor::{ProcessCancellation, ProcessLimits, run};
+            use crfty_engine::job::CancellationSource;
+            use crfty_engine::process_supervisor::{ProcessLimits, run};
             let marker = arguments.next().ok_or("heartbeat path is missing")?;
             let child_marker = marker.clone();
             let executable = env::current_exe()?;
@@ -58,7 +96,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
                     Command::new(executable)
                         .arg("spawn-heartbeat")
                         .arg(child_marker),
-                    &ProcessCancellation::new(),
+                    &CancellationSource::new().token(),
                     ProcessLimits::new(Some(Duration::from_secs(30)), CHUNK_BYTES, CHUNK_BYTES),
                 )
             });
@@ -73,9 +111,8 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
             command.arg("spawn-heartbeat").arg(&marker);
             let _child = CommandWrap::from(command).wrap(JobObject).spawn()?;
             wait_for_file(Path::new(&marker))?;
-            loop {
-                thread::sleep(Duration::from_secs(1));
-            }
+            thread::sleep(FIXTURE_LIFETIME);
+            Ok(())
         }
         Some(command) if command == "orphan-heartbeat" => {
             let marker = arguments.next().ok_or("heartbeat path is missing")?;
@@ -152,11 +189,13 @@ fn write_pattern(writer: &mut impl Write, offset: usize, count: usize, base: u8)
 
 fn heartbeat(path: &Path) -> Result<(), Box<dyn Error>> {
     let mut counter = 0_u64;
-    loop {
+    let deadline = std::time::Instant::now() + FIXTURE_LIFETIME;
+    while std::time::Instant::now() < deadline {
         fs::write(path, counter.to_string())?;
         counter = counter.wrapping_add(1);
         thread::sleep(Duration::from_millis(20));
     }
+    Ok(())
 }
 
 fn wait_for_file(path: &Path) -> Result<(), Box<dyn Error>> {

@@ -12,8 +12,8 @@ use crfty_core::{
 use crate::{
     ab_av1::AbAv1Runtime,
     driver::CommandSender,
+    job::CancellationSource,
     media::{MediaError, MediaInspector},
-    process_supervisor::ProcessCancellation,
     tools::{
         MediaTools,
         probe::{ProbeOutcome, probe_capabilities},
@@ -124,10 +124,10 @@ pub(super) fn run_session(
     // cannot encode or score never reserve an item. The reducer composes the
     // reported revisions and decoders into every claim this session prepares.
     if let ToolsConfig::Discover(_) = &config.tools {
-        let probe_cancellation = ProcessCancellation::new();
+        let probe_cancellation = CancellationSource::new();
         let outcome = {
             let _registration = cancellation.register_probe(&probe_cancellation);
-            probe_capabilities(tools, &probe_cancellation)
+            probe_capabilities(tools, &probe_cancellation.token())
         };
         let verification = match outcome {
             ProbeOutcome::Verified {

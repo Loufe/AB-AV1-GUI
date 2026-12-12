@@ -18,8 +18,9 @@ const STAGING_PART_SUFFIX: &str = ".part";
 
 use crate::{
     filesystem::sync_parent as sync_parent_directory,
+    job::Cancellation,
     media::{MediaError, MediaInspector, destructive_identity},
-    process_supervisor::{BoundedOutput, ProcessCancellation},
+    process_supervisor::BoundedOutput,
 };
 
 /// Filesystem and media inspection behind the output transaction.
@@ -700,18 +701,15 @@ fn byte_artifact_identity(path: &Path) -> io::Result<ArtifactIdentity> {
 #[derive(Debug, Clone)]
 pub(crate) struct MediaArtifactInspector {
     media: Option<MediaInspector>,
-    cancellation: ProcessCancellation,
+    cancellation: Cancellation,
 }
 
 impl MediaArtifactInspector {
-    pub(crate) fn new(ffprobe: PathBuf, cancellation: ProcessCancellation) -> Self {
+    pub(crate) fn new(ffprobe: PathBuf, cancellation: Cancellation) -> Self {
         Self::for_recovery(Some(ffprobe), cancellation)
     }
 
-    pub(crate) fn for_recovery(
-        ffprobe: Option<PathBuf>,
-        cancellation: ProcessCancellation,
-    ) -> Self {
+    pub(crate) fn for_recovery(ffprobe: Option<PathBuf>, cancellation: Cancellation) -> Self {
         Self {
             media: ffprobe.map(MediaInspector::new),
             cancellation,

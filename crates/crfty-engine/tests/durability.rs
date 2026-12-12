@@ -28,9 +28,10 @@ use crfty_engine::{
     },
     driver::{DriverEvent, DriverHandle, DriverStartError},
     history_store::{Direction, HistoryStore, OperationalState, Order, OutcomeClass, PageRequest},
+    job::CancellationSource,
     media::{MediaError, MediaInspector},
     output::{ArtifactInspector, FixtureByteInspector, OutputError, OutputManager},
-    process_supervisor::{BoundedOutput, ProcessCancellation},
+    process_supervisor::BoundedOutput,
     tools::MediaTools,
 };
 
@@ -1639,7 +1640,7 @@ fn seed_output_recovery(
         fs::copy(env!("CARGO_BIN_EXE_crfty-contract-fixture"), &ffprobe)
             .expect("copy probe fixture");
         let identity = MediaInspector::new(ffprobe.clone())
-            .inspect_artifact(&transaction.staging, &ProcessCancellation::new())
+            .inspect_artifact(&transaction.staging, &CancellationSource::new().token())
             .expect("staging identity");
         (ffprobe, identity)
     };

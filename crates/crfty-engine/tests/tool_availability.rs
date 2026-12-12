@@ -293,12 +293,12 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
 
     let media_tools = fixture_media(&fixture_path_directory(&directory));
     let inspector = crfty_engine::media::MediaInspector::new(media_tools.ffprobe.clone());
-    let cancellation = crfty_engine::process_supervisor::ProcessCancellation::new();
+    let cancellation = crfty_engine::job::CancellationSource::new();
     let observation = inspector
-        .observe(&input, &cancellation)
+        .observe(&input, &cancellation.token())
         .expect("prepare source");
     let staging_identity = inspector
-        .inspect_artifact(&transaction.staging, &cancellation)
+        .inspect_artifact(&transaction.staging, &cancellation.token())
         .expect("stage artifact");
     let settings = execution();
     let mut state = AppState::default();
