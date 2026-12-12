@@ -63,7 +63,7 @@ struct ActionTask {
 }
 
 struct Feedback {
-    generation: Option<AnalysisGenerationId>,
+    lane: Lane,
     result: Result<ActionSuccess, String>,
 }
 
@@ -71,15 +71,21 @@ struct Feedback {
 enum Lane {
     Control,
     Analysis(AnalysisGenerationId),
+    Statistics(u64),
     Files,
     HistoryScrub,
 }
 
 impl Lane {
-    fn generation(self) -> Option<AnalysisGenerationId> {
+    fn applies_to(self, model: &Model) -> bool {
         match self {
-            Self::Analysis(generation) => Some(generation),
-            _ => None,
+            Self::Analysis(generation) => model
+                .analysis
+                .current
+                .as_ref()
+                .is_some_and(|current| current.id == generation),
+            Self::Statistics(revision) => model.history_revision == revision,
+            _ => true,
         }
     }
 }
@@ -152,6 +158,21 @@ impl Actions {
         self.submit(Lane::Analysis(generation), ctx, View::Analysis, name, work);
     }
 
+    pub(crate) fn statistics_command(
+        &mut self,
+        ctx: &egui::Context,
+        revision: u64,
+        work: impl FnOnce(UserCommandSender) -> Result<Completion, String> + Send + 'static,
+    ) -> bool {
+        self.submit(
+            Lane::Statistics(revision),
+            ctx,
+            View::Statistics,
+            "read statistics",
+            work,
+        )
+    }
+
     pub(crate) fn files(
         &mut self,
         ctx: &egui::Context,
@@ -184,7 +205,9 @@ impl Actions {
         work: impl FnOnce(UserCommandSender) -> Result<Completion, String> + Send + 'static,
     ) -> bool {
         let slot = match lane {
-            Lane::Control | Lane::Analysis(_) | Lane::HistoryScrub => &mut self.control,
+            Lane::Control | Lane::Analysis(_) | Lane::Statistics(_) | Lane::HistoryScrub => {
+                &mut self.control
+            }
             Lane::Files => &mut self.files,
         };
         if slot.is_some() {
@@ -204,7 +227,7 @@ impl Actions {
                 self.feedback.insert(
                     view,
                     Feedback {
-                        generation: lane.generation(),
+                        lane,
                         result: Err(format!("Could not start {name}. Try again.")),
                     },
                 );
@@ -220,15 +243,14 @@ impl Actions {
         model: &mut Model,
         events_current: bool,
     ) {
-        let current = model.analysis.current.as_ref().map(|current| current.id);
         self.feedback
-            .retain(|_, feedback| feedback.generation.is_none() || feedback.generation == current);
+            .retain(|_, feedback| feedback.lane.applies_to(model));
         for slot in [&mut self.control, &mut self.files] {
             let Some(action) = slot.as_mut() else {
                 continue;
             };
-            let generation = action.lane.generation();
-            if generation.is_some() && !events_current {
+            let lane = action.lane;
+            if !events_current && matches!(lane, Lane::Analysis(_) | Lane::Statistics(_)) {
                 continue;
             }
             let Some(result) = action.task.poll(context) else {
@@ -236,11 +258,11 @@ impl Actions {
             };
             let view = action.view;
             *slot = None;
-            if generation.is_some() && generation != current {
+            if !lane.applies_to(model) {
                 continue;
             }
             let mut show_result = |result| {
-                self.feedback.insert(view, Feedback { generation, result });
+                self.feedback.insert(view, Feedback { lane, result });
             };
             match result {
                 Ok(Completion::Done) => {}
@@ -704,7 +726,7 @@ mod tests {
         actions.feedback.insert(
             View::Analysis,
             Feedback {
-                generation: Some(first),
+                lane: Lane::Analysis(first),
                 result: Ok(ActionSuccess::Message("Added 1 to the queue".to_owned())),
             },
         );
