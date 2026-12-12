@@ -22,13 +22,14 @@ Rust tests use the production lint policy. Keep reusable JSON fixtures for domai
 
 - [Rust](../.github/workflows/rust.yml) checks format, lints, and tests on Windows and Linux. Its dependency job checks bans, licenses and sources across the full graph. It checks advisories separately for each shipped target with all features enabled. Combining the targets would incorrectly include Linux dependencies of Windows-only crates.
 - [Native media contract](../.github/workflows/media-contract.yml) exercises the official ab-av1 JSON protocol and real FFmpeg execution on Windows and Linux. Its media tools are test inputs.
-- [Desktop artifacts](../.github/workflows/desktop-artifacts.yml) builds the native Windows and Linux binaries and stages their redistributable files. Each runner measures the first populated History frame against 50,000 synthetic observations. The Windows archive includes the media relay beside the executable.
-  Both runners open and close the app twice with software OpenGL. The Windows runner adds Mesa to a temporary copy of the staged files and excludes it from the archive.
+- [Desktop artifacts](../.github/workflows/desktop-artifacts.yml) builds the Windows and Linux archives and measures the first populated History frame against 50,000 synthetic observations. Fresh runners download and extract the shipping archives outside the checkout. They verify the distribution files and launch with software OpenGL. The Windows runner adds Mesa to the extracted folder for the test.
 - [Documentation](../.github/workflows/docs.yml) checks Markdown, terminology, and readability.
 
 ## Desktop acceptance
 
-Use a clean data directory. Start without media tools. Verify the missing-tool details and configure user-installed executables through Settings. Discover a representative folder, scan it, select a range, and queue both Analyze and Convert. Exercise keyboard-only navigation, pending block reorder, stop, and force stop. After restart, inspect durable outcomes in History. Check keyboard focus after replacing a folder. The desktop omits native screen reader integration. The native package and GPU path require a real desktop session.
+The installed CI test starts without media tools and checks that a second instance cannot take over the data directory. A fixture sets the paths to official tools under a directory containing spaces and Unicode and seeds a synthetic video in Queue. The extracted app starts Queue with the keyboard and runs the capability checks, search and encode. After restart, the fixture verifies the AV1 output, the restored queue result and the native History entry in SQLite. The workflow summary records the archive, checksum, source revision and test result for both platforms. Linux also uploads screenshots of tool setup, lock contention and restored views.
+
+Use a clean data directory. Start without media tools. Verify the missing-tool details and configure user-installed executables through Settings. Discover a representative folder, scan it, select a range, and queue both Analyze and Convert. Exercise keyboard-only navigation, pending block reorder, stop, and force stop. After restart, inspect durable outcomes in History. Check keyboard focus after replacing a folder. Use a physical desktop session to verify hardware OpenGL.
 
 ### Check imported records
 

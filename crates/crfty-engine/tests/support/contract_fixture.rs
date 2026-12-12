@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod installed_desktop;
+mod native_media;
+
 use std::{
     env,
     error::Error,
@@ -153,6 +156,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
     match arguments.next().as_deref() {
         Some(argument) if argument == "run" => run_contract(arguments),
         Some(argument) if argument == "coordinate" => run_coordinator_contract(arguments),
+        Some(argument) if argument == "installed-desktop" => installed_desktop::run(arguments),
         Some(argument) if argument == "source-continuity" => {
             run_source_continuity_contract(arguments)
         }
