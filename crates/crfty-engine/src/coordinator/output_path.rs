@@ -18,9 +18,9 @@ fn resolve_output_for(
     output_target: &OutputTarget,
 ) -> Result<(PathBuf, crfty_core::Replacement), String> {
     output_target.validate().map_err(str::to_owned)?;
-    let stem = input
-        .file_stem()
-        .ok_or_else(|| "input has no file stem".to_owned())?;
+    let file_name = input
+        .file_name()
+        .ok_or_else(|| "input has no file name".to_owned())?;
     match output_target {
         OutputTarget::Replace => {
             let is_matroska = input.extension().is_some_and(|extension| {
@@ -40,7 +40,10 @@ fn resolve_output_for(
             ))
         }
         OutputTarget::Suffix { suffix } => {
-            let mut name = stem.to_os_string();
+            let mut name = input
+                .file_stem()
+                .ok_or_else(|| "input has no file stem".to_owned())?
+                .to_os_string();
             name.push(suffix);
             name.push(".");
             name.push(OUTPUT_CONTAINER_EXTENSION);
@@ -70,7 +73,9 @@ fn resolve_output_for(
             }
             let parent = directory.join(relative_parent);
             Ok((
-                parent.join(stem).with_extension(OUTPUT_CONTAINER_EXTENSION),
+                parent
+                    .join(file_name)
+                    .with_extension(OUTPUT_CONTAINER_EXTENSION),
                 crfty_core::Replacement::KeepOriginal,
             ))
         }
@@ -147,6 +152,24 @@ mod tests {
             resolve_output_for(input, &OutputTarget::Replace).expect("replace path");
         assert_eq!(output, input);
         assert_eq!(replacement, Replacement::ReplaceInPlace);
+    }
+
+    #[test]
+    fn separate_output_preserves_episode_numbers_and_relative_folders() -> Result<(), String> {
+        let target = OutputTarget::SeparateFolder {
+            directory: PathBuf::from("output"),
+            source_root: Some(PathBuf::from("library")),
+        };
+        for episode in ["01", "02"] {
+            let input = PathBuf::from(format!("library/season/show.{episode}.mp4"));
+            let (path, replacement) = resolve_output_for(&input, &target)?;
+            assert_eq!(
+                path,
+                PathBuf::from(format!("output/season/show.{episode}.mkv"))
+            );
+            assert_eq!(replacement, Replacement::KeepOriginal);
+        }
+        Ok(())
     }
 
     #[test]
