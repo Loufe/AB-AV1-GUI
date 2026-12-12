@@ -55,6 +55,14 @@ public static class InstalledResources {
     if ([InstalledResources]::CountIcons($appPath, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0) -ne 1) {
         throw "CRFty's Windows icon resource is missing"
     }
+    foreach ($binary in $appPath, (Join-Path $package "crfty-media-relay.exe")) {
+        $reader = [System.Reflection.PortableExecutable.PEReader]::new([IO.File]::OpenRead($binary))
+        try {
+            if ($reader.PEHeaders.PEHeader.Subsystem -ne "WindowsGui") {
+                throw "Unexpected console subsystem in $binary"
+            }
+        } finally { $reader.Dispose() }
+    }
     # The hosted runner's OpenGL driver is test infrastructure.
     $mesa = Join-Path $Root "mesa.7z"
     Invoke-WebRequest "https://github.com/mmozeiko/build-mesa/releases/download/26.3.1/mesa-llvmpipe-x64-26.3.1.7z" -OutFile $mesa

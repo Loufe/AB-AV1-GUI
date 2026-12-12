@@ -25,7 +25,6 @@ impl WindowsChild {
         let placeholder = Command::new(command.get_program());
         let owned_command = TokioCommand::from(std::mem::replace(command, placeholder));
         let mut wrapped = command_wrap(owned_command);
-        wrapped.wrap(JobObject);
         let mut stdout = None;
         let mut stderr = None;
         let cleanup = CleanupNotes::default();
@@ -69,9 +68,12 @@ impl WindowsChild {
 
 fn command_wrap(command: TokioCommand) -> CommandWrap {
     let mut wrapped = CommandWrap::from(command);
-    wrapped.wrap(KillOnDrop).wrap(CreationFlags(
-        ::windows::Win32::System::Threading::CREATE_NO_WINDOW,
-    ));
+    wrapped
+        .wrap(KillOnDrop)
+        .wrap(CreationFlags(
+            ::windows::Win32::System::Threading::CREATE_NO_WINDOW,
+        ))
+        .wrap(JobObject);
     wrapped
 }
 

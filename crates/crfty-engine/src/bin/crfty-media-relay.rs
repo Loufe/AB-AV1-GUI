@@ -1,5 +1,8 @@
 //! Relay an unmodified CLI's bare media-tool invocation to the selected executable.
 
+// ab-av1 launches this alias directly, outside our supervisor's creation flags.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::{
     env,
     path::Path,

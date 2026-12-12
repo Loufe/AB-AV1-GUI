@@ -78,7 +78,6 @@ fn failed_setup(assigned: bool) -> Result<(), Box<dyn std::error::Error>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut wrapped = command_wrap(TokioCommand::from(command));
-    wrapped.wrap(JobObject);
     if assigned {
         wrapped.wrap(FailAfterAssignment(ready.clone()));
     }

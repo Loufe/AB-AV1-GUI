@@ -44,76 +44,36 @@ fn supervisor_and_relay_hide_console_windows() -> Result<(), Box<dyn std::error:
     use std::os::windows::process::CommandExt;
     use windows::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
-    let result = Command::new(std::env::current_exe()?)
-        .args([
-            "--exact",
-            "console_window_fixture",
-            "--ignored",
-            "--nocapture",
-        ])
-        .creation_flags(CREATE_NEW_CONSOLE.0)
-        .output()?;
-    assert!(
-        result.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr)
-    );
-    Ok(())
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore = "subprocess helper starts with a console window for the positive control"]
-fn console_window_fixture() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
-    let script = directory.path().join("console.ps1");
-    fs::write(
-        &script,
-        r#"
+    const PROBE: &str = r#"
 $ErrorActionPreference = 'Stop'
 Add-Type -Name ConsoleProbe -Namespace Crfty -MemberDefinition @'
 [DllImport("kernel32.dll")]
 public static extern IntPtr GetConsoleWindow();
 '@
-if ([Crfty.ConsoleProbe]::GetConsoleWindow() -eq [IntPtr]::Zero) {
-    'hidden'
-} else {
-    'attached'
-}
-"#,
-    )?;
+[Crfty.ConsoleProbe]::GetConsoleWindow() -eq [IntPtr]::Zero
+"#;
+    let directory = tempfile::tempdir()?;
     let powershell =
         std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot missing")?)
             .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let mut direct = Command::new(&powershell);
-    let mut relay = ffmpeg_relay(directory.path(), &powershell)?;
-    for command in [&mut direct, &mut relay] {
+    let probe = |mut command: Command| {
+        command.args(["-NoProfile", "-NonInteractive", "-Command", PROBE]);
         command
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-            ])
-            .arg(&script);
-    }
+    };
 
-    // A child started normally inherits the fixture's console. Running the
-    // relay the same way exposes a missing creation flag on its media target.
-    for (command, expected) in [(&mut direct, "attached"), (&mut relay, "hidden")] {
-        let result = command.output()?;
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), expected);
-    }
-    for command in [&mut direct, &mut relay] {
+    // Check the probe can see a console even when stdout is redirected.
+    let control = probe(Command::new(&powershell))
+        .creation_flags(CREATE_NEW_CONSOLE.0)
+        .output()?;
+    assert!(control.status.success(), "{control:?}");
+    assert_eq!(String::from_utf8_lossy(&control.stdout).trim(), "False");
+
+    for command in [
+        Command::new(&powershell),
+        ffmpeg_relay(directory.path(), &powershell)?,
+    ] {
         let report = run(
-            command,
+            &mut probe(command),
             &CancellationSource::new().token(),
             ProcessLimits::new(Some(Duration::from_secs(30)), 1024, 4096),
         );
@@ -123,7 +83,7 @@ if ([Crfty.ConsoleProbe]::GetConsoleWindow() -eq [IntPtr]::Zero) {
         );
         assert_eq!(
             String::from_utf8_lossy(report.stdout.as_bytes()).trim(),
-            "hidden"
+            "True"
         );
     }
     Ok(())
