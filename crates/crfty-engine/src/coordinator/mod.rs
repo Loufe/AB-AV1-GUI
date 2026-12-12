@@ -390,16 +390,19 @@ pub struct EngineConnection {
 
 impl EngineConnection {
     /// Replace a disconnected UI stream at a committed driver boundary.
-    /// An occupied command queue leaves the caller free to retry on a later frame.
+    /// Contention on the subscriber or command queue returns false for a later frame.
     pub fn reconnect_events(&mut self) -> Result<bool, crate::driver::SubmitError> {
-        let (sender, receiver) = mpsc::sync_channel(PUBLIC_EVENT_CHANNEL_CAPACITY);
-        let mut pending = self
-            .reconnect
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        use std::sync::TryLockError;
+
+        let mut pending = match self.reconnect.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Ok(false),
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        };
         if pending.is_some() {
             return Ok(false);
         }
+        let (sender, receiver) = mpsc::sync_channel(PUBLIC_EVENT_CHANNEL_CAPACITY);
         *pending = Some(sender);
         match self.commands.inner.request_view_snapshot() {
             Ok(true) => {
@@ -796,6 +799,39 @@ mod tests {
         captured.read_to_string(&mut messages)?;
         assert!(messages.contains("Engine shutdown failed"));
         assert!(messages.contains("job supervisor panicked"));
+        Ok(())
+    }
+
+    #[test]
+    fn reconnect_yields_while_the_forwarder_is_switching_subscribers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let config = EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+            execution: ExecutionSettings::default(),
+        };
+        let (owner, mut connection) = EngineRuntime::start(config)?.into_parts();
+        let pending = Arc::clone(&connection.reconnect);
+        let busy = thread::scope(|scope| {
+            let guard = pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (answered, response) = mpsc::channel();
+            let connection = &mut connection;
+            scope.spawn(move || answered.send(connection.reconnect_events()));
+            let busy = response.recv_timeout(SETTLEMENT_DEADLINE);
+            drop(guard);
+            busy
+        });
+        assert!(!busy??);
+        assert!(connection.reconnect_events()?);
+        assert!(matches!(
+            connection.events.recv_timeout(SETTLEMENT_DEADLINE)?,
+            DriverEvent::ViewSnapshot(_)
+        ));
+        owner.shutdown()?;
         Ok(())
     }
 

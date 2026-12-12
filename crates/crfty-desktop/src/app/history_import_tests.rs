@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use crfty_core::ExecutionSettings;
 use crfty_engine::{
-    coordinator::{EngineConfig, ToolsConfig},
+    coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
     tools::discovery::DiscoveryEnvironment,
 };
 use egui_kittest::{

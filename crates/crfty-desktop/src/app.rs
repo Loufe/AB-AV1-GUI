@@ -5,17 +5,14 @@ use std::{
 };
 
 use crfty_core::{AnalysisGenerationId, SessionState, ToolsCommand};
-use crfty_engine::{
-    coordinator::{EngineConnection, EngineOwner, EngineRuntime, UserCommandSender},
-    os_actions::OsActionError,
-};
+use crfty_engine::{coordinator::UserCommandSender, os_actions::OsActionError};
 use eframe::egui;
 
 use crate::{
     analysis::AnalysisView,
     history::{HistoryView, import::ImportSummary},
     queue::QueueView,
-    runtime::{EventDrain, Health, Model, NoticeSeverity, Task, accepted, start_engine},
+    runtime::{Health, Model, NoticeSeverity, Task, accepted, controller::Controller},
     settings::{PathField, SettingsView},
     statistics::{Statistics, StatisticsView},
 };
@@ -92,19 +89,20 @@ impl Lane {
 
 #[derive(Default)]
 pub(crate) struct Actions {
-    commands: Option<UserCommandSender>,
     control: Option<ActionTask>,
     files: Option<ActionTask>,
     feedback: BTreeMap<View, Feedback>,
+    // Drop action tasks before the engine owner.
+    controller: Controller,
 }
 
 impl Actions {
     pub(crate) fn can_control(&self) -> bool {
-        self.commands.is_some() && self.control.is_none()
+        self.controller.commands().is_some() && self.control.is_none()
     }
 
     pub(crate) fn can_use_files(&self) -> bool {
-        self.commands.is_some() && self.files.is_none()
+        self.controller.commands().is_some() && self.files.is_none()
     }
 
     pub(crate) fn command(
@@ -213,7 +211,7 @@ impl Actions {
         if slot.is_some() {
             return false;
         }
-        let Some(sender) = self.commands.clone() else {
+        let Some(sender) = self.controller.commands().cloned() else {
             return false;
         };
         self.feedback.remove(&view);
@@ -349,8 +347,6 @@ enum Close {
 
 #[derive(Default)]
 pub(crate) struct Desktop {
-    actions: Actions,
-    startup: Option<Task<EngineRuntime>>,
     model: Model,
     view: View,
     queue: QueueView,
@@ -363,50 +359,19 @@ pub(crate) struct Desktop {
     help_open: bool,
     #[cfg(debug_assertions)]
     gallery_open: bool,
-    connection: Option<EngineConnection>,
-    // Join desktop tasks before dropping the local host.
-    owner: Option<EngineOwner>,
+    // History joins its page reader before actions release the local engine.
+    actions: Actions,
 }
 
 impl Desktop {
-    fn attach(&mut self, connection: EngineConnection, owner: Option<EngineOwner>) {
-        self.actions.commands = Some(connection.commands.clone());
-        self.connection = Some(connection);
-        self.owner = owner;
-    }
-
     pub(crate) fn new(context: &egui::Context) -> Self {
-        let (startup, model) = match start_engine(context) {
-            Ok(startup) => (Some(startup), Model::default()),
-            Err(error) => (
-                None,
-                Model {
-                    health: Health::Fatal(error),
-                    ..Default::default()
-                },
-            ),
-        };
+        let mut desktop = Self::default();
+        desktop.actions.controller = Controller::start(context, &mut desktop.model);
         crate::ui::Density::default().apply(context);
-        Self {
-            startup,
-            model,
-            ..Self::default()
-        }
+        desktop
     }
 
     fn poll(&mut self, context: &egui::Context) {
-        if let Some(startup) = self.startup.as_mut()
-            && let Some(result) = startup.poll(context)
-        {
-            match result {
-                Ok(engine) => {
-                    let (owner, connection) = engine.into_parts();
-                    self.attach(connection, Some(owner));
-                }
-                Err(error) => self.model.health = Health::Fatal(error),
-            }
-            self.startup = None;
-        }
         let events_current = self.poll_engine_events(context);
         // The command can finish before its event reaches the desktop.
         let scrubbing = self.actions.history_scrub_pending();
@@ -415,7 +380,7 @@ impl Desktop {
         self.settings.submit_tool_edit(context, &mut self.actions);
         self.history.poll(
             context,
-            self.connection.as_ref().map(|engine| &engine.commands),
+            self.actions.controller.history(),
             std::mem::take(&mut self.model.history_browse_changed) || scrubbing,
             self.view == View::History
                 && !self.actions.history_scrub_pending()
@@ -426,30 +391,7 @@ impl Desktop {
     }
 
     fn poll_engine_events(&mut self, context: &egui::Context) -> bool {
-        let Some(engine) = &mut self.connection else {
-            return true;
-        };
-        let drained = self.model.drain_events(&engine.events, context);
-        if matches!(drained, EventDrain::Disconnected)
-            && !matches!(self.model.health, Health::Fatal(_))
-        {
-            self.model.health = Health::Reconnecting;
-            match engine.reconnect_events() {
-                Ok(true) => {}
-                Ok(false) => context.request_repaint_after(std::time::Duration::from_millis(50)),
-                Err(error) => {
-                    tracing::error!(%error, "Engine event stream could not reconnect");
-                    self.model.health =
-                        Health::Fatal("The engine stopped unexpectedly.".to_owned());
-                }
-            }
-        }
-        if matches!(self.model.health, Health::Fatal(_)) {
-            self.actions.commands = None;
-            return true;
-        }
-        matches!(drained, EventDrain::CaughtUp)
-            && !matches!(self.model.health, Health::Reconnecting)
+        self.actions.controller.poll(context, &mut self.model)
     }
 
     fn poll_close(&mut self, context: &egui::Context, events_current: bool) {
@@ -469,9 +411,7 @@ impl Desktop {
         let working = self.actions.control.is_some()
             || self.actions.files.is_some()
             || self.history.reading();
-        let session_running = self.owner.is_some()
-            && self.model.session != SessionState::Idle
-            && !matches!(self.model.health, Health::Fatal(_));
+        let session_running = self.actions.controller.needs_stop(&self.model);
         if requested {
             if session_running {
                 context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -669,7 +609,7 @@ impl Desktop {
             match self.view {
                 View::Queue => self.queue.show(ui, &self.model, &mut self.actions),
                 View::Analysis => self.analysis.show(ui, &self.model, &mut self.actions),
-                View::History if self.connection.is_some() => self.history.show(
+                View::History if self.actions.controller.history().is_some() => self.history.show(
                     ui,
                     &mut self.actions,
                     self.model.writable() && self.model.session == SessionState::Idle,
@@ -703,6 +643,7 @@ mod tests {
     };
 
     use super::*;
+    use crfty_engine::coordinator::EngineRuntime;
 
     #[test]
     fn startup_failure_does_not_prompt_for_undiscovered_tools() {

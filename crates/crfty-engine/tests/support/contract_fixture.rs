@@ -188,7 +188,7 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
         && input.ends_with("change-after-promotion.mkv")
     {
         fs::File::open(&input)?.read_exact(&mut [0; 1])?;
-        read_after_source_change(&input.with_extension("mp4"))?;
+        wait_for_source_read(&input.with_extension("mp4"))?;
     }
     // The marker is created by the selected invocation's descendant, so
     // tests can cancel at a transaction boundary without racing a timer.
@@ -255,6 +255,7 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
             || argument.contains("already-av1.mkv")
             || argument.contains("incompatible-av1.mp4")
             || argument.contains("input_coordinated.mkv")
+            || argument.contains("detach-during-encode_published.mkv")
             || argument.contains("already-av1_remuxed.mkv")
             || argument.contains("search-ladder_sw.mkv")
             || argument.contains("encode-ladder_hw.mkv")
@@ -532,7 +533,43 @@ fn run_coordinator_contract(
     if partial_remains {
         return Err("force-stopped coordinator left a staging file".into());
     }
-    engine.shutdown()?;
+    wait_for_idle(&engine.events)?;
+    detach_during_encode(engine, &output_dir)
+}
+
+fn detach_during_encode(engine: EngineRuntime, directory: &Path) -> Result<(), Box<dyn Error>> {
+    let input = directory.join("detach-during-encode.mkv");
+    write_distinct_media(&input, 47)?;
+    let (owner, connection) = engine.into_parts();
+    let host = connection.commands.clone();
+    let converted = host.read_statistics(0)?.converted_files;
+    accepted_reply(host.submit_queue(add_one(
+        &input,
+        Operation::Convert,
+        AnalysisIntent::ReuseIfFresh,
+        OutputTarget::Suffix {
+            suffix: "_published".to_owned(),
+        },
+    ))?)?;
+    accepted_reply(host.submit_session(SessionCommand::Start)?)?;
+
+    // The supervised encoder cannot finish until the only subscriber has gone.
+    wait_for_file(&input.with_extension("opened"))?;
+    drop(connection);
+    fs::write(input.with_extension("read"), b"read")?;
+    let deadline = std::time::Instant::now() + CONTRACT_EVENT_TIMEOUT;
+    while host.read_statistics(0)?.converted_files == converted {
+        if std::time::Instant::now() >= deadline {
+            return Err("detached encode did not commit".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        directory
+            .join("detach-during-encode_published.mkv")
+            .is_file()
+    );
+    owner.shutdown()?;
     Ok(())
 }
 
@@ -785,7 +822,7 @@ fn accepted_reply(reply: crfty_core::Reply) -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn read_after_source_change(input: &Path) -> Result<(), Box<dyn Error>> {
+fn wait_for_source_read(input: &Path) -> Result<(), Box<dyn Error>> {
     let mut source = fs::File::open(input)?;
     fs::write(input.with_extension("opened"), b"opened")?;
     wait_for_file(&input.with_extension("read"))?;
@@ -1217,13 +1254,15 @@ fn fake_ffmpeg() -> Result<(), Box<dyn Error>> {
     }) {
         match input.file_name().and_then(|name| name.to_str()) {
             Some("change-before-software-retry.mkv") if hardware => {
-                read_after_source_change(input)?;
+                wait_for_source_read(input)?;
                 return Err("fixture hardware decoder failed".into());
             }
             Some("change-before-software-retry.mkv") => {
                 fs::write(input.with_extension("software"), b"unexpected retry")?;
             }
-            Some("change-during-encode.mkv") => read_after_source_change(input)?,
+            Some("change-during-encode.mkv" | "detach-during-encode.mkv") => {
+                wait_for_source_read(input)?
+            }
             _ => {}
         }
     }
@@ -1313,7 +1352,7 @@ fn fake_remux(arguments: &[OsString]) -> Result<(), Box<dyn Error>> {
         .file_name()
         .is_some_and(|name| name == "change-during-remux-already-av1.mp4")
     {
-        read_after_source_change(&input)?;
+        wait_for_source_read(&input)?;
     }
     if input.to_string_lossy().contains("incompatible") {
         if input.to_string_lossy().contains("noisy") {
@@ -1699,7 +1738,7 @@ fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
         if retry_search_for_source_change {
             wait_for_file(&input.with_extension("start-trial"))?;
         } else {
-            read_after_source_change(&input)?;
+            wait_for_source_read(&input)?;
         }
     }
     let directive = env::var("CRFTY_CLI_CASE").unwrap_or_default();

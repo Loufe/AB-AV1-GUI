@@ -1,3 +1,5 @@
+pub(crate) mod controller;
+
 use std::{
     collections::{BTreeMap, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -10,10 +12,7 @@ use crfty_core::{
     AnalysisSnapshot, AppSnapshot, DurableDelta, EphemeralDelta, Reply, RunId, SessionAggregates,
     SessionState, Telemetry, ToolAvailability, fold, fold_analysis, fold_config,
 };
-use crfty_engine::{
-    coordinator::{EngineRuntime, SleepPolicy},
-    driver::{DriverEvent, SubmitError},
-};
+use crfty_engine::driver::{DriverEvent, SubmitError};
 use eframe::egui;
 
 use crate::statistics::Statistics;
@@ -94,13 +93,6 @@ impl<T> Drop for Task<T> {
     fn drop(&mut self) {
         self.join();
     }
-}
-
-pub(crate) fn start_engine(context: &egui::Context) -> Result<Task<EngineRuntime>, String> {
-    let repaint = context.clone();
-    Task::spawn(context, "startup", move || {
-        crate::startup::start_engine(SleepPolicy::Inhibit, move || repaint.request_repaint())
-    })
 }
 
 #[derive(Default)]
@@ -307,7 +299,7 @@ mod tests {
         AnalysisIntent, AnalysisProfile, ExecutionSettings, Operation, SessionCommand,
     };
     use crfty_engine::{
-        coordinator::{EngineConfig, ToolsConfig},
+        coordinator::{EngineConfig, EngineRuntime, SleepPolicy, ToolsConfig},
         tools::discovery::DiscoveryEnvironment,
     };
     use std::{path::PathBuf, time::Instant};

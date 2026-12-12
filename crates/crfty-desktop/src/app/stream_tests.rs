@@ -8,7 +8,9 @@ use crfty_core::{
     AnalysisIntent, ExecutionSettings, JobPhase, JobProgress, Operation, QueueCommand, QueueItemId,
     Reply, RunId, SettingsCommand, Telemetry,
 };
-use crfty_engine::coordinator::{EngineConfig, PUBLIC_EVENT_CHANNEL_CAPACITY, ToolsConfig};
+use crfty_engine::coordinator::{
+    EngineConfig, EngineRuntime, PUBLIC_EVENT_CHANNEL_CAPACITY, ToolsConfig,
+};
 
 use super::*;
 
@@ -26,7 +28,7 @@ fn config(directory: &Path) -> EngineConfig {
 pub(super) fn desktop(engine: EngineRuntime) -> Desktop {
     let (owner, connection) = engine.into_parts();
     let mut desktop = Desktop::default();
-    desktop.attach(connection, Some(owner));
+    desktop.actions.controller = Controller::attach(connection, Some(owner));
     desktop
 }
 
@@ -197,6 +199,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
         matches!(desktop.model.health, Health::Reconnecting)
     })?;
     assert_eq!(order(&desktop), [QueueItemId(1)]);
+    assert!(!desktop.actions.can_use_files());
     assert!(!desktop.model.history_browse_changed);
     wait_until(|| {
         desktop.poll_engine_events(&context)
@@ -204,6 +207,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
             && desktop.model.snapshot.durable.queue.len() == 2
     })?;
     assert_eq!(order(&desktop), [QueueItemId(1), QueueItemId(2)]);
+    assert!(desktop.actions.can_use_files());
     assert_eq!(desktop.model.snapshot.settings, settings);
     assert_eq!(desktop.model.session, SessionState::Idle);
     assert_eq!(desktop.model.aggregates, Default::default());
@@ -298,10 +302,8 @@ fn close_during_startup_joins_the_unpublished_engine() -> Result<(), Box<dyn std
             .map_err(|error| error.to_string())?;
         Ok(engine)
     })?;
-    let mut desktop = Desktop {
-        startup: Some(task),
-        ..Desktop::default()
-    };
+    let mut desktop = Desktop::default();
+    desktop.actions.controller = Controller::Starting(Box::new(task));
     ready.recv_timeout(TIMEOUT)?;
     let sentinel = path.join("crfty.sentinel");
     assert!(sentinel.exists());
@@ -438,7 +440,7 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
             .statistics_command(&context, revision, move |_| { Err(failure.to_owned()) })
     );
     ready.recv_timeout(TIMEOUT)?;
-    desktop.connection.as_mut().ok_or("missing engine")?.events = mpsc::channel().1;
+    desktop.actions.controller.disconnect_events()?;
     desktop.poll(&context);
     assert!(desktop.actions.control.is_some());
     assert!(desktop.model.statistics.is_some());
@@ -549,12 +551,7 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
     };
     let drop = drag_block(&mut harness);
     let revision = harness.state().model.queue_revision;
-    harness
-        .state_mut()
-        .connection
-        .as_mut()
-        .ok_or("missing engine")?
-        .events = mpsc::channel().1;
+    harness.state_mut().actions.controller.disconnect_events()?;
     wait_until(|| {
         harness.step();
         harness.state().model.writable() && harness.state().model.queue_revision != revision
@@ -671,14 +668,15 @@ fn disconnected_command_and_event_channels_disable_submissions()
 }
 
 #[test]
-fn attached_window_closes_without_stopping_the_host() -> Result<(), Box<dyn std::error::Error>> {
+fn closing_prompts_for_an_owned_session_and_leaves_a_borrowed_session_running()
+-> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let config = config(directory.path());
     let (owner, connection) = EngineRuntime::start(config.clone())?.into_parts();
     let host = connection.commands.clone();
     let context = egui::Context::default();
     let mut window = Desktop::default();
-    window.attach(connection, None);
+    window.actions.controller = Controller::attach(connection, None);
     wait_until(|| window.poll_engine_events(&context) && window.model.writable())?;
     let media = file(directory.path(), "before.mkv")?;
     host.queue_add_paths(
@@ -716,5 +714,14 @@ fn attached_window_closes_without_stopping_the_host() -> Result<(), Box<dyn std:
         reopened.poll_engine_events(&context)
             && order(&reopened) == [QueueItemId(1), QueueItemId(2)]
     })?;
+    reopened.model.session = SessionState::Running;
+    let output = context.run_logic(&input, |ctx| reopened.poll_close(ctx, true));
+    assert!(reopened.close == Close::Confirm);
+    assert!(
+        output
+            .viewport_commands
+            .values()
+            .any(|commands| commands.contains(&egui::ViewportCommand::CancelClose))
+    );
     Ok(())
 }
