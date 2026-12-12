@@ -99,7 +99,7 @@ fn queue_inspects_prediction_and_measurement_only_for_the_completed_attempt()
                 .get_by_role_and_label(egui::Role::Row, "synthetic-video.mkv, Convert, Converted")
                 .click();
             harness.run();
-            for label in [predicted, measured] {
+            for label in [predicted, measured, "Edit and retry…"] {
                 let rect = harness.get_by_label(label).rect();
                 assert!(rect.left() >= 0.0 && rect.right() <= 780.0);
                 assert!(rect.top() >= 0.0 && rect.bottom() <= 520.0);

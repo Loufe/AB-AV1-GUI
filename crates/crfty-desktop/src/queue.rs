@@ -111,7 +111,7 @@ impl QueueView {
         {
             egui::Panel::bottom("queue-inspector")
                 .resizable(true)
-                .default_size(ui.spacing().interact_size.y * 4.)
+                .default_size(ui.spacing().interact_size.y * 5.)
                 .min_size(76.0)
                 .max_size((ui.available_height() - MIN_TABLE_HEIGHT).max(76.0))
                 .frame(crate::ui::inspector(ui))

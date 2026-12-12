@@ -27,7 +27,11 @@ Rust tests use the production lint policy. Keep reusable JSON fixtures for domai
 
 ## Desktop acceptance
 
-The installed CI test starts without media tools and checks that a second instance cannot take over the data directory. A fixture sets the paths to official tools under a directory containing spaces and Unicode and seeds a synthetic video in Queue. The extracted app starts Queue with the keyboard and runs the capability checks, search and encode. After restart, the fixture verifies the AV1 output, the restored queue result and the native History entry in SQLite. The workflow summary records the archive, checksum, source revision and test result for both platforms. Linux also uploads screenshots of tool setup, lock contention and restored views.
+The installed CI test starts without media tools and verifies exclusive access to the data directory. A separate fixture sets tool paths containing spaces and Unicode, enables path masking and History path omission, and uses the engine to discover and scan a folder. A failed probe excludes one file from Analysis. The fixture also queues that file directly to exercise failure during processing.
+
+The extracted app runs two searches against a fixture that raises a heartbeat. The test switches views, focuses the History filter and chooses **Stop now and close** by keyboard. It interrupts the second search by terminating the app and its children. After restart, the official tools process the invalid file, analyze a valid clip and convert a byte-identical copy using the prediction.
+
+The final restart checks stopped, interrupted, failed, analyzed and converted results in Queue and pathless History. The fixture checks the prediction, measured sizes, tool revisions and AV1 output. The harness checks masked synthetic logs. Both platforms record the archive checksum, revision and result. Windows checks the desktop and relay subsystems. Linux uploads window captures.
 
 Use a clean data directory. Start without media tools. Verify the missing-tool details and configure user-installed executables through Settings. Discover a representative folder, scan it, select a range, and queue both Analyze and Convert. Exercise keyboard-only navigation, pending block reorder, stop, and force stop. After restart, inspect durable outcomes in History. Check keyboard focus after replacing a folder. Use a physical desktop session to verify hardware OpenGL.
 

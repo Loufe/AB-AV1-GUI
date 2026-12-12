@@ -87,6 +87,7 @@ fn seed(config: EngineConfig, data: &Path, tools: ToolPathSettings) -> Result<()
     let engine = EngineRuntime::start(config)?;
     let mut settings = Settings {
         hardware_decode: false,
+        log_folder: Some(data.join("private logs")),
         tools,
         ..Settings::default()
     };
@@ -118,28 +119,26 @@ fn seed(config: EngineConfig, data: &Path, tools: ToolPathSettings) -> Result<()
     )?;
 
     let generation = engine.commands.begin_analysis_discovery(vec![media])?;
-    for expected in [
-        AnalysisActivity::Discovered,
-        AnalysisActivity::BasicScanning,
-        AnalysisActivity::Ready,
-    ] {
+    let wait_for = |expected| -> Result<(), Box<dyn Error>> {
         loop {
             if let DriverEvent::Ephemeral(EphemeralDelta::Analysis(
                 AnalysisDelta::ActivityChanged { activity, .. },
             )) = engine.events.recv_timeout(SNAPSHOT_TIMEOUT)?
             {
-                if activity != expected {
-                    return Err(format!("expected {expected:?}, got {activity:?}").into());
+                if activity == expected {
+                    return Ok(());
                 }
-                break;
+                if !activity.is_live() {
+                    return Err(format!("scan ended before {expected:?}: {activity:?}").into());
+                }
             }
         }
-        if expected == AnalysisActivity::Discovered {
-            engine
-                .commands
-                .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)?;
-        }
-    }
+    };
+    wait_for(AnalysisActivity::Discovered)?;
+    engine
+        .commands
+        .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)?;
+    wait_for(AnalysisActivity::Ready)?;
     let summary = engine.commands.enqueue_analysis(AnalysisQueueRequest {
         generation,
         selection: AnalysisSelection::AllFiles,

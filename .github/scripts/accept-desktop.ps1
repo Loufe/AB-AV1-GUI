@@ -231,6 +231,11 @@ try {
     Close-App $app
     Assert-CleanShutdown
     & $fixture installed-desktop verify $data
+    $logs = Get-ChildItem -LiteralPath (Join-Path $data "private logs") -Filter '*.log' | Get-Content -Raw
+    if (!($logs -match 'folder_[0-9a-f]{12}') -or
+        $logs -match 'private logs|fresh data|cancel-search|reject-broken|prediction\.mkv|synthetic clip') {
+        throw "Expected masked paths in the installed application's synthetic logs"
+    }
 } catch {
     if (!$IsWindows -and $null -ne $app -and !$app.HasExited) {
         try { Save-AppImage $app "failure" } catch { Write-Warning "Could not capture the failed window: $_" }
