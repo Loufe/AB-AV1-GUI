@@ -32,7 +32,9 @@ Keep counts and status beside the heading when space allows. Use the shared `ui:
 
 Use the same filter field and clear action in Analysis and History. Align related settings on a common label column. Put units beside measurements and align numbers on the right in comparison tables.
 
-Statistics shows one History source at a time. Put conversion totals above the charts and separate file counts from run outcomes. Show measurement coverage when sizes are missing. Keep chart values available as text and use the theme’s activity colour for the histogram.
+Statistics shows one History source at a time. Put conversion totals above the charts and separate file counts from run outcomes. Show measurement coverage when sizes are missing. Show the date span of recorded conversions beside the source. Distinguish overall savings (net bytes saved divided by input bytes) from the mean of per-file percentages. Use decimal GB for sizes and throughput. Imported V2 records only provide encoding time. Native processing time includes recorded quality searches.
+
+Keep chart values available as text. Use the activity and success colours for the reduction histogram and flag larger outputs separately. Give the savings trend a full row when the window is tall enough. Show codec counts and shares alongside their bars, including files with missing codec data.
 
 Use F1 for the shortcut list and the debug component gallery. Test the smallest window at both densities, including keyboard navigation, a filtered selection, long names, missing tools and interrupted work. The desktop tests check contrast, keyboard access, navigation bounds and scope. Native previews should also exercise the system font scale and actual file picker.
 
