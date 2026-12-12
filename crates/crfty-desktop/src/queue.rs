@@ -25,6 +25,7 @@ pub(crate) struct QueueView {
     operation: Operation,
     intent: AnalysisIntent,
     edit: Option<Edit>,
+    clear_revision: Option<u64>,
 }
 
 impl Default for QueueView {
@@ -34,6 +35,7 @@ impl Default for QueueView {
             operation: Operation::Convert,
             intent: AnalysisIntent::ReuseIfFresh,
             edit: None,
+            clear_revision: None,
         }
     }
 }
@@ -131,16 +133,40 @@ impl QueueView {
             progress(ui, model, item);
         }
 
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| !queue.iter().any(|item| item.id == edit.id))
+        {
+            self.edit = None;
+        }
         if queue.is_empty() {
+            self.clear_revision = None;
+            self.table.selection.clear();
             ui.label("Add files or folders here, or queue them from Analysis.");
             return;
         }
 
-        let selected: BTreeSet<_> = self.table.selection.keys().map(QueueItemId).collect();
         let selected_rows: Vec<_> = queue
             .iter()
-            .filter(|item| selected.contains(&item.id))
+            .filter(|item| self.table.selection.contains(item.id.0))
             .collect();
+        let selected: BTreeSet<_> = selected_rows.iter().map(|item| item.id).collect();
+        if selected.len() != self.table.selection.len() {
+            let cursor = self
+                .table
+                .selection
+                .cursor()
+                .filter(|&key| selected.contains(&QueueItemId(key)));
+            self.table.selection.set(
+                cursor.into_iter().chain(
+                    selected_rows
+                        .iter()
+                        .map(|item| item.id.0)
+                        .filter(|key| Some(*key) != cursor),
+                ),
+            );
+        }
         ui.horizontal_wrapped(|ui| {
             let movable =
                 !selected_rows.is_empty() && selected_rows.iter().all(|item| pending(item));
@@ -193,11 +219,7 @@ impl QueueView {
                 .add_enabled(control && idle, egui::Button::new("Clear queue"))
                 .clicked()
             {
-                ui.memory_mut(|memory| {
-                    memory
-                        .data
-                        .insert_temp(egui::Id::unique("clear-queue"), true)
-                });
+                self.clear_revision = Some(model.queue_revision);
             }
             ui.label(format!(
                 "{} selected · {} pending",
@@ -205,7 +227,11 @@ impl QueueView {
                 queue.iter().filter(|item| pending(item)).count()
             ));
         });
-        self.clear_dialog(ui, actions);
+        if self.clear_revision == Some(model.queue_revision) {
+            self.clear_dialog(ui, actions, control && idle);
+        } else {
+            self.clear_revision = None;
+        }
 
         let columns = [
             Column::new("file", "File").fill().min_width(180.0),
@@ -253,11 +279,8 @@ impl QueueView {
         }
     }
 
-    fn clear_dialog(&self, ui: &egui::Ui, actions: &mut Actions) {
+    fn clear_dialog(&mut self, ui: &egui::Ui, actions: &mut Actions, enabled: bool) {
         let id = egui::Id::unique("clear-queue");
-        if !ui.memory(|memory| memory.data.get_temp::<bool>(id).unwrap_or_default()) {
-            return;
-        }
         let response = egui::Modal::new(id).show(ui.ctx(), |ui| {
             ui.heading("Clear the queue?");
             ui.label("Pending and finished items will be removed from the queue.");
@@ -265,14 +288,17 @@ impl QueueView {
                 if ui.button("Cancel").clicked() {
                     ui.close();
                 }
-                if ui.button("Clear queue").clicked() {
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Clear queue"))
+                    .clicked()
+                {
                     queue_command(ui, actions, QueueCommand::Clear);
                     ui.close();
                 }
             });
         });
         if response.should_close() {
-            ui.memory_mut(|memory| memory.data.remove::<bool>(id));
+            self.clear_revision = None;
         }
     }
 
@@ -793,6 +819,49 @@ fn edit_target(ui: &mut egui::Ui, target: &mut OutputTarget, settings: &crfty_co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resync_keeps_surviving_selection_and_dismisses_stale_clear_confirmation() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut model = Model::default();
+        model.snapshot.durable.queue = [1, 2, 3]
+            .map(|id| QueueItem {
+                id: QueueItemId(id),
+                input: PathBuf::from(format!("synthetic-{id}.mkv")),
+                operation: Operation::Convert,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::FollowSettings,
+                state: QueueItemState::Queued,
+            })
+            .to_vec();
+        let mut view = QueueView {
+            clear_revision: Some(model.queue_revision),
+            ..QueueView::default()
+        };
+        view.table.selection.set([3, 2, 1]);
+        let mut actions = Actions::default();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(900.0, 520.0))
+            .build_ui_state(
+                |ui, (view, model): &mut (QueueView, Model)| view.show(ui, model, &mut actions),
+                (view, model),
+            );
+        harness.get_by_label("Clear the queue?");
+        let (_, model) = harness.state_mut();
+        model
+            .snapshot
+            .durable
+            .queue
+            .retain(|item| item.id != QueueItemId(2));
+        model.queue_revision += 1;
+        harness.run();
+        assert!(harness.query_by_label("Clear the queue?").is_none());
+        let (view, _) = harness.state();
+        assert_eq!(view.table.selection.cursor(), Some(3));
+        assert!(view.table.selection.keys().eq([1, 3]));
+    }
 
     #[test]
     fn search_progress_shows_elapsed_time_and_the_latest_completed_trial() {

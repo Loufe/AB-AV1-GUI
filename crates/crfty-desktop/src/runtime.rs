@@ -169,21 +169,27 @@ pub(crate) struct Model {
     pub(crate) show_notice: bool,
 }
 
+pub(crate) enum EventDrain {
+    CaughtUp,
+    Backlog,
+    Disconnected,
+}
+
 impl Model {
     pub(crate) fn drain_events(
         &mut self,
         events: &mpsc::Receiver<DriverEvent>,
         context: &egui::Context,
-    ) -> bool {
+    ) -> EventDrain {
         for _ in 0..MAX_EVENTS_PER_FRAME {
             match events.try_recv() {
                 Ok(event) => self.apply(event),
-                Err(mpsc::TryRecvError::Empty) => return true,
-                Err(mpsc::TryRecvError::Disconnected) => return false,
+                Err(mpsc::TryRecvError::Empty) => return EventDrain::CaughtUp,
+                Err(mpsc::TryRecvError::Disconnected) => return EventDrain::Disconnected,
             }
         }
         context.request_repaint();
-        true
+        EventDrain::Backlog
     }
 
     fn apply(&mut self, event: DriverEvent) {
@@ -274,7 +280,8 @@ impl Model {
             EphemeralDelta::WorkerCrashed { .. } => self.notice(
                 "Engine",
                 NoticeSeverity::Error,
-                "The worker stopped unexpectedly.".to_owned(),
+                "The worker stopped unexpectedly. Reopen CRFty before resuming the queue."
+                    .to_owned(),
             ),
             // Desktop actions report failures with the submitting view and generation.
             EphemeralDelta::CommandRejected { .. } => {}

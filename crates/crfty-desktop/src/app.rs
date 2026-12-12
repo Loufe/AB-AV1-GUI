@@ -14,7 +14,7 @@ use crate::{
     analysis::AnalysisView,
     history::HistoryView,
     queue::QueueView,
-    runtime::{Health, Model, NoticeSeverity, Task, accepted, start_engine},
+    runtime::{EventDrain, Health, Model, NoticeSeverity, Task, accepted, start_engine},
     settings::{PathField, SettingsView},
     statistics::StatisticsView,
 };
@@ -183,7 +183,13 @@ impl Actions {
         }
     }
 
-    fn settle(&mut self, context: &egui::Context, settings: &mut SettingsView, model: &mut Model) {
+    fn settle(
+        &mut self,
+        context: &egui::Context,
+        settings: &mut SettingsView,
+        model: &mut Model,
+        events_current: bool,
+    ) {
         let current = model.analysis.current.as_ref().map(|current| current.id);
         self.feedback
             .retain(|_, feedback| feedback.generation.is_none() || feedback.generation == current);
@@ -191,6 +197,9 @@ impl Actions {
             let Some(action) = slot.as_mut() else {
                 continue;
             };
+            if action.generation.is_some() && !events_current {
+                continue;
+            }
             let Some(result) = action.task.poll(context) else {
                 continue;
             };
@@ -324,8 +333,27 @@ impl Desktop {
             }
             self.startup = None;
         }
-        if let Some(engine) = &mut self.engine
-            && !self.model.drain_events(&engine.events, context)
+        let events_current = self.poll_engine_events(context);
+        self.actions
+            .settle(context, &mut self.settings, &mut self.model, events_current);
+        self.settings.submit_tool_edit(context, &mut self.actions);
+        self.history.poll(
+            context,
+            self.engine.as_ref(),
+            std::mem::take(&mut self.model.history_browse_changed),
+            self.view == View::History
+                && self.close == Close::Open
+                && !context.input(|input| input.viewport().close_requested()),
+        );
+        self.poll_close(context, events_current);
+    }
+
+    fn poll_engine_events(&mut self, context: &egui::Context) -> bool {
+        let Some(engine) = &mut self.engine else {
+            return true;
+        };
+        let drained = self.model.drain_events(&engine.events, context);
+        if matches!(drained, EventDrain::Disconnected)
             && !matches!(self.model.health, Health::Fatal(_))
         {
             self.model.health = Health::Reconnecting;
@@ -339,29 +367,33 @@ impl Desktop {
                 }
             }
         }
-        self.actions
-            .settle(context, &mut self.settings, &mut self.model);
-        self.settings.submit_tool_edit(context, &mut self.actions);
-        self.history.poll(
-            context,
-            self.engine.as_ref(),
-            std::mem::take(&mut self.model.history_browse_changed),
-            self.view == View::History
-                && self.close == Close::Open
-                && !context.input(|input| input.viewport().close_requested()),
-        );
-        self.poll_close(context);
+        if matches!(self.model.health, Health::Fatal(_)) {
+            self.actions.commands = None;
+            return true;
+        }
+        matches!(drained, EventDrain::CaughtUp)
+            && !matches!(self.model.health, Health::Reconnecting)
     }
 
-    fn poll_close(&mut self, context: &egui::Context) {
-        let working = matches!(self.model.health, Health::Reconnecting)
-            || self.startup.is_some()
+    fn poll_close(&mut self, context: &egui::Context, events_current: bool) {
+        let requested =
+            self.close != Close::Ready && context.input(|input| input.viewport().close_requested());
+        if !events_current {
+            if requested {
+                context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if self.close == Close::Open {
+                    self.close = Close::WaitingForWorkers;
+                }
+            }
+            return;
+        }
+        let working = self.startup.is_some()
             || self.actions.control.is_some()
             || self.actions.files.is_some()
             || self.history.reading();
         let session_running = self.model.session != SessionState::Idle
             && !matches!(self.model.health, Health::Fatal(_));
-        if context.input(|input| input.viewport().close_requested()) && self.close != Close::Ready {
+        if requested {
             if session_running {
                 context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if matches!(self.close, Close::Open | Close::WaitingForWorkers) {
@@ -373,6 +405,7 @@ impl Desktop {
             }
         }
         match self.close {
+            Close::Confirm if !session_running => self.close = Close::Open,
             Close::StopAfterFile | Close::ForceStop if !session_running => {
                 self.close = Close::WaitingForWorkers;
             }
@@ -485,7 +518,7 @@ impl Desktop {
                     if ui.button("Keep open").clicked() {
                         ui.close();
                     }
-                    let enabled = self.actions.can_control();
+                    let enabled = self.model.writable() && self.actions.can_control();
                     for (label, command, close) in [
                         (
                             "Close after this file",
@@ -603,6 +636,12 @@ impl Desktop {
 }
 
 #[cfg(test)]
+mod notice_tests;
+
+#[cfg(test)]
+mod stream_tests;
+
+#[cfg(test)]
 mod tests {
     use std::{
         sync::mpsc,
@@ -645,7 +684,7 @@ mod tests {
                 result: Ok("Added 1 to the queue".to_owned()),
             },
         );
-        actions.settle(&context, &mut settings, &mut model);
+        actions.settle(&context, &mut settings, &mut model, true);
         assert!(actions.feedback.contains_key(&View::Analysis));
 
         let replacement = begin("replacement")?;
@@ -733,7 +772,7 @@ mod tests {
     ) {
         let deadline = Instant::now() + Duration::from_secs(2);
         while actions.control.is_some() && Instant::now() < deadline {
-            actions.settle(context, settings, model);
+            actions.settle(context, settings, model, true);
             std::thread::yield_now();
         }
         assert!(actions.control.is_none());
