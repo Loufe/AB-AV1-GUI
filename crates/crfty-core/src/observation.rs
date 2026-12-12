@@ -731,6 +731,14 @@ pub fn observations(state: &DurableState) -> Vec<NativeObservation> {
         .collect()
 }
 
+impl DurableState {
+    /// The observation for a prepared, reportable terminal run.
+    #[must_use]
+    pub fn observe_run(&self, run_id: RunId) -> Option<NativeObservation> {
+        observe(self, self.conversion_runs.get(&run_id)?)
+    }
+}
+
 pub(crate) fn terminal_recording(
     state: &DurableState,
     delta: &crate::DurableDelta,
@@ -884,7 +892,7 @@ fn search_evidence(run: &ConversionRun) -> Option<SearchEvidence> {
 
 /// A crash-recovered success measured nothing itself; the promoted artifact
 /// identity in the output transaction is the only verified size source.
-fn recovered_sizes(state: &DurableState, run_id: RunId) -> Option<MeasuredSizes> {
+pub(crate) fn recovered_sizes(state: &DurableState, run_id: RunId) -> Option<MeasuredSizes> {
     let transaction = state.outputs.get(&run_id)?;
     let artifact = transaction.promoted_identity()?;
     Some(MeasuredSizes {
@@ -1230,6 +1238,65 @@ mod tests {
                 &EncodeMeasurement::Recovered { sizes: None },
             ]
         );
+    }
+
+    #[test]
+    fn analysis_and_history_share_recovered_output_sizes() -> Result<(), &'static str> {
+        use crate::{
+            AppState, ApplicableLevel, ClaimId, ConversionSummary, DurableDelta,
+            HistoryBrowseFacts, QueueItemId, ScanFacts, fold, project_row_status,
+        };
+
+        let source = key("source");
+        let recovered = ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup);
+        let mut durable = state_with(vec![run(1, "source", recovered.clone())]);
+        durable
+            .outputs
+            .insert(RunId(1), committed_output(1, 8_000, 3_000));
+        fold(
+            &mut durable,
+            &DurableDelta::ItemFinished {
+                item_id: QueueItemId(1),
+                claim_id: ClaimId(1),
+                run_id: RunId(1),
+                outcome: recovered,
+                at: FINISHED,
+                phase_spans: Vec::new(),
+            },
+        );
+        let state = AppState {
+            durable,
+            ..AppState::default()
+        };
+        let status = project_row_status(
+            &state,
+            ScanFacts::Scanned {
+                content_key: &source,
+                metadata: &meta(VideoCodec::Hevc, 8_000),
+            },
+        );
+        let ApplicableLevel::Converted {
+            summary:
+                ConversionSummary::Encoded {
+                    input_size,
+                    output_size,
+                    encoding_time,
+                    ..
+                },
+        } = status.applicable
+        else {
+            return Err("recovered run must have a conversion summary");
+        };
+        let observation = state
+            .durable
+            .observe_run(RunId(1))
+            .ok_or("recovered run must have a History observation")?;
+        let facts = HistoryBrowseFacts::of(&Observation::Native(Box::new(observation)));
+        assert_eq!((input_size, output_size), (Some(8_000), Some(3_000)));
+        assert_eq!((input_size, output_size), (facts.before, facts.after));
+        assert_eq!(encoding_time, None);
+        assert_eq!(facts.took, None);
+        Ok(())
     }
 
     #[test]

@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use crfty_core::{AnalysisIntent, JobPhase, Operation, OutputTarget, SkipReason, VideoCodec};
+use crfty_core::{
+    AnalysisIntent, CRF_FIXED_SCALE, DurationMs, JobPhase, ObservedOutcome, Operation,
+    OutputTarget, QualityMetric, SearchPrediction, SkipReason, VideoCodec,
+};
 use eframe::egui;
 
 pub(crate) const MISSING: &str = "—";
@@ -46,6 +49,63 @@ pub(crate) fn duration(milliseconds: u64) -> String {
         (0, minutes, seconds) => format!("{minutes}:{seconds:02}"),
         (hours, minutes, seconds) => format!("{hours}:{minutes:02}:{seconds:02}"),
     }
+}
+
+pub(crate) fn show_prediction(ui: &mut egui::Ui, prediction: &SearchPrediction) {
+    let metric = match prediction.metric {
+        QualityMetric::Vmaf => "VMAF",
+    };
+    ui.label(format!(
+        "Predicted output {} · Predicted encode time {} · CRF {:.2} · Search {metric} {:.2}",
+        bytes(prediction.predicted_size),
+        duration(prediction.predicted_duration_ms),
+        f64::from(prediction.crf.0) / f64::from(CRF_FIXED_SCALE),
+        prediction.metric.normalize(prediction.score),
+    ));
+}
+
+pub(crate) fn show_native_run_evidence(ui: &mut egui::Ui, outcome: &ObservedOutcome) {
+    match outcome {
+        ObservedOutcome::Analyzed { search } => {
+            show_prediction(ui, &SearchPrediction::from_result(&search.analysis));
+        }
+        ObservedOutcome::Converted { search, encode } => {
+            show_prediction(ui, &SearchPrediction::from_result(&search.analysis));
+            show_measurements(
+                ui,
+                encode.measurement.sizes().map(|sizes| sizes.output),
+                encode.duration,
+            );
+        }
+        ObservedOutcome::Remuxed { remux } => {
+            show_measurements(
+                ui,
+                remux.measurement.sizes().map(|sizes| sizes.output),
+                None,
+            );
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn show_measurements(
+    ui: &mut egui::Ui,
+    output_bytes: Option<u64>,
+    encode_time: Option<DurationMs>,
+) {
+    let text = match (output_bytes, encode_time) {
+        (Some(size), Some(time)) => {
+            format!(
+                "Measured output {} · Measured encode time {}",
+                bytes(size),
+                duration(time.0)
+            )
+        }
+        (Some(size), None) => format!("Measured output {}", bytes(size)),
+        (None, Some(time)) => format!("Measured encode time {}", duration(time.0)),
+        (None, None) => return,
+    };
+    ui.strong(text);
 }
 
 pub(crate) fn codec(codec: &VideoCodec) -> String {

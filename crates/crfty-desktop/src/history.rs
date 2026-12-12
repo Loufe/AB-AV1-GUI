@@ -1,8 +1,8 @@
 use std::{collections::BTreeSet, path::Path};
 
 use crfty_core::{
-    FailureKind, HistoryBrowseFacts, HistoryOutcome, MetricScore, Observation, ObservedOutcome,
-    QualityMetric, SourceAssessment, TranslatedOutcome,
+    CRF_FIXED_SCALE, DurationMs, FailureKind, HistoryBrowseFacts, HistoryOutcome, Observation,
+    ObservedOutcome, QualityMetric, SourceAssessment, TranslatedOutcome,
 };
 use crfty_engine::{
     coordinator::EngineRuntime,
@@ -14,7 +14,9 @@ use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
 
 use crate::{
     app::{Actions, View},
-    display::{MISSING, codec, duration, opt_bytes, status},
+    display::{
+        MISSING, codec, duration, opt_bytes, show_measurements, show_native_run_evidence, status,
+    },
     runtime::Task,
     ui::{palette, secondary, table},
 };
@@ -359,33 +361,7 @@ fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
         Some(paths) => ui.strong(paths.source.to_string_lossy()),
         None => ui.label("Source path unavailable"),
     };
-    let prediction = match &entry.observation {
-        Observation::Native(native) => match &native.outcome {
-            ObservedOutcome::Analyzed { search } | ObservedOutcome::Converted { search, .. } => {
-                Some(&search.analysis.measurement)
-            }
-            ObservedOutcome::Failed { kind, .. } => {
-                status(ui, failure_label(*kind), true);
-                None
-            }
-            ObservedOutcome::NotWorthwhile {
-                requested, floor, ..
-            } => {
-                ui.label(format!(
-                    "No worthwhile result between VMAF {} and {}",
-                    requested.0, floor.0
-                ));
-                None
-            }
-            _ => None,
-        },
-        Observation::Translated(_) => {
-            ui.label("Imported from V2 History");
-            None
-        }
-    };
     let source = Source::of(&entry.observation);
-    let facts = HistoryBrowseFacts::of(&entry.observation);
     ui.horizontal_wrapped(|ui| {
         if let (Some(width), Some(height)) = (source.width, source.height) {
             ui.label(format!("{width} × {height}"));
@@ -393,30 +369,45 @@ fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
         if let Some(time) = source.duration {
             ui.label(format!("Duration {}", duration(time)));
         }
-        if let Some(score) = score(&entry.observation) {
-            let label = match score.metric {
-                QualityMetric::Vmaf => "VMAF",
-            };
-            ui.label(format!("{label} {:.2}", f64::from(score.score.0) / 100.0));
-        }
-        if let Some(crf) = facts.quality {
-            ui.label(format!("CRF {:.2}", crf as f64 / 1_000.0));
-        }
-        if let Some(prediction) = prediction {
-            ui.label(format!(
-                "Predicted output {}  ·  Encode time {}",
-                opt_bytes(Some(prediction.predicted_size)),
-                duration(prediction.predicted_duration_ms)
-            ));
-        }
-        if facts.after.is_some() || facts.took.is_some() {
-            ui.strong(format!(
-                "Measured output {}  ·  Encode time {}",
-                opt_bytes(facts.after),
-                facts.took.map_or_else(|| MISSING.to_owned(), duration)
-            ));
-        }
     });
+    match &entry.observation {
+        Observation::Native(native) => match &native.outcome {
+            ObservedOutcome::Failed { kind, .. } => status(ui, failure_label(*kind), true),
+            ObservedOutcome::NotWorthwhile {
+                requested, floor, ..
+            } => {
+                ui.label(format!(
+                    "No worthwhile result between VMAF {} and {}",
+                    requested.0, floor.0
+                ));
+            }
+            outcome => show_native_run_evidence(ui, outcome),
+        },
+        Observation::Translated(translated) => {
+            ui.label("Imported from V2 History");
+            if let TranslatedOutcome::Analyzed { quality }
+            | TranslatedOutcome::Converted { quality, .. } = &translated.outcome
+            {
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(crf) = quality.crf {
+                        ui.label(format!(
+                            "CRF {:.2}",
+                            f64::from(crf.0) / f64::from(CRF_FIXED_SCALE)
+                        ));
+                    }
+                    if let Some(score) = quality.score {
+                        let metric = translated.origin.quality_metric();
+                        let label = match metric {
+                            QualityMetric::Vmaf => "VMAF",
+                        };
+                        ui.label(format!("{label} {:.2}", metric.normalize(score)));
+                    }
+                });
+            }
+            let facts = HistoryBrowseFacts::of(&entry.observation);
+            show_measurements(ui, facts.after, facts.took.map(DurationMs));
+        }
+    }
     if let Some(path) = native_source_path(entry) {
         ui.horizontal(|ui| {
             if secondary(
@@ -447,30 +438,6 @@ fn native_source_path(entry: &Entry) -> Option<&Path> {
     match (&entry.observation, &entry.paths) {
         (Observation::Native(_), Some(paths)) => Some(&paths.source),
         _ => None,
-    }
-}
-
-fn score(observation: &Observation) -> Option<MetricScore> {
-    match observation {
-        Observation::Native(native) => match &native.outcome {
-            ObservedOutcome::Analyzed { search } | ObservedOutcome::Converted { search, .. } => {
-                Some(MetricScore {
-                    metric: search.analysis.profile.metric,
-                    score: search.analysis.measurement.score,
-                })
-            }
-            _ => None,
-        },
-        Observation::Translated(translated) => match &translated.outcome {
-            TranslatedOutcome::Analyzed { quality }
-            | TranslatedOutcome::Converted { quality, .. } => {
-                quality.score.map(|score| MetricScore {
-                    metric: translated.origin.quality_metric(),
-                    score,
-                })
-            }
-            TranslatedOutcome::NotWorthwhile { .. } => None,
-        },
     }
 }
 

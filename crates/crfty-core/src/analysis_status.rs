@@ -12,7 +12,8 @@ use crate::{
     AppState, Applied, ContentKey, Crf, DurableDelta, DurationMs, EphemeralDelta,
     ExecutionUnavailable, FileRecord, JobAction, Operation, OverwriteDecision, QualityMetric,
     QualityScore, QualityTarget, RunId, SkipReason, UnixMillis, Verdict, VerdictKind, VideoMeta,
-    compose_execution, fold_analysis, select_job_action, validate_analysis_mutation,
+    compose_execution, fold_analysis, observation::recovered_sizes, select_job_action,
+    validate_analysis_mutation,
 };
 
 /// Rows refreshed by one command are published in batches of this size, the
@@ -77,7 +78,8 @@ pub struct SearchPrediction {
 }
 
 impl SearchPrediction {
-    fn from_result(result: &AnalysisResult) -> Self {
+    #[must_use]
+    pub fn from_result(result: &AnalysisResult) -> Self {
         Self {
             metric: result.profile.metric,
             crf: result.measurement.crf,
@@ -115,7 +117,14 @@ pub enum ConversionSummary {
 }
 
 impl ConversionSummary {
-    fn from_verdict(verdict: &Verdict) -> Option<Self> {
+    fn from_verdict(verdict: &Verdict, state: &crate::DurableState) -> Option<Self> {
+        let sizes = |input, output| match (input, output) {
+            (None, None) => recovered_sizes(state, verdict.source_run)
+                .map_or((None, None), |sizes| {
+                    (Some(sizes.input), Some(sizes.output))
+                }),
+            sizes => sizes,
+        };
         match &verdict.kind {
             VerdictKind::Converted {
                 input_size,
@@ -126,27 +135,33 @@ impl ConversionSummary {
                 score,
                 target,
                 ..
-            } => Some(Self::Encoded {
-                input_size: *input_size,
-                output_size: *output_size,
-                encoding_time: *encoding_time,
-                crf: *crf,
-                metric: *metric,
-                score: *score,
-                target: *target,
-                decided_at: verdict.decided_at,
-                source_run: verdict.source_run,
-            }),
+            } => {
+                let (input_size, output_size) = sizes(*input_size, *output_size);
+                Some(Self::Encoded {
+                    input_size,
+                    output_size,
+                    encoding_time: *encoding_time,
+                    crf: *crf,
+                    metric: *metric,
+                    score: *score,
+                    target: *target,
+                    decided_at: verdict.decided_at,
+                    source_run: verdict.source_run,
+                })
+            }
             VerdictKind::Remuxed {
                 input_size,
                 output_size,
                 ..
-            } => Some(Self::Remuxed {
-                input_size: *input_size,
-                output_size: *output_size,
-                decided_at: verdict.decided_at,
-                source_run: verdict.source_run,
-            }),
+            } => {
+                let (input_size, output_size) = sizes(*input_size, *output_size);
+                Some(Self::Remuxed {
+                    input_size,
+                    output_size,
+                    decided_at: verdict.decided_at,
+                    source_run: verdict.source_run,
+                })
+            }
             VerdictKind::NotWorthwhile { .. } => None,
         }
     }
@@ -278,7 +293,7 @@ pub(crate) fn project_row_status(state: &AppState, facts: ScanFacts<'_>) -> Anal
     );
     let summary = content_record
         .and_then(|record| record.verdict.as_ref())
-        .and_then(ConversionSummary::from_verdict);
+        .and_then(|verdict| ConversionSummary::from_verdict(verdict, &state.durable));
     let applicable = match (summary, &composed, &analyze) {
         (Some(summary), _, _) => ApplicableLevel::Converted { summary },
         (None, Err(reason), _) => ApplicableLevel::Scanned {
