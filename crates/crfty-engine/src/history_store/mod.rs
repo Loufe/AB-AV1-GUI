@@ -9,6 +9,8 @@ mod schema;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "contract-test-fixture")]
+pub mod workload;
 
 pub use operational::OperationalState;
 pub use query::{Cursor, Direction, Order, OutcomeClass, Page, PageRequest};

@@ -132,7 +132,7 @@ Text values compare by UTF-8 bytes after the stated normalization, numeric value
 
 A page returns the identifiers in order, the number of observations matching the filter and search, the cursor for the next page when more rows follow, and the revision it was read at. A detail lookup returns the observation, its recording sequence, and its path row, or reports that no observation holds the identifier.
 
-The desktop uses the recording sequence for stable table selection. The active History view refetches from the first page after a committed run or a new desktop snapshot. A continuation with a different revision also restarts paging. Rows without a source path offer no path actions, and missing facts display as unavailable.
+The desktop uses the recording sequence for stable table selection. It preserves spaces and treats `%` and `_` literally in file searches. Changing search, status or sort clears the selection and discards any pending result for the previous query. The active History view refetches from the first page after a committed run or a new desktop snapshot. A continuation with a different revision also restarts paging. Rows without a source path offer no path actions, and missing facts display as unavailable. The [first-paint measurement](design/history-storage.md#desktop-first-paint) covers the default page and its details.
 
 Estimation and evaluation read evidence through one bounded query: observations yielding a prediction pair, in recording-sequence order, paged by sequence with a limit between 1 and 500.
 
