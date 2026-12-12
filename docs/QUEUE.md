@@ -16,6 +16,12 @@ A `QueueItemId` identifies the row across edits and retries. The reducer allocat
 
 Worker commands carry the item, claim, and run identities. Preparation, start, analysis recording, and terminal recording validate the matching active state. Stale commands cannot finish a later retry, and an already terminal run cannot receive another outcome.
 
+## Protecting inputs and outputs
+
+Each unsettled output transaction reserves its destination and staging names, including any pending replacement stage. Retiring the original also reserves that input. Before starting a transaction, the engine inspects unfinished inputs and active writes outside the writer. Existing objects use native file IDs to catch hard links and symlinks. Directory IDs and names also protect absent targets. The reducer checks the current queue against these facts before committing the intent. Overwrite permission never authorizes changing another queued input. A collision fails output preparation before staging.
+
+A later add or retry checks its inputs against the same reservations. A conflict or incomplete inspection rejects the entire command. Settlement releases the names. The output manager still checks destination preimages and source continuity because external writers do not participate in these reservations.
+
 ## Enqueue
 
 `UserCommandSender::queue_add_paths` accepts native input paths, an operation, and an analysis intent. The engine reads committed scan Settings through the writer before expanding folders; directly selected files pass through without extension filtering. Expansion preserves input order and uses sorted breadth-first traversal within each folder. Filesystem work runs outside the state writer. The shell and frontend supply no scan policy, output target, or item IDs.

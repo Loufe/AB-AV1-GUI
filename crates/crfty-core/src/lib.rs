@@ -21,6 +21,7 @@ mod output;
 mod policy;
 mod projection;
 mod reducer;
+mod resources;
 mod settings;
 mod state;
 mod time;
@@ -99,7 +100,9 @@ pub use reducer::{
     Applied, Command, Effect, EphemeralDelta, ProjectionCommand, QueueAddRequest, QueueAddSummary,
     QueueCommand, QueueItemEdit, Rejection, Reply, ReservationDisposition, SessionCommand,
     SettingsCommand, SuccessReply, SystemCommand, ToolsCommand, WorkerCommand, apply,
+    apply_with_resources,
 };
+pub use resources::{ResourceFacts, ResourceIdentity};
 pub use settings::{DefaultOutputMode, Settings, ToolPathSettings, VideoExtension};
 pub use state::{
     AppSnapshot, AppState, ClaimId, CompletionEvidence, ConfigDelta, ConversionRun, DurableDelta,

@@ -412,6 +412,14 @@ fn rejected(reason: impl Into<String>) -> Result<Applied, Rejection> {
 }
 
 pub fn apply(state: &mut AppState, command: Command) -> Result<Applied, Rejection> {
+    apply_with_resources(state, command, &crate::ResourceFacts::new())
+}
+
+pub fn apply_with_resources(
+    state: &mut AppState,
+    command: Command,
+    resources: &crate::ResourceFacts,
+) -> Result<Applied, Rejection> {
     if state.closing
         && !matches!(
             command,
@@ -502,6 +510,9 @@ pub fn apply(state: &mut AppState, command: Command) -> Result<Applied, Rejectio
         }
     }?;
     if !applied.durable.is_empty() {
+        for delta in &applied.durable {
+            crate::resources::admit(&state.durable, delta, resources).map_err(Rejection::new)?;
+        }
         match crate::apply_durable_batch(&state.durable, &applied.durable) {
             Ok(batch) => state.durable = batch.state,
             Err(reason) => return rejected(reason),

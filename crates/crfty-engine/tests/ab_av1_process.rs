@@ -139,6 +139,15 @@ fn hardware_decode_ladders_retry_with_software() {
 #[test]
 fn source_continuity_is_enforced_across_search_encode_and_restart()
 -> Result<(), Box<dyn std::error::Error>> {
+    run_media_contract("source-continuity")
+}
+
+#[test]
+fn overwrite_cannot_replace_a_queued_input() -> Result<(), Box<dyn std::error::Error>> {
+    run_media_contract("protect-input")
+}
+
+fn run_media_contract(case: &str) -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let fixture = Path::new(env!("CARGO_BIN_EXE_crfty-contract-fixture"));
     let tools = directory.path().join("tools");
@@ -146,17 +155,14 @@ fn source_continuity_is_enforced_across_search_encode_and_restart()
     let ffmpeg = copy_tool(fixture, &tools, "ffmpeg");
     let ffprobe = copy_tool(fixture, &tools, "ffprobe");
     let status = Command::new(fixture)
-        .arg("source-continuity")
+        .arg(case)
         .arg(directory.path())
         .arg(ffmpeg)
         .arg(ffprobe)
         .env("XDG_CACHE_HOME", directory.path().join("cache"))
         .env("LOCALAPPDATA", directory.path().join("cache"))
         .status()?;
-    assert!(
-        status.success(),
-        "source continuity fixture failed: {status}"
-    );
+    assert!(status.success(), "{case} fixture failed: {status}");
     Ok(())
 }
 

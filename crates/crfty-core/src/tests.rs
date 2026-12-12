@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+mod resources;
 mod source_continuity;
 
 use proptest::prelude::*;
@@ -3924,14 +3925,21 @@ fn reserve_and_prepare_observed(
     )
 }
 
-#[expect(clippy::expect_used, reason = "fixture setup")]
 fn apply_and_journal(
     state: &mut AppState,
     bytes: &mut Vec<u8>,
     sequence: &mut u64,
     command: Command,
 ) -> crate::Applied {
-    let applied = apply_ok(state, command);
+    journal_applied(bytes, sequence, apply_ok(state, command))
+}
+
+#[expect(clippy::expect_used, reason = "fixture setup")]
+fn journal_applied(
+    bytes: &mut Vec<u8>,
+    sequence: &mut u64,
+    applied: crate::Applied,
+) -> crate::Applied {
     if !applied.durable.is_empty() {
         let envelope = JournalEnvelope {
             sequence: JournalSequence(*sequence),
@@ -6139,21 +6147,37 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
         })),
     );
 
-    for delta in [
-        OutputDelta::RetryStaging {
+    let next_path = PathBuf::from(".fresh.mkv");
+    let retry = Command::Worker(WorkerCommand::Output(OutputDelta::RetryStaging {
+        run_id: RunId(2),
+        staging_identity: Some(destructive("empty", 0)),
+        next_path: next_path.clone(),
+    }));
+    let before = state.clone();
+    apply_rejected(&mut state, retry.clone());
+    assert_eq!(state, before);
+    let facts = state
+        .durable
+        .active_writes()
+        .chain(std::iter::once(next_path.as_path()))
+        .map(|path| {
+            (
+                path.to_owned(),
+                resources::resource(path.to_str().expect("fixture name"), None),
+            )
+        })
+        .collect();
+    let applied =
+        crate::apply_with_resources(&mut state, retry, &facts).expect("distinct retry stage");
+    journal_applied(&mut bytes, &mut sequence, applied);
+    apply_and_journal(
+        &mut state,
+        &mut bytes,
+        &mut sequence,
+        Command::Worker(WorkerCommand::Output(OutputDelta::StagingDiscarded {
             run_id: RunId(2),
-            staging_identity: Some(destructive("empty", 0)),
-            next_path: PathBuf::from(".fresh.mkv"),
-        },
-        OutputDelta::StagingDiscarded { run_id: RunId(2) },
-    ] {
-        let _committed = apply_and_journal(
-            &mut state,
-            &mut bytes,
-            &mut sequence,
-            Command::Worker(WorkerCommand::Output(delta)),
-        );
-    }
+        })),
+    );
     let restaged = apply_and_journal(
         &mut state,
         &mut bytes,

@@ -163,12 +163,23 @@ pub(super) fn begin_output(
     // after this submit is recovered from the journal (staging absent →
     // abandoned), whereas a file created before the journal record would
     // leak with no record to recover it from.
-    submit_output(
-        commands,
+    match commands.submit(Command::Worker(WorkerCommand::Output(
         OutputDelta::OutputStarted {
             transaction: Box::new(transaction.clone()),
         },
-    )?;
+    ))) {
+        Ok(crfty_core::Reply::Rejected { reason }) => {
+            terminal(
+                commands,
+                job,
+                tracker,
+                ItemOutcome::Failed(FailureFacts::new(FailureKind::OutputPrepare, reason)),
+                None,
+            )?;
+            return Ok(None);
+        }
+        reply => require_accepted("begin output transaction", reply)?,
+    }
     let initial = match manager.create_staging(&transaction) {
         Ok(initial) => initial,
         Err(error) => {

@@ -2901,3 +2901,106 @@ fn exhausted_runtime_ids_do_not_prevent_engine_startup_or_queue_edits() {
     );
     engine.shutdown().expect("engine shutdown");
 }
+
+#[test]
+fn resources_protect_late_adds_and_retries_until_settlement()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = TestDirectory::new("resource-reservation");
+    let root = directory.path();
+    let input = root.join("film.mp4");
+    let target = root.join("film.mkv");
+    let alias = root.join("linked.mkv");
+    fs::write(&input, b"input")?;
+    fs::write(&target, b"preimage")?;
+    fs::hard_link(&target, &alias)?;
+    let run_id = RunId(4);
+    let transaction = OutputManager::new(FixtureByteInspector).plan(
+        run_id,
+        &input,
+        &target,
+        Replacement::RetireOriginal,
+        true,
+    )?;
+    let driver = DriverHandle::start(root, root.join("config.json"))?;
+    let sender = &driver.commands;
+    for command in [
+        add_input(alias.clone()),
+        add_input(input),
+        Command::System(SystemCommand::ToolsDiscovered {
+            availability: fixture_available(),
+        }),
+        Command::Session(SessionCommand::Start),
+        Command::Worker(WorkerCommand::ReserveNext),
+        Command::Worker(WorkerCommand::PrepareReserved {
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
+            run_id: RunId(2),
+            observation: None,
+        }),
+        Command::Worker(WorkerCommand::Terminal {
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
+            run_id: RunId(2),
+            outcome: ItemOutcome::Failed(FailureFacts::new(
+                FailureKind::Internal,
+                "fixture failure",
+            )),
+            at: UnixMillis(100),
+            phase_spans: Vec::new(),
+            final_telemetry: None,
+        }),
+        Command::Worker(WorkerCommand::ReserveNext),
+        Command::Worker(WorkerCommand::PrepareReserved {
+            item_id: QueueItemId(2),
+            claim_id: ClaimId(3),
+            run_id,
+            observation: Some(Box::new(observe_transaction_input(&transaction))),
+        }),
+        Command::Worker(WorkerCommand::Started {
+            item_id: QueueItemId(2),
+            claim_id: ClaimId(3),
+            run_id,
+            at: UnixMillis(1_000),
+        }),
+        Command::Worker(WorkerCommand::RecordAnalysis {
+            assessment: crfty_core::SourceAssessment::Matched,
+            item_id: QueueItemId(2),
+            claim_id: ClaimId(3),
+            run_id,
+            result: Box::new(fixture_analysis(&execution())),
+        }),
+        Command::Worker(WorkerCommand::Output(OutputDelta::OutputStarted {
+            transaction: Box::new(transaction),
+        })),
+    ] {
+        let reply = sender.submit(command)?;
+        assert!(
+            !matches!(
+                reply,
+                Reply::Rejected { .. } | Reply::DurabilityUnknown { .. }
+            ),
+            "{reply:?}"
+        );
+    }
+    let retry = Command::Queue(QueueCommand::Retry {
+        item_id: QueueItemId(1),
+        patch: None,
+    });
+    for command in [retry.clone(), add_input(alias)] {
+        assert!(
+            matches!(sender.submit(command)?, Reply::Rejected { reason } if reason == "input is reserved by an active output")
+        );
+    }
+    assert!(
+        matches!(sender.submit(add_input(root.join("unrelated.mkv")))?, Reply::QueueAdded(summary) if summary.added == 1)
+    );
+    assert_eq!(
+        sender.submit(Command::Worker(WorkerCommand::Output(
+            OutputDelta::Abandoned { run_id }
+        )))?,
+        Reply::Accepted
+    );
+    assert_eq!(sender.submit(retry)?, Reply::Accepted);
+    driver.shutdown()?;
+    Ok(())
+}

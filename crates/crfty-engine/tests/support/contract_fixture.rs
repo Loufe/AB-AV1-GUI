@@ -158,8 +158,9 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
         Some(argument) if argument == "coordinate" => run_coordinator_contract(arguments),
         Some(argument) if argument == "installed-desktop" => installed_desktop::run(arguments),
         Some(argument) if argument == "source-continuity" => {
-            run_source_continuity_contract(arguments)
+            run_source_continuity_contract(media_config(arguments)?)
         }
+        Some(argument) if argument == "protect-input" => protect_input(media_config(arguments)?),
         Some(argument) if argument == "ladder" => run_ladder_contract(arguments),
         Some(argument) if argument == "cleanup-ladder" => run_cleanup_ladder_contract(arguments),
         Some(argument) if argument == "cli-case" => run_cli_case(arguments),
@@ -830,15 +831,9 @@ fn wait_for_source_read(input: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn run_source_continuity_contract(
+fn media_config(
     mut arguments: impl Iterator<Item = OsString>,
-) -> Result<(), Box<dyn Error>> {
-    use crfty_core::{
-        Crf, DurableDelta, FailureKind, JobProgress, OutputDelta, QualityScore, QualityTarget,
-        RetainedLocation, SearchTrial, SourceAssessment,
-    };
-    use crfty_engine::driver::DriverEvent;
-
+) -> Result<EngineConfig, Box<dyn Error>> {
     let directory = arguments
         .next()
         .map(PathBuf::from)
@@ -851,7 +846,7 @@ fn run_source_continuity_contract(
         .next()
         .map(PathBuf::from)
         .ok_or("missing ffprobe")?;
-    let config = EngineConfig {
+    Ok(EngineConfig {
         data_dir: directory.to_path_buf(),
         config_path: directory.join("config.json"),
         tools: fixed_tools(
@@ -863,7 +858,68 @@ fn run_source_continuity_contract(
             &[HardwareDecoder::H264Cuvid],
         ),
         execution: ExecutionSettings::production(AnalysisProfile::production(), false),
+    })
+}
+
+fn protect_input(config: EngineConfig) -> Result<(), Box<dyn Error>> {
+    use crfty_core::{DurableDelta, FailureKind};
+    use crfty_engine::driver::DriverEvent;
+
+    let original = config.data_dir.join("film.mp4");
+    let queued = original.with_extension("mkv");
+    write_distinct_media(&original, 1)?;
+    write_distinct_media(&queued, 2)?;
+    let engine = EngineRuntime::start(config)?;
+    let requests = [
+        (original.clone(), Operation::Convert),
+        (queued.clone(), Operation::Analyze),
+    ]
+    .map(|(input, operation)| QueueAddRequest {
+        input,
+        path_hash: None,
+        identity: None,
+        timestamp_reliability: crfty_core::TimestampReliability::Unknown,
+        operation,
+        intent: AnalysisIntent::Refresh,
+        output_target: OutputTarget::Replace,
+        overwrite: OverwriteDecision::Allow,
+    });
+    accepted_reply(engine.commands.submit_queue(QueueCommand::AddMany {
+        requests: requests.into(),
+    })?)?;
+    accepted_reply(engine.commands.submit_session(SessionCommand::Start)?)?;
+    let mut outcomes = Vec::new();
+    loop {
+        match engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)? {
+            DriverEvent::Durable(DurableDelta::ItemFinished { outcome, .. }) => {
+                outcomes.push(outcome)
+            }
+            DriverEvent::Ephemeral(crfty_core::EphemeralDelta::SessionChanged(
+                crfty_core::SessionState::Idle,
+            )) => break,
+            DriverEvent::Fatal { message } => return Err(message.into()),
+            _ => {}
+        }
+    }
+    engine.shutdown()?;
+    if fs::read(&queued)? != vec![2; 8192] || fs::read(&original)? != vec![1; 8192] {
+        return Err("replacement modified a protected input".into());
+    }
+    if !matches!(outcomes.as_slice(), [ItemOutcome::Failed(failure), ItemOutcome::Analyzed] if failure.kind == FailureKind::OutputPrepare)
+    {
+        return Err(format!("unexpected conflict outcomes: {outcomes:?}").into());
+    }
+    Ok(())
+}
+
+fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Error>> {
+    use crfty_core::{
+        Crf, DurableDelta, FailureKind, JobProgress, OutputDelta, QualityScore, QualityTarget,
+        RetainedLocation, SearchTrial, SourceAssessment,
     };
+    use crfty_engine::driver::DriverEvent;
+
+    let directory = &config.data_dir;
     let (owner, mut engine) = EngineRuntime::start(config.clone())?.into_parts();
     let mut retained_runs = Vec::new();
     let mut interrupted_search = None;

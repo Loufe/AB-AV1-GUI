@@ -1,3 +1,5 @@
+mod resources;
+
 use std::{
     collections::BTreeMap,
     fmt,
@@ -10,7 +12,8 @@ use std::{
 use crfty_core::{
     AnalysisSnapshot, AppSnapshot, AppState, Applied, COMPACTION_IDLE_MIN_JOURNAL_BYTES, Command,
     ConfigDelta, DurableDelta, DurableState, Effect, EphemeralDelta, QueueItemState, Rejection,
-    Reply, RunId, Settings, SystemCommand, Telemetry, apply, compaction_due, compaction_quiescent,
+    Reply, RunId, Settings, SystemCommand, Telemetry, apply_with_resources, compaction_due,
+    compaction_quiescent,
 };
 
 use crate::{
@@ -99,6 +102,7 @@ impl fmt::Display for SubmitError {
 impl std::error::Error for SubmitError {}
 
 struct Envelope {
+    resources: crfty_core::ResourceFacts,
     command: DriverCommand,
     reply: mpsc::SyncSender<Reply>,
 }
@@ -106,6 +110,10 @@ struct Envelope {
 /// `Core` is boxed: Windows path representations make core commands far
 /// larger than the driver's own variants.
 enum DriverCommand {
+    ReadResources {
+        inspection: resources::Inspection,
+        reply: mpsc::SyncSender<Vec<std::path::PathBuf>>,
+    },
     Core(Box<Command>),
     PublishViewSnapshot,
     History(HistoryWrite),
@@ -188,6 +196,7 @@ impl DriverCommand {
         match self {
             Self::Core(command) => Ok(*command),
             Self::ReadSettings { .. }
+            | Self::ReadResources { .. }
             | Self::RecoverySnapshot { .. }
             | Self::PublishViewSnapshot
             | Self::History(_) => Err("command requires the driver"),
@@ -271,6 +280,7 @@ impl CommandSender {
     pub(crate) fn request_view_snapshot(&self) -> Result<bool, SubmitError> {
         let (reply, _receiver) = mpsc::sync_channel(1);
         match self.sender.try_send(Envelope {
+            resources: Default::default(),
             command: DriverCommand::PublishViewSnapshot,
             reply,
         }) {
@@ -343,9 +353,19 @@ impl CommandSender {
     }
 
     fn submit_driver(&self, command: DriverCommand) -> Result<Reply, SubmitError> {
+        let resources = self.inspect(&command)?;
+        self.send_driver(command, resources)
+    }
+
+    fn send_driver(
+        &self,
+        command: DriverCommand,
+        resources: crfty_core::ResourceFacts,
+    ) -> Result<Reply, SubmitError> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(COMMAND_REPLY_CHANNEL_CAPACITY);
         self.sender
             .send(Envelope {
+                resources,
                 command,
                 reply: reply_tx,
             })
@@ -585,6 +605,7 @@ fn run_driver(
             ) && let Some(Envelope {
                 command: DriverCommand::History(write),
                 reply,
+                ..
             }) = batch.pop()
             {
                 write.commit(&state, &mut persistence.store, degraded.is_some(), &events);
@@ -780,6 +801,13 @@ fn process_batch(
     let mut explicit_shutdown = false;
     for envelope in batch {
         let command = match envelope.command {
+            DriverCommand::ReadResources { inspection, reply } => {
+                if reply.send(inspection.paths(&state.durable)).is_err() {
+                    tracing::warn!("resource inspection requester disconnected");
+                }
+                applied_batch.push((envelope.reply, Ok(Applied::accepted())));
+                continue;
+            }
             DriverCommand::PublishViewSnapshot => {
                 publish_view_snapshot = true;
                 continue;
@@ -813,7 +841,7 @@ fn process_batch(
         explicit_shutdown |= matches!(command, Command::System(SystemCommand::Shutdown));
         let applied = match degraded {
             Some(reason) if !matches!(command, Command::System(_)) => Err(Rejection::new(reason)),
-            _ => apply(state, command),
+            _ => apply_with_resources(state, command, &envelope.resources),
         };
         if let Ok(applied) = &applied {
             durable.extend(applied.durable.iter().cloned());
@@ -1472,6 +1500,7 @@ mod tests {
     fn commit_failure_emits_no_durable_delta_and_stops_driver() {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let envelope = Envelope {
+            resources: Default::default(),
             command: add_command("video.mkv").into(),
             reply: reply_tx,
         };
@@ -1595,6 +1624,7 @@ mod tests {
 
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let envelope = Envelope {
+            resources: Default::default(),
             command: (Command::Worker(WorkerCommand::Terminal {
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(1),
@@ -1675,10 +1705,12 @@ mod tests {
             };
             let batch = vec![
                 Envelope {
+                    resources: Default::default(),
                     command: DriverCommand::ReadSettings { reply: captured_tx },
                     reply: capture_tx,
                 },
                 Envelope {
+                    resources: Default::default(),
                     command: Command::Settings(SettingsCommand::Set {
                         settings: changed.clone(),
                     })
@@ -1686,10 +1718,12 @@ mod tests {
                     reply: settings_tx,
                 },
                 Envelope {
+                    resources: Default::default(),
                     command: DriverCommand::ReadSettings { reply: snapshot_tx },
                     reply: read_tx,
                 },
                 Envelope {
+                    resources: Default::default(),
                     command: DriverCommand::QueuePaths {
                         files: vec![crate::scan::ScannedFile {
                             path: "source/movie.mkv".into(),
@@ -1926,10 +1960,12 @@ mod tests {
             None,
             vec![
                 Envelope {
+                    resources: Default::default(),
                     command: Command::Settings(SettingsCommand::Set { settings: changed }).into(),
                     reply: first_tx,
                 },
                 Envelope {
+                    resources: Default::default(),
                     command: Command::Settings(SettingsCommand::Set {
                         settings: final_settings.clone(),
                     })
@@ -1982,10 +2018,12 @@ mod tests {
             None,
             vec![
                 Envelope {
+                    resources: Default::default(),
                     command: add_command("first.mkv").into(),
                     reply: first_tx,
                 },
                 Envelope {
+                    resources: Default::default(),
                     command: Command::Queue(QueueCommand::RemoveMany {
                         item_ids: vec![QueueItemId(9)],
                     })
@@ -1993,6 +2031,7 @@ mod tests {
                     reply: rejected_tx,
                 },
                 Envelope {
+                    resources: Default::default(),
                     command: add_command("second.mkv").into(),
                     reply: last_tx,
                 },
@@ -2069,10 +2108,12 @@ mod tests {
         let (second_reply_tx, second_reply_rx) = mpsc::sync_channel(1);
         let batch = vec![
             Envelope {
+                resources: Default::default(),
                 command: (Command::Settings(SettingsCommand::Set { settings: first })).into(),
                 reply: first_reply_tx,
             },
             Envelope {
+                resources: Default::default(),
                 command: (Command::Settings(SettingsCommand::Set {
                     settings: second.clone(),
                 }))
@@ -2121,6 +2162,7 @@ mod tests {
         };
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let envelope = Envelope {
+            resources: Default::default(),
             command: (Command::Settings(SettingsCommand::Set { settings: changed })).into(),
             reply: reply_tx,
         };
@@ -2241,6 +2283,7 @@ mod tests {
         let envelope = |command: Command| {
             let (reply, _receiver) = mpsc::sync_channel(1);
             Envelope {
+                resources: Default::default(),
                 command: command.into(),
                 reply,
             }
