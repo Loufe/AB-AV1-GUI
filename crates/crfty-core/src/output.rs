@@ -217,7 +217,8 @@ impl OutputTransaction {
 
     pub(crate) fn validate_run(&self, run: &ConversionRun) -> Result<(), &'static str> {
         let source_matches = run.spec.source.as_ref().is_some_and(|source| {
-            self.input == run.spec.input && self.input_identity == source.identity
+            self.input == run.spec.input
+                && source.identity.assess_source(&self.input_identity) == SourceAssessment::Matched
         });
         if self.run_id != run.spec.run_id || !source_matches {
             return Err("output transaction disagrees with its prepared source");
