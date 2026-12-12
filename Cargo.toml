@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/crfty-core", "crates/crfty-engine", "crates/crfty-desktop"]
+members = ["crates/crfty-core", "crates/crfty-engine", "crates/crfty-desktop", "crates/crfty-network"]
 resolver = "3"
 
 [workspace.dependencies]

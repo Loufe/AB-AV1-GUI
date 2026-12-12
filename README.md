@@ -21,6 +21,10 @@ This preview stores the queue and terminal History in `history.db`. The operatio
 
 To bring over V2 records, follow the [History import guide](docs/HISTORY_IMPORT.md). Both archives include the Python converter and guide.
 
+## Remote control
+
+Use [remote control](docs/REMOTE.md) to start and monitor a preloaded Linux queue from a desktop without a local library or media tools.
+
 ## Run a saved queue on Linux
 
 Queue files in the desktop, close the window and run `./crfty --headless` with the same data directory. It processes the pending queue once and exits. This uses the same executable and media tools, without opening a window or a network listener. The system D-Bus library is still required.

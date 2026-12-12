@@ -1,0 +1,199 @@
+use super::*;
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, TcpListener as Listener, TcpStream as Stream},
+    thread,
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn local_server() -> io::Result<(Listener, u16)> {
+    let listener = Listener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    Ok((listener, port))
+}
+
+#[test]
+fn authenticate_and_bound_requests_before_dispatch() -> TestResult {
+    let (listener, port) = local_server()?;
+    let token = "ba".repeat(32);
+    let profile = Profile::new(port, token.clone())?;
+    let stop = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let server = {
+        let stop = Arc::clone(&stop);
+        let calls = Arc::clone(&calls);
+        thread::spawn(move || {
+            runtime()?.block_on(async {
+                let listener = TcpListener::from_std(listener).map_err(|e| e.to_string())?;
+                listen(listener, profile.authorization, &stop, move |request| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    match request {
+                        wire::Request::Drain => wire::Response::Accepted,
+                        _ => wire::Response::Rejected,
+                    }
+                })
+                .await
+            })
+        })
+    };
+
+    // A half-open connection must neither starve a real command nor delay shutdown.
+    let _idle = Stream::connect((Ipv4Addr::LOCALHOST, port))?;
+    let bad = Client::new(Profile::new(port, "ff".repeat(32))?)?;
+    assert_eq!(
+        bad.request(wire::Request::Start),
+        Err(RequestError::Unauthorized)
+    );
+    let body = "\"drain\"";
+    for (path, body, expected) in [
+        ("/controller/v2", body, 404),
+        (
+            CONTROLLER_PATH,
+            r#"{"view":{"offset":0,"unrecognized":true}}"#,
+            400,
+        ),
+        (CONTROLLER_PATH, r#""unsupported""#, 400),
+        (CONTROLLER_PATH, &" ".repeat(MAX_REQUEST_BYTES + 1), 413),
+    ] {
+        let mut stream = Stream::connect((Ipv4Addr::LOCALHOST, port))?;
+        stream.set_read_timeout(Some(CLIENT_DEADLINE))?;
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response)?;
+        assert!(response.starts_with(&format!("HTTP/1.1 {expected} ")));
+        assert!(!response.contains(&token));
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let client = Client::new(Profile::new(port, token)?)?;
+    assert_eq!(
+        client.request(wire::Request::Drain)?,
+        wire::Response::Accepted
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    stop.store(1, Ordering::Relaxed);
+    server.join().map_err(|_| "test server panicked")??;
+    Ok(())
+}
+
+fn committed_view() -> wire::Response {
+    wire::Response::View(wire::QueueView {
+        offset: 0,
+        total: 1,
+        pending: 0,
+        rows: Vec::new(),
+        active: Vec::new(),
+        health: wire::Health::Ready,
+        session: wire::Session::Running,
+        tools: wire::Tools::Verified,
+    })
+}
+
+#[test]
+fn a_lost_reply_after_commit_does_not_replay_start() -> TestResult {
+    let (listener, port) = local_server()?;
+    let token = "de".repeat(32);
+    let profile = Profile::new(port, token.clone())?;
+    let starts = Arc::new(AtomicUsize::new(0));
+    let server = {
+        let starts = Arc::clone(&starts);
+        thread::spawn(move || -> Result<(), String> {
+            runtime()?.block_on(async {
+                let listener = TcpListener::from_std(listener).map_err(|e| e.to_string())?;
+                for _ in 0..2 {
+                    let (socket, _) = timeout(CLIENT_DEADLINE, listener.accept())
+                        .await
+                        .map_err(|_| "no request")?
+                        .map_err(|e| e.to_string())?;
+                    let service = service_fn(|request| async {
+                        let response = match decode(request, &profile.authorization).await {
+                            Ok(wire::Request::Start) => {
+                                starts.fetch_add(1, Ordering::SeqCst);
+                                return Err(io::Error::other("drop the reply after commit"));
+                            }
+                            Ok(wire::Request::View { .. })
+                                if starts.load(Ordering::SeqCst) == 1 =>
+                            {
+                                committed_view()
+                            }
+                            _ => return Err(io::Error::other("unexpected command")),
+                        };
+                        let payload = serde_json::to_vec(&response)?;
+                        let mut reply = Response::new(Full::new(Bytes::from(payload)));
+                        reply
+                            .headers_mut()
+                            .insert(CONTENT_TYPE, HeaderValue::from_static(JSON));
+                        Ok(reply)
+                    });
+                    let connection = hyper::server::conn::http1::Builder::new()
+                        .keep_alive(false)
+                        .serve_connection(TokioIo::new(socket), service);
+                    if let Err(error) = connection.await {
+                        assert!(error.is_user());
+                    }
+                }
+                Ok::<_, String>(())
+            })
+        })
+    };
+    let client = Client::new(Profile::new(port, token)?)?;
+    assert_eq!(
+        client.request(wire::Request::Start),
+        Err(RequestError::Unavailable)
+    );
+    assert_eq!(
+        client.request(wire::Request::View { offset: 0 })?,
+        committed_view()
+    );
+    server.join().map_err(|_| "test server panicked")??;
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn client_rejects_incompatible_or_excessive_responses_without_exposing_their_contents() -> TestResult
+{
+    let (listener, port) = local_server()?;
+    let server = thread::spawn(move || -> io::Result<()> {
+        listener.set_nonblocking(false)?;
+        for body in ["\"secret value\"", "\"accepted\"", ""] {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(CLIENT_DEADLINE))?;
+            let mut reader = BufReader::new(&stream);
+            let mut header = String::new();
+            while !header.ends_with("\r\n\r\n") {
+                if reader.read_line(&mut header)? == 0 {
+                    return Err(io::Error::other("missing controller request"));
+                }
+            }
+            let view = serde_json::to_vec(&wire::Request::View { offset: 0 })?;
+            let mut request = vec![0; view.len()];
+            reader.read_exact(&mut request)?;
+            assert_eq!(request, view);
+            let size = if body.is_empty() {
+                MAX_RESPONSE_BYTES + 1
+            } else {
+                body.len()
+            };
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {size}\r\n\r\n{body}"
+            )?;
+        }
+        Ok(())
+    });
+    let client = Client::new(Profile::new(port, "aa".repeat(32))?)?;
+    for _ in 0..3 {
+        assert_eq!(
+            client.request(wire::Request::View { offset: 0 }),
+            Err(RequestError::Incompatible)
+        );
+    }
+    server.join().map_err(|_| "test server panicked")??;
+    Ok(())
+}

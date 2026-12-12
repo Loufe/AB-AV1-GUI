@@ -1,0 +1,60 @@
+# Control a Linux queue from another desktop
+
+Run the same CRFty release on the Linux host and the Windows or Linux desktop. The host needs the media tools and access to the library. The desktop needs CRFty, a connection profile and an SSH client. It can view the queue and progress, start work and stop after the current file.
+
+## Prepare the Linux host
+
+Add videos to the queue in the Linux desktop application and close it. Start the service under the same account with the same data directory. Set `CRFTY_DATA_DIR` to an absolute path if you used a custom data directory.
+
+Create the server profile once. This example uses port 9856 and generates a random token with OpenSSL. The subshell refuses to overwrite an existing profile.
+
+```sh
+(
+  set -eC
+  umask 077
+  root="${XDG_CONFIG_HOME:-$HOME/.config}/io.github.loufe.crfty"
+  mkdir -p "$root"
+  token=$(openssl rand -hex 32)
+  printf '{"port":9856,"token":"%s"}\n' "$token" > "$root/server.json"
+)
+```
+
+Start the host with `./crfty --serve`. It waits for commands on `127.0.0.1`. Leave it running when the desktop disconnects. Use Ctrl+C or SIGTERM to shut it down.
+
+## Set up the desktop
+
+Copy the server profile over SSH into the desktop's private configuration directory as `connections/home.json`. Anyone with this file and access to the port can control the queue. Keep the token out of shell arguments, logs and source control.
+
+These examples assume the default Linux configuration directory. Replace `user@vm` with the SSH account on your VM. Verify its SSH host key on first use.
+
+On Windows, use PowerShell.
+
+```powershell
+$dir = Join-Path $env:APPDATA "io.github.loufe.crfty\connections"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+scp user@vm:.config/io.github.loufe.crfty/server.json (Join-Path $dir "home.json")
+```
+
+On Linux, run the following commands.
+
+```sh
+dir="${XDG_CONFIG_HOME:-$HOME/.config}/io.github.loufe.crfty/connections"
+mkdir -p "$dir"
+scp user@vm:.config/io.github.loufe.crfty/server.json "$dir/home.json"
+chmod 600 "$dir/home.json"
+```
+
+On either platform, start the [SSH tunnel](https://man.openbsd.org/ssh.1#L) and keep it open.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9856:127.0.0.1:9856 user@vm
+```
+
+Run `./crfty --connect home` on Linux or `.\crfty.exe --connect home` on Windows in a second terminal. Select **Start queue** to begin. **Stop after file** finishes the active conversion and leaves the rest queued. Closing the window leaves the service running. Reopen the same connection to see the latest progress.
+
+## Connection settings and troubleshooting
+
+- `CRFTY_PROFILE_DIR` overrides the profile root on either host. Give it an absolute directory containing `server.json` on the VM or `connections/home.json` on the desktop. Linux requires private profile files with mode 600 or 400. Restrict the Windows directory to your account.
+- Profile names can contain up to 64 ASCII letters, digits, underscores and hyphens. Avoid Windows device names. A profile contains only a numeric `port` from 1 through 65535 and a `token` of 64 hexadecimal characters. If the local port is busy, change the first port in the tunnel command and the desktop profile together.
+- The token authenticates controller requests. SSH encrypts the traffic between machines. CRFty binds and connects only on IPv4 loopback. Keep both endpoints on trusted hosts. To rotate a token, stop the service, replace both profiles with a fresh pair and restart both programs.
+- If the link drops during an action, the host may have accepted it. The controller refreshes the view before enabling another action. It follows the [HTTP retry rules](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2) and never repeats a start or stop request automatically.

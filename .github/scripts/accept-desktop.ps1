@@ -18,7 +18,7 @@ $sentinel = Join-Path $data "crfty.sentinel"
 $database = Join-Path $data "history.db"
 
 $required = @(
-    "README.md", "LICENSE", "tools/export_history_v3.py", "docs/HISTORY_IMPORT.md",
+    "README.md", "LICENSE", "tools/export_history_v3.py", "docs/HISTORY_IMPORT.md", "docs/REMOTE.md",
     "third-party-notices/egui/egui-icons.txt", "third-party-notices/egui/Hack-Regular.txt",
     "third-party-notices/egui/UFL.txt", "third-party-notices/egui/OFL.txt",
     "third-party-notices/egui/emoji-icon-font-mit-license.txt",

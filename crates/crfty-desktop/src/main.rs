@@ -8,6 +8,7 @@ mod display;
 mod headless;
 mod history;
 mod queue;
+mod remote;
 mod runtime;
 mod settings;
 mod startup;
@@ -18,13 +19,13 @@ use eframe::egui;
 
 const APP_ID: &str = "io.github.loufe.crfty";
 
-fn desktop() -> eframe::Result {
+fn desktop(controller: Option<remote::Controller>) -> Result<std::process::ExitCode, String> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("CRFty")
         .with_app_id(APP_ID)
         .with_inner_size([1190.0, 760.0])
         .with_min_inner_size([780.0, 520.0])
-        .with_drag_and_drop(true);
+        .with_drag_and_drop(controller.is_none());
     match eframe::icon_data::from_png_bytes(include_bytes!("../icons/icon.png")) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(error) => eprintln!("Failed to load the application icon: {error}"),
@@ -36,13 +37,24 @@ fn desktop() -> eframe::Result {
             renderer: eframe::Renderer::Glow,
             ..Default::default()
         },
-        Box::new(|creation| Ok(Box::new(app::Desktop::new(&creation.egui_ctx)))),
+        Box::new(move |creation| match controller {
+            Some(controller) => Ok(Box::new(remote::Window::new(
+                &creation.egui_ctx,
+                controller,
+            ))),
+            None => Ok(Box::new(app::Desktop::new(&creation.egui_ctx))),
+        }),
     )
+    .map(|()| std::process::ExitCode::SUCCESS)
+    .map_err(|error| error.to_string())
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum LaunchMode {
     Desktop,
+    Connect(String),
+    #[cfg(target_os = "linux")]
+    Serve,
     #[cfg(target_os = "linux")]
     Headless,
 }
@@ -50,24 +62,35 @@ enum LaunchMode {
 fn launch_mode(
     mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<LaunchMode, &'static str> {
-    match (args.next(), args.next()) {
-        (None, _) => Ok(LaunchMode::Desktop),
+    match (args.next(), args.next(), args.next()) {
+        (None, None, None) => Ok(LaunchMode::Desktop),
         #[cfg(target_os = "linux")]
-        (Some(flag), None) if flag == "--headless" => Ok(LaunchMode::Headless),
+        (Some(flag), None, None) if flag == "--serve" => Ok(LaunchMode::Serve),
+        (Some(flag), Some(name), None) if flag == "--connect" => name
+            .into_string()
+            .ok()
+            .filter(|name| !name.is_empty() && !name.starts_with('-'))
+            .map(LaunchMode::Connect)
+            .ok_or("Expected a connection name"),
         #[cfg(target_os = "linux")]
-        _ => Err("Usage: crfty [--headless]"),
+        (Some(flag), None, None) if flag == "--headless" => Ok(LaunchMode::Headless),
+        #[cfg(target_os = "linux")]
+        _ => Err("Usage: crfty [--headless | --serve | --connect PROFILE]"),
         #[cfg(not(target_os = "linux"))]
-        _ => Err("Usage: crfty"),
+        _ => Err("Usage: crfty [--connect PROFILE]"),
     }
 }
 
 fn main() -> std::process::ExitCode {
     let result = match launch_mode(std::env::args_os().skip(1)) {
-        Ok(LaunchMode::Desktop) => desktop()
-            .map(|()| std::process::ExitCode::SUCCESS)
-            .map_err(|error| error.to_string()),
+        Ok(LaunchMode::Desktop) => desktop(None),
         #[cfg(target_os = "linux")]
         Ok(LaunchMode::Headless) => headless::run(),
+        #[cfg(target_os = "linux")]
+        Ok(LaunchMode::Serve) => headless::serve(),
+        Ok(LaunchMode::Connect(name)) => {
+            remote::Controller::connect(&name).and_then(|client| desktop(Some(client)))
+        }
         Err(usage) => Err(usage.to_owned()),
     };
     match result {
@@ -97,5 +120,28 @@ mod tests {
         assert_eq!(mode, Ok(LaunchMode::Headless));
         #[cfg(not(target_os = "linux"))]
         assert!(mode.is_err());
+    }
+
+    #[test]
+    fn remote_modes_require_exact_arguments() {
+        let parse = |args: &[&str]| launch_mode(args.iter().map(std::ffi::OsString::from));
+        assert_eq!(
+            parse(&["--connect", "home"]),
+            Ok(LaunchMode::Connect("home".into()))
+        );
+        for args in [
+            &["--connect"][..],
+            &["--connect", ""],
+            &["--connect", "--serve"],
+            &["--serve", "home"],
+            &["--serve", "--headless"],
+            &["--connect", "home", "--serve"],
+        ] {
+            assert!(parse(args).is_err());
+        }
+        #[cfg(target_os = "linux")]
+        assert_eq!(parse(&["--serve"]), Ok(LaunchMode::Serve));
+        #[cfg(not(target_os = "linux"))]
+        assert!(parse(&["--serve"]).is_err());
     }
 }

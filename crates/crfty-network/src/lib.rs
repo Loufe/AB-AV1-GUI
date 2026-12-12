@@ -1,0 +1,11 @@
+//! Authenticated controller requests to a loopback coordinator.
+
+#![forbid(unsafe_code)]
+
+pub mod host;
+mod http;
+mod profile;
+pub mod wire;
+
+pub use http::{Client, RequestError, serve};
+pub use profile::Profile;

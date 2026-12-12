@@ -12,6 +12,7 @@ on:
       - "crates/**"
       - "tools/export_history_v3.py"
       - "docs/HISTORY_IMPORT.md"
+      - "docs/REMOTE.md"
       - ".github/scripts/accept-desktop.ps1"
       - ".github/scripts/accept-headless.sh"
       - ".github/scripts/install-media-tools.ps1"
@@ -26,6 +27,7 @@ on:
       - "crates/**"
       - "tools/export_history_v3.py"
       - "docs/HISTORY_IMPORT.md"
+      - "docs/REMOTE.md"
       - ".github/scripts/accept-desktop.ps1"
       - ".github/scripts/accept-headless.sh"
       - ".github/scripts/install-media-tools.ps1"
@@ -81,7 +83,7 @@ jobs:
           stage="$RUNNER_TEMP/crfty-linux"
           mkdir -p "$stage/tools" "$stage/docs" dist
           cp tools/export_history_v3.py "$stage/tools/"
-          cp docs/HISTORY_IMPORT.md "$stage/docs/"
+          cp docs/HISTORY_IMPORT.md docs/REMOTE.md "$stage/docs/"
           cp target/release/crfty README.md LICENSE "$stage/"
           cp -r "$RUNNER_TEMP/third-party-notices" "$stage/"
           cp crates/crfty-desktop/io.github.loufe.crfty.desktop "$stage/"
@@ -95,7 +97,7 @@ jobs:
           New-Item -ItemType Directory -Path $stage, dist -Force | Out-Null
           New-Item -ItemType Directory -Path "$stage/tools", "$stage/docs" | Out-Null
           Copy-Item tools/export_history_v3.py "$stage/tools/"
-          Copy-Item docs/HISTORY_IMPORT.md "$stage/docs/"
+          Copy-Item -Path docs/HISTORY_IMPORT.md, docs/REMOTE.md -Destination "$stage/docs/"
           Copy-Item -Path target/release/crfty.exe, target/release/crfty-media-relay.exe, README.md, LICENSE -Destination $stage
           Copy-Item -Recurse -Path (Join-Path $env:RUNNER_TEMP "third-party-notices") -Destination $stage
           Compress-Archive -Path $stage -DestinationPath dist/CRFty-windows-x86_64.zip

@@ -20,10 +20,36 @@ use crate::{runtime::accepted, startup};
 
 const SIGNAL_POLL: Duration = Duration::from_millis(100);
 
+pub(crate) fn serve() -> Result<ExitCode, String> {
+    use crfty_network::{Profile, host::Host};
+    use std::sync::Arc;
+
+    let profile = Profile::load_server()?;
+    let stop = startup::shutdown_flag()?;
+    let (owner, connection) = startup::start_engine(SleepPolicy::Allow, || {})?.into_parts();
+    let result = Host::start(connection).and_then(|host| {
+        let host = Arc::new(host);
+        let handler = Arc::clone(&host);
+        let serving = crfty_network::serve(profile, &stop, move |request| handler.handle(request));
+        let shutdown = Arc::try_unwrap(host)
+            .map_err(|_| "Controller requests still active at shutdown".to_owned())
+            .and_then(Host::shutdown);
+        serving.and(shutdown)
+    });
+    finish(owner, result.map(|()| ExitCode::SUCCESS))
+}
+
 pub(crate) fn run() -> Result<ExitCode, String> {
     let stop = startup::shutdown_flag()?;
     let (owner, mut engine) = startup::start_engine(SleepPolicy::Allow, || {})?.into_parts();
     let result = run_queue(&mut engine, &stop);
+    finish(owner, result)
+}
+
+fn finish(
+    owner: crfty_engine::coordinator::EngineOwner,
+    result: Result<ExitCode, String>,
+) -> Result<ExitCode, String> {
     // BeginShutdown latches Force Stop before joining the process supervisor.
     if let Err(error) = owner.shutdown() {
         if let Err(reason) = result {

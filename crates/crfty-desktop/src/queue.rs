@@ -8,7 +8,7 @@ use crfty_core::{
 };
 use crfty_engine::os_actions::{open_path, reveal_path};
 use eframe::egui;
-use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableRows, TableState};
+use fastframe_ui::{Column, Table, TableRows, TableState};
 
 use crate::{
     app::{Actions, Completion, View, file_dialog},
@@ -21,6 +21,7 @@ use crate::{
 
 #[cfg(test)]
 mod inspect_tests;
+pub(crate) mod rows;
 mod toolbar;
 use crate::ui::{palette, secondary, table};
 use toolbar::QueueCommandConfirmation;
@@ -124,10 +125,11 @@ impl QueueView {
                 });
         }
 
+        let [file, operation, status] = rows::columns();
         let columns = [
-            Column::new("file", "File").fill().min_width(160.0),
-            Column::new("operation", "Operation").width(110.0),
-            Column::new("status", "Status").width(168.0),
+            file,
+            operation,
+            status,
             Column::new("output", "Output")
                 .width(178.0)
                 .hide_below(680.0),
@@ -140,7 +142,7 @@ impl QueueView {
             .drag_tag(model.queue_revision)
             .drop_between_rows(control)
             .max_height(ui.available_height().max(MIN_TABLE_HEIGHT))
-            .show(ui, &mut QueueRows { queue, model });
+            .show(ui, &mut rows::Rows::Local { queue, model });
         self.table_id = Some(response.response.id);
         if response.activated.is_some() {
             self.inspect = true;
@@ -573,108 +575,6 @@ fn progress(ui: &mut egui::Ui, model: &Model, item: &QueueItem) {
             totals.completed, totals.remuxed, totals.analyzed, totals.failed, totals.skipped
         ),
     );
-}
-
-struct QueueRows<'a> {
-    queue: &'a [QueueItem],
-    model: &'a Model,
-}
-
-impl QueueRows<'_> {
-    fn state_label(&self, item: &QueueItem) -> &'static str {
-        match &item.state {
-            QueueItemState::Queued => "Pending",
-            QueueItemState::Reserved { .. } | QueueItemState::Claimed { .. } => "Preparing",
-            QueueItemState::Running { run_id, .. } => self
-                .model
-                .telemetry
-                .get(run_id)
-                .map_or("Running", |telemetry| phase(telemetry.phase)),
-            QueueItemState::Finished(outcome) => match outcome {
-                ItemOutcome::Analyzed => "Analyzed",
-                ItemOutcome::Converted(_) => "Converted",
-                ItemOutcome::Remuxed(_) => "Remuxed",
-                ItemOutcome::NotWorthwhile { .. } => "Not worthwhile",
-                ItemOutcome::Stopped => "Stopped",
-                ItemOutcome::Incomplete => "Interrupted",
-                ItemOutcome::Skipped { .. } => "Skipped",
-                ItemOutcome::Failed(_) => "Failed",
-            },
-        }
-    }
-}
-
-impl TableDelegate for QueueRows<'_> {
-    fn row_count(&self) -> usize {
-        self.queue.len()
-    }
-
-    fn row_key(&self, row: usize) -> u64 {
-        self.queue.get(row).map_or(0, |item| item.id.0)
-    }
-
-    fn row_label(&self, row: usize) -> Option<String> {
-        self.queue.get(row).map(|item| {
-            format!(
-                "{}, {}, {}",
-                basename(&item.input),
-                operation(item.operation),
-                self.state_label(item)
-            )
-        })
-    }
-
-    fn row_drag_payload(&mut self, _context: &egui::Context, rows: &TableRows) -> bool {
-        // Suppress the default payload when the selection cannot move.
-        !rows
-            .rows
-            .iter()
-            .all(|&row| self.queue.get(row).is_some_and(pending))
-    }
-
-    fn accepts_drop(&self, context: &egui::Context, row: usize) -> bool {
-        self.queue
-            .iter()
-            .position(pending)
-            .is_some_and(|first| row >= first)
-            && egui::DragAndDrop::payload::<TableRows>(context)
-                .is_some_and(|drag| drag.tag == self.model.queue_revision)
-    }
-
-    fn cell(&mut self, ui: &mut egui::Ui, cell: &TableCell<'_>) {
-        let Some(item) = self.queue.get(cell.row) else {
-            return;
-        };
-        match cell.key {
-            "file" => cell
-                .label(ui, basename(&item.input))
-                .on_hover_text(item.input.display().to_string()),
-            "operation" => cell.label(ui, operation(item.operation)),
-            "status" => {
-                let colors = palette(ui);
-                let label = egui::RichText::new(self.state_label(item));
-                let styled = match &item.state {
-                    QueueItemState::Queued => label.color(colors.muted),
-                    QueueItemState::Finished(ItemOutcome::Failed(_)) => {
-                        label.strong().color(colors.danger)
-                    }
-                    QueueItemState::Finished(ItemOutcome::Stopped | ItemOutcome::Incomplete) => {
-                        label.color(colors.warning)
-                    }
-                    QueueItemState::Finished(
-                        ItemOutcome::Skipped { .. } | ItemOutcome::NotWorthwhile { .. },
-                    ) => label.color(colors.muted),
-                    QueueItemState::Finished(_) => label.color(colors.success),
-                    _ => label.strong().color(colors.active),
-                };
-                cell.label(ui, styled)
-            }
-            "output" if item.operation == Operation::Convert => {
-                cell.label(ui, output(&item.output_target))
-            }
-            _ => return,
-        };
-    }
 }
 
 struct Edit {

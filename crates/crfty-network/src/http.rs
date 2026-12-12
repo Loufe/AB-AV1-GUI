@@ -1,0 +1,322 @@
+//! Each HTTP/1 connection carries one controller exchange. There is no
+//! connection pool, environment proxy, redirect or automatic request retry.
+
+use std::{
+    convert::Infallible,
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{
+    Request, Response, StatusCode,
+    body::{Body, Bytes, Incoming},
+    header::{
+        ALLOW, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_TYPE, HOST, HeaderValue,
+        WWW_AUTHENTICATE,
+    },
+    service::service_fn,
+};
+use hyper_util::rt::TokioIo;
+use subtle::ConstantTimeEq;
+use tokio::{
+    net::{TcpListener, TcpStream},
+    runtime::{Builder, Runtime},
+    task::JoinSet,
+    time::{Instant, timeout, timeout_at},
+};
+
+use crate::{Profile, wire};
+
+const CONTROLLER_PATH: &str = "/controller/v1";
+const JSON: &str = "application/json";
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_REQUEST_BYTES: usize = 1024;
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_CONNECTIONS: usize = 8;
+const SERVER_DEADLINE: Duration = Duration::from_secs(4);
+const CLIENT_DEADLINE: Duration = Duration::from_secs(5);
+const STOP_POLL: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestError {
+    Unavailable,
+    Unauthorized,
+    Incompatible,
+}
+
+impl fmt::Display for RequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unavailable => {
+                "No response from the coordinator. Check the server and the tunnel."
+            }
+            Self::Unauthorized => "Connection refused. Check the profile token.",
+            Self::Incompatible => {
+                "Incompatible controller response. Check the port and CRFty versions."
+            }
+        })
+    }
+}
+
+impl std::error::Error for RequestError {}
+
+fn runtime() -> Result<Runtime, String> {
+    Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|_| "Cannot start the controller transport.".into())
+}
+
+pub struct Client {
+    profile: Profile,
+    runtime: Runtime,
+}
+
+impl Client {
+    pub fn new(profile: Profile) -> Result<Self, String> {
+        Ok(Self {
+            profile,
+            runtime: runtime()?,
+        })
+    }
+
+    /// Perform exactly one blocking exchange on a desktop worker. After a
+    /// missing mutation reply, read a fresh view before offering another action.
+    pub fn request(&self, request: wire::Request) -> Result<wire::Response, RequestError> {
+        self.runtime.block_on(self.exchange(request))
+    }
+
+    async fn exchange(&self, request: wire::Request) -> Result<wire::Response, RequestError> {
+        use RequestError::{Incompatible, Unavailable};
+
+        let payload = serde_json::to_vec(&request).map_err(|_| Incompatible)?;
+        let message = Request::post(CONTROLLER_PATH)
+            .header(HOST, self.profile.address.to_string())
+            .header(AUTHORIZATION, self.profile.authorization.clone())
+            .header(CONTENT_TYPE, JSON)
+            .header(CONNECTION, "close")
+            .body(Full::new(Bytes::from(payload)))
+            .map_err(|_| Incompatible)?;
+        let deadline = Instant::now() + CLIENT_DEADLINE;
+        let (mut sender, connection) = timeout_at(deadline, async {
+            let stream = TcpStream::connect(self.profile.address)
+                .await
+                .map_err(|_| Unavailable)?;
+            hyper::client::conn::http1::Builder::new()
+                .max_buf_size(MAX_HEADER_BYTES)
+                .handshake(TokioIo::new(stream))
+                .await
+                .map_err(|_| Unavailable)
+        })
+        .await
+        .map_err(|_| Unavailable)??;
+        let driver = tokio::spawn(connection);
+        let result = timeout_at(deadline, async {
+            let response = sender
+                .send_request(message)
+                .await
+                .map_err(|_| Unavailable)?;
+            read_response(&request, response).await
+        })
+        .await;
+        driver.abort();
+        result.map_err(|_| Unavailable)?
+    }
+}
+
+async fn read_response(
+    request: &wire::Request,
+    response: Response<Incoming>,
+) -> Result<wire::Response, RequestError> {
+    use RequestError::{Incompatible, Unauthorized, Unavailable};
+    match response.status() {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(Unauthorized),
+        StatusCode::OK => {}
+        status if status.is_server_error() => return Err(Unavailable),
+        _ => return Err(Incompatible),
+    }
+    if response
+        .headers()
+        .get(CONTENT_TYPE)
+        .is_none_or(|value| value != JSON)
+    {
+        return Err(Incompatible);
+    }
+    if response
+        .body()
+        .size_hint()
+        .exact()
+        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+    {
+        return Err(Incompatible);
+    }
+    let bytes = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
+        .collect()
+        .await
+        .map_err(|error| {
+            if error.is::<http_body_util::LengthLimitError>() {
+                Incompatible
+            } else {
+                Unavailable
+            }
+        })?
+        .to_bytes();
+    let reply = serde_json::from_slice(&bytes).map_err(|_| Incompatible)?;
+    match (request, &reply) {
+        (wire::Request::View { .. }, wire::Response::View(_)) => Ok(reply),
+        (wire::Request::View { .. }, wire::Response::Accepted) | (_, wire::Response::View(_)) => {
+            Err(Incompatible)
+        }
+        _ => Ok(reply),
+    }
+}
+
+/// Run until a shutdown signal arrives. Only the callback can operate on
+/// engine state. The runtime joins blocking callbacks before releasing it.
+pub fn serve(
+    profile: Profile,
+    stop: &AtomicUsize,
+    handle: impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static,
+) -> Result<(), String> {
+    runtime()?.block_on(async {
+        let listener = TcpListener::bind(profile.address)
+            .await
+            .map_err(|_| "Cannot bind the coordinator's loopback port.")?;
+        listen(listener, profile.authorization, stop, handle).await
+    })
+}
+
+async fn listen(
+    listener: TcpListener,
+    authorization: HeaderValue,
+    stop: &AtomicUsize,
+    handle: impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static,
+) -> Result<(), String> {
+    let handle = Arc::new(handle);
+    let mut connections = JoinSet::new();
+    while stop.load(Ordering::Relaxed) == 0 {
+        while let Some(result) = connections.try_join_next() {
+            if result.is_err() {
+                tracing::warn!("Controller connection task failed");
+            }
+        }
+        if connections.len() >= MAX_CONNECTIONS {
+            tokio::time::sleep(STOP_POLL).await;
+            continue;
+        }
+        let Ok(accepted) = timeout(STOP_POLL, listener.accept()).await else {
+            continue;
+        };
+        let (stream, _) = accepted.map_err(|_| "Coordinator failed to accept a connection.")?;
+        let authorization = authorization.clone();
+        let handle = Arc::clone(&handle);
+        connections.spawn(async move {
+            let service = service_fn(move |request| {
+                respond(request, authorization.clone(), Arc::clone(&handle))
+            });
+            let connection = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .max_buf_size(MAX_HEADER_BYTES)
+                .serve_connection(TokioIo::new(stream), service);
+            if !matches!(timeout(SERVER_DEADLINE, connection).await, Ok(Ok(()))) {
+                // Hyper errors can include bytes supplied by the peer.
+                tracing::debug!("Controller exchange ended before a complete reply");
+            }
+        });
+    }
+    connections.shutdown().await;
+    Ok(())
+}
+
+type Reply = Response<Full<Bytes>>;
+
+async fn respond(
+    request: Request<Incoming>,
+    authorization: HeaderValue,
+    handle: Arc<impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static>,
+) -> Result<Reply, Infallible> {
+    let result = dispatch(request, &authorization, handle).await;
+    Ok(result.unwrap_or_else(error_response))
+}
+
+async fn dispatch(
+    request: Request<Incoming>,
+    authorization: &HeaderValue,
+    handle: Arc<impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static>,
+) -> Result<Reply, StatusCode> {
+    let command = decode(request, authorization).await?;
+    // Dropping the HTTP reply cannot cancel a submission that may have committed.
+    let reply = tokio::task::spawn_blocking(move || handle(command))
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let payload = serde_json::to_vec(&reply).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if payload.len() > MAX_RESPONSE_BYTES {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let mut response = Response::new(Full::new(Bytes::from(payload)));
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(JSON));
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn decode(
+    request: Request<Incoming>,
+    authorization: &HeaderValue,
+) -> Result<wire::Request, StatusCode> {
+    let mut values = request.headers().get_all(AUTHORIZATION).iter();
+    if !values
+        .next()
+        .is_some_and(|value| bool::from(value.as_bytes().ct_eq(authorization.as_bytes())))
+        || values.next().is_some()
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if request.uri() != CONTROLLER_PATH {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    if request.method() != hyper::Method::POST {
+        return Err(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    if request
+        .headers()
+        .get(CONTENT_TYPE)
+        .is_none_or(|value| value != JSON)
+    {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let bytes = Limited::new(request.into_body(), MAX_REQUEST_BYTES)
+        .collect()
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?
+        .to_bytes();
+    serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+fn error_response(status: StatusCode) -> Reply {
+    let mut reply = Response::new(Full::default());
+    *reply.status_mut() = status;
+    if status == StatusCode::METHOD_NOT_ALLOWED {
+        reply
+            .headers_mut()
+            .insert(ALLOW, HeaderValue::from_static("POST"));
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        reply
+            .headers_mut()
+            .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    }
+    reply
+}
+
+#[cfg(test)]
+mod tests;

@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 crfty-core = { path = "../crfty-core" }
 crfty-engine = { path = "../crfty-engine" }
+crfty-network = { path = "../crfty-network" }
 directories = "6.0.0"
 eframe = { version = "0.38.0", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 egui_plot = "0.39.0"
