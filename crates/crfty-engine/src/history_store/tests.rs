@@ -6,7 +6,7 @@ use crfty_core::{
 
 #[path = "../../tests/support/history_facts.rs"]
 mod facts;
-use facts::{prepared, stopped};
+use facts::{prepared, prepared_for, stopped, stopped_for};
 
 use super::{
     Direction, HistoryReader, HistoryStore, OperationalState, Order, OutcomeClass, PageRequest,
@@ -209,20 +209,6 @@ fn failure_prose_stays_operational_through_history_path_recording_scrub_and_rest
 }
 
 #[test]
-fn history_schema_rejects_the_previous_layout_without_throttling_provenance()
--> std::result::Result<(), Box<dyn std::error::Error>> {
-    let (directory, store) = history()?;
-    store.database.batch("PRAGMA user_version=3")?;
-    drop(store);
-    match HistoryStore::open(directory.path()) {
-        Ok(_) => return Err("accepted unsupported History schema".into()),
-        Err(error) => assert_eq!(error.to_string(), "unsupported History schema"),
-    }
-
-    Ok(())
-}
-
-#[test]
 fn native_throttling_provenance_survives_reopening()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let (directory, mut store) = history()?;
@@ -350,40 +336,10 @@ fn multiple_terminals_share_one_revision_and_invalid_batches_commit_nothing()
     assert!(store.detail(&ObservationId::Native(RunId(2)))?.is_none());
     assert_eq!(store::metadata(&store.database, "recording_high_water")?, 0);
     assert_eq!(store::metadata(&store.database, "revision")?, 0);
-    let mut second = prepared();
-    for delta in &mut second {
-        match delta {
-            DurableDelta::QueueAdded { items } => {
-                items.first_mut().ok_or("expected queue item")?.id = QueueItemId(2)
-            }
-            DurableDelta::ItemReserved { job } => {
-                job.item_id = QueueItemId(2);
-                job.claim_id = ClaimId(3);
-                job.run_id = RunId(4);
-            }
-            DurableDelta::ItemPrepared { spec } => {
-                spec.item_id = QueueItemId(2);
-                spec.claim_id = ClaimId(3);
-                spec.run_id = RunId(4);
-            }
-            _ => return Err("unexpected preparation delta".into()),
-        }
-    }
-    let mut last = stopped();
-    if let DurableDelta::ItemFinished {
-        item_id,
-        claim_id,
-        run_id,
-        ..
-    } = &mut last
-    {
-        *item_id = QueueItemId(2);
-        *claim_id = ClaimId(3);
-        *run_id = RunId(4);
-    }
+    let (item_id, claim_id, run_id) = (QueueItemId(2), ClaimId(3), RunId(4));
     let mut deltas = vec![stopped()];
-    deltas.extend(second);
-    deltas.push(last);
+    deltas.extend(prepared_for(item_id, claim_id, run_id));
+    deltas.push(stopped_for(item_id, claim_id, run_id));
     store.append_operations(&deltas, false)?;
     for (run, seq) in [(2, 1), (4, 2)] {
         let entry = store
@@ -408,16 +364,27 @@ fn terminal_batch_and_history_are_atomic_and_survive_compaction()
             .compact_operations(SessionState::Idle, UnixMillis(100))
             .is_err()
     );
-    assert!(
-        store
-            .append_operations_at(&[stopped()], true, |_| Err(StoreError(
-                "injected before COMMIT".to_owned()
-            )))
-            .is_err()
-    );
+    let error = store
+        .append_operations_at(&[stopped()], true, |database| {
+            database.batch("PRAGMA defer_foreign_keys=ON")?;
+            database.execute(
+                "INSERT INTO observation_paths(owner,source) VALUES(?,?)",
+                &[Value::Blob(number::unsigned(99)), Value::Blob(Vec::new())],
+            )?;
+            Ok(())
+        })
+        .err()
+        .ok_or("COMMIT accepted a deferred foreign-key violation")?;
+    assert!(error.0.contains("FOREIGN KEY constraint failed"), "{error}");
     drop(store);
     let mut store = HistoryStore::open(directory.path())?;
     assert!(store.detail(&ObservationId::Native(RunId(2)))?.is_none());
+    assert_eq!(
+        store::metadata(&store.database, "operation_next_sequence")?,
+        1
+    );
+    assert_eq!(store::metadata(&store.database, "recording_high_water")?, 0);
+    assert_eq!(store::metadata(&store.database, "revision")?, 0);
     assert_eq!(
         ready(&mut store)?
             .state
@@ -641,6 +608,93 @@ fn future_operational_versions_are_classified_before_unknown_row_shapes()
         assert_eq!(store.detail(&id)?, Some(entry));
     }
 
+    Ok(())
+}
+
+#[test]
+fn missing_operations_and_mismatched_metadata_stop_writes_without_changing_evidence()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    for (compacted, damage, reason, high_water) in [
+        (
+            false,
+            "DELETE FROM operational_log WHERE seq=(SELECT MAX(seq) FROM operational_log)",
+            "sequence metadata disagrees with operational state",
+            2,
+        ),
+        (
+            true,
+            "DELETE FROM operational_snapshot",
+            "runtime-ID metadata disagrees with operational state",
+            2,
+        ),
+        (
+            false,
+            "UPDATE history_meta SET runtime_high_water=X'0000000000000000'",
+            "runtime-ID metadata disagrees with operational state",
+            0,
+        ),
+    ] {
+        let (directory, mut store) = history()?;
+        store.append_operations(&prepared(), true)?;
+        store.append_operations(&[stopped()], true)?;
+        let id = ObservationId::Native(RunId(2));
+        let entry = store.detail(&id)?.ok_or("missing terminal observation")?;
+        if compacted {
+            store.compact_operations(SessionState::Idle, UnixMillis(200))?;
+        }
+        store.database.batch(damage)?;
+        drop(store);
+
+        let mut store = HistoryStore::open(directory.path())?;
+        let evidence = |store: &HistoryStore| {
+            [
+                "SELECT * FROM history_meta",
+                "SELECT * FROM operational_snapshot",
+                "SELECT * FROM operational_log ORDER BY seq",
+            ]
+            .into_iter()
+            .map(|sql| store.database.query(sql, &[]))
+            .collect::<Result<Vec<_>>>()
+        };
+        let before = evidence(&store)?;
+        assert!(matches!(
+            store.operations()?,
+            OperationalState::Unavailable { reason: actual, runtime_high_water }
+                if actual == reason && runtime_high_water == high_water
+        ));
+        assert!(store.append_operations(&[stopped()], true).is_err());
+        assert!(
+            store
+                .compact_operations(SessionState::Idle, UnixMillis(300))
+                .is_err()
+        );
+        assert_eq!(evidence(&store)?, before);
+        assert_eq!(store.detail(&id)?, Some(entry));
+    }
+    Ok(())
+}
+
+#[test]
+fn unrecognized_database_versions_are_refused_without_reconfiguring_the_file()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    for version in [0, 4, 999] {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.db");
+        let database = rusqlite::Connection::open(&path)?;
+        database.execute_batch(
+            "PRAGMA journal_mode=DELETE;
+             CREATE TABLE evidence(payload TEXT);
+             INSERT INTO evidence VALUES('synthetic evidence');",
+        )?;
+        database.pragma_update(None, "user_version", version)?;
+        drop(database);
+
+        let before = std::fs::read(&path)?;
+        assert!(
+            matches!(HistoryStore::open(directory.path()), Err(error) if error.0 == "unsupported History schema")
+        );
+        assert_eq!(std::fs::read(&path)?, before);
+    }
     Ok(())
 }
 

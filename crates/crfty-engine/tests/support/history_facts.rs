@@ -6,8 +6,16 @@ use crfty_core::{
 use std::path::PathBuf;
 
 pub(crate) fn prepared() -> Vec<DurableDelta> {
+    prepared_for(QueueItemId(1), ClaimId(1), RunId(2))
+}
+
+pub(crate) fn prepared_for(
+    item_id: QueueItemId,
+    claim_id: ClaimId,
+    run_id: RunId,
+) -> Vec<DurableDelta> {
     let item = QueueItem {
-        id: QueueItemId(1),
+        id: item_id,
         input: PathBuf::from("synthetic.mkv"),
         operation: Operation::Convert,
         intent: AnalysisIntent::ReuseIfFresh,
@@ -17,8 +25,8 @@ pub(crate) fn prepared() -> Vec<DurableDelta> {
     };
     let reserved = ReservedJob {
         item_id: item.id,
-        claim_id: ClaimId(1),
-        run_id: RunId(2),
+        claim_id,
+        run_id,
         input: item.input.clone(),
         operation: item.operation,
         intent: item.intent,
@@ -54,10 +62,14 @@ pub(crate) fn prepared() -> Vec<DurableDelta> {
 }
 
 pub(crate) fn stopped() -> DurableDelta {
+    stopped_for(QueueItemId(1), ClaimId(1), RunId(2))
+}
+
+pub(crate) fn stopped_for(item_id: QueueItemId, claim_id: ClaimId, run_id: RunId) -> DurableDelta {
     DurableDelta::ItemFinished {
-        item_id: QueueItemId(1),
-        claim_id: ClaimId(1),
-        run_id: RunId(2),
+        item_id,
+        claim_id,
+        run_id,
         outcome: ItemOutcome::Stopped,
         at: UnixMillis(123),
         phase_spans: Vec::new(),

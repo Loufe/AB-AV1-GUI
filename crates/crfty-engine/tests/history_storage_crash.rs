@@ -134,31 +134,31 @@ fn process_abort_allows_idempotent_retry_of_uncertain_import() -> Result<()> {
 
 #[test]
 fn process_abort_during_compaction_preserves_operations_and_history() -> Result<()> {
-    for cut in ["before", "after"] {
+    let reopen = |cut| -> Result<_> {
         let (_directory, mut store) = crash("compact", cut)?;
         let OperationalState::Ready(replay) = store.operations()? else {
             return Err("operations unavailable after compaction abort".into());
         };
-        assert_eq!(replay.state.runtime_id_high_water, 2);
-        assert_eq!(
-            replay
-                .state
-                .conversion_runs
-                .get(&RunId(2))
-                .and_then(|run| run.outcome.as_ref()),
-            Some(&ItemOutcome::Stopped)
-        );
-        assert_eq!(replay.next_sequence.0, 2);
+        assert_eq!(replay.state.runtime_id_high_water, 6);
+        assert_eq!(replay.next_sequence.0, 4);
+        assert_eq!(replay.delta_bytes == 0, cut == "after");
+        assert!(store.detail(&ObservationId::Native(RunId(6)))?.is_none());
         let page = page(&mut store)?;
-        assert_eq!((page.matched, page.revision), (1, 1));
-        assert_eq!(
-            store
-                .detail(&ObservationId::Native(RunId(2)))?
-                .map(|entry| entry.seq),
-            Some(1)
-        );
-    }
-
+        assert_eq!((page.matched, page.revision), (2, 2));
+        assert_eq!(page.ids, [RunId(2), RunId(4)].map(ObservationId::Native));
+        let entries = page
+            .ids
+            .iter()
+            .map(|id| {
+                store
+                    .detail(id)?
+                    .ok_or_else(|| "missing terminal observation".into())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        assert!(entries.iter().map(|entry| entry.seq).eq([1, 2]));
+        Ok((replay.state, entries))
+    };
+    assert_eq!(reopen("before")?, reopen("after")?);
     Ok(())
 }
 

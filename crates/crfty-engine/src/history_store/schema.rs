@@ -4,27 +4,34 @@ use super::{
     mapping, number,
 };
 
-const HISTORY_SCHEMA_VERSION: i64 = 4;
+const HISTORY_SCHEMA_VERSION: i64 = 5;
 
 pub(super) fn initialize(database: &mut Database) -> Result<()> {
     let version = database.query("PRAGMA user_version", &[])?;
     match version.first().and_then(|row| row.first()) {
-        Some(Value::Integer(version)) if *version == HISTORY_SCHEMA_VERSION => return Ok(()),
-        Some(Value::Integer(0)) => {}
+        Some(Value::Integer(version)) if *version == HISTORY_SCHEMA_VERSION => {
+            return database.configure_writer();
+        }
+        Some(Value::Integer(0))
+            if database
+                .query("SELECT 1 FROM sqlite_schema LIMIT 1", &[])?
+                .is_empty() => {}
         _ => return Err(StoreError("unsupported History schema".to_owned())),
     }
+    database.configure_writer()?;
     let transaction = database.transaction(true)?;
     let database = transaction.database;
     let facts = columns(false);
     let attempts = columns(true);
     database.batch(&format!(
-        "CREATE TABLE IF NOT EXISTS history_meta (
+        "CREATE TABLE history_meta (
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
             recording_high_water BLOB NOT NULL CHECK(length(recording_high_water) = 8),
             revision BLOB NOT NULL CHECK(length(revision) = 8),
-            runtime_high_water BLOB NOT NULL CHECK(length(runtime_high_water) = 8)
+            runtime_high_water BLOB NOT NULL CHECK(length(runtime_high_water) = 8),
+            operation_next_sequence BLOB NOT NULL CHECK(length(operation_next_sequence) = 8)
         );
-        CREATE TABLE IF NOT EXISTS observations (
+        CREATE TABLE observations (
             seq BLOB PRIMARY KEY NOT NULL CHECK(length(seq) = 8),
             identity TEXT NOT NULL UNIQUE,
             outcome TEXT NOT NULL,
@@ -34,7 +41,7 @@ pub(super) fn initialize(database: &mut Database) -> Result<()> {
             {facts},
             {}
         );
-        CREATE TABLE IF NOT EXISTS history_attempts (
+        CREATE TABLE history_attempts (
             owner BLOB NOT NULL REFERENCES observations(seq),
             list TEXT NOT NULL,
             ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
@@ -42,20 +49,20 @@ pub(super) fn initialize(database: &mut Database) -> Result<()> {
             PRIMARY KEY(owner,list,ordinal),
             {}
         );
-        CREATE TABLE IF NOT EXISTS observation_paths (
+        CREATE TABLE observation_paths (
             owner BLOB PRIMARY KEY NOT NULL REFERENCES observations(seq),
             source BLOB NOT NULL, output BLOB, file_name TEXT
         );
-        CREATE TABLE IF NOT EXISTS operational_log (
+        CREATE TABLE operational_log (
             seq BLOB PRIMARY KEY NOT NULL CHECK(length(seq)=8),
             record BLOB NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS operational_snapshot (
+        CREATE TABLE operational_snapshot (
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             record BLOB NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS history_pairs ON observations(pair_eligible,seq);
-        CREATE INDEX IF NOT EXISTS history_file ON observation_paths(file_name,owner DESC);",
+        CREATE INDEX history_pairs ON observations(pair_eligible,seq);
+        CREATE INDEX history_file ON observation_paths(file_name,owner DESC);",
         mapping::shape_checks(false),
         mapping::shape_checks(true)
     ))?;
@@ -69,15 +76,16 @@ pub(super) fn initialize(database: &mut Database) -> Result<()> {
     ] {
         for direction in ["ASC", "DESC"] {
             database.batch(&format!(
-                "CREATE INDEX IF NOT EXISTS history_{column}_{direction}
+                "CREATE INDEX history_{column}_{direction}
                  ON observations(({column} IS NULL),{column} {direction},seq DESC)"
             ))?;
         }
     }
     database.execute(
-        "INSERT INTO history_meta(singleton,recording_high_water,revision,runtime_high_water)
-         VALUES(1,?,?,?) ON CONFLICT(singleton) DO NOTHING",
+        "INSERT INTO history_meta(singleton,recording_high_water,revision,runtime_high_water,operation_next_sequence)
+         VALUES(1,?,?,?,?)",
         &[
+            super::database::Value::Blob(number::unsigned(0)),
             super::database::Value::Blob(number::unsigned(0)),
             super::database::Value::Blob(number::unsigned(0)),
             super::database::Value::Blob(number::unsigned(0)),

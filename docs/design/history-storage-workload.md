@@ -51,7 +51,7 @@ Timed operations, each reported as median and 95th percentile over repeated runs
 4. A search matching roughly 1 percent of rows.
 5. A detail lookup by native and by translated identifier.
 6. Reading every prediction pair in pages of 500.
-7. One terminal recording, measured through its durability boundary.
+7. One History observation insert, measured through its durability boundary. The driver crash tests cover the production transaction that also updates operations.
 8. Importing 15,000 new translated records as one batch, re-importing the same batch, and importing it again with 150 conflicting records.
 9. A scrub of every path row.
 
@@ -60,6 +60,8 @@ Run the [workload](../../crates/crfty-engine/tests/history_storage_workload.rs) 
 ```bash
 cargo test -p crfty-engine --release --locked --features contract-test-fixture --test history_storage_workload -- --ignored --test-threads=1 --nocapture
 ```
+
+The production workload reports the live writer's SQLite settings and file sizes. It also reopens and replays a store with bulk queue additions and removals, compacts at a quiescent barrier, and repeats the measurement from the equivalent snapshot. [Production measurements](history-storage.md#production-measurements) record these results separately from the engine comparison.
 
 Correctness under crash is proven separately from timing. A terminal recording and an import batch are each interrupted before and after their durability boundary, and the reopened store holds all or none of each. A driver-level terminal test restarts the operational row log and asserts the terminal and observation together; the storage-only `AbortedRecord` step does not prove this boundary. Failure points also cover startup recovery, uncertain import retry, and operational compaction.
 

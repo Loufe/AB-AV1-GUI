@@ -7,13 +7,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crfty_core::{ExecutionSettings, ImportCandidate, ObservationId, RunId, UnixMillis};
+use crfty_core::{
+    AnalysisIntent, DurableDelta, ExecutionSettings, ImportCandidate, ObservationId, Operation,
+    OutputTarget, OverwriteDecision, QueueItem, QueueItemId, QueueItemState, RunId, SessionState,
+    UnixMillis,
+};
 use crfty_engine::history_store::workload::{
-    BROWSE_MATCHES, Corpus, NATIVE, READ_TRIALS, TRANSLATED, report,
+    BROWSE_MATCHES, Corpus, NATIVE, READ_TRIALS, TRANSLATED, report, report_durability_settings,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
-    history_store::{Direction, HistoryStore, Order, PageRequest},
+    history_store::{Direction, HistoryStore, OperationalState, Order, PageRequest},
     tools::discovery::DiscoveryEnvironment,
 };
 use tempfile::TempDir;
@@ -21,6 +25,8 @@ use tempfile::TempDir;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const WRITE_TRIALS: usize = 3;
+const QUEUE_BATCHES: u64 = 100;
+const QUEUE_BATCH_SIZE: u64 = 500;
 
 fn page_request() -> PageRequest<'static> {
     PageRequest {
@@ -68,14 +74,105 @@ fn import(
         .map_err(|error| format!("{error:?}").into())
 }
 
+fn report_sizes(directory: &Path, label: &str) -> Result<()> {
+    print!("{label}");
+    for name in ["history.db", "history.db-wal", "history.db-shm"] {
+        let size = match fs::metadata(directory.join(name)) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && name != "history.db" => 0,
+            Err(error) => return Err(error.into()),
+        };
+        print!("  {name}={size} bytes");
+    }
+    println!();
+    Ok(())
+}
+
+fn replay_workload(directory: &Path) -> Result<()> {
+    let copy = copy_corpus(directory)?;
+    let directory = copy.path();
+    let mut store = HistoryStore::open(directory)?;
+    for batch in 0..QUEUE_BATCHES {
+        let start = batch * QUEUE_BATCH_SIZE + 1;
+        let items: Vec<_> = (start..start + QUEUE_BATCH_SIZE)
+            .map(|id| QueueItem {
+                id: QueueItemId(id),
+                input: format!("synthetic/batch-{batch:03}/clip-{id:06}.mkv").into(),
+                operation: Operation::Convert,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::FollowSettings,
+                state: QueueItemState::Queued,
+            })
+            .collect();
+        let item_ids = items.iter().map(|item| item.id).collect();
+        store.append_operations(&[DurableDelta::QueueAdded { items }], true)?;
+        if batch + 1 != QUEUE_BATCHES {
+            store.append_operations(&[DurableDelta::QueueItemsRemoved { item_ids }], true)?;
+        }
+    }
+    let OperationalState::Ready(before) = store.operations()? else {
+        return Err("operational fixture could not replay".into());
+    };
+    assert_eq!(before.state.queue.len() as u64, QUEUE_BATCH_SIZE);
+    assert_eq!(
+        before.state.queue_item_id_high_water,
+        QUEUE_BATCHES * QUEUE_BATCH_SIZE
+    );
+    assert_eq!(before.next_sequence.0, QUEUE_BATCHES * 2 - 1);
+    println!(
+        "Operational log: {} records, {} payload bytes",
+        before.next_sequence.0, before.delta_bytes
+    );
+    report_sizes(directory, "Open store before compaction")?;
+    drop(store);
+    report_sizes(directory, "Closed store before compaction")?;
+
+    let replay = |compacted: bool| -> Result<()> {
+        let mut store = HistoryStore::open(directory)?;
+        let OperationalState::Ready(replay) = store.operations()? else {
+            return Err("operational fixture could not replay".into());
+        };
+        assert_eq!(replay.state, before.state);
+        assert_eq!(replay.next_sequence, before.next_sequence);
+        assert_eq!(
+            replay.delta_bytes,
+            if compacted { 0 } else { before.delta_bytes }
+        );
+        Ok(())
+    };
+    repeated("Reopen and replay log", READ_TRIALS, || replay(false))?;
+    let mut store = HistoryStore::open(directory)?;
+    store.operations()?;
+    let mut compaction = Vec::new();
+    measure(&mut compaction, || {
+        Ok(store.compact_operations(SessionState::Idle, UnixMillis(200))?)
+    })?;
+    report("Compact loaded log", compaction);
+    let OperationalState::Ready(after) = store.operations()? else {
+        return Err("operational snapshot could not replay".into());
+    };
+    println!(
+        "Operational snapshot: {} payload bytes",
+        after.valid_prefix_len
+    );
+    report_sizes(directory, "Open store after compaction")?;
+    drop(store);
+    report_sizes(directory, "Closed store after compaction")?;
+    repeated("Reopen and replay snapshot", READ_TRIALS, || replay(true))
+}
+
 fn workload() -> Result<()> {
     println!(
         "
-at {NATIVE} native + {TRANSLATED} translated"
+{} {} at {NATIVE} native + {TRANSLATED} translated",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
     );
     let corpus = Corpus::load()?;
     let native = tempfile::tempdir()?;
     let mut store = HistoryStore::open(native.path())?;
+    report_durability_settings(&store)?;
     let mut expected_pairs = 0;
     store.seed_workload((0..NATIVE).map(|index| {
         let (observation, paths) = corpus.native(index);
@@ -143,13 +240,7 @@ at {NATIVE} native + {TRANSLATED} translated"
         Ok(())
     })?;
     drop((reader, engine));
-    let size = fs::metadata(directory.path().join("history.db"))?.len();
-    let wal_size = match fs::metadata(directory.path().join("history.db-wal")) {
-        Ok(metadata) => metadata.len(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => return Err(error.into()),
-    };
-    println!("Closed store has {size} database bytes and {wal_size} WAL bytes");
+    report_sizes(directory.path(), "Closed History store")?;
     let mut store = HistoryStore::open(directory.path())?;
     for order in [
         Order::Date,
@@ -228,6 +319,7 @@ at {NATIVE} native + {TRANSLATED} translated"
         Ok(())
     })?;
     drop(store);
+    replay_workload(directory.path())?;
 
     let translated_id = ObservationId::Translated(corpus.translated(1)?.observation.id());
     let mut record = Vec::new();
@@ -252,7 +344,7 @@ at {NATIVE} native + {TRANSLATED} translated"
                 .is_some_and(|entry| entry.paths.is_none())
         );
     }
-    report("Durable terminal record", record);
+    report("Durable History-only insert", record);
     report("Scrub all paths", scrub);
     Ok(())
 }

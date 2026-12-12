@@ -121,10 +121,11 @@ impl HistoryStore {
             store::advance_revision(transaction.database)?;
         }
         transaction.database.execute(
-            "UPDATE history_meta SET runtime_high_water=? WHERE singleton=1",
-            &[Value::Blob(number::unsigned(
-                after.state.runtime_id_high_water,
-            ))],
+            "UPDATE history_meta SET runtime_high_water=?, operation_next_sequence=? WHERE singleton=1",
+            &[
+                Value::Blob(number::unsigned(after.state.runtime_id_high_water)),
+                Value::Blob(number::unsigned(next_sequence)),
+            ],
         )?;
         before_commit(transaction.database)?;
         transaction.commit()?;
@@ -221,6 +222,7 @@ impl HistoryStore {
 
 fn load(database: &Database) -> Result<OperationalState> {
     let high_water = store::metadata(database, "runtime_high_water")?;
+    let next_sequence = store::metadata(database, "operation_next_sequence")?;
     let bytes = match read_records(database) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -239,6 +241,9 @@ fn load(database: &Database) -> Result<OperationalState> {
         }
         None if replay.state.runtime_id_high_water != high_water => {
             Some("runtime-ID metadata disagrees with operational state".to_owned())
+        }
+        None if replay.next_sequence.0 != next_sequence => {
+            Some("sequence metadata disagrees with operational state".to_owned())
         }
         None => None,
     };

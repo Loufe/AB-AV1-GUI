@@ -14,26 +14,28 @@ pub(super) struct Database(rusqlite::Connection);
 
 impl Database {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        let database = Self(
-            rusqlite::Connection::open(path)
-                .map_err(|error| StoreError::context("open SQLite History store", error))?,
-        );
-        database.query("PRAGMA journal_mode=WAL", &[])?;
-        database.query("PRAGMA synchronous=FULL", &[])?;
-        database.query("PRAGMA foreign_keys=ON", &[])?;
+        rusqlite::Connection::open(path)
+            .map(Self)
+            .map_err(|error| StoreError::context("open SQLite History store", error))
+    }
+
+    pub(super) fn configure_writer(&self) -> Result<()> {
+        self.query("PRAGMA journal_mode=WAL", &[])?;
+        self.query("PRAGMA synchronous=FULL", &[])?;
+        self.query("PRAGMA foreign_keys=ON", &[])?;
         for (pragma, expected) in [
             ("synchronous", Value::Integer(2)),
             ("foreign_keys", Value::Integer(1)),
             ("journal_mode", Value::Text("wal".to_owned())),
         ] {
-            let rows = database.query(&format!("PRAGMA {pragma}"), &[])?;
+            let rows = self.query(&format!("PRAGMA {pragma}"), &[])?;
             if rows.first().and_then(|row| row.first()) != Some(&expected) {
                 return Err(StoreError(format!(
                     "History durability setting {pragma} was not applied"
                 )));
             }
         }
-        Ok(database)
+        Ok(())
     }
 
     pub(super) fn open_reader(path: &Path) -> Result<Self> {
