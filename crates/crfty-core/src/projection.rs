@@ -17,7 +17,7 @@ const MILLIS_PER_DAY: i128 = 86_400_000;
 const MILLIS_PER_MINUTE: i128 = 60_000;
 const REDUCTION_BIN_COUNT: usize = 10;
 const REDUCTION_BIN_WIDTH_PERCENT: f64 = 10.0;
-const BYTES_PER_GIB: f64 = 1_073_741_824.0;
+const BYTES_PER_GB: f64 = 1_000_000_000.0;
 const MILLIS_PER_HOUR: f64 = 3_600_000.0;
 
 /// The latest decisive observation per content, with aggregate eligibility
@@ -343,10 +343,9 @@ impl StatisticsAccumulator {
             })
             .collect();
         let gigabytes_per_hour = if self.throughput_time_ms > 0 && self.throughput_input > 0 {
-            let gib =
-                u64::try_from(self.throughput_input).unwrap_or(u64::MAX) as f64 / BYTES_PER_GIB;
+            let gb = u64::try_from(self.throughput_input).unwrap_or(u64::MAX) as f64 / BYTES_PER_GB;
             let hours = self.throughput_time_ms as f64 / MILLIS_PER_HOUR;
-            Some(gib / hours)
+            Some(gb / hours)
         } else {
             None
         };
@@ -691,7 +690,7 @@ mod tests {
         assert_eq!(payload.sized_converted_files, 2);
         assert_eq!(payload.total_input_bytes, 2 * GIB);
         assert_eq!(payload.total_time_ms, 3 * HOUR_MS);
-        assert_eq!(payload.gigabytes_per_hour, Some(0.5));
+        assert_eq!(payload.gigabytes_per_hour, Some(0.536870912));
     }
 
     fn imported(
@@ -742,7 +741,7 @@ mod tests {
         assert_eq!(payload.converted_files, 3);
         assert_eq!(payload.total_input_bytes, 2 * 1_073_741_824);
         assert_eq!(payload.total_time_ms, 7_200_000);
-        assert_eq!(payload.gigabytes_per_hour, Some(1.0));
+        assert_eq!(payload.gigabytes_per_hour, Some(1.073741824));
         assert_eq!(
             payload.quality,
             vec![QualitySpread {
@@ -807,11 +806,10 @@ mod tests {
         assert_eq!(vmaf.average, 95.12);
         let crf = payload.crf.expect("converted statistics include CRF");
         assert_eq!(crf.average, 24.0);
-        // 10 GB input in 300s: 9.3132 GiB / (1/12) h.
         let throughput = payload
             .gigabytes_per_hour
             .expect("converted statistics include throughput");
-        assert!((throughput - 111.76).abs() < 0.01);
+        assert!((throughput - 120.0).abs() < 0.01);
         assert_eq!(payload.cumulative_reduction.len(), 1);
         assert_eq!(payload.first_epoch_day, Some(20_000));
         assert_eq!(payload.runs.converted, 1);
