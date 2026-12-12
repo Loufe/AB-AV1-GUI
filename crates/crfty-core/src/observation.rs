@@ -33,10 +33,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnalysisAttempt, AnalysisResult, CompletionEvidence, ContentKey, ConversionRun, Crf,
-    DecodeMode, DurableState, DurationMs, FailureKind, ImportedHistoryRecord, ItemOutcome,
-    JobPhase, MetricScore, Operation, ParkedStatus, PhaseSpan, QualityMetric, QualityTarget, RunId,
-    SearchMeasurement, ToolRevisions, TranslatedId, TranslatedObservation, TranslatedOutcome,
-    TranslatedQuality, TranslatedSource, UnixMillis, UnqualifiedSearch, VideoCodec, VideoMeta,
+    DecodeMode, DurableState, DurationMs, FailureKind, ItemOutcome, JobPhase, MetricScore,
+    Operation, PhaseSpan, QualityMetric, QualityTarget, RunId, SearchMeasurement, ToolRevisions,
+    TranslatedId, TranslatedObservation, TranslatedOutcome, TranslatedQuality, TranslatedSource,
+    UnixMillis, UnqualifiedSearch, VideoCodec, VideoMeta,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,44 +443,6 @@ fn imported_fact(
         metric,
         kind,
         updated_at,
-    }
-}
-
-impl ImportedHistoryRecord {
-    /// The production import summary exposes the same sparse facts as a
-    /// translated observation. Scanned summaries have no reportable outcome.
-    #[must_use]
-    pub(crate) fn imported_fact(&self) -> Option<ImportedFact> {
-        let quality = TranslatedQuality {
-            crf: self.crf,
-            score: self.vmaf,
-            target: self.target,
-        };
-        let outcome = match self.status {
-            ParkedStatus::Converted => TranslatedOutcome::Converted {
-                quality,
-                output_size: self.output_size,
-                encode_duration: self.encoding_time,
-            },
-            ParkedStatus::Analyzed => TranslatedOutcome::Analyzed { quality },
-            ParkedStatus::NotWorthwhile => TranslatedOutcome::NotWorthwhile {
-                requested: self.requested_target,
-                floor: self.floor_target,
-            },
-            ParkedStatus::Scanned => return None,
-        };
-        Some(imported_fact(
-            TranslatedSource {
-                codec: self.video_codec.clone(),
-                width: self.width,
-                height: self.height,
-                duration_ms: self.duration_ms,
-                size_bytes: self.size,
-            },
-            Self::METRIC,
-            outcome,
-            Some(self.decided_at),
-        ))
     }
 }
 

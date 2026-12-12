@@ -29,7 +29,7 @@ Evidence enters durable state at four fold events, and each matrix row names the
 | Scan | `MediaObserved` writes `VideoMeta` onto the content record | SCANNED |
 | Search | `AnalysisRecorded` files an `AnalysisResult` under its profile and target | ANALYZED |
 | Terminal | `ItemFinished` writes the verdict, run outcome, and phase spans | CONVERTED, NOT_WORTHWHILE |
-| Import | `ParkedAdopted` attaches an imported summary | n/a |
+| Import | Translated observations keyed by V2 record key | `HistoryChanged` after committed inserts |
 
 Scanned-only content and skipped runs get no History entry, and queue eligibility and analysis reuse never read History (`docs/HISTORY.md`).
 

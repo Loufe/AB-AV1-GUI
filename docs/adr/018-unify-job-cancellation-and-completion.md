@@ -170,7 +170,7 @@ Use ordinary barriers and controllable fake workers for protocol races. Loom is 
 
 ## More information
 
-See ADR-015, which retains the rule that statistics and prediction provenance derive from validated facts; cancellation telemetry is not such a fact. ADR-021 selects the upstream ab-av1 operation boundary, its research is recorded in [`docs/design/ab-av1-process-boundary.md`](../design/ab-av1-process-boundary.md), and its implementation-validation contract is tracked separately.
+ADR-024 specifies the validated observation facts that feed Statistics and predictions. ADR-021 selects the upstream ab-av1 operation boundary. See [the process-boundary design](../design/ab-av1-process-boundary.md).
 
 Implementation locations at the time this decision was recorded:
 

@@ -1,25 +1,25 @@
-//! The v3 history import surface: strict parsing of the versioned import
-//! file defined in `docs/HISTORY_IMPORT.md`, and the path normalization that
-//! lets a parked record meet the real file it describes.
-//!
-//! The app knows nothing about any older history format. The standalone
-//! converter script shipped in this repository (`tools/export_history_v3.py`)
-//! does all source-format interpretation and emits this schema; anything malformed
-//! here is a converter or version-skew problem, so parsing rejects the whole
-//! file rather than salvaging records.
+//! Strict parsing of the versioned History exchange file in
+//! `docs/HISTORY_IMPORT.md`. The standalone converter interprets V2 history;
+//! the reader validates every record before the engine can plan an import.
 
-use std::path::Path;
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    marker::PhantomData,
+    path::{Path, PathBuf},
+};
 
 use crfty_core::{
-    FileTimeNs, ImportPath, ImportedHistoryRecord, ParkedStatus, UnixMillis, VideoCodec,
+    Crf, DurationMs, ImportCandidate, ImportOrigin, QualityScore, QualityTarget, RecordKey,
+    TranslatedObservation, TranslatedOutcome, TranslatedQuality, TranslatedSource, UnixMillis,
+    VideoCodec,
 };
-use serde::Deserialize;
+use serde::{
+    Deserialize, Deserializer,
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+};
 
-/// The import-file schema version this build reads.
 pub(crate) const IMPORT_SCHEMA_VERSION: u32 = 1;
-
-/// Refuse to read import files larger than this; the schema describes
-/// metadata, not media, and even six-figure record counts stay far below it.
 pub(crate) const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
 
 const CONVERTER_HINT: &str =
@@ -41,7 +41,7 @@ impl std::fmt::Display for ImportError {
             }
             Self::TooLarge { size } => write!(
                 formatter,
-                "import file is {size} bytes, above the {MAX_IMPORT_BYTES}-byte limit"
+                "import file contains at least {size} bytes, above the {MAX_IMPORT_BYTES}-byte limit"
             ),
             Self::UnsupportedVersion { found } => write!(
                 formatter,
@@ -60,156 +60,146 @@ impl std::fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
-/// Read and strictly parse an import file from disk, refusing files over
-/// [`MAX_IMPORT_BYTES`] before reading them.
-pub fn load_import_file(
-    path: &Path,
-    now: UnixMillis,
-) -> Result<Vec<(ImportPath, ImportedHistoryRecord)>, ImportError> {
-    load_import_file_capped(path, MAX_IMPORT_BYTES, now)
+pub fn load_import_file(path: &Path) -> Result<Vec<ImportCandidate>, ImportError> {
+    load_import_file_capped(path, MAX_IMPORT_BYTES)
 }
 
-fn load_import_file_capped(
-    path: &Path,
-    cap: u64,
-    now: UnixMillis,
-) -> Result<Vec<(ImportPath, ImportedHistoryRecord)>, ImportError> {
-    let metadata = std::fs::metadata(path).map_err(|error| ImportError::Unreadable {
-        detail: error.to_string(),
-    })?;
+fn load_import_file_capped(path: &Path, cap: u64) -> Result<Vec<ImportCandidate>, ImportError> {
+    let metadata = fs::metadata(path).map_err(unreadable)?;
+    if !metadata.is_file() {
+        return Err(ImportError::Unreadable {
+            detail: "the import path must identify a file".to_owned(),
+        });
+    }
     if metadata.len() > cap {
         return Err(ImportError::TooLarge {
             size: metadata.len(),
         });
     }
-    let bytes = std::fs::read(path).map_err(|error| ImportError::Unreadable {
-        detail: error.to_string(),
-    })?;
-    parse_import(&bytes, now)
+    read_import(File::open(path).map_err(unreadable)?, cap)
 }
 
-/// Normalize a source path into the key spelling both sides of the match
-/// use. The rule is v3's own, applied identically at import time and to the
-/// observed file's spellings at prepare time: strip Windows verbatim
-/// prefixes (`\\?\UNC\server\share\…` → `\\server\share\…`, `\\?\C:\…` →
-/// `C:\…`), turn backslashes into forward slashes, and lowercase (ASCII).
-/// Keys therefore compare case-insensitively; on a case-sensitive filesystem
-/// two paths differing only in ASCII case share a key, and the import's
-/// dedup keeps the first.
-#[must_use]
-pub fn normalize_import_path(raw: &str) -> ImportPath {
-    let stripped = strip_verbatim(raw.trim());
-    let mut normalized = stripped.replace('\\', "/");
-    normalized.make_ascii_lowercase();
-    ImportPath(normalized)
+fn read_import(reader: impl Read, cap: u64) -> Result<Vec<ImportCandidate>, ImportError> {
+    let mut bytes = Vec::new();
+    // The size can change after the metadata check.
+    let size = reader
+        .take(cap + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)? as u64;
+    if size > cap {
+        return Err(ImportError::TooLarge { size });
+    }
+    parse_import(&bytes)
 }
 
-fn strip_verbatim(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        raw.to_owned()
+fn unreadable(error: io::Error) -> ImportError {
+    ImportError::Unreadable {
+        detail: error.kind().to_string(),
     }
 }
 
-/// The normalized spellings under which the file at `path` could have been
-/// imported: the canonical spelling (drive letters resolved to UNC, symlinks
-/// followed) and the merely-absolute one (canonicalization can fail on some
-/// network mounts, and import files may carry unresolved spellings). At most
-/// two, deduplicated.
-#[must_use]
-pub(crate) fn import_path_candidates(path: &Path) -> Vec<ImportPath> {
-    let mut candidates = Vec::new();
-    if let Ok(canonical) = std::fs::canonicalize(path) {
-        candidates.push(normalize_import_path(&canonical.to_string_lossy()));
-    }
-    if let Ok(absolute) = std::path::absolute(path) {
-        let candidate = normalize_import_path(&absolute.to_string_lossy());
-        if !candidates.contains(&candidate) {
-            candidates.push(candidate);
-        }
-    }
-    candidates
-}
-
-/// The import file: `{ "import_version": 1, "records": [ … ] }`. Unknown
-/// fields are version skew and reject the file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportFile {
     import_version: u32,
-    records: Vec<ImportRecord>,
+    records: Vec<Object<ImportRecord>>,
+}
+
+#[derive(Deserialize)]
+#[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
+struct Object<T>(#[serde(deserialize_with = "object")] T);
+
+fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<T, D::Error> {
+    struct ObjectVisitor<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an exchange object")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    deserializer.deserialize_map(ObjectVisitor(PhantomData))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportRecord {
-    path: String,
+    record_key: RecordKey,
     status: ImportStatus,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
+    path: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     size: Option<u64>,
-    #[serde(default)]
-    modified_ns: Option<FileTimeNs>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     video_codec: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     width: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     height: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     duration_ms: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     output_size: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     encoding_time_ms: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     crf_thousandths: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     vmaf_hundredths: Option<u16>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     target: Option<u8>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     requested_target: Option<u8>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     floor_target: Option<u8>,
-    #[serde(default)]
-    decided_at_ms: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    updated_at_ms: Option<u64>,
 }
 
-#[derive(Deserialize, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(try_from = "String")]
 enum ImportStatus {
-    Scanned,
     Analyzed,
     NotWorthwhile,
     Converted,
 }
 
-impl From<ImportStatus> for ParkedStatus {
-    fn from(status: ImportStatus) -> Self {
-        match status {
-            ImportStatus::Scanned => Self::Scanned,
-            ImportStatus::Analyzed => Self::Analyzed,
-            ImportStatus::NotWorthwhile => Self::NotWorthwhile,
-            ImportStatus::Converted => Self::Converted,
+impl TryFrom<String> for ImportStatus {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "analyzed" => Ok(Self::Analyzed),
+            "not_worthwhile" => Ok(Self::NotWorthwhile),
+            "converted" => Ok(Self::Converted),
+            _ => Err("invalid import status"),
         }
     }
 }
 
-/// Parse an import file into parked records keyed by normalized path.
-/// Duplicate keys pass through — the reducer is the single dedup authority
-/// and counts them as skipped. `now` backfills records without a decision
-/// timestamp.
-pub(crate) fn parse_import(
-    bytes: &[u8],
-    now: UnixMillis,
-) -> Result<Vec<(ImportPath, ImportedHistoryRecord)>, ImportError> {
-    let file: ImportFile =
-        serde_json::from_slice(bytes).map_err(|error| ImportError::Malformed {
-            detail: error.to_string(),
-        })?;
+fn parse_import(bytes: &[u8]) -> Result<Vec<ImportCandidate>, ImportError> {
+    let Object(file): Object<ImportFile> = serde_json::from_slice(bytes).map_err(|error| {
+        // Serde's message can quote an arbitrary field name or value.
+        ImportError::Malformed {
+            detail: format!(
+                "invalid JSON or exchange field at line {}, column {}",
+                error.line(),
+                error.column()
+            ),
+        }
+    })?;
     if file.import_version != IMPORT_SCHEMA_VERSION {
         return Err(ImportError::UnsupportedVersion {
             found: file.import_version,
@@ -217,273 +207,291 @@ pub(crate) fn parse_import(
     }
     file.records
         .into_iter()
-        .map(|record| convert_record(record, now))
+        .enumerate()
+        .map(|(index, Object(record))| {
+            record
+                .into_candidate()
+                .map_err(|reason| ImportError::Malformed {
+                    detail: format!("record {}: {reason}", index + 1),
+                })
+        })
         .collect()
 }
 
-fn convert_record(
-    record: ImportRecord,
-    now: UnixMillis,
-) -> Result<(ImportPath, ImportedHistoryRecord), ImportError> {
-    let key = normalize_import_path(&record.path);
-    if key.0.is_empty() {
-        return Err(ImportError::Malformed {
-            detail: "record path is empty".to_owned(),
-        });
+impl ImportRecord {
+    fn into_candidate(self) -> Result<ImportCandidate, &'static str> {
+        if self
+            .path
+            .as_ref()
+            .is_some_and(|path| path.trim().is_empty() || path.contains('\0'))
+        {
+            return Err("source path must contain a nonblank name and no null bytes");
+        }
+        if self.status != ImportStatus::Converted
+            && (self.output_size.is_some() || self.encoding_time_ms.is_some())
+        {
+            return Err("output facts require converted status");
+        }
+        if self.status != ImportStatus::NotWorthwhile
+            && (self.requested_target.is_some() || self.floor_target.is_some())
+        {
+            return Err("fallback targets require not_worthwhile status");
+        }
+        let quality = TranslatedQuality {
+            crf: self.crf_thousandths.map(Crf),
+            score: self.vmaf_hundredths.map(QualityScore),
+            target: self.target.map(QualityTarget),
+        };
+        let outcome = match self.status {
+            ImportStatus::Analyzed => TranslatedOutcome::Analyzed { quality },
+            ImportStatus::Converted => TranslatedOutcome::Converted {
+                quality,
+                output_size: self.output_size,
+                encode_duration: self.encoding_time_ms.map(DurationMs),
+            },
+            ImportStatus::NotWorthwhile => {
+                if quality.crf.is_some() || quality.score.is_some() || quality.target.is_some() {
+                    return Err("achieved quality requires converted or analyzed status");
+                }
+                TranslatedOutcome::NotWorthwhile {
+                    requested: self.requested_target.map(QualityTarget),
+                    floor: self.floor_target.map(QualityTarget),
+                }
+            }
+        };
+        let observation = TranslatedObservation {
+            origin: ImportOrigin::V2History,
+            record_key: self.record_key,
+            source: TranslatedSource {
+                codec: self.video_codec.map(video_codec),
+                width: self.width,
+                height: self.height,
+                duration_ms: self.duration_ms,
+                size_bytes: self.size,
+            },
+            outcome,
+            updated_at: self.updated_at_ms.map(UnixMillis),
+        };
+        observation.validate()?;
+        Ok(ImportCandidate {
+            observation,
+            path: self.path.map(PathBuf::from),
+        })
     }
-    let parked = ImportedHistoryRecord {
-        status: record.status.into(),
-        size: record.size,
-        modified_ns: record.modified_ns,
-        video_codec: record.video_codec.as_deref().map(video_codec),
-        width: record.width,
-        height: record.height,
-        duration_ms: record.duration_ms,
-        output_size: record.output_size,
-        encoding_time: record.encoding_time_ms.map(crfty_core::DurationMs),
-        crf: record.crf_thousandths.map(crfty_core::Crf),
-        vmaf: record.vmaf_hundredths.map(crfty_core::QualityScore),
-        target: record.target.map(crfty_core::QualityTarget),
-        requested_target: record.requested_target.map(crfty_core::QualityTarget),
-        floor_target: record.floor_target.map(crfty_core::QualityTarget),
-        decided_at: record.decided_at_ms.map_or(now, UnixMillis),
-    };
-    parked.validate().map_err(|reason| ImportError::Malformed {
-        detail: format!("{reason} for {:?}", key.0),
-    })?;
-    Ok((key, parked))
 }
 
-fn video_codec(raw: &str) -> VideoCodec {
-    match raw {
+fn video_codec(raw: String) -> VideoCodec {
+    match raw.as_str() {
         "av1" => VideoCodec::Av1,
         "h264" => VideoCodec::H264,
         "hevc" => VideoCodec::Hevc,
         "vp9" => VideoCodec::Vp9,
-        other => VideoCodec::Other(other.to_owned()),
+        _ => VideoCodec::Other(raw),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crfty_core::plan_import;
+    use serde_json::{Value, json};
+
     use super::*;
 
-    #[test]
-    fn normalization_strips_verbatim_prefixes_and_folds_case() {
-        assert_eq!(
-            normalize_import_path(r"\\?\UNC\Server\Share\Videos\A.MKV").0,
-            "//server/share/videos/a.mkv"
-        );
-        assert_eq!(
-            normalize_import_path(r"\\?\C:\Videos\Movie.mkv").0,
-            "c:/videos/movie.mkv"
-        );
-        assert_eq!(
-            normalize_import_path(r"C:\Videos\Movie.mkv").0,
-            "c:/videos/movie.mkv"
-        );
-        assert_eq!(
-            normalize_import_path("/mnt/Media/Movie.mkv").0,
-            "/mnt/media/movie.mkv"
-        );
-        assert_eq!(
-            normalize_import_path("  C:\\Videos\\padded.mkv  ").0,
-            "c:/videos/padded.mkv"
-        );
+    fn file(records: Vec<Value>) -> Vec<u8> {
+        json!({ "import_version": 1, "records": records })
+            .to_string()
+            .into_bytes()
     }
 
     #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn candidates_deduplicate_canonical_and_absolute_spellings() {
-        let file = tempfile::NamedTempFile::new().expect("create temp file");
-        let candidates = import_path_candidates(file.path());
-        assert!(!candidates.is_empty());
-        assert!(candidates.len() <= 2);
-        let unique: std::collections::BTreeSet<_> = candidates.iter().collect();
-        assert_eq!(unique.len(), candidates.len());
-        // A path that cannot canonicalize still yields the absolute spelling.
-        let missing = file.path().with_extension("does-not-exist");
-        let fallback = import_path_candidates(&missing);
-        assert_eq!(fallback.len(), 1);
-    }
-
-    fn full_record_json() -> serde_json::Value {
-        serde_json::json!({
-            "path": "C:\\Videos\\Movie.mkv",
-            "status": "converted",
-            "size": 3_000_000_u64,
-            "modified_ns": "1752871234567890123",
-            "video_codec": "h264",
-            "width": 1920,
-            "height": 1080,
-            "duration_ms": 120_000_u64,
-            "output_size": 1_000_000_u64,
-            "encoding_time_ms": 88_000_u64,
-            "crf_thousandths": 30_000_u32,
-            "vmaf_hundredths": 9_550_u16,
-            "target": 95,
-            "requested_target": 95,
-            "floor_target": 90,
-            "decided_at_ms": 1_700_000_000_000_u64,
-        })
-    }
-
-    #[expect(clippy::expect_used, reason = "fixture setup")]
-    fn import_file(records: Vec<serde_json::Value>) -> Vec<u8> {
-        serde_json::to_vec(&serde_json::json!({
-            "import_version": 1,
-            "records": records,
-        }))
-        .expect("serialize import file")
+    fn parses_full_and_pathless_records_without_filling_absent_facts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let records = parse_import(&file(vec![
+            json!({
+                "record_key": "0123456789abcdef",
+                "path": r"C:\Synthetic\Movie.mkv",
+                "status": "converted",
+                "size": u64::MAX,
+                "video_codec": "mpeg2video",
+                "width": 1920,
+                "height": 1080,
+                "duration_ms": 120_000,
+                "output_size": 1_000_000,
+                "encoding_time_ms": 88_000,
+                "crf_thousandths": 30_000,
+                "vmaf_hundredths": 9550,
+                "target": 95,
+                "updated_at_ms": 1_700_000_000_000_u64,
+            }),
+            json!({ "record_key": "abcdef0123456789", "status": "analyzed" }),
+        ]))?;
+        let [full, sparse] = records.as_slice() else {
+            return Err("expected two candidates".into());
+        };
+        assert_eq!(
+            full.path.as_deref(),
+            Some(Path::new(r"C:\Synthetic\Movie.mkv"))
+        );
+        assert_eq!(full.observation.record_key.as_str(), "0123456789abcdef");
+        assert_eq!(full.observation.origin, ImportOrigin::V2History);
+        assert_eq!(
+            full.observation.source,
+            TranslatedSource {
+                size_bytes: Some(u64::MAX),
+                codec: Some(VideoCodec::Other("mpeg2video".to_owned())),
+                width: Some(1920),
+                height: Some(1080),
+                duration_ms: Some(120_000),
+            }
+        );
+        assert_eq!(
+            full.observation.outcome,
+            TranslatedOutcome::Converted {
+                quality: TranslatedQuality {
+                    crf: Some(Crf(30_000)),
+                    score: Some(QualityScore(9550)),
+                    target: Some(QualityTarget(95)),
+                },
+                output_size: Some(1_000_000),
+                encode_duration: Some(DurationMs(88_000)),
+            }
+        );
+        assert_eq!(
+            full.observation.updated_at,
+            Some(UnixMillis(1_700_000_000_000))
+        );
+        assert_eq!(sparse.path, None);
+        assert_eq!(sparse.observation.updated_at, None);
+        assert_eq!(sparse.observation.source.size_bytes, None);
+        assert_eq!(
+            sparse.observation.outcome,
+            TranslatedOutcome::Analyzed {
+                quality: TranslatedQuality {
+                    crf: None,
+                    score: None,
+                    target: None
+                },
+            }
+        );
+        Ok(())
     }
 
     #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn parses_full_and_sparse_records() {
-        let bytes = import_file(vec![
-            full_record_json(),
-            serde_json::json!({ "path": "/mnt/media/b.mkv", "status": "scanned" }),
+    fn preserves_file_order_and_leaves_duplicates_and_conflicts_to_the_planner()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let records = parse_import(&file(vec![
+            json!({"record_key": "f000000000000000", "status": "analyzed"}),
+            json!({"record_key": "0000000000000001", "status": "not_worthwhile", "floor_target": 90}),
+            json!({"record_key": "f000000000000000", "status": "analyzed", "path": "/synthetic/name.mkv"}),
+            json!({"record_key": "f000000000000000", "status": "analyzed", "size": 1024}),
+        ]))?;
+        let Ok(plan) = plan_import(records, |_| None) else {
+            return Err("expected valid import plan".into());
+        };
+        assert_eq!(plan.report.inserted, 2);
+        assert_eq!(plan.report.duplicates, 1);
+        assert_eq!(plan.report.conflicts.len(), 1);
+        assert_eq!(
+            plan.report
+                .conflicts
+                .first()
+                .map(|id| id.record_key.as_str()),
+            Some("f000000000000000")
+        );
+        assert!(
+            plan.inserts
+                .first()
+                .is_some_and(|first| first.path.is_none())
+        );
+        assert!(
+            plan.inserts
+                .iter()
+                .map(|candidate| candidate.observation.record_key.as_str())
+                .eq(["f000000000000000", "0000000000000001"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_exchange_records_and_reports_no_readable_values() {
+        for record in [
+            json!({"status": "converted", "path": "/secret/raw.mkv"}),
+            json!({"record_key": "/secret/raw.mkv", "status": "analyzed"}),
+            json!({"record_key": "ABCDEF0123456789", "status": "converted"}),
+            json!({"record_key": "0123456789abcdef", "status": "scanned"}),
+            json!({"record_key": "0123456789abcdef", "status": {"analyzed": null}}),
+            json!({"record_key": "0123456789abcdef", "status": "/secret/raw.mkv"}),
+            json!({"record_key": "0123456789abcdef", "status": "analyzed", "/secret/raw.mkv": "value"}),
+            json!({"record_key": "0123456789abcdef", "status": "analyzed", "modified_ns": "1"}),
+            json!({"record_key": "0123456789abcdef", "status": "analyzed", "size": "/secret/raw.mkv"}),
+            json!({"record_key": "0123456789abcdef", "status": "analyzed", "path": null}),
+            json!({"record_key": "0123456789abcdef", "status": "analyzed", "path": " "}),
+            json!({"record_key": "0123456789abcdef", "status": "analyzed", "output_size": 23}),
+            json!({"record_key": "0123456789abcdef", "status": "converted", "floor_target": 90}),
+            json!({"record_key": "0123456789abcdef", "status": "not_worthwhile", "target": 90}),
+            json!({"record_key": "0123456789abcdef", "status": "not_worthwhile", "requested_target": 90, "floor_target": 95}),
+            json!({"record_key": "0123456789abcdef", "status": "converted", "vmaf_hundredths": 10001}),
+            json!({"record_key": "0123456789abcdef", "status": "converted", "target": 101}),
+            json!({"record_key": "0123456789abcdef", "status": "converted", "size": 10.0}),
+        ] {
+            let bytes = file(vec![
+                json!({"record_key": "0000000000000000", "status": "converted"}),
+                record,
+            ]);
+            let Err(error @ ImportError::Malformed { .. }) = parse_import(&bytes) else {
+                panic!("invalid record must reject the whole import");
+            };
+            assert!(!error.to_string().contains("/secret/raw.mkv"));
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_versions_and_container_fields() {
+        let error = parse_import(br#"{"import_version": 2, "records": []}"#);
+        assert_eq!(error, Err(ImportError::UnsupportedVersion { found: 2 }));
+        for bytes in [
+            br#"{"import_version": 1, "records": [], "unknown": true}"#.as_slice(),
+            br#"{"import_version": 1, "import_version": 1, "records": []}"#.as_slice(),
+            br#"{"schema_version": 2, "records": []}"#.as_slice(),
+            br#"[1, []]"#.as_slice(),
+            br#"{"import_version": 1, "records": [["0123456789abcdef", "analyzed"]]}"#.as_slice(),
+            b"not json".as_slice(),
+        ] {
+            assert!(matches!(
+                parse_import(bytes),
+                Err(ImportError::Malformed { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn caps_file_and_stream_reads_and_reports_unreadable_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("synthetic.json");
+        let bytes = file(vec![
+            json!({"record_key": "0000000000000001", "status": "analyzed"}),
         ]);
-        let records = parse_import(&bytes, UnixMillis(42)).expect("parse import");
-        assert_eq!(records.len(), 2);
-        let (key, parked) = records.first().expect("full record");
-        assert_eq!(key.0, "c:/videos/movie.mkv");
-        assert_eq!(parked.status, ParkedStatus::Converted);
-        assert_eq!(parked.size, Some(3_000_000));
+        fs::write(&path, &bytes)?;
+        assert_eq!(load_import_file(&path)?.len(), 1);
         assert_eq!(
-            parked.modified_ns,
-            Some(FileTimeNs(1_752_871_234_567_890_123))
+            load_import_file_capped(&path, 4),
+            Err(ImportError::TooLarge {
+                size: bytes.len() as u64
+            })
         );
-        assert_eq!(parked.video_codec, Some(VideoCodec::H264));
-        assert_eq!(parked.crf, Some(crfty_core::Crf(30_000)));
-        assert_eq!(parked.vmaf, Some(crfty_core::QualityScore(9_550)));
-        assert_eq!(parked.target, Some(crfty_core::QualityTarget(95)));
-        assert_eq!(parked.requested_target, Some(crfty_core::QualityTarget(95)));
-        assert_eq!(parked.floor_target, Some(crfty_core::QualityTarget(90)));
-        assert_eq!(parked.decided_at, UnixMillis(1_700_000_000_000));
-        let (_, sparse) = records.get(1).expect("sparse record");
-        assert_eq!(sparse.status, ParkedStatus::Scanned);
-        assert_eq!(sparse.size, None);
-        // A record without a decision timestamp adopts the import instant.
-        assert_eq!(sparse.decided_at, UnixMillis(42));
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn rejects_wrong_version_naming_the_converter() {
-        let bytes = serde_json::to_vec(&serde_json::json!({ "import_version": 2, "records": [] }))
-            .expect("serialize");
-        let error = parse_import(&bytes, UnixMillis(0)).expect_err("must reject");
-        assert_eq!(error, ImportError::UnsupportedVersion { found: 2 });
-        assert!(error.to_string().contains("export_history_v3.py"));
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn rejects_files_that_are_not_the_import_schema() {
-        // A raw V2-style history document is not an import file.
-        let foreign = serde_json::to_vec(&serde_json::json!({
-            "schema_version": 2,
-            "records": { "abc123": { "status": "completed" } },
-        }))
-        .expect("serialize");
-        assert!(matches!(
-            parse_import(&foreign, UnixMillis(0)),
-            Err(ImportError::Malformed { .. })
-        ));
-        // Unknown fields are version skew, not tolerated noise.
-        let mut extra = full_record_json();
-        extra
-            .as_object_mut()
-            .expect("record object")
-            .insert("surprise".to_owned(), serde_json::json!(true));
-        assert!(matches!(
-            parse_import(&import_file(vec![extra]), UnixMillis(0)),
-            Err(ImportError::Malformed { .. })
-        ));
-        assert!(matches!(
-            parse_import(b"not json", UnixMillis(0)),
-            Err(ImportError::Malformed { .. })
-        ));
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn rejects_out_of_range_values_and_empty_paths() {
-        let mut empty_path = full_record_json();
-        empty_path
-            .as_object_mut()
-            .expect("record object")
-            .insert("path".to_owned(), serde_json::json!("   "));
-        assert!(matches!(
-            parse_import(&import_file(vec![empty_path]), UnixMillis(0)),
-            Err(ImportError::Malformed { .. })
-        ));
-        let mut vmaf = full_record_json();
-        vmaf.as_object_mut()
-            .expect("record object")
-            .insert("vmaf_hundredths".to_owned(), serde_json::json!(10_001));
-        assert!(matches!(
-            parse_import(&import_file(vec![vmaf]), UnixMillis(0)),
-            Err(ImportError::Malformed { .. })
-        ));
-        let mut target = full_record_json();
-        target
-            .as_object_mut()
-            .expect("record object")
-            .insert("target".to_owned(), serde_json::json!(101));
-        assert!(matches!(
-            parse_import(&import_file(vec![target]), UnixMillis(0)),
-            Err(ImportError::Malformed { .. })
-        ));
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn duplicate_keys_pass_through_for_the_reducer_to_dedup() {
-        let bytes = import_file(vec![full_record_json(), full_record_json()]);
-        let records = parse_import(&bytes, UnixMillis(0)).expect("parse import");
-        assert_eq!(records.len(), 2);
         assert_eq!(
-            records.first().expect("first duplicate").0,
-            records.get(1).expect("second duplicate").0
+            read_import(bytes.as_slice(), 4),
+            Err(ImportError::TooLarge { size: 5 })
         );
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn load_enforces_the_size_cap_and_reports_unreadable_files() {
-        use std::io::Write;
-        let mut file = tempfile::NamedTempFile::new().expect("create temp file");
-        file.write_all(&import_file(vec![full_record_json()]))
-            .expect("write import file");
-        file.flush().expect("flush import file");
-        let records = load_import_file(file.path(), UnixMillis(0)).expect("load import file");
-        assert_eq!(records.len(), 1);
         assert!(matches!(
-            load_import_file_capped(file.path(), 4, UnixMillis(0)),
-            Err(ImportError::TooLarge { .. })
-        ));
-        let missing = file.path().with_extension("does-not-exist");
-        assert!(matches!(
-            load_import_file(&missing, UnixMillis(0)),
+            load_import_file(directory.path()),
             Err(ImportError::Unreadable { .. })
         ));
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn unknown_codec_strings_are_preserved_not_dropped() {
-        let mut record = full_record_json();
-        record
-            .as_object_mut()
-            .expect("record object")
-            .insert("video_codec".to_owned(), serde_json::json!("mpeg2video"));
-        let records =
-            parse_import(&import_file(vec![record]), UnixMillis(0)).expect("parse import");
-        assert_eq!(
-            records.first().expect("one imported record").1.video_codec,
-            Some(VideoCodec::Other("mpeg2video".to_owned()))
-        );
+        assert!(matches!(
+            load_import_file(&path.with_extension("missing")),
+            Err(ImportError::Unreadable { .. })
+        ));
+        Ok(())
     }
 }

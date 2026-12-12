@@ -1,7 +1,7 @@
-use eframe::egui::{self, Key, Modifiers};
+pub(crate) mod keys;
 mod theme;
 
-use eframe::egui::{Button, Response, RichText, Ui};
+use eframe::egui::{self, Button, Response, RichText, Ui};
 use fastframe_ui::Table;
 pub(crate) use theme::{Density, palette};
 
@@ -65,29 +65,6 @@ pub(crate) fn gallery(ui: &mut Ui) {
             .show_percentage(),
     );
 }
-pub(crate) fn shortcut(ui: &egui::Ui, modifiers: Modifiers, key: Key) -> bool {
-    ui.memory(|memory| memory.top_modal_layer().is_none())
-        && !egui::Popup::is_any_open(ui.ctx())
-        && ui.input_mut(|input| {
-            let Some(index) = input.events.iter().position(|event| {
-                matches!(
-                    event,
-                    egui::Event::Key {
-                        key: pressed,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: held,
-                        ..
-                    } if *pressed == key && held.matches_exact(modifiers)
-                )
-            }) else {
-                return false;
-            };
-            input.events.remove(index);
-            true
-        })
-}
-
 pub(crate) fn icon(icon: fastframe_ui::Icon) -> egui::Atom<'static> {
     egui::Atom::paint(egui::Vec2::splat(16.), move |ui, args| {
         icon.paint(ui.painter(), args.rect, args.fallback_text_color);

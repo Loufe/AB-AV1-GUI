@@ -1,0 +1,230 @@
+//! Deterministic observations for the storage and desktop History workloads.
+
+use std::{error::Error, path::PathBuf, time::Duration};
+
+use crfty_core::{
+    AnalysisAttempt, ContentKey, DurationMs, EncodeMeasurement, ImportCandidate, NativeObservation,
+    Observation, ObservationPaths, ObservedOutcome, QualityScore, QualityTarget, RecordKey,
+    RemuxMeasurement, RunId, SearchEvidence, SourceAssessment, SourceFacts, TranslatedObservation,
+    TranslatedOutcome, UnixMillis, VideoCodec,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+pub const READ_TRIALS: usize = 21;
+pub const NATIVE: u64 = 35_000;
+pub const TRANSLATED: u64 = 15_000;
+pub const BROWSE_MATCHES: u64 = 44_750;
+const EPOCH: u64 = 1_758_153_600_000;
+
+pub struct Corpus {
+    native: [NativeObservation; 7],
+    translated: [TranslatedObservation; 3],
+}
+
+impl Corpus {
+    pub fn load() -> Result<Self> {
+        macro_rules! fixture {
+            ($origin:literal, $name:literal) => {
+                serde_json::from_str(include_str!(concat!(
+                    "../../../crfty-core/tests/fixtures/observations/",
+                    $origin,
+                    "/valid/",
+                    $name,
+                    ".json"
+                )))?
+            };
+        }
+        Ok(Self {
+            native: [
+                fixture!("native", "converted_live_after_fallback_and_decode_retry"),
+                fixture!("native", "analyzed_with_reused_analysis"),
+                fixture!("native", "not_worthwhile_after_fallback"),
+                fixture!("native", "remuxed_live"),
+                fixture!("native", "failed_before_source_identified"),
+                fixture!("native", "stopped"),
+                fixture!("native", "incomplete_decided_at_recovery"),
+            ],
+            translated: [
+                fixture!("translated", "converted_with_sizes_and_quality"),
+                fixture!("translated", "not_worthwhile_without_targets"),
+                fixture!(
+                    "translated",
+                    "analyzed_from_an_anonymized_record_with_only_crf"
+                ),
+            ],
+        })
+    }
+
+    pub fn native(&self, index: u64) -> (Observation, Option<ObservationPaths>) {
+        let [
+            converted,
+            analyzed,
+            not_worthwhile,
+            remuxed,
+            failed,
+            stopped,
+            incomplete,
+        ] = &self.native;
+        let mut record = match index * 37 % 100 {
+            0..55 => converted,
+            55..70 => analyzed,
+            70..80 => not_worthwhile,
+            80..85 => remuxed,
+            85..93 => failed,
+            93..97 => stopped,
+            _ => incomplete,
+        }
+        .clone();
+        // Each group has seven singleton keys and three keys reused 2, 11, and 20 times.
+        let key = index / 40 * 10
+            + match index % 40 {
+                singleton @ 0..7 => singleton,
+                7..9 => 7,
+                9..20 => 8,
+                _ => 9,
+            };
+        let input = 8_000_000 + key * 98_765;
+        let output = input * (30 + index % 90) / 100;
+        let started = instant(index);
+        record.run_id = RunId(index + 1);
+        record.source = Some(SourceFacts {
+            content_key: ContentKey(format!("blake2b:{key:016x}")),
+            codec: if key.is_multiple_of(3) {
+                VideoCodec::Av1
+            } else {
+                VideoCodec::H264
+            },
+            width: 1920,
+            height: 1080,
+            duration_ms: 60_000 + key * 415,
+            size_bytes: input,
+        });
+        record.started_at = Some(started);
+        record.finished_at = Some(UnixMillis(started.0 + 500 + index % 731 * 359));
+        let has_output = match &mut record.outcome {
+            ObservedOutcome::Analyzed { search } => {
+                vary_search(search, index, input);
+                false
+            }
+            ObservedOutcome::Converted { search, encode } => {
+                vary_search(search, index, input);
+                encode.duration = Some(DurationMs(6_000 + index % 313 * 631));
+                encode.assessment = search.assessment;
+                if let EncodeMeasurement::Live { sizes, .. } = &mut encode.measurement {
+                    sizes.input = input;
+                    sizes.output = output;
+                }
+                true
+            }
+            ObservedOutcome::Remuxed { remux } => {
+                remux.assessment = None;
+                if let RemuxMeasurement::Live { sizes } = &mut remux.measurement {
+                    sizes.input = input;
+                    sizes.output = input - 1_000;
+                }
+                true
+            }
+            ObservedOutcome::NotWorthwhile {
+                attempts,
+                requested,
+                floor,
+                ..
+            } => {
+                *requested = QualityTarget(100);
+                *floor = QualityTarget(90);
+                let measurement = attempts.first().and_then(|a| a.last_measurement.clone());
+                *attempts = (0..=(index % 11) as u8)
+                    .map(|offset| AnalysisAttempt {
+                        target: QualityTarget(100 - offset),
+                        last_measurement: measurement.clone(),
+                    })
+                    .collect();
+                false
+            }
+            ObservedOutcome::Failed { .. }
+            | ObservedOutcome::Stopped
+            | ObservedOutcome::Incomplete => false,
+        };
+        let paths = (!index.is_multiple_of(20)).then(|| ObservationPaths {
+            source: synthetic_path(index),
+            output: has_output
+                .then(|| synthetic_path(index).with_file_name(format!("encoded-{index:05}.mkv"))),
+        });
+        (Observation::Native(Box::new(record)), paths)
+    }
+
+    pub fn translated(&self, index: u64) -> Result<ImportCandidate> {
+        let [converted, not_worthwhile, analyzed] = &self.translated;
+        let mut observation = match index * 37 % 100 {
+            0..70 => converted,
+            70..90 => not_worthwhile,
+            _ => analyzed,
+        }
+        .clone();
+        observation.record_key = RecordKey::new(format!("{index:016x}"))?;
+        observation.updated_at = (!index.is_multiple_of(10)).then(|| instant(index + NATIVE));
+        let size = 5_000_000 + index * 123_123;
+        let sparse = index % 10 < 3;
+        observation.source.size_bytes = (!sparse).then_some(size);
+        if let TranslatedOutcome::Converted {
+            quality,
+            output_size,
+            encode_duration,
+        } = &mut observation.outcome
+        {
+            quality.score = Some(QualityScore(9_000 + (index % 1_001) as u16));
+            *output_size = (!sparse).then_some(size * (25 + index % 80) / 100);
+            *encode_duration = Some(DurationMs(5_000 + index % 719 * 231));
+        }
+        Ok(ImportCandidate {
+            observation,
+            path: (!index.is_multiple_of(5)).then(|| synthetic_path(index + NATIVE)),
+        })
+    }
+}
+
+fn vary_search(search: &mut SearchEvidence, index: u64, input: u64) {
+    let fallback_count = (index % 6) as u8;
+    search.analysis.successful_target = QualityTarget(95 - fallback_count);
+    search.analysis.measurement.score =
+        QualityScore(u16::from(95 - fallback_count) * 100 + (index % 100) as u16);
+    search.analysis.measurement.predicted_size = input * (30 + index % 60) / 100;
+    let measurement = search.analysis.measurement.clone();
+    search.analysis.failed_attempts = (0..fallback_count)
+        .map(|offset| AnalysisAttempt {
+            target: QualityTarget(95 - offset),
+            last_measurement: Some(measurement.clone()),
+        })
+        .collect();
+    search.assessment = (index / 100 % 5 < 3).then_some(SourceAssessment::Matched);
+}
+
+fn instant(index: u64) -> UnixMillis {
+    UnixMillis(EPOCH + index * 1_723_445)
+}
+
+fn synthetic_path(index: u64) -> PathBuf {
+    let batch = index * 37 % 101;
+    PathBuf::from(format!(
+        "synthetic/batch-{batch:02}/batch-{batch:02}-clip-{index:05}.mkv"
+    ))
+}
+
+pub fn report(label: &str, mut samples: Vec<Duration>) {
+    samples.sort_unstable();
+    let p95 = samples
+        .len()
+        .saturating_mul(95)
+        .div_ceil(100)
+        .saturating_sub(1);
+    let (Some(median), Some(p95)) = (samples.get(samples.len() / 2), samples.get(p95)) else {
+        panic!("no measurements for {label}");
+    };
+    println!(
+        "{label:<29} median {:>10.3} ms   p95 {:>10.3} ms   n={}",
+        median.as_secs_f64() * 1_000.0,
+        p95.as_secs_f64() * 1_000.0,
+        samples.len(),
+    );
+}

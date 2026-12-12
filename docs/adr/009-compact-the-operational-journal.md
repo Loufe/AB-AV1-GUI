@@ -26,7 +26,7 @@ The append-only operational row log (ADR-004) accumulates redundant deltas and i
 
 The driver compacts at its idle writer barrier after the session settles and every reservation and claim is closed. It writes one versioned snapshot with the sequence of the next batch and deletes the rows included in that snapshot within the same transaction. The writer keeps its previous view until commit. History and runtime-ID metadata survive each compaction unchanged.
 
-The driver measures encoded bytes in the delta tail. It considers compaction at 64 MiB once the tail is four times the serialized live state, and at 256 MiB regardless of ratio. The existing inbox import also requests compaction to remove imported paths from the delta rows. Failed attempts back off before retry. The limits are subject to measurement of representative SQLite replay and snapshot costs.
+The driver measures encoded bytes in the delta tail. It considers compaction at 64 MiB once the tail is four times the serialized live state, and at 256 MiB regardless of ratio. Failed attempts back off before retry. The limits are subject to measurement of representative SQLite replay and snapshot costs.
 
 ### Consequences
 

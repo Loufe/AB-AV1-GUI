@@ -8,11 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnalysisAttempt, AnalysisIntent, AnalysisResult, AnalysisSnapshot, ContentKey, Crf, DecodeMode,
-    DurationMs, ExecutionSettings, FailureFacts, FileRecord, HardwareDecoder, ImportPath,
-    ImportedHistoryRecord, ImportedProvenance, JobPhase, JobSpec, MediaObservation, Operation,
-    OutputDelta, OutputTarget, OverwriteDecision, PathBinding, PathHash, QualityScore,
-    QualityTarget, ReservedJob, Settings, SkipReason, ToolRevisions, UnixMillis, Verdict,
-    VerdictKind, phase_duration,
+    DurationMs, ExecutionSettings, FailureFacts, FileRecord, HardwareDecoder, JobPhase, JobSpec,
+    MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision, PathBinding,
+    PathHash, QualityScore, QualityTarget, ReservedJob, Settings, SkipReason, ToolRevisions,
+    UnixMillis, Verdict, VerdictKind, phase_duration,
 };
 
 macro_rules! numeric_id {
@@ -213,44 +212,42 @@ impl ConversionRun {
         let decided_at = self.finished_at?;
         let kind = match outcome {
             ItemOutcome::Converted(evidence) => {
-                self.output_content_key.clone().map(|output_content_key| {
-                    let (input_size, output_size) = evidence_sizes(evidence);
-                    VerdictKind::Converted {
-                        output_content_key: Some(output_content_key),
-                        input_size,
-                        output_size,
-                        encoding_time: phase_duration(&self.phase_spans, JobPhase::Encoding),
-                        crf: self.analysis.as_ref().map(|found| found.measurement.crf),
-                        metric: self.spec.execution.profile.metric,
-                        score: self.analysis.as_ref().map(|found| found.measurement.score),
-                        target: self.analysis.as_ref().map(|found| found.successful_target),
-                    }
-                })
+                let output_content_key = self.output_content_key.clone()?;
+                let (input_size, output_size) = evidence_sizes(evidence);
+                VerdictKind::Converted {
+                    output_content_key,
+                    input_size,
+                    output_size,
+                    encoding_time: phase_duration(&self.phase_spans, JobPhase::Encoding),
+                    crf: self.analysis.as_ref().map(|found| found.measurement.crf),
+                    metric: self.spec.execution.profile.metric,
+                    score: self.analysis.as_ref().map(|found| found.measurement.score),
+                    target: self.analysis.as_ref().map(|found| found.successful_target),
+                }
             }
             ItemOutcome::Remuxed(evidence) => {
-                self.output_content_key.clone().map(|output_content_key| {
-                    let (input_size, output_size) = evidence_sizes(evidence);
-                    VerdictKind::Remuxed {
-                        output_content_key,
-                        input_size,
-                        output_size,
-                    }
-                })
+                let output_content_key = self.output_content_key.clone()?;
+                let (input_size, output_size) = evidence_sizes(evidence);
+                VerdictKind::Remuxed {
+                    output_content_key,
+                    input_size,
+                    output_size,
+                }
             }
-            ItemOutcome::NotWorthwhile { .. } => Some(VerdictKind::NotWorthwhile {
+            ItemOutcome::NotWorthwhile { .. } => VerdictKind::NotWorthwhile {
                 metric: self.spec.execution.profile.metric,
                 requested: self.spec.execution.requested_target,
                 floor: self.spec.execution.fallback_floor,
-            }),
+            },
             ItemOutcome::Analyzed
             | ItemOutcome::Stopped
             | ItemOutcome::Incomplete
             | ItemOutcome::Skipped { .. }
-            | ItemOutcome::Failed(_) => None,
-        }?;
+            | ItemOutcome::Failed(_) => return None,
+        };
         Some(Verdict {
             kind,
-            source_run: Some(self.spec.run_id),
+            source_run: self.spec.run_id,
             decided_at,
         })
     }
@@ -324,27 +321,6 @@ pub enum DurableDelta {
         phase_spans: Vec<PhaseSpan>,
     },
     Output(OutputDelta),
-    /// An import batch landing in the parked inbox. One delta per accepted
-    /// import; the reducer has already dropped keys that are parked or
-    /// adopted.
-    HistoryImported {
-        records: Vec<(ImportPath, ImportedHistoryRecord)>,
-    },
-    /// A parked record matched the observed file: the parked entry leaves
-    /// the inbox, the content record gains import provenance, and — when the
-    /// resolution decided one — an adopted verdict.
-    ParkedAdopted {
-        import_path: ImportPath,
-        content_key: ContentKey,
-        imported: ImportedHistoryRecord,
-        verdict: Option<Verdict>,
-    },
-    /// A parked record no longer describes the file at its path: stale
-    /// content, retired without adoption. Durable so replay converges and the
-    /// journal keeps an audit trail of every discarded imported claim.
-    ParkedRetired {
-        import_path: ImportPath,
-    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -358,14 +334,6 @@ pub struct DurableState {
     pub records: BTreeMap<ContentKey, FileRecord>,
     pub outputs: BTreeMap<RunId, crate::OutputTransaction>,
     pub conversion_runs: BTreeMap<RunId, ConversionRun>,
-    /// Imported history records not yet matched to a real file. The inbox
-    /// empties itself: prepare-time adoption or retirement removes entries;
-    /// nothing else writes here after an import.
-    pub parked: BTreeMap<ImportPath, ImportedHistoryRecord>,
-    /// Every successfully adopted normalized path. This is the complete
-    /// re-import guard; collision losers remain here even though a content
-    /// record retains only one imported summary.
-    pub adopted_imports: BTreeSet<ImportPath>,
 }
 
 pub(crate) fn runtime_pair_matches(claim_id: ClaimId, run_id: RunId) -> bool {
@@ -432,13 +400,10 @@ impl DurableState {
             .outputs
             .iter()
             .map(|(id, output)| id.0.max(output.run_id.0));
-        let verdicts = self.records.values().filter_map(|record| {
-            record
-                .verdict
-                .as_ref()
-                .and_then(|verdict| verdict.source_run)
-                .map(|id| id.0)
-        });
+        let verdicts = self
+            .records
+            .values()
+            .filter_map(|record| record.verdict.as_ref().map(|verdict| verdict.source_run.0));
         if mark > Self::MAX_RUNTIME_ID
             || !mark.is_multiple_of(2)
             || queued
@@ -893,39 +858,6 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
             }
         }
         DurableDelta::Output(delta) => delta.fold_into(&mut state.outputs),
-        DurableDelta::HistoryImported { records } => {
-            for (import_path, parked) in records {
-                state.parked.insert(import_path.clone(), parked.clone());
-            }
-        }
-        DurableDelta::ParkedAdopted {
-            import_path,
-            content_key,
-            imported,
-            verdict,
-        } => {
-            state.parked.remove(import_path);
-            state.adopted_imports.insert(import_path.clone());
-            if let Some(record) = state.records.get_mut(content_key) {
-                let candidate = ImportedProvenance {
-                    import_path: import_path.clone(),
-                    record: imported.clone(),
-                };
-                if record
-                    .imported
-                    .as_ref()
-                    .is_none_or(|current| candidate.outranks(current))
-                {
-                    record.imported = Some(candidate);
-                }
-                if let Some(verdict) = verdict {
-                    record.verdict = Some(verdict.clone());
-                }
-            }
-        }
-        DurableDelta::ParkedRetired { import_path } => {
-            state.parked.remove(import_path);
-        }
     }
 }
 

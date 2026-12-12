@@ -4,7 +4,7 @@ Status: accepted delivery scope; requirements below define acceptance and do not
 
 ## Purpose and boundary
 
-The alpha is an installable Windows and Linux desktop application for exercising the complete analysis and conversion workflow. It covers clean setup, the analysis and conversion workflow, restart recovery, and browsing the resulting History. V2 History import follows alpha.
+The alpha is an installable Windows and Linux desktop application for exercising the complete analysis and conversion workflow. It covers clean setup, the analysis and conversion workflow, restart recovery, and browsing the resulting History. V2 History import is optional.
 
 GitHub owns work order, blockers, and acceptance evidence. The [alpha issues](https://github.com/Loufe/AB-AV1-GUI/issues?q=is%3Aissue%20is%3Aopen%20label%3Aalpha) track required work within the `v3.0` milestone. An alpha requirement closes only on executable evidence for its shipped behaviour.
 

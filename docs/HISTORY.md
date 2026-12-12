@@ -10,21 +10,21 @@ The engine writes native terminal observations alongside operational state in SQ
 
 A History entry describes work that reached a terminal outcome: a conversion, a remux, a not-worthwhile judgment, a completed analysis, or a failed, stopped, or incomplete run. Content that was only scanned has nothing to report and gets no entry. A skipped run decided nothing and gets no entry either; its reason belongs to the queue item that was skipped.
 
-Each History row is one recorded observation, so repeated runs of a source can appear separately. Statistics derive native facts through the observation accessors and project older imported summaries separately, as described in ADR-015.
+Each History row is one recorded observation, so repeated runs of a source can appear separately. Statistics derive native facts through the observation accessors and show translated observations separately under ADR-025.
 
 Facts flow one way. The analysis level a file stands at, the analysis it may reuse, and its eligibility for the queue are all decided from current freshness-checked evidence about the file on disk, never from History:
 
-- Analysis level is split at the type level. An Analysis row's `AnalysisRowStatus` reports `applicable`, meaning what a claim would actually reuse under the current tools and execution settings, alongside `historical`, meaning the highest tier known to have been reached. Historical achievement, including an imported Converted or Analyzed summary, raises only `historical` (`docs/ANALYSIS.md`, Row contract).
+- Analysis level is split at the type level. An Analysis row's `AnalysisRowStatus` reports `applicable`, meaning what a claim would actually reuse under the current tools and execution settings, alongside `historical`, meaning the highest tier known to have been reached. Historical achievement raises only `historical` (`docs/ANALYSIS.md`, Row contract).
 - A historical analysis is not a reusable analysis. Analysis identity is profile-exact per ADR-007, pin decode mode in analysis identity, so only a native search recorded under a permitted profile can be selected for reuse. An imported Analyzed fact is display-only and never enters `FileRecord.analyses`.
-- Queue eligibility reads the path binding, the live destructive identity, timestamp reliability, and the standing verdict, per ADR-013, filter queue adds at enqueue. It consults neither History rows, nor Statistics, nor the parked import inbox.
+- Queue eligibility reads the path binding, the live destructive identity, timestamp reliability, and the standing verdict, per ADR-013, filter queue adds at enqueue. It consults neither History rows nor Statistics.
 
 Estimation is the one sanctioned consumer in the other direction: completed phase spans and settled sizes feed the cohorts behind size and time predictions. It reads History and never writes to it; its model, evidence seam, and open questions are in `docs/design/estimation.md`.
 
-One seam does run from historical records into current state, and it is deliberately narrow. An imported record adopts onto a content record only when a fresh observation confirms the file at its recorded path. Confirmation requires either matching size and modification time or the replace-mode case where the file at that path is already the AV1 output. Adoption is the production route for V2 history and is governed by ADR-015; a record that no longer describes the file retires and decides nothing. The selected production replacement removes this seam and stores translated observations under ADR-025, as the [logical model](#logical-model) describes.
+[V2 imports](HISTORY_IMPORT.md) remain independent of live files. Matching paths do not establish identity or change native standing.
 
 ## One immutable observation per terminal run or imported record
 
-The unit of History is the observation, fixed by ADR-024 and implemented as `crfty_core::Observation`. A native observation describes one run that reached a terminal outcome and is identified by its run identifier, which is never reused. A translated observation describes one imported V2 record and is identified by its origin record key (ADR-025). A native observation names at most one source by content key. Once recorded, no observation changes: a retry, a changed source, or a later success on the same file is a new native observation. Core derives native observations from the run and output ledgers and captures them at reportable terminals. SQLite persists both observation variants. The desktop offers native browsing for alpha. Translated V2 import belongs to full V3.
+The unit of History is the observation, fixed by ADR-024 and implemented as `crfty_core::Observation`. A native observation describes one run that reached a terminal outcome and is identified by its run identifier, which is never reused. A translated observation describes one imported V2 record and is identified by its origin record key (ADR-025). A native observation names at most one source by content key. Once recorded, no observation changes: a retry, a changed source, or a later success on the same file is a new native observation. Core derives native observations from the run and output ledgers and captures them at reportable terminals. SQLite persists both observation variants. The desktop browses both kinds of observation.
 
 Each outcome carries only the evidence it can honestly hold. Everything below is typed, and a shape outside this table does not deserialize. The table describes native observations; translated observations are sparser and are described under the logical model.
 
@@ -69,7 +69,7 @@ Statistics count the latest decisive native observation per content in run order
 
 Input throughput pairs bytes and processing time from the same converted fact: both sizes and a positive qualified encode duration must be present. Its processing time includes any independently qualified search duration from that fact. Facts missing either side still contribute their known size or time totals, but never one side of the throughput ratio. Imported facts use the same pairing rule over their recorded sizes and encode duration.
 
-Statistics and estimation no longer consume verdict-carried summaries, inspected-metadata size fallbacks, or phase spans directly. A verdict without a reportable observation contributes no native Statistics fact. Not-worthwhile attempts supply no rate sample. Adopted imported durations no longer enter the native estimation ladder. Parked and adopted summaries pass through the imported-fact accessor and retain their known Statistics facts, counted independently of native evidence. Import collisions still retain only the selected summary in the current operational model. Source-conflict rows omit both sizes.
+Statistics and estimation no longer consume verdict-carried summaries, inspected-metadata size fallbacks, or phase spans directly. A verdict without a reportable observation contributes no native Statistics fact. Not-worthwhile attempts supply no rate sample. A worker reads translated observations in pages of 200 and aggregates their known facts separately. Each imported key contributes once. Imported durations never enter native estimation. Source-conflict rows omit both sizes.
 
 ## Logical model
 
@@ -132,7 +132,7 @@ Text values compare by UTF-8 bytes after the stated normalization, numeric value
 
 A page returns the identifiers in order, the number of observations matching the filter and search, the cursor for the next page when more rows follow, and the revision it was read at. A detail lookup returns the observation, its recording sequence, and its path row, or reports that no observation holds the identifier.
 
-The desktop uses the recording sequence for stable table selection. The active History view refetches from the first page after a committed run or a new desktop snapshot. A continuation with a different revision also restarts paging. Rows without a source path offer no path actions, and missing facts display as unavailable.
+The desktop uses the recording sequence for stable table selection. It preserves spaces and treats `%` and `_` literally in file searches. Changing search, status or sort clears the selection and discards any pending result for the previous query. The active History view refetches from the first page after a committed run, a successful insertion from an import, or a new desktop snapshot. A continuation with a different revision also restarts paging. Translated rows and rows without a source path offer no path actions, and missing facts display as unavailable. The [first-paint measurement](design/history-storage.md#desktop-first-paint) covers the default page and its details.
 
 Estimation and evaluation read evidence through one bounded query: observations yielding a prediction pair, in recording-sequence order, paged by sequence with a limit between 1 and 500.
 
@@ -156,7 +156,7 @@ No consumer may present a prediction as a measurement. The distinction lives in 
 
 ## Sizes are measured or absent
 
-Byte sizes reach History from verified identities only. An observation takes its sizes from live completion evidence, or for a crash-recovered success from the promoted artifact identity in the output transaction, and otherwise holds none. The older per-content projections additionally fall back to the summary from an adopted import and to the record's inspected input size while the output stays unknown.
+Native byte sizes reach History from verified identities only. An observation takes its sizes from live completion evidence, or for a crash-recovered success from the promoted artifact identity in the output transaction, and otherwise holds none. Translated observations retain only the sizes available in the export.
 
 Human-readable FFmpeg output is not a size source. The stream summaries FFmpeg prints when an encode ends are display text rounded to a unit FFmpeg chose, and the engine does not treat human-oriented process output as an application contract. Such a figure must never be stored as a size, and a value derived from one must never be presented as a measurement.
 
@@ -170,7 +170,7 @@ Exports and disclosures must say so plainly. A bundle without readable paths is 
 
 ## Scrub is a logical transform, not erasure
 
-Scrubbing removes readable path data from the current records and leaves everything else standing. Pseudonymous identity and every technical and statistical fact survive it, because the goal is to drop the readable path without weakening the evidence. ADR-015 enumerates the path-bearing durable surfaces a scrub has to cover.
+Scrubbing removes readable path data from the current records and leaves everything else standing. Pseudonymous identity and every technical and statistical fact survive it, because the goal is to drop the readable path without weakening the evidence.
 
 Scrubbing is idempotent. Scrubbing an already-scrubbed store changes nothing, and a scrubbed store is a valid store rather than a degraded one.
 
@@ -178,4 +178,4 @@ History scrub deletes path rows in a database transaction. The contract covers t
 
 Log scrubbing is a different mechanism under a different contract (ADR-014, scrub paths inside the log sink) and is not governed by this rule.
 
-The `privacy.anonymize_history` setting is persisted, but production recording and import do not enforce it. The candidate writer has an explicit path-recording policy and a logical scrub operation; connecting those operations to Settings and the production command surface remains required. Until recording and import enforce the setting, its control must be disabled and explicitly unavailable.
+Enable the option to omit file paths in Settings to suppress paths on new History entries and imports. Existing History and operational paths remain unchanged. The store supports logical scrubbing, which still needs a desktop action.

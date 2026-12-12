@@ -10,7 +10,7 @@ The [selected authority](history-storage.md) is one database containing an opera
 
 ## Executable scenarios
 
-The scenarios are hand-maintained spec data under `crates/crfty-core/tests/fixtures/history/scenarios/`, run by `crates/crfty-core/tests/history_scenarios.rs`. Each file is a sequence of steps against an empty History, and every query step carries its expected result. A storage candidate passes when it executes every step and reproduces every expected result.
+The scenarios are hand-maintained spec data under `crates/crfty-core/tests/fixtures/history/scenarios/`, run by `crates/crfty-engine/tests/history_storage.rs`. Each file is a sequence of steps against an empty History, and every query step carries its expected result. A storage candidate passes when it executes every step and reproduces every expected result.
 
 | Step | Meaning |
 | --- | --- |

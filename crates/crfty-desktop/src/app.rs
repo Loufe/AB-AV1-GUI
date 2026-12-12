@@ -13,11 +13,11 @@ use eframe::egui;
 
 use crate::{
     analysis::AnalysisView,
-    history::HistoryView,
+    history::{HistoryView, import::ImportSummary},
     queue::QueueView,
-    runtime::{Health, Model, NoticeSeverity, Task, accepted, start_engine},
+    runtime::{EventDrain, Health, Model, NoticeSeverity, Task, accepted, start_engine},
     settings::{PathField, SettingsView},
-    statistics::StatisticsView,
+    statistics::{Statistics, StatisticsView},
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,7 +47,13 @@ pub(crate) enum Completion {
     Message(String),
     Path(PathField, Option<PathBuf>),
     Queued(crfty_core::QueueAddSummary),
-    Statistics(Box<crfty_core::StatisticsPayload>),
+    HistoryImport(Result<ImportSummary, &'static str>),
+    Statistics(Statistics),
+}
+
+enum ActionSuccess {
+    Message(String),
+    HistoryImport(ImportSummary),
 }
 
 struct ActionTask {
@@ -58,7 +64,7 @@ struct ActionTask {
 
 struct Feedback {
     generation: Option<AnalysisGenerationId>,
-    result: Result<String, String>,
+    result: Result<ActionSuccess, String>,
 }
 
 enum Lane {
@@ -164,11 +170,12 @@ impl Actions {
                 true
             }
             Err(error) => {
+                tracing::warn!(%error, name, "Could not start desktop action");
                 self.feedback.insert(
                     view,
                     Feedback {
                         generation,
-                        result: Err(error),
+                        result: Err(format!("Could not start {name}. Try again.")),
                     },
                 );
                 false
@@ -176,7 +183,13 @@ impl Actions {
         }
     }
 
-    fn settle(&mut self, context: &egui::Context, settings: &mut SettingsView, model: &mut Model) {
+    fn settle(
+        &mut self,
+        context: &egui::Context,
+        settings: &mut SettingsView,
+        model: &mut Model,
+        events_current: bool,
+    ) {
         let current = model.analysis.current.as_ref().map(|current| current.id);
         self.feedback
             .retain(|_, feedback| feedback.generation.is_none() || feedback.generation == current);
@@ -184,6 +197,9 @@ impl Actions {
             let Some(action) = slot.as_mut() else {
                 continue;
             };
+            if action.generation.is_some() && !events_current {
+                continue;
+            }
             let Some(result) = action.task.poll(context) else {
                 continue;
             };
@@ -199,7 +215,9 @@ impl Actions {
             };
             match result {
                 Ok(Completion::Done) => {}
-                Ok(Completion::Message(message)) => show_result(Ok(message)),
+                Ok(Completion::Message(message)) => {
+                    show_result(Ok(ActionSuccess::Message(message)))
+                }
                 Ok(Completion::Path(field, path)) => settings.choose_path(field, path),
                 Ok(Completion::Queued(summary)) => {
                     use std::fmt::Write as _;
@@ -213,7 +231,20 @@ impl Actions {
                     }
                     model.notice("Queue", NoticeSeverity::Info, message);
                 }
-                Ok(Completion::Statistics(statistics)) => model.statistics = Some(*statistics),
+                Ok(Completion::HistoryImport(Ok(summary))) => {
+                    let severity = if summary.has_conflicts() {
+                        NoticeSeverity::Warning
+                    } else {
+                        NoticeSeverity::Info
+                    };
+                    model.notice("History", severity, summary.message());
+                    show_result(Ok(ActionSuccess::HistoryImport(summary)));
+                }
+                Ok(Completion::HistoryImport(Err(message))) => {
+                    model.notice("History", NoticeSeverity::Warning, message.to_owned());
+                    show_result(Err(message.to_owned()));
+                }
+                Ok(Completion::Statistics(statistics)) => model.statistics = Some(statistics),
                 Err(error) => {
                     show_result(Err(error));
                     model.notice(
@@ -228,7 +259,8 @@ impl Actions {
 
     fn show_feedback(&self, ui: &mut egui::Ui, view: View) {
         match self.feedback.get(&view).map(|feedback| &feedback.result) {
-            Some(Ok(message)) => crate::display::status(ui, message, false),
+            Some(Ok(ActionSuccess::Message(message))) => crate::display::status(ui, message, false),
+            Some(Ok(ActionSuccess::HistoryImport(summary))) => summary.show(ui),
             Some(Err(message)) => crate::display::status(ui, message, true),
             None if [&self.control, &self.files]
                 .into_iter()
@@ -317,8 +349,27 @@ impl Desktop {
             }
             self.startup = None;
         }
-        if let Some(engine) = &mut self.engine
-            && !self.model.drain_events(&engine.events, context)
+        let events_current = self.poll_engine_events(context);
+        self.actions
+            .settle(context, &mut self.settings, &mut self.model, events_current);
+        self.settings.submit_tool_edit(context, &mut self.actions);
+        self.history.poll(
+            context,
+            self.engine.as_ref(),
+            std::mem::take(&mut self.model.history_browse_changed),
+            self.view == View::History
+                && self.close == Close::Open
+                && !context.input(|input| input.viewport().close_requested()),
+        );
+        self.poll_close(context, events_current);
+    }
+
+    fn poll_engine_events(&mut self, context: &egui::Context) -> bool {
+        let Some(engine) = &mut self.engine else {
+            return true;
+        };
+        let drained = self.model.drain_events(&engine.events, context);
+        if matches!(drained, EventDrain::Disconnected)
             && !matches!(self.model.health, Health::Fatal(_))
         {
             self.model.health = Health::Reconnecting;
@@ -332,29 +383,33 @@ impl Desktop {
                 }
             }
         }
-        self.actions
-            .settle(context, &mut self.settings, &mut self.model);
-        self.settings.submit_tool_edit(context, &mut self.actions);
-        self.history.poll(
-            context,
-            self.engine.as_ref(),
-            std::mem::take(&mut self.model.history_browse_changed),
-            self.view == View::History
-                && self.close == Close::Open
-                && !context.input(|input| input.viewport().close_requested()),
-        );
-        self.poll_close(context);
+        if matches!(self.model.health, Health::Fatal(_)) {
+            self.actions.commands = None;
+            return true;
+        }
+        matches!(drained, EventDrain::CaughtUp)
+            && !matches!(self.model.health, Health::Reconnecting)
     }
 
-    fn poll_close(&mut self, context: &egui::Context) {
-        let working = matches!(self.model.health, Health::Reconnecting)
-            || self.startup.is_some()
+    fn poll_close(&mut self, context: &egui::Context, events_current: bool) {
+        let requested =
+            self.close != Close::Ready && context.input(|input| input.viewport().close_requested());
+        if !events_current {
+            if requested {
+                context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if self.close == Close::Open {
+                    self.close = Close::WaitingForWorkers;
+                }
+            }
+            return;
+        }
+        let working = self.startup.is_some()
             || self.actions.control.is_some()
             || self.actions.files.is_some()
             || self.history.reading();
         let session_running = self.model.session != SessionState::Idle
             && !matches!(self.model.health, Health::Fatal(_));
-        if context.input(|input| input.viewport().close_requested()) && self.close != Close::Ready {
+        if requested {
             if session_running {
                 context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if matches!(self.close, Close::Open | Close::WaitingForWorkers) {
@@ -366,6 +421,7 @@ impl Desktop {
             }
         }
         match self.close {
+            Close::Confirm if !session_running => self.close = Close::Open,
             Close::StopAfterFile | Close::ForceStop if !session_running => {
                 self.close = Close::WaitingForWorkers;
             }
@@ -478,7 +534,7 @@ impl Desktop {
                     if ui.button("Keep open").clicked() {
                         ui.close();
                     }
-                    let enabled = self.actions.can_control();
+                    let enabled = self.model.writable() && self.actions.can_control();
                     for (label, command, close) in [
                         (
                             "Close after this file",
@@ -515,7 +571,7 @@ impl Desktop {
 
 impl eframe::App for Desktop {
     fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
-        if context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
+        if context.input_mut(|input| input.consume_shortcut(&crate::ui::keys::QUIT)) {
             context.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.poll(context);
@@ -550,7 +606,11 @@ impl Desktop {
             match self.view {
                 View::Queue => self.queue.show(ui, &self.model, &mut self.actions),
                 View::Analysis => self.analysis.show(ui, &self.model, &mut self.actions),
-                View::History if self.engine.is_some() => self.history.show(ui, &mut self.actions),
+                View::History if self.engine.is_some() => self.history.show(
+                    ui,
+                    &mut self.actions,
+                    self.model.writable() && self.model.session == SessionState::Idle,
+                ),
                 View::History => {}
                 View::Statistics => self.statistics.show(ui, &self.model, &mut self.actions),
                 View::Settings => self.settings.show(ui, &self.model, &mut self.actions),
@@ -562,6 +622,15 @@ impl Desktop {
         });
     }
 }
+
+#[cfg(test)]
+mod history_import_tests;
+
+#[cfg(test)]
+mod notice_tests;
+
+#[cfg(test)]
+mod stream_tests;
 
 #[cfg(test)]
 mod tests {
@@ -603,10 +672,10 @@ mod tests {
             View::Analysis,
             Feedback {
                 generation: Some(first),
-                result: Ok("Added 1 to the queue".to_owned()),
+                result: Ok(ActionSuccess::Message("Added 1 to the queue".to_owned())),
             },
         );
-        actions.settle(&context, &mut settings, &mut model);
+        actions.settle(&context, &mut settings, &mut model, true);
         assert!(actions.feedback.contains_key(&View::Analysis));
 
         let replacement = begin("replacement")?;
@@ -676,7 +745,10 @@ mod tests {
             .feedback
             .get(&View::Analysis)
             .ok_or("missing feedback")?;
-        assert_eq!(feedback.result, Err(REASON.to_owned()));
+        assert_eq!(
+            feedback.result.as_ref().err().map(String::as_str),
+            Some(REASON)
+        );
         assert_eq!(model.notices.len(), 1);
         let notice = model.notices.front().ok_or("missing action notice")?;
         assert_eq!(notice.source, "Analysis");
@@ -694,7 +766,7 @@ mod tests {
     ) {
         let deadline = Instant::now() + Duration::from_secs(2);
         while actions.control.is_some() && Instant::now() < deadline {
-            actions.settle(context, settings, model);
+            actions.settle(context, settings, model, true);
             std::thread::yield_now();
         }
         assert!(actions.control.is_none());

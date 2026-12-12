@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    AnalysisRowStatus, ContentKey, DestructiveIdentity, ImportPath, MediaObservation, PathHash,
-    VideoMeta,
+    AnalysisRowStatus, ContentKey, DestructiveIdentity, MediaObservation, PathHash, VideoMeta,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -79,9 +78,7 @@ pub enum AnalysisScanFailure {
     ChangedDuringSampling,
 }
 
-/// Standing Level-1 result for a discovered file. Imported analyses remain
-/// durable provenance on the selected `FileRecord`; they are intentionally
-/// not copied into this ephemeral row as reusable evidence.
+/// Standing Level-1 result for a discovered file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisFileScan {
     Discovered,
@@ -204,13 +201,11 @@ pub enum AnalysisCommand {
         path_hash: PathHash,
         current: CurrentFileIdentity,
         timestamp_reliability: TimestampReliability,
-        import_paths: Vec<ImportPath>,
     },
     ObserveFile {
         generation: AnalysisGenerationId,
         row_id: AnalysisRowId,
         observation: Box<MediaObservation>,
-        import_paths: Vec<ImportPath>,
     },
     FailFile {
         generation: AnalysisGenerationId,

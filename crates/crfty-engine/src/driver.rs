@@ -15,6 +15,7 @@ use crfty_core::{
 
 use crate::{
     config::ConfigStore,
+    coordinator::ImportFailure,
     history_store::{DurabilityToken, HistoryStore, OperationalState, StoreError},
     lock::{DataLock, DataLockError},
     sentinel::CrashSentinel,
@@ -39,6 +40,7 @@ pub enum DriverEvent {
     /// The previous run left the crash sentinel behind: it died without a
     /// clean driver shutdown. This report applies to the current boot.
     AbnormalShutdown,
+    HistoryChanged,
     Fatal {
         message: String,
     },
@@ -106,6 +108,10 @@ struct Envelope {
 enum DriverCommand {
     Core(Box<Command>),
     PublishViewSnapshot,
+    Import {
+        records: Vec<crfty_core::ImportCandidate>,
+        result: mpsc::SyncSender<Result<crfty_core::ImportReport, ImportFailure>>,
+    },
     RecoverySnapshot {
         reply: mpsc::SyncSender<Option<crfty_core::DurableState>>,
     },
@@ -139,7 +145,8 @@ impl DriverCommand {
             Self::Core(command) => Ok(*command),
             Self::ReadSettings { .. }
             | Self::RecoverySnapshot { .. }
-            | Self::PublishViewSnapshot => Err("reads must be handled by the driver"),
+            | Self::PublishViewSnapshot
+            | Self::Import { .. } => Err("command requires the driver"),
             Self::QueuePaths {
                 files,
                 operation,
@@ -227,6 +234,19 @@ impl CommandSender {
             Err(mpsc::TrySendError::Full(_)) => Ok(false),
             Err(mpsc::TrySendError::Disconnected(_)) => Err(SubmitError::Disconnected),
         }
+    }
+
+    pub(crate) fn import(
+        &self,
+        records: Vec<crfty_core::ImportCandidate>,
+    ) -> Result<crfty_core::ImportReport, ImportFailure> {
+        let (result, receiver) = mpsc::sync_channel(1);
+        self.submit_driver(DriverCommand::Import { records, result })
+            .map_err(|error| match error {
+                SubmitError::Disconnected => ImportFailure::Unavailable,
+                SubmitError::ReplyDisconnected => ImportFailure::Uncertain,
+            })?;
+        receiver.recv().map_err(|_| ImportFailure::Uncertain)?
     }
 
     pub(crate) fn recovery_snapshot(
@@ -469,11 +489,6 @@ fn run_driver(
         let _result = events.send(DriverEvent::AbnormalShutdown);
     }
     let mut compaction_backoff: u32 = 0;
-    // A History import must not linger as operational deltas: the parked records
-    // carry cleartext paths, and adoption semantics assume the inbox state is
-    // the snapshot. Imports therefore force a compaction at the next idle
-    // tick, retried until one actually lands.
-    let mut force_compact_pending = false;
     let mut clean_shutdown = false;
     let mut latest_telemetry = None;
     'running: loop {
@@ -484,14 +499,8 @@ fn run_driver(
                 if compaction_backoff > 0 {
                     compaction_backoff = compaction_backoff.saturating_sub(1);
                 } else {
-                    match maybe_compact(
-                        &state,
-                        &mut persistence,
-                        degraded.is_some(),
-                        force_compact_pending,
-                    ) {
-                        CompactionOutcome::Compacted => force_compact_pending = false,
-                        CompactionOutcome::Skipped => {}
+                    match maybe_compact(&state, &mut persistence, degraded.is_some()) {
+                        CompactionOutcome::Compacted | CompactionOutcome::Skipped => {}
                         CompactionOutcome::Failed => compaction_backoff = COMPACTION_RETRY_TICKS,
                     }
                 }
@@ -502,7 +511,32 @@ fn run_driver(
         emit_latest_telemetry(&state, &events, &telemetry, &mut latest_telemetry);
         let mut batch = vec![first];
         batch.extend(receiver.try_iter());
-        for batch in split_batch_at_settings(batch) {
+        for mut batch in split_batches(batch) {
+            // Import owns a transaction between operational batches. Preceding
+            // privacy edits have already committed or rolled back.
+            if matches!(
+                batch.as_slice(),
+                [Envelope {
+                    command: DriverCommand::Import { .. },
+                    ..
+                }]
+            ) && let Some(Envelope {
+                command: DriverCommand::Import { records, result },
+                reply,
+            }) = batch.pop()
+            {
+                let imported = commit_import(
+                    &state,
+                    &mut persistence.store,
+                    degraded.is_some(),
+                    &events,
+                    records,
+                );
+                if result.send(imported).is_err() || reply.send(Reply::Accepted).is_err() {
+                    tracing::warn!("History import requester disconnected");
+                }
+                continue;
+            }
             let outcome = process_batch(
                 &mut state,
                 &mut persistence.store,
@@ -512,7 +546,7 @@ fn run_driver(
                 &events,
                 effect_sink.as_ref(),
             );
-            force_compact_pending = force_compact_pending || outcome.imported_history;
+
             if outcome.should_stop {
                 clean_shutdown =
                     outcome.explicit_shutdown && state.session == crfty_core::SessionState::Idle;
@@ -553,18 +587,15 @@ enum CompactionOutcome {
     Failed,
 }
 
-/// Compact between batches at the driver's idle tick. The import inbox
-/// still forces a compaction to remove its deltas from the operational log.
 fn maybe_compact(
     state: &AppState,
     persistence: &mut DriverPersistence,
     degraded: bool,
-    force: bool,
 ) -> CompactionOutcome {
     if degraded || !compaction_quiescent(state) {
         return CompactionOutcome::Skipped;
     }
-    if !force {
+    {
         let journal_bytes = match persistence.store.operational_tail_bytes() {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -602,15 +633,54 @@ fn maybe_compact(
     }
 }
 
-fn split_batch_at_settings(batch: Vec<Envelope>) -> Vec<Vec<Envelope>> {
+fn commit_import(
+    state: &AppState,
+    store: &mut HistoryStore,
+    degraded: bool,
+    events: &mpsc::Sender<DriverEvent>,
+    records: Vec<crfty_core::ImportCandidate>,
+) -> Result<crfty_core::ImportReport, ImportFailure> {
+    if degraded
+        || state.closing
+        || state.session != crfty_core::SessionState::Idle
+        || state.durable.has_active_item()
+    {
+        Err(ImportFailure::Unavailable)
+    } else {
+        match store.import(records, !state.settings.privacy.anonymize_history) {
+            Ok(report) => {
+                if report.inserted > 0 && events.send(DriverEvent::HistoryChanged).is_err() {
+                    tracing::warn!("History change subscriber disconnected");
+                }
+                Ok(report)
+            }
+            Err(crate::history_store::ImportError::Rejected(rejection)) => {
+                tracing::warn!(
+                    index = rejection.index,
+                    reason = rejection.reason,
+                    "History import rejected"
+                );
+                Err(ImportFailure::Rejected)
+            }
+            Err(crate::history_store::ImportError::Storage(error)) => {
+                tracing::error!(%error,"History import commit could not be confirmed");
+                Err(ImportFailure::Uncertain)
+            }
+        }
+    }
+}
+
+fn split_batches(batch: Vec<Envelope>) -> Vec<Vec<Envelope>> {
     let mut groups: Vec<Vec<Envelope>> = Vec::new();
     for envelope in batch {
         let settings = envelope.command.is_settings();
-        let append = groups.last().is_some_and(|group| {
-            group
-                .first()
-                .is_some_and(|first| first.command.is_settings() == settings)
-        });
+        let append = !matches!(envelope.command, DriverCommand::Import { .. })
+            && groups.last().is_some_and(|group| {
+                group.first().is_some_and(|first| {
+                    !matches!(first.command, DriverCommand::Import { .. })
+                        && first.command.is_settings() == settings
+                })
+            });
         if append {
             if let Some(group) = groups.last_mut() {
                 group.push(envelope);
@@ -626,9 +696,6 @@ struct BatchOutcome {
     should_stop: bool,
     explicit_shutdown: bool,
     publish_view_snapshot: bool,
-    /// The batch's durable deltas contained a `HistoryImported`; the caller
-    /// schedules a forced compaction.
-    imported_history: bool,
 }
 
 fn process_batch(
@@ -703,14 +770,10 @@ fn process_batch(
                     should_stop: true,
                     explicit_shutdown: false,
                     publish_view_snapshot: false,
-                    imported_history: false,
                 };
             }
         }
     };
-    let imported_history = durable
-        .iter()
-        .any(|delta| matches!(delta, DurableDelta::HistoryImported { .. }));
     persist_settings(
         state,
         config,
@@ -723,7 +786,6 @@ fn process_batch(
         should_stop,
         explicit_shutdown,
         publish_view_snapshot,
-        imported_history,
     }
 }
 
@@ -1045,8 +1107,7 @@ mod tests {
 
     use super::{
         AppState, BatchStore, CompactionOutcome, ConfigSink, DriverEvent, DriverPersistence,
-        Envelope, emit_batch, maybe_compact, process_batch, reconcile_effects,
-        split_batch_at_settings,
+        Envelope, emit_batch, maybe_compact, process_batch, reconcile_effects, split_batches,
     };
     use crate::{
         config::ConfigStore,
@@ -1104,7 +1165,6 @@ mod tests {
                     claim_id: ClaimId(1),
                     run_id: RunId(2),
                     observation: None,
-                    import_paths: Vec::new(),
                 }),
                 Command::Worker(WorkerCommand::Terminal {
                     item_id: QueueItemId(1),
@@ -1344,7 +1404,6 @@ mod tests {
                 claim_id: ClaimId(1),
                 run_id: RunId(2),
                 observation: None,
-                import_paths: Vec::new(),
             }),
         ] {
             assert!(apply(&mut state, command).is_ok());
@@ -1461,7 +1520,7 @@ mod tests {
                     reply: add_tx,
                 },
             ];
-            for group in split_batch_at_settings(batch) {
+            for group in split_batches(batch) {
                 assert!(
                     !process_batch(
                         &mut state,
@@ -1626,7 +1685,6 @@ mod tests {
                     },
                     metadata,
                 }),
-                import_paths: Vec::new(),
             },
         ] {
             apply(&mut state, Command::Analysis(command)).map_err(|rejection| rejection.reason)?;
@@ -1911,75 +1969,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn import_batches_flag_a_forced_compaction() {
-        let record = crfty_core::ImportedHistoryRecord {
-            status: crfty_core::ParkedStatus::Scanned,
-            size: None,
-            modified_ns: None,
-            video_codec: None,
-            width: None,
-            height: None,
-            duration_ms: None,
-            output_size: None,
-            encoding_time: None,
-            crf: None,
-            vmaf: None,
-            target: None,
-            requested_target: None,
-            floor_target: None,
-            decided_at: UnixMillis(1),
-        };
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let envelope = Envelope {
-            command: (Command::History(crfty_core::HistoryCommand::Import {
-                records: vec![(
-                    crfty_core::ImportPath("c:/videos/movie.mkv".to_owned()),
-                    record,
-                )],
-            }))
-            .into(),
-            reply: reply_tx,
-        };
-        let (event_tx, _event_rx) = mpsc::channel();
-        let mut state = AppState::default();
-        let outcome = process_batch(
-            &mut state,
-            &mut NoopStore,
-            &mut AcceptingConfig,
-            None,
-            vec![envelope],
-            &event_tx,
-            None,
-        );
-        assert!(!outcome.should_stop);
-        assert!(outcome.imported_history);
-        assert_eq!(
-            reply_rx.recv().expect("import reply"),
-            Reply::Imported {
-                parked: 1,
-                skipped: 0
-            }
-        );
-        // An ordinary durable batch does not schedule a forced compaction.
-        let (reply_tx, _reply_rx) = mpsc::sync_channel(1);
-        let envelope = Envelope {
-            command: add_command("video.mkv").into(),
-            reply: reply_tx,
-        };
-        let outcome = process_batch(
-            &mut state,
-            &mut NoopStore,
-            &mut AcceptingConfig,
-            None,
-            vec![envelope],
-            &event_tx,
-            None,
-        );
-        assert!(!outcome.imported_history);
-    }
-
-    #[test]
     fn effect_reconciliation_suppresses_obsolete_start() {
         let state = AppState {
             session: SessionState::StopAfterCurrent,
@@ -2004,7 +1993,7 @@ mod tests {
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
-    fn forced_compaction_rewrites_only_when_quiescent_and_healthy() {
+    fn idle_compaction_checks_health_activity_and_size() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let mut store = HistoryStore::open(directory.path()).expect("operational store");
         let mut state = AppState::default();
@@ -2019,23 +2008,23 @@ mod tests {
         };
 
         assert_eq!(
-            maybe_compact(&state, &mut persistence, true, true),
+            maybe_compact(&state, &mut persistence, true),
             CompactionOutcome::Skipped
         );
         state.session = SessionState::Running;
         assert_eq!(
-            maybe_compact(&state, &mut persistence, false, true),
+            maybe_compact(&state, &mut persistence, false),
             CompactionOutcome::Skipped
         );
         state.session = SessionState::Idle;
         assert_eq!(
-            maybe_compact(&state, &mut persistence, false, false),
+            maybe_compact(&state, &mut persistence, false),
             CompactionOutcome::Skipped
         );
-        assert_eq!(
-            maybe_compact(&state, &mut persistence, false, true),
-            CompactionOutcome::Compacted
-        );
+        persistence
+            .store
+            .compact_operations(state.session.clone(), UnixMillis(1))
+            .expect("compact");
         let OperationalState::Ready(replayed) = persistence.store.operations().expect("replay")
         else {
             panic!("operations unavailable after compaction");
@@ -2071,7 +2060,7 @@ mod tests {
             }
         };
         let settings = Settings::default();
-        let groups = split_batch_at_settings(vec![
+        let groups = split_batches(vec![
             envelope(add_command("one.mkv")),
             envelope(Command::Settings(SettingsCommand::Set {
                 settings: settings.clone(),

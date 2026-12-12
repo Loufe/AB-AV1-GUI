@@ -1,4 +1,5 @@
-use eframe::egui::{self, Key, Modifiers, RichText};
+use crate::ui::keys;
+use eframe::egui::{self, RichText};
 
 use super::{
     Add, AnalysisIntent, Operation, QueueCommand, QueueView, SessionCommand, SessionState, View,
@@ -31,9 +32,9 @@ impl QueueView {
             });
             if !dropped.is_empty() && ui.memory(|memory| memory.top_modal_layer().is_none()) {
                 self.add(ui, actions, model, Add::Dropped(dropped));
-            } else if crate::ui::shortcut(ui, Modifiers::COMMAND | Modifiers::SHIFT, Key::O) {
+            } else if keys::pressed(ui, keys::FOLDERS) {
                 self.add(ui, actions, model, Add::Folders);
-            } else if crate::ui::shortcut(ui, Modifiers::COMMAND, Key::O) {
+            } else if keys::pressed(ui, keys::FILES) {
                 self.add(ui, actions, model, Add::Files);
             }
         }
@@ -60,20 +61,20 @@ impl QueueView {
                     if idle {
                         let enabled =
                             control && pending_count > 0 && blocker.is_none() && !settling;
+                        let start_hint =
+                            keys::hint(ui, keys::START, "Process pending files in order");
                         let hint = if pending_count == 0 {
                             "Add files or retry a finished item first."
                         } else if settling {
                             "Waiting for the interrupted run to finish."
                         } else {
-                            blocker
-                                .as_deref()
-                                .unwrap_or("Process pending files in order  ·  Ctrl+Enter")
+                            blocker.as_deref().unwrap_or(&start_hint)
                         };
                         if primary(ui, enabled, "Start queue", hint).clicked()
                             || (enabled
                                 && self.edit.is_none()
                                 && self.confirm.is_none()
-                                && crate::ui::shortcut(ui, Modifiers::COMMAND, Key::Enter))
+                                && keys::pressed(ui, keys::START))
                         {
                             session(ui, actions, SessionCommand::Start);
                         }
@@ -159,14 +160,21 @@ impl QueueView {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x *= 0.25;
             let button = if empty { primary } else { secondary };
-            if button(ui, selectable, "Add files…", "Add video files  ·  Ctrl+O").clicked() {
+            if button(
+                ui,
+                selectable,
+                "Add files…",
+                &keys::hint(ui, keys::FILES, "Add video files"),
+            )
+            .clicked()
+            {
                 self.add(ui, actions, model, Add::Files);
             }
             ui.add_enabled_ui(selectable, |ui| {
                 ui.menu_button(crate::ui::chevron(), |ui| {
                     if ui
                         .button("Add folders…")
-                        .on_hover_text("Ctrl+Shift+O")
+                        .on_hover_text(ui.ctx().format_shortcut(&keys::FOLDERS))
                         .clicked()
                     {
                         self.add(ui, actions, model, Add::Folders);
@@ -175,7 +183,7 @@ impl QueueView {
                 })
                 .response
                 .accessible_name("Add options")
-                .on_hover_text("Add folders  ·  Ctrl+Shift+O");
+                .on_hover_text(keys::hint(ui, keys::FOLDERS, "Add folders"));
             });
         });
         let intent = match self.intent {
@@ -230,16 +238,7 @@ impl QueueView {
             } else {
                 "Finishing current file"
             };
-            if secondary(
-                ui,
-                control && running,
-                label,
-                "Finish this file and leave the rest pending.",
-            )
-            .clicked()
-            {
-                session(ui, actions, SessionCommand::StopAfterCurrent);
-            }
+            // The session controls flow from the right edge of the toolbar.
             ui.add_enabled_ui(control, |ui| {
                 ui.menu_button(crate::ui::chevron(), |ui| {
                     if ui
@@ -256,6 +255,16 @@ impl QueueView {
                 .accessible_name("Stop options")
                 .on_hover_text("Interrupt the current job");
             });
+            if secondary(
+                ui,
+                control && running,
+                label,
+                "Finish this file and leave the rest pending.",
+            )
+            .clicked()
+            {
+                session(ui, actions, SessionCommand::StopAfterCurrent);
+            }
         });
     }
 

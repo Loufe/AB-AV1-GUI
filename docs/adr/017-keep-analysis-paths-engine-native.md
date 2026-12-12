@@ -64,8 +64,8 @@ Freshness uses full destructive identity. `TimestampReliability` is an engine fa
 | Duplicated path with no binding | Reobserve: `NoBinding` | Usually joins the existing probable key; retain both bindings |
 | Unknown mtime (including `None`) | Reobserve: `UnknownTimestamp` | Publish only a stable observation |
 | Known but coarse or recent mtime | Reobserve: `CoarseOrRecentTimestamp` | Publish only a stable observation |
-| File changes between initial identity and post-probe identity | No success | Typed `ChangedAfterProbe`; publish no observation/adoption |
-| File changes during content sampling | No success | Typed `ChangedDuringSampling`; publish no observation/adoption |
+| File changes between initial identity and post-probe identity | No success | Typed `ChangedAfterProbe`, publish the row failure |
+| File changes during content sampling | No success | Typed `ChangedDuringSampling`, publish the row failure |
 | Exact settled replace-output identity with reliable known mtime | `RecognizeSettledOutput`, before consulting the stale source binding | Preserve Level 3/output relationship |
 | Settled identity with unknown/coarse/recent mtime | Reobserve; do not recognize by metadata shortcut | Compare probable output content only after stability |
 | Missing file | `Missing` | Row becomes unavailable; no cache reuse |
@@ -81,7 +81,7 @@ Replace-mode handling has strict precedence:
 4. Recognize an exact match as the settled Level 3 output.
 5. Otherwise apply ordinary cache freshness or full observation.
 6. After observation, compare probable content identity with known settled output identities.
-7. Only then update the path binding and invoke imported-history adoption.
+7. Update the path binding after both comparisons.
 
 Size/mtime equality alone never recognizes a settled output. The common same-size/same-mtime atomic-replacement case is detected by file-ID change. In-place mutation that restores file ID, size, and mtime is outside the metadata fast path's guarantee and requires re-observation or full hashing to prove. Large-file `ContentKey` equality remains explicitly probabilistic; the UI and policy use terms such as probable duplicate rather than bytewise identical.
 
@@ -98,7 +98,7 @@ Size/mtime equality alone never recognizes a settled output. The common same-siz
 
 ## More information
 
-See ADR-001, ADR-004, ADR-014, and ADR-015.
+See ADR-001, ADR-004, ADR-014, and ADR-019.
 
 Implementation references:
 

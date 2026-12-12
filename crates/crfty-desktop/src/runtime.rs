@@ -9,8 +9,8 @@ use std::{
 
 use crfty_core::{
     AnalysisProfile, AnalysisSnapshot, AppSnapshot, DurableDelta, EphemeralDelta,
-    ExecutionSettings, Reply, RunId, SessionAggregates, SessionState, StatisticsPayload, Telemetry,
-    ToolAvailability, fold, fold_analysis, fold_config,
+    ExecutionSettings, Reply, RunId, SessionAggregates, SessionState, Telemetry, ToolAvailability,
+    fold, fold_analysis, fold_config,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
@@ -18,6 +18,8 @@ use crfty_engine::{
     tools::discovery::DiscoveryEnvironment,
 };
 use eframe::egui;
+
+use crate::statistics::Statistics;
 
 const MAX_EVENTS_PER_FRAME: usize = 256;
 const NOTICE_LIMIT: usize = 8;
@@ -160,7 +162,7 @@ pub(crate) struct Model {
     pub(crate) session: SessionState,
     pub(crate) aggregates: SessionAggregates,
     pub(crate) telemetry: BTreeMap<RunId, Telemetry>,
-    pub(crate) statistics: Option<StatisticsPayload>,
+    pub(crate) statistics: Option<Statistics>,
     pub(crate) queue_revision: u64,
     pub(crate) history_revision: u64,
     pub(crate) history_browse_changed: bool,
@@ -169,21 +171,27 @@ pub(crate) struct Model {
     pub(crate) show_notice: bool,
 }
 
+pub(crate) enum EventDrain {
+    CaughtUp,
+    Backlog,
+    Disconnected,
+}
+
 impl Model {
     pub(crate) fn drain_events(
         &mut self,
         events: &mpsc::Receiver<DriverEvent>,
         context: &egui::Context,
-    ) -> bool {
+    ) -> EventDrain {
         for _ in 0..MAX_EVENTS_PER_FRAME {
             match events.try_recv() {
                 Ok(event) => self.apply(event),
-                Err(mpsc::TryRecvError::Empty) => return true,
-                Err(mpsc::TryRecvError::Disconnected) => return false,
+                Err(mpsc::TryRecvError::Empty) => return EventDrain::CaughtUp,
+                Err(mpsc::TryRecvError::Disconnected) => return EventDrain::Disconnected,
             }
         }
         context.request_repaint();
-        true
+        EventDrain::Backlog
     }
 
     fn apply(&mut self, event: DriverEvent) {
@@ -231,15 +239,16 @@ impl Model {
                         | DurableDelta::AnalysisRecorded { .. }
                         | DurableDelta::ItemFinished { .. }
                         | DurableDelta::Output(_)
-                        | DurableDelta::HistoryImported { .. }
-                        | DurableDelta::ParkedAdopted { .. }
-                        | DurableDelta::ParkedRetired { .. }
                         | DurableDelta::MediaObserved { .. }
                 ) {
                     self.history_revision = self.history_revision.wrapping_add(1);
                 }
                 self.history_browse_changed |= matches!(delta, DurableDelta::ItemFinished { .. });
                 fold(&mut self.snapshot.durable, &delta);
+            }
+            DriverEvent::HistoryChanged => {
+                self.history_revision = self.history_revision.wrapping_add(1);
+                self.history_browse_changed = true;
             }
             DriverEvent::Config(delta) => fold_config(&mut self.snapshot.settings, &delta),
             DriverEvent::Ephemeral(delta) => self.apply_ephemeral(delta),
@@ -274,7 +283,8 @@ impl Model {
             EphemeralDelta::WorkerCrashed { .. } => self.notice(
                 "Engine",
                 NoticeSeverity::Error,
-                "The worker stopped unexpectedly.".to_owned(),
+                "The worker stopped unexpectedly. Reopen CRFty before resuming the queue."
+                    .to_owned(),
             ),
             // Desktop actions report failures with the submitting view and generation.
             EphemeralDelta::CommandRejected { .. } => {}

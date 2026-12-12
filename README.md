@@ -11,11 +11,15 @@ Download your platform's archive from the [desktop artifact workflow](https://gi
 - Windows: open `crfty.exe`. Keep the included `crfty-media-relay.exe` next to it so ab-av1 uses the configured FFmpeg and ffprobe.
 - Linux: run `./crfty` from the extracted folder. The build targets Ubuntu 24.04 and uses a Wayland or X11 desktop with OpenGL. The Linux build uses the system D-Bus library. On Ubuntu, X11 sessions also need `libxkbcommon-x11-0`. Native file pickers use the system’s desktop portal. With Mesa, `LIBGL_ALWAYS_SOFTWARE=1 ./crfty` selects software OpenGL if the hardware path fails. The archive includes a desktop entry and icon for application menus. Install the executable on your PATH, put the entry in `~/.local/share/applications`, and put the icon in `~/.local/share/icons/hicolor/512x512/apps`.
 
+Press **F1** for keyboard shortcuts. Use **Theme** to switch between light and dark colours or standard and compact spacing for this session.
+
 To see your installed version or open the GitHub releases page in your browser, go to **Settings → About**.
 
 Settings, the queue, and History use the OS application data directory under `io.github.loufe.crfty`. Set `CRFTY_DATA_DIR` to an absolute directory to exercise a fresh instance with separate data. The engine locks each data directory to a single instance.
 
-This preview stores the queue and terminal History in `history.db`. If you have a data directory from the file-journal preview, settle pending work in that build, then point `CRFTY_DATA_DIR` at a fresh directory. CRFty preserves the earlier directory and refuses to start over its journal.
+This preview stores the queue and terminal History in `history.db`. The operational schema has changed. Settle pending work in the earlier preview before switching builds. Keep the earlier data directory intact and point `CRFTY_DATA_DIR` at a fresh directory.
+
+To bring over V2 records, follow the [History import guide](docs/HISTORY_IMPORT.md). Both archives include the Python converter and guide.
 
 ## Media tools
 
@@ -23,7 +27,7 @@ Install [ab-av1 0.11.7](https://github.com/alexheretic/ab-av1/releases/tag/v0.11
 
 Put the executables on PATH or set their absolute paths in Settings. Choose a file, press Enter after typing a path, or move focus to another field to apply the path and recheck the tools in the current session. Use **Recheck tools** in Queue after installing a previously missing executable. The `CRFTY_AB_AV1`, `CRFTY_FFMPEG`, and `CRFTY_FFPROBE` environment overrides take precedence. CRFty opens with the queue and settings available when tools are missing. Starting the queue verifies capabilities before it claims an item.
 
-Open folders in Analysis to discover files without probing them. Basic Scan reads media metadata. Select rows and add them to the queue, or choose a bulk action. Use Queue to run, monitor, stop, edit, and retry items. History displays recorded outcomes and imports V2 data through [the History converter](docs/HISTORY_IMPORT.md).
+Open folders in Analysis to discover files without probing them. Scan reads media metadata. Scan, Analyze and Convert target the selection, including hidden rows. Use the arrow for all files. Without a selection, each action targets all files. Use Queue to run, monitor, stop, edit, and retry items. History displays recorded outcomes and imports V2 data through [the History converter](docs/HISTORY_IMPORT.md).
 
 ## Build from source
 

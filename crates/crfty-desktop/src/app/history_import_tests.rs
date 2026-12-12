@@ -1,0 +1,152 @@
+use std::time::{Duration, Instant};
+
+use crfty_core::ExecutionSettings;
+use crfty_engine::{
+    coordinator::{EngineConfig, ToolsConfig},
+    tools::discovery::DiscoveryEnvironment,
+};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+
+use crate::history::import::import_file;
+
+use super::*;
+
+#[test]
+fn history_import_updates_browse_and_statistics_through_the_file_lane()
+-> Result<(), Box<dyn std::error::Error>> {
+    const SOURCE: &str = "/tmp/imported-source.mkv";
+    const REPORT: &str = "History import complete · Added 2 · Duplicates 1 · Conflicts 1";
+    const IMPORT: &str = "Import V2 History…";
+    let directory = tempfile::tempdir()?;
+    let export = directory.path().join("import-fixture.json");
+    std::fs::write(
+        &export,
+        r#"{
+            "import_version": 1,
+            "records": [
+                {"record_key":"0000000000000001","status":"converted","path":"/tmp/imported-source.mkv"},
+                {"record_key":"0000000000000002","status":"analyzed"},
+                {"record_key":"0000000000000001","status":"converted"},
+                {"record_key":"0000000000000001","status":"converted","output_size":1234}
+            ]
+        }"#,
+    )?;
+    let engine = EngineRuntime::start(EngineConfig {
+        data_dir: directory.path().to_path_buf(),
+        config_path: directory.path().join("config.json"),
+        tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+        execution: ExecutionSettings::default(),
+    })?;
+    let desktop = Desktop {
+        view: View::Statistics,
+        actions: Actions {
+            commands: Some(engine.commands.clone()),
+            ..Actions::default()
+        },
+        engine: Some(engine),
+        ..Desktop::default()
+    };
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .build_ui_state(
+            |ui, desktop| {
+                desktop.poll(ui.ctx());
+                desktop.render(ui);
+            },
+            desktop,
+        );
+    wait_for(&mut harness, |harness| {
+        harness.state().model.writable() && harness.state().model.statistics.is_some()
+    })?;
+    assert!(harness.query_by_label("Imported V2 History").is_none());
+
+    harness.state_mut().view = View::History;
+    wait_for(&mut harness, |harness| {
+        harness.query_by_label("No completed work yet").is_some()
+    })?;
+    let import_disabled = |harness: &Harness<'_, Desktop>| {
+        harness
+            .get_by_role_and_label(egui::Role::Button, IMPORT)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!import_disabled(&harness));
+    harness.state_mut().model.session = SessionState::Running;
+    harness.step();
+    assert!(import_disabled(&harness));
+    harness.state_mut().model.session = SessionState::Idle;
+    harness.step();
+    assert!(!import_disabled(&harness));
+
+    let revision_before = harness.state().model.history_revision;
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .actions
+        .files(&ctx, View::History, "import History", move |sender| {
+            Ok(import_file(&sender, &export))
+        });
+    wait_for(&mut harness, |harness| {
+        harness.state().actions.files.is_none()
+            && harness.query_by_label("1–2 of 2 records").is_some()
+    })?;
+    assert!(harness.state().model.history_revision > revision_before);
+    let notices = &harness.state().model.notices;
+    assert_eq!(notices.len(), 1);
+    let notice = notices.back().ok_or("missing import notice")?;
+    assert_eq!(notice.source, "History");
+    assert!(matches!(notice.severity, NoticeSeverity::Warning));
+    assert_eq!(notice.message, REPORT);
+    harness.get_by_label("Import conflict details").click();
+    harness.run();
+    harness.get_by_label("0000000000000001");
+    assert!(harness.query_by_label(SOURCE).is_none());
+
+    harness
+        .get_by_role_and_label(egui::Role::Row, "Path unavailable, Analyzed")
+        .click();
+    harness.run();
+    harness.get_by_label("Imported from V2 History");
+    harness.get_by_label("Source path unavailable");
+    assert!(harness.query_by_label("Open source").is_none());
+    assert!(harness.query_by_label("Show source folder").is_none());
+    harness
+        .get_by_role_and_label(egui::Role::Row, "imported-source.mkv, Converted")
+        .click();
+    harness.run();
+    harness.get_by_label(SOURCE);
+    assert!(harness.query_by_label("Open source").is_none());
+    assert!(harness.query_by_label("Show source folder").is_none());
+
+    harness.state_mut().view = View::Statistics;
+    wait_for(&mut harness, |harness| {
+        harness.query_by_label("Imported V2 History").is_some()
+    })?;
+    harness.get_by_label("Native conversion results");
+    harness.get_by_label("Analyzed");
+    assert_eq!(
+        harness
+            .query_all_by_label_contains("Recorded runs ·")
+            .count(),
+        1,
+    );
+    Ok(())
+}
+
+fn wait_for(
+    harness: &mut Harness<'_, Desktop>,
+    ready: impl Fn(&Harness<'_, Desktop>) -> bool,
+) -> Result<(), &'static str> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        harness.step();
+        if ready(harness) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err("desktop did not render the expected History import state")
+}

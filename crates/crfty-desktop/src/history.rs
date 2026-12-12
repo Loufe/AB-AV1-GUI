@@ -1,3 +1,4 @@
+use crate::ui::keys;
 use std::{collections::BTreeSet, path::Path};
 
 use crfty_core::{
@@ -18,6 +19,8 @@ use crate::{
     runtime::Task,
     ui::{palette, secondary, table},
 };
+
+pub(crate) mod import;
 
 const PAGE_SIZE: usize = 50;
 const OUTCOMES: [HistoryOutcome; 7] = [
@@ -78,7 +81,7 @@ impl HistoryView {
         {
             self.requested = true;
             let reader = engine.history_reader();
-            let search = self.search.trim().to_owned();
+            let search = self.search.clone();
             let outcomes = self.outcome.map(|outcome| BTreeSet::from([outcome]));
             let (order, direction) = self.sort.order();
             let after = self.page_starts.last().cloned();
@@ -136,9 +139,21 @@ impl HistoryView {
         self.scroll_to_start = true;
     }
 
-    pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
-        let find = crate::ui::shortcut(ui, egui::Modifiers::COMMAND, egui::Key::F);
-        ui.heading("History");
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: &mut Actions, can_import: bool) {
+        let find = keys::pressed(ui, keys::FIND);
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("History");
+            if secondary(
+                ui,
+                can_import && actions.can_use_files(),
+                "Import V2 History…",
+                "Choose a V2 History export to add imported records.",
+            )
+            .clicked()
+            {
+                import::pick(ui, actions);
+            }
+        });
         let previous_outcome = self.outcome;
         let previous_sort = self.sort;
         let mut search_changed = false;
@@ -147,7 +162,11 @@ impl HistoryView {
             let search = ui
                 .add(egui::TextEdit::singleline(&mut self.search).hint_text("Filter by name…"))
                 .labelled_by(label.id)
-                .on_hover_text("Find a literal part of the file name  ·  Ctrl+F");
+                .on_hover_text(keys::hint(
+                    ui,
+                    keys::FIND,
+                    "Find a literal part of the file name",
+                ));
             if find {
                 search.request_focus();
             }
@@ -164,7 +183,9 @@ impl HistoryView {
                             outcome_label(outcome),
                         );
                     }
-                }).response.labelled_by(label.id);
+                })
+                .response
+                .labelled_by(label.id);
             let label = ui.label("Sort");
             egui::ComboBox::from_id_salt("history-sort")
                 .selected_text(self.sort.label())
@@ -172,7 +193,9 @@ impl HistoryView {
                     for sort in [Sort::Recent, Sort::Name, Sort::Input] {
                         ui.selectable_value(&mut self.sort, sort, sort.label());
                     }
-                }).response.labelled_by(label.id);
+                })
+                .response
+                .labelled_by(label.id);
             if (!self.search.is_empty() || self.outcome.is_some())
                 && secondary(
                     ui,
@@ -206,7 +229,7 @@ impl HistoryView {
             return;
         };
         if page.entries.is_empty() {
-            if self.search.trim().is_empty() && self.outcome.is_none() {
+            if self.search.is_empty() && self.outcome.is_none() {
                 crate::ui::empty(
                     ui,
                     fastframe_ui::Icon::Clock,
@@ -226,20 +249,22 @@ impl HistoryView {
         let offset = self.page_starts.len() * PAGE_SIZE;
         let (mut previous, mut next) = (false, false);
         ui.horizontal_wrapped(|ui| {
-            previous = secondary(
-                ui,
-                !self.page_starts.is_empty(),
-                "Previous page",
-                "Show the previous set of records.",
-            )
-            .clicked();
-            next = secondary(
-                ui,
-                page.next.is_some(),
-                "Next page",
-                "Show the next set of records.",
-            )
-            .clicked();
+            if !self.page_starts.is_empty() || page.next.is_some() {
+                previous = secondary(
+                    ui,
+                    !self.page_starts.is_empty(),
+                    "Previous page",
+                    "Show the previous set of records.",
+                )
+                .clicked();
+                next = secondary(
+                    ui,
+                    page.next.is_some(),
+                    "Next page",
+                    "Show the next set of records.",
+                )
+                .clicked();
+            }
             ui.colored_label(
                 palette(ui).muted,
                 format!(
@@ -338,7 +363,10 @@ fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
             }
             _ => None,
         },
-        Observation::Translated(_) => None,
+        Observation::Translated(_) => {
+            ui.label("Imported from V2 History");
+            None
+        }
     };
     let source = Source::of(&entry.observation);
     let facts = HistoryBrowseFacts::of(&entry.observation);
@@ -615,226 +643,4 @@ impl TableDelegate for Rows<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
-
-    use crfty_core::{
-        ExecutionSettings, NativeObservation, ObservationId, ObservationPaths, Operation, RunId,
-        ToolRevisions, UnixMillis,
-    };
-    use crfty_engine::{
-        coordinator::{EngineConfig, ToolsConfig},
-        history_store::HistoryStore,
-        tools::discovery::DiscoveryEnvironment,
-    };
-    use egui_kittest::{
-        Harness,
-        kittest::{NodeT, Queryable},
-    };
-
-    use super::*;
-
-    #[test]
-    fn shortcut_focuses_search_and_reset_clears_filters() {
-        let mut actions = Actions::default();
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(900.0, 480.0))
-            .build_ui_state(
-                |ui, view: &mut HistoryView| view.show(ui, &mut actions),
-                HistoryView {
-                    outcome: Some(HistoryOutcome::Failed),
-                    ..HistoryView::default()
-                },
-            );
-        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
-        harness.step();
-        harness.event(egui::Event::Text("demo".to_owned()));
-        harness.step();
-        assert_eq!(harness.state().search, "demo");
-        harness.get_by_label("Reset filters").click();
-        harness.step();
-        assert!(harness.state().search.is_empty());
-        assert_eq!(harness.state().outcome, None);
-    }
-
-    struct Fixture {
-        view: HistoryView,
-        engine: EngineRuntime,
-        actions: Actions,
-        changed: bool,
-    }
-
-    fn wait_for_page(
-        harness: &mut Harness<'_, Fixture>,
-        ready: impl Fn(&BrowsePage) -> bool,
-    ) -> Result<(), String> {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            harness.step();
-            let view = &harness.state().view;
-            if let Some(error) = &view.error {
-                return Err(error.clone());
-            }
-            if view.page.as_ref().is_some_and(&ready) {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        Err("History did not show the expected page".to_owned())
-    }
-
-    #[test]
-    fn desktop_browses_persisted_pages_and_hides_actions_for_sparse_rows()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let last = u64::try_from(PAGE_SIZE)? + 1;
-        let mut store = HistoryStore::open(directory.path())?;
-        for seq in 1..=last {
-            let path = (seq != last).then(|| ObservationPaths {
-                source: directory.path().join(format!("movie-{seq:03}.mkv")),
-                output: None,
-            });
-            store.record(
-                Observation::Native(Box::new(NativeObservation {
-                    run_id: RunId(seq),
-                    operation: Operation::Convert,
-                    source: None,
-                    revisions: ToolRevisions {
-                        ab_av1: "fixture".to_owned(),
-                        ffmpeg: "fixture".to_owned(),
-                        encoder: "fixture".to_owned(),
-                    },
-                    outcome: ObservedOutcome::Stopped,
-                    started_at: None,
-                    finished_at: Some(UnixMillis(seq)),
-                })),
-                path,
-                false,
-            )?;
-        }
-        drop(store);
-        let engine = EngineRuntime::start(EngineConfig {
-            data_dir: directory.path().to_path_buf(),
-            config_path: directory.path().join("config.json"),
-            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
-            execution: ExecutionSettings::default(),
-        })?;
-        let fixture = Fixture {
-            view: HistoryView {
-                outcome: Some(HistoryOutcome::Stopped),
-                ..HistoryView::default()
-            },
-            engine,
-            actions: Actions::default(),
-            changed: false,
-        };
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(900.0, 520.0))
-            .build_ui_state(
-                |ui, fixture: &mut Fixture| {
-                    fixture.view.poll(
-                        ui.ctx(),
-                        Some(&fixture.engine),
-                        std::mem::take(&mut fixture.changed),
-                        true,
-                    );
-                    fixture.view.show(ui, &mut fixture.actions);
-                },
-                fixture,
-            );
-        let first_page = |page: &BrowsePage| {
-            page.entries.first().is_some_and(|entry| {
-                entry.seq == last && entry.observation.id() == ObservationId::Native(RunId(last))
-            })
-        };
-        wait_for_page(&mut harness, first_page)?;
-        harness.get_by_label(&format!("1–{PAGE_SIZE} of {last} records"));
-        harness
-            .get_by_role_and_label(egui::Role::Row, "Path unavailable, Stopped")
-            .click();
-        harness.run();
-        harness.get_by_label("Source path unavailable");
-        assert!(harness.query_by_label("Open source").is_none());
-        assert!(harness.query_by_label("Show source folder").is_none());
-
-        harness
-            .get_by_role_and_label(egui::Role::Button, "Next page")
-            .click();
-        wait_for_page(&mut harness, |page| page.entries.len() == 1)?;
-        assert!(
-            harness
-                .get_by_role_and_label(egui::Role::Button, "Next page")
-                .accesskit_node()
-                .is_disabled()
-        );
-        harness.get_by_label(&format!("{last}–{last} of {last} records"));
-
-        harness
-            .get_by_role_and_label(egui::Role::Button, "Previous page")
-            .click();
-        wait_for_page(&mut harness, first_page)?;
-        harness
-            .get_by_role_and_label(egui::Role::Button, "Next page")
-            .click();
-        wait_for_page(&mut harness, |page| page.entries.len() == 1)?;
-        harness.state_mut().changed = true;
-        wait_for_page(&mut harness, first_page)?;
-
-        let reader = harness.state().engine.history_reader();
-        let context = harness.ctx.clone();
-        let (loaded, loaded_page) = mpsc::channel();
-        let (release, wait) = mpsc::channel::<()>();
-        let view = &mut harness.state_mut().view;
-        view.request_page();
-        view.requested = true;
-        view.task = Some(Task::spawn(
-            &context,
-            "read stale History page",
-            move || {
-                let page = reader
-                    .browse(PageRequest {
-                        order: Order::Date,
-                        direction: Direction::Descending,
-                        outcomes: Some(BTreeSet::from([HistoryOutcome::Stopped])),
-                        search: Some("movie-002".to_owned()),
-                        after: None,
-                        limit: PAGE_SIZE,
-                    })
-                    .map_err(|error| error.to_string())?;
-                loaded
-                    .send(page.matched)
-                    .map_err(|error| error.to_string())?;
-                wait.recv_timeout(Duration::from_secs(3))
-                    .map_err(|error| error.to_string())?;
-                Ok(page)
-            },
-        )?);
-        assert_eq!(loaded_page.recv_timeout(Duration::from_secs(3))?, 1);
-        harness
-            .get_by_role_and_label(egui::Role::TextInput, "Search file names")
-            .click();
-        harness.event(egui::Event::Text("MOVIE-001".to_owned()));
-        harness.step();
-        assert_eq!(harness.state().view.search, "MOVIE-001");
-        assert!(harness.state().view.page.is_none());
-        assert!(harness.state().view.reading());
-        release.send(())?;
-        wait_for_page(&mut harness, |page| page.matched == 1)?;
-        harness.get_by_role_and_label(egui::Role::Row, "movie-001.mkv, Stopped");
-
-        let view = &mut harness.state_mut().view;
-        view.page = None;
-        view.error = Some("Could not read History".to_owned());
-        harness.run();
-        harness.get_by_label("Could not read History");
-        harness
-            .get_by_role_and_label(egui::Role::Button, "Refresh History")
-            .click();
-        harness.step();
-        wait_for_page(&mut harness, |page| page.matched == 1)?;
-        Ok(())
-    }
-}
+mod tests;

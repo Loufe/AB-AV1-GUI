@@ -16,6 +16,7 @@ mod telemetry;
 use std::{
     collections::BTreeSet,
     fmt,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -23,9 +24,9 @@ use std::{
 
 use crfty_core::{
     AnalysisGenerationId, AnalysisSelection, AppSnapshot, Command, ExecutionSettings,
-    HardwareDecoder, HistoryCommand, LocatedTools, ProjectionCommand, QueueCommand, Reply,
-    SessionCommand, SettingsCommand, SystemCommand, ToolAvailability, ToolRevisions,
-    ToolVerification, ToolsCommand,
+    HardwareDecoder, LocatedTools, ProjectionCommand, QueueCommand, Reply, SessionCommand,
+    SettingsCommand, SystemCommand, ToolAvailability, ToolRevisions, ToolVerification,
+    ToolsCommand,
 };
 
 use crate::{
@@ -37,7 +38,6 @@ use crate::{
 
 use self::recovery::recover_startup;
 use self::supervision::supervise;
-use crate::clock::now_millis;
 
 /// Bound on queued events for a stalled consumer. A bulk queue addition
 /// publishes one event for the whole command.
@@ -244,6 +244,11 @@ impl EngineRuntime {
         let event_forwarder = thread::Builder::new()
             .name("crfty-event-forwarder".to_owned())
             .spawn(move || {
+                let wake_desktop = || {
+                    if catch_unwind(AssertUnwindSafe(&wake)).is_err() {
+                        tracing::error!("Desktop event wake callback panicked");
+                    }
+                };
                 let mut subscriber = Some(public_event_tx);
                 while let Ok(event) = driver_events.recv() {
                     if matches!(event, DriverEvent::ViewSnapshot(_))
@@ -262,12 +267,12 @@ impl EngineRuntime {
                             }
                             Err(mpsc::TrySendError::Disconnected(_)) => subscriber = None,
                         }
-                        wake();
+                        wake_desktop();
                     }
                 }
                 drop(subscriber);
                 drop(take_subscriber(&pending_subscriber));
-                wake();
+                wake_desktop();
             })
             .map_err(|error| {
                 EngineStartError::Failed(format!("failed to start event bridge: {error}"))
@@ -309,6 +314,8 @@ impl EngineRuntime {
         })?;
         Ok(Self {
             commands: UserCommandSender {
+                directory: data_dir.clone(),
+                lock: Arc::downgrade(&lock),
                 inner: internal_commands,
                 analysis: Arc::clone(&analysis),
             },
@@ -415,16 +422,18 @@ impl EngineRuntime {
     }
 }
 
-/// Outcome of a history import: how many records were parked and how many
-/// were skipped as duplicates of already-parked or already-adopted paths.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImportSummary {
-    pub parked: u32,
-    pub skipped: u32,
+#[derive(Debug)]
+pub enum ImportFailure {
+    Invalid(crate::history_import::ImportError),
+    Rejected,
+    Unavailable,
+    Uncertain,
 }
 
 #[derive(Clone)]
 pub struct UserCommandSender {
+    directory: PathBuf,
+    lock: std::sync::Weak<crate::lock::DataLock>,
     inner: CommandSender,
     analysis: Arc<crate::analysis::AnalysisRuntime>,
 }
@@ -532,29 +541,23 @@ impl UserCommandSender {
         }
     }
 
-    /// Read, strictly parse, and submit a history import file (see
-    /// `docs/HISTORY_IMPORT.md`). Every failure mode — unreadable or
-    /// oversized file, schema rejection, reducer rejection, degraded journal
-    /// — surfaces as a user-facing message.
-    pub fn import_history(&self, path: &Path) -> Result<ImportSummary, String> {
-        let records = crate::history_import::load_import_file(path, now_millis())
-            .map_err(|error| error.to_string())?;
-        let reply = self
-            .inner
-            .submit(Command::History(HistoryCommand::Import { records }))
-            .map_err(|error| format!("import submission failed: {error}"))?;
-        match reply {
-            Reply::Imported { parked, skipped } => Ok(ImportSummary { parked, skipped }),
-            Reply::Rejected { reason } | Reply::DurabilityUnknown { reason } => Err(reason),
-            Reply::Accepted
-            | Reply::QueueAdded(_)
-            | Reply::Statistics(_)
-            | Reply::AnalysisStarted { .. }
-            | Reply::AnalysisQueued(_)
-            | Reply::BasicScan(_)
-            | Reply::Reserved(_)
-            | Reply::Claimed(_) => Err("import command returned an invalid reply".to_owned()),
-        }
+    pub fn import_history(&self, path: &Path) -> Result<crfty_core::ImportReport, ImportFailure> {
+        let records =
+            crate::history_import::load_import_file(path).map_err(ImportFailure::Invalid)?;
+        self.inner.import(records)
+    }
+
+    pub fn read_imported_statistics(
+        &self,
+        offset: i32,
+    ) -> Result<Option<Box<crfty_core::StatisticsPayload>>, String> {
+        let lock = self.lock.upgrade().ok_or("The engine has stopped.")?;
+        HistoryReader::new(&self.directory, lock)
+            .imported_statistics(offset)
+            .map_err(|error| {
+                tracing::warn!(%error,"Could not read imported statistics");
+                "Could not read imported statistics.".to_owned()
+            })
     }
 }
 

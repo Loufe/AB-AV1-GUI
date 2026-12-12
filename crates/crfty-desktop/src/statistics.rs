@@ -6,8 +6,13 @@ use crate::{
     app::{Actions, Completion, View},
     display::{MISSING, bytes, codec, duration, signed_bytes},
     runtime::Model,
-    ui::{palette, secondary, section},
+    ui::{palette, secondary},
 };
+
+pub(crate) struct Statistics {
+    native: Box<StatisticsPayload>,
+    imported: Option<Box<StatisticsPayload>>,
+}
 
 #[derive(Default)]
 pub(crate) struct StatisticsView {
@@ -20,7 +25,7 @@ impl StatisticsView {
             self.request(ui, model, actions);
         }
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Conversion results");
+            ui.heading("Statistics");
             if secondary(
                 ui,
                 actions.can_control(),
@@ -38,7 +43,29 @@ impl StatisticsView {
         };
         egui::ScrollArea::vertical()
             .id_salt("statistics")
-            .show(ui, |ui| results(ui, statistics));
+            .show(ui, |ui| {
+                if statistics.imported.is_none()
+                    && statistics.native.runs == crfty_core::RunTotals::default()
+                    && statistics.native.converted_files == 0
+                    && statistics.native.remuxed_files == 0
+                    && statistics.native.not_worthwhile_files == 0
+                {
+                    crate::ui::empty(
+                        ui,
+                        fastframe_ui::Icon::Inbox,
+                        "No conversions yet",
+                        "Run a conversion to compare file sizes and see trends over time.",
+                    );
+                    return;
+                }
+                ui.heading("Native conversion results");
+                ui.push_id("native", |ui| show_results(ui, &statistics.native, false));
+                if let Some(imported) = &statistics.imported {
+                    ui.separator();
+                    ui.heading("Imported V2 History");
+                    ui.push_id("imported", |ui| show_results(ui, imported, true));
+                }
+            });
     }
 
     fn request(&mut self, ui: &egui::Ui, model: &Model, actions: &mut Actions) {
@@ -48,9 +75,10 @@ impl StatisticsView {
             View::Statistics,
             "read statistics",
             move |sender| {
-                sender
-                    .read_statistics(utc_offset_minutes)
-                    .map(Completion::Statistics)
+                Ok(Completion::Statistics(Statistics {
+                    native: sender.read_statistics(utc_offset_minutes)?,
+                    imported: sender.read_imported_statistics(utc_offset_minutes)?,
+                }))
             },
         ) {
             self.requested_revision = Some(model.history_revision);
@@ -58,71 +86,59 @@ impl StatisticsView {
     }
 }
 
-fn results(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
+fn show_results(ui: &mut egui::Ui, statistics: &StatisticsPayload, imported: bool) {
     let runs = &statistics.runs;
-    if statistics.converted_files == 0 {
-        if *runs == crfty_core::RunTotals::default()
-            && statistics.remuxed_files == 0
-            && statistics.not_worthwhile_files == 0
-        {
-            crate::ui::empty(
-                ui,
-                fastframe_ui::Icon::Inbox,
-                "No conversions yet",
-                "Run a conversion to compare file sizes and see trends over time.",
-            );
-            return;
-        }
-        section(
-            ui,
-            "No conversions yet",
-            "Run a conversion to compare input and output sizes and see trends over time.",
-        );
-    } else {
+    if statistics.converted_files > 0 {
         summary(ui, statistics);
         if statistics.sized_converted_files > 0 {
             charts(ui, statistics);
         }
     }
-    ui.separator();
-    ui.heading("Recorded runs");
-    ui.horizontal_wrapped(|ui| {
-        for (name, count) in [
-            ("Analyzed", runs.analyzed),
-            ("Converted", runs.converted),
-            ("Remuxed", runs.remuxed),
-            ("Not worthwhile", runs.not_worthwhile),
-            ("Skipped", runs.skipped),
-            ("Stopped", runs.stopped),
-            ("Interrupted", runs.incomplete),
-            ("Failed", runs.failed),
-        ] {
-            ui.label(
-                egui::RichText::new(format!("{name}  {count}")).color(if count == 0 {
-                    palette(ui).muted
-                } else {
-                    palette(ui).text
-                }),
-            );
+    if !imported {
+        ui.separator();
+        ui.strong("Recorded runs · Native");
+        ui.horizontal_wrapped(|ui| {
+            for (name, count) in [
+                ("Analyzed", runs.analyzed),
+                ("Converted", runs.converted),
+                ("Remuxed", runs.remuxed),
+                ("Not worthwhile", runs.not_worthwhile),
+                ("Skipped", runs.skipped),
+                ("Stopped", runs.stopped),
+                ("Interrupted", runs.incomplete),
+                ("Failed", runs.failed),
+            ] {
+                ui.label(
+                    egui::RichText::new(format!("{name}  {count}")).color(if count == 0 {
+                        palette(ui).muted
+                    } else {
+                        palette(ui).text
+                    }),
+                );
+            }
+        });
+        if statistics.converted_files == 0
+            && statistics.remuxed_files == 0
+            && statistics.not_worthwhile_files == 0
+        {
+            return;
         }
-    });
-    if statistics.converted_files == 0
-        && statistics.remuxed_files == 0
-        && statistics.not_worthwhile_files == 0
-    {
-        return;
     }
     ui.separator();
     ui.heading("File totals");
     egui::Grid::new("statistics-totals")
         .striped(true)
         .show(ui, |ui| {
-            metric(ui, "Remuxed", statistics.remuxed_files);
-            metric(
-                ui,
-                "Remux size reduction",
-                signed_bytes(statistics.remux_reduction_bytes),
-            );
+            if imported {
+                metric(ui, "Analyzed", statistics.imported_analyzed);
+            } else {
+                metric(ui, "Remuxed", statistics.remuxed_files);
+                metric(
+                    ui,
+                    "Remux size reduction",
+                    signed_bytes(statistics.remux_reduction_bytes),
+                );
+            }
             metric(ui, "Not worthwhile", statistics.not_worthwhile_files);
             metric(ui, "Processing time", duration(statistics.total_time_ms));
             if let Some(rate) = statistics.gigabytes_per_hour {

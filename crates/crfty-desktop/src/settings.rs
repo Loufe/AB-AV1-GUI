@@ -221,14 +221,11 @@ impl SettingsView {
                         }
                         ui.separator();
                         ui.strong("History");
-                        ui.add_enabled(
-                            false,
-                            egui::Checkbox::new(
-                                &mut draft.privacy.anonymize_history,
-                                "Anonymize History (unavailable)",
-                            ),
+                        ui.checkbox(
+                            &mut draft.privacy.anonymize_history,
+                            "Omit file paths from new History entries and imports",
                         );
-                        ui.label("Log privacy settings do not anonymize History records.");
+                        ui.label("Existing History and operational paths are unchanged.");
                     });
                 }
                 Category::About => {
@@ -558,7 +555,7 @@ mod tests {
         harness.get_by_label("Privacy & data").click();
         harness.run();
         harness.get_by_label("Unsaved changes");
-        harness.get_by_label("Anonymize History (unavailable)");
+        harness.get_by_label("Omit file paths from new History entries and imports");
         harness.get_by_label("Files & output").click();
         harness.run();
         assert_eq!(harness.state().category, Category::Files);

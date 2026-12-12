@@ -1,3 +1,4 @@
+use crate::ui::keys;
 mod order;
 mod toolbar;
 use order::{sort_menu, visible_rows};
@@ -128,13 +129,13 @@ impl AnalysisView {
                 has_selection: !self.table.selection.is_empty(),
             },
         );
-        let focus_filter = crate::ui::shortcut(ui, egui::Modifiers::COMMAND, egui::Key::F);
+        let focus_filter = keys::pressed(ui, keys::FIND);
         ui.horizontal_wrapped(|ui| {
             let filter = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .id(filter_id)
-                        .hint_text("Filter files or folders   Ctrl+F"),
+                        .hint_text(keys::hint(ui, keys::FIND, "Filter files or folders")),
                 )
                 .accessible_name("Filter");
             if focus_filter {
@@ -617,7 +618,7 @@ mod tests {
                             input_size,
                             output_size,
                             decided_at: crfty_core::UnixMillis(0),
-                            source_run: None,
+                            source_run: crfty_core::RunId(1),
                         },
                     },
                     historical: crfty_core::HistoricalLevel::Converted,

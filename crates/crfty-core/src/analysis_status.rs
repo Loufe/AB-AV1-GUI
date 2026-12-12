@@ -10,10 +10,9 @@ use std::collections::BTreeSet;
 use crate::{
     AnalysisDelta, AnalysisFileScan, AnalysisIntent, AnalysisResult, AnalysisRow, AnalysisRowEntry,
     AppState, Applied, ContentKey, Crf, DurableDelta, DurationMs, EphemeralDelta,
-    ExecutionUnavailable, FileRecord, JobAction, Operation, OverwriteDecision, ParkedStatus,
-    QualityMetric, QualityScore, QualityTarget, RunId, SkipReason, UnixMillis, Verdict,
-    VerdictKind, VideoMeta, compose_execution, fold_analysis, select_job_action,
-    validate_analysis_mutation,
+    ExecutionUnavailable, FileRecord, JobAction, Operation, OverwriteDecision, QualityMetric,
+    QualityScore, QualityTarget, RunId, SkipReason, UnixMillis, Verdict, VerdictKind, VideoMeta,
+    compose_execution, fold_analysis, select_job_action, validate_analysis_mutation,
 };
 
 /// Rows refreshed by one command are published in batches of this size, the
@@ -54,8 +53,7 @@ pub enum ReuseStanding {
 }
 
 /// The highest tier the content is known to have reached, from native
-/// searches, verdicts, and imported provenance alike. Never below
-/// `applicable`.
+/// searches and verdicts. Never below `applicable`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HistoricalLevel {
     Scanned,
@@ -93,9 +91,8 @@ impl SearchPrediction {
     }
 }
 
-/// The measured summary of the conversion that decided the content. Every
-/// measurement is nullable because an imported or crash-recovered verdict
-/// cannot honestly supply it.
+/// The measured summary of the conversion that decided the content. A
+/// crash-recovered verdict may be missing measurements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversionSummary {
     Encoded {
@@ -107,13 +104,13 @@ pub enum ConversionSummary {
         score: Option<QualityScore>,
         target: Option<QualityTarget>,
         decided_at: UnixMillis,
-        source_run: Option<RunId>,
+        source_run: RunId,
     },
     Remuxed {
         input_size: Option<u64>,
         output_size: Option<u64>,
         decided_at: UnixMillis,
-        source_run: Option<RunId>,
+        source_run: RunId,
     },
 }
 
@@ -320,13 +317,6 @@ fn historical_level(record: Option<&FileRecord>) -> HistoricalLevel {
     if !record.analyses.is_empty() {
         level = level.max(HistoricalLevel::Analyzed);
     }
-    if let Some(imported) = &record.imported {
-        level = level.max(match imported.record.status {
-            ParkedStatus::Scanned => HistoricalLevel::Scanned,
-            ParkedStatus::Analyzed | ParkedStatus::NotWorthwhile => HistoricalLevel::Analyzed,
-            ParkedStatus::Converted => HistoricalLevel::Converted,
-        });
-    }
     if let Some(verdict) = &record.verdict {
         level = level.max(match verdict.kind {
             VerdictKind::Converted { .. } | VerdictKind::Remuxed { .. } => {
@@ -394,9 +384,6 @@ pub(crate) fn refresh_scope(state: &AppState, applied: &Applied, everything: boo
                 {
                     keys.insert(content_key);
                 }
-            }
-            DurableDelta::ParkedAdopted { content_key, .. } => {
-                keys.insert(content_key.clone());
             }
             _ => {}
         }
@@ -498,9 +485,8 @@ mod tests {
     use super::*;
     use crate::{
         AnalysisProfile, AudioCodec, AudioStreamMeta, DecodeMode, DurationMs, ExecutionSettings,
-        HardwareDecoder, ImportPath, ImportedHistoryRecord, ImportedProvenance, LocatedTool,
-        LocatedTools, MediaContainer, Settings, ToolAvailability, ToolRevisions, ToolSource,
-        ToolVerification, VideoCodec,
+        HardwareDecoder, LocatedTool, LocatedTools, MediaContainer, Settings, ToolAvailability,
+        ToolRevisions, ToolSource, ToolVerification, VideoCodec,
     };
 
     fn located(verification: ToolVerification) -> ToolAvailability {
@@ -622,7 +608,7 @@ mod tests {
         if let Some(record) = state.durable.records.get_mut(content_key) {
             record.verdict = Some(Verdict {
                 kind,
-                source_run: Some(RunId(7)),
+                source_run: RunId(7),
                 decided_at: UnixMillis(2),
             });
         }
@@ -630,7 +616,7 @@ mod tests {
 
     fn converted_kind() -> VerdictKind {
         VerdictKind::Converted {
-            output_content_key: Some(key("output")),
+            output_content_key: key("output"),
             input_size: Some(1_000),
             output_size: Some(400),
             encoding_time: Some(DurationMs(90_000)),
@@ -638,29 +624,6 @@ mod tests {
             metric: crate::QualityMetric::Vmaf,
             score: Some(QualityScore(9_550)),
             target: Some(QualityTarget(95)),
-        }
-    }
-
-    fn imported(status: ParkedStatus) -> ImportedProvenance {
-        ImportedProvenance {
-            import_path: ImportPath("/videos/movie.mkv".to_owned()),
-            record: ImportedHistoryRecord {
-                status,
-                size: None,
-                modified_ns: None,
-                video_codec: None,
-                width: None,
-                height: None,
-                duration_ms: None,
-                output_size: None,
-                encoding_time: None,
-                crf: None,
-                vmaf: None,
-                target: None,
-                requested_target: None,
-                floor_target: None,
-                decided_at: UnixMillis(1),
-            },
         }
     }
 
@@ -877,7 +840,7 @@ mod tests {
                     score: Some(QualityScore(9_550)),
                     target: Some(QualityTarget(95)),
                     decided_at: UnixMillis(2),
-                    source_run: Some(RunId(7)),
+                    source_run: RunId(7),
                 }
             }
         );
@@ -887,7 +850,7 @@ mod tests {
             status.convert,
             RowEligibility::Skip {
                 reason: SkipReason::ProbableDuplicate {
-                    source_run: Some(RunId(7)),
+                    source_run: RunId(7),
                 }
             }
         );
@@ -909,7 +872,7 @@ mod tests {
                     input_size: Some(1_000),
                     output_size: Some(900),
                     decided_at: UnixMillis(2),
-                    source_run: Some(RunId(7)),
+                    source_run: RunId(7),
                 }
             }
         );
@@ -948,7 +911,7 @@ mod tests {
             status.convert,
             RowEligibility::Skip {
                 reason: SkipReason::NotWorthwhile {
-                    source_run: Some(RunId(7)),
+                    source_run: RunId(7),
                 }
             }
         );
@@ -998,32 +961,6 @@ mod tests {
     }
 
     #[test]
-    fn imported_provenance_raises_only_historical() {
-        let cases = [
-            (ParkedStatus::Scanned, HistoricalLevel::Scanned),
-            (ParkedStatus::Analyzed, HistoricalLevel::Analyzed),
-            (ParkedStatus::NotWorthwhile, HistoricalLevel::Analyzed),
-            (ParkedStatus::Converted, HistoricalLevel::Converted),
-        ];
-        for (status, historical) in cases {
-            let mut state = state_with(verified(&[]));
-            let content_key = insert_record(&mut state, "movie", hd());
-            if let Some(record) = state.durable.records.get_mut(&content_key) {
-                record.imported = Some(imported(status));
-            }
-            let projected = scanned_status(&state, &content_key, &hd());
-            assert_eq!(
-                projected.applicable,
-                ApplicableLevel::Scanned {
-                    reuse: ReuseStanding::Unanalyzed
-                }
-            );
-            assert_eq!(projected.historical, historical);
-            assert_eq!(projected.convert, RowEligibility::Eligible);
-        }
-    }
-
-    #[test]
     fn a_settled_output_reports_the_source_conversion_and_its_own_eligibility() {
         let mut state = state_with(verified(&[]));
         let source = insert_record(&mut state, "source", hd());
@@ -1064,7 +1001,7 @@ mod tests {
     }
 
     #[test]
-    fn applicable_never_exceeds_historical_and_imports_never_raise_it() {
+    fn applicable_never_exceeds_historical() {
         fn rank(level: &ApplicableLevel) -> HistoricalLevel {
             match level {
                 ApplicableLevel::Scanned { .. } => HistoricalLevel::Scanned,
@@ -1086,47 +1023,29 @@ mod tests {
                 floor: QualityTarget(90),
             }),
         ];
-        let imports = [
-            None,
-            Some(ParkedStatus::Scanned),
-            Some(ParkedStatus::Analyzed),
-            Some(ParkedStatus::NotWorthwhile),
-            Some(ParkedStatus::Converted),
-        ];
         let toolchains = [verified(&[]), located(ToolVerification::Pending)];
         // 0: no search, 1: a reusable search, 2: a search under another profile.
         for search in 0..3_u8 {
             for verdict in &verdicts {
-                for import in imports {
-                    for tools in &toolchains {
-                        let mut state = state_with(tools.clone());
-                        let content_key = insert_record(&mut state, "movie", hd());
-                        let mut result = result_for(&ExecutionSettings::default());
-                        let reference = state_with(verified(&[]));
-                        let execution = composed(&reference, &VideoCodec::H264);
-                        match search {
-                            1 => result.profile = execution.profile.clone(),
-                            2 => result.profile.preset = 1,
-                            _ => {}
-                        }
-                        if search > 0 {
-                            record_result(&mut state, &content_key, result);
-                        }
-                        if let Some(kind) = verdict {
-                            set_verdict(&mut state, &content_key, kind.clone());
-                        }
-                        let without_import = scanned_status(&state, &content_key, &hd());
-                        if let (Some(status), Some(record)) =
-                            (import, state.durable.records.get_mut(&content_key))
-                        {
-                            record.imported = Some(imported(status));
-                        }
-                        let status = scanned_status(&state, &content_key, &hd());
-                        assert!(rank(&status.applicable) <= status.historical, "{status:?}");
-                        assert_eq!(status.applicable, without_import.applicable);
-                        assert_eq!(status.analyze, without_import.analyze);
-                        assert_eq!(status.convert, without_import.convert);
+                for tools in &toolchains {
+                    let mut state = state_with(tools.clone());
+                    let content_key = insert_record(&mut state, "movie", hd());
+                    let mut result = result_for(&ExecutionSettings::default());
+                    let reference = state_with(verified(&[]));
+                    let execution = composed(&reference, &VideoCodec::H264);
+                    match search {
+                        1 => result.profile = execution.profile.clone(),
+                        2 => result.profile.preset = 1,
+                        _ => {}
                     }
+                    if search > 0 {
+                        record_result(&mut state, &content_key, result);
+                    }
+                    if let Some(kind) = verdict {
+                        set_verdict(&mut state, &content_key, kind.clone());
+                    }
+                    let status = scanned_status(&state, &content_key, &hd());
+                    assert!(rank(&status.applicable) <= status.historical, "{status:?}");
                 }
             }
         }
@@ -1158,19 +1077,32 @@ mod tests {
             RefreshScope::Everything
         );
         applied.ephemeral.clear();
-        applied.durable.push(DurableDelta::ParkedAdopted {
-            import_path: ImportPath("/videos/movie.mkv".to_owned()),
-            content_key: key("adopted"),
-            imported: imported(ParkedStatus::Analyzed).record,
-            verdict: None,
+        let metadata = hd();
+        applied.durable.push(DurableDelta::MediaObserved {
+            observation: Box::new(crate::MediaObservation {
+                changed_ns: None,
+                path_hash: crate::PathHash("movie".to_owned()),
+                binding: crate::PathBinding {
+                    content_key: key("observed"),
+                    identity: crate::DestructiveIdentity {
+                        file_id: crate::FileSystemId::Unix {
+                            device: 1,
+                            inode: 2,
+                        },
+                        size: metadata.size_bytes,
+                        modified_ns: None,
+                    },
+                },
+                metadata,
+            }),
         });
         assert_eq!(
             refresh_scope(&state, &applied, false),
-            RefreshScope::Content(BTreeSet::from([key("adopted")]))
+            RefreshScope::Content(BTreeSet::from([key("observed")]))
         );
         let scope = refresh_scope(&state, &applied, false);
         assert!(scope.covers(&ScanFacts::SettledOutput {
-            source_content_key: &key("adopted"),
+            source_content_key: &key("observed"),
             output_content_key: &key("other"),
             metadata: None,
         }));

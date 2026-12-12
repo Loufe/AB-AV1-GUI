@@ -17,9 +17,8 @@ use std::collections::BTreeMap;
 
 use crate::{
     AnalysisResult, AudioCodec, CompletionEvidence, ContentKey, ConversionRun, Crf, DurableState,
-    DurationMs, FailureKind, FileRecord, ImportedHistoryRecord, ItemOutcome, JobPhase,
-    MediaContainer, MetricScore, ParkedStatus, QualityMetric, QualityTarget, RunId, UnixMillis,
-    VerdictKind, VideoCodec,
+    FailureKind, FileRecord, ItemOutcome, JobPhase, MediaContainer, MetricScore, QualityMetric,
+    QualityTarget, RunId, UnixMillis, VerdictKind, VideoCodec,
 };
 
 const MILLIS_PER_DAY: i128 = 86_400_000;
@@ -41,28 +40,6 @@ fn collect_stat_facts(observations: &[crate::NativeObservation]) -> Vec<crate::S
     facts.into_values().collect()
 }
 
-/// The encode time, CRF, and quality a converted verdict carries for
-/// consumers whose deciding run is gone.
-fn carried_summary(kind: &VerdictKind) -> (Option<DurationMs>, Option<Crf>, Option<MetricScore>) {
-    match kind {
-        VerdictKind::Converted {
-            encoding_time,
-            crf,
-            metric,
-            score,
-            ..
-        } => (
-            *encoding_time,
-            *crf,
-            score.map(|score| MetricScore {
-                metric: *metric,
-                score,
-            }),
-        ),
-        VerdictKind::Remuxed { .. } | VerdictKind::NotWorthwhile { .. } => (None, None, None),
-    }
-}
-
 fn analysis_quality(analysis: &AnalysisResult) -> MetricScore {
     MetricScore {
         metric: analysis.profile.metric,
@@ -70,18 +47,8 @@ fn analysis_quality(analysis: &AnalysisResult) -> MetricScore {
     }
 }
 
-fn imported_quality(imported: &ImportedHistoryRecord) -> Option<MetricScore> {
-    imported.vmaf.map(|score| MetricScore {
-        metric: ImportedHistoryRecord::METRIC,
-        score,
-    })
-}
-
 /// Input/output sizes for the run backing a verdict. Live evidence is the
-/// authority; a crash-recovered success carries no sizes, so the settled
-/// output transaction supplies them; failing that, the verdict-carried
-/// summary covers adopted verdicts with no backing run, and the record's
-/// inspected size covers the input while the output stays unknown.
+/// authority. For recovered success the output transaction supplies the sizes.
 fn joined_sizes(
     verdict: &crate::Verdict,
     run: Option<&ConversionRun>,
@@ -105,9 +72,7 @@ fn joined_sizes(
             CompletionEvidence::RecoveredAtStartup => {}
         }
     }
-    if let Some(run_id) = verdict.source_run
-        && let Some(transaction) = state.outputs.get(&run_id)
-    {
+    if let Some(transaction) = state.outputs.get(&verdict.source_run) {
         // Promoted, not settled: the artifact is on disk at its final path
         // even while a replace-mode retirement is still pending, and the size
         // shown for the verdict should not blank out during that window.
@@ -118,23 +83,7 @@ fn joined_sizes(
             return (Some(transaction.input_identity.size), output);
         }
     }
-    let (carried_input, carried_output) = match &verdict.kind {
-        VerdictKind::Converted {
-            input_size,
-            output_size,
-            ..
-        }
-        | VerdictKind::Remuxed {
-            input_size,
-            output_size,
-            ..
-        } => (*input_size, *output_size),
-        VerdictKind::NotWorthwhile { .. } => (None, None),
-    };
-    (
-        carried_input.or(Some(record.metadata.size_bytes)),
-        carried_output,
-    )
+    (Some(record.metadata.size_bytes), None)
 }
 
 pub(crate) fn phase_totals(run: Option<&ConversionRun>) -> (u64, u64) {
@@ -182,6 +131,7 @@ pub struct CumulativeReductionPoint {
 pub struct StatisticsPayload {
     /// The requester-supplied offset the calendar bucketing used.
     pub utc_offset_minutes: i32,
+    pub imported_analyzed: u32,
     pub converted_files: u32,
     /// Converted facts that carried both sizes and therefore contribute to
     /// output-size reduction totals, bins, and the cumulative series.
@@ -222,15 +172,8 @@ pub struct StatisticsPayload {
 #[must_use]
 pub(crate) fn statistics(state: &DurableState, utc_offset_minutes: i32) -> StatisticsPayload {
     let observations = crate::observations(state);
-    let imports = state
-        .records
-        .values()
-        .filter_map(|record| record.imported.as_ref().map(|imported| &imported.record))
-        .chain(state.parked.values())
-        .filter_map(ImportedHistoryRecord::imported_fact);
     statistics_from_observations(
         &observations,
-        imports,
         crate::observation::run_totals(state),
         utc_offset_minutes,
     )
@@ -238,7 +181,6 @@ pub(crate) fn statistics(state: &DurableState, utc_offset_minutes: i32) -> Stati
 
 fn statistics_from_observations(
     observations: &[crate::NativeObservation],
-    imports: impl IntoIterator<Item = crate::ImportedFact>,
     runs: crate::RunTotals,
     utc_offset_minutes: i32,
 ) -> StatisticsPayload {
@@ -246,14 +188,30 @@ fn statistics_from_observations(
     for fact in collect_stat_facts(observations) {
         accumulator.add_native(&fact);
     }
-    for imported in imports {
-        accumulator.add_imported(&imported);
-    }
     accumulator.finish(runs)
+}
+
+/// Aggregate translated facts independently of native runs.
+pub struct ImportedStatistics(StatisticsAccumulator);
+
+impl ImportedStatistics {
+    pub fn new(offset: i32) -> Self {
+        Self(StatisticsAccumulator::new(offset))
+    }
+    pub fn add(&mut self, fact: &crate::ImportedFact) {
+        self.0.add_imported(fact);
+    }
+    pub fn finish(self) -> Option<StatisticsPayload> {
+        (self.0.converted_files > 0
+            || self.0.not_worthwhile_files > 0
+            || self.0.imported_analyzed > 0)
+            .then(|| self.0.finish(crate::RunTotals::default()))
+    }
 }
 
 struct StatisticsAccumulator {
     utc_offset_minutes: i32,
+    imported_analyzed: u32,
     converted_files: u32,
     sized_converted_files: u32,
     remuxed_files: u32,
@@ -290,6 +248,7 @@ impl StatisticsAccumulator {
     fn new(utc_offset_minutes: i32) -> Self {
         Self {
             utc_offset_minutes,
+            imported_analyzed: 0,
             converted_files: 0,
             sized_converted_files: 0,
             remuxed_files: 0,
@@ -359,7 +318,9 @@ impl StatisticsAccumulator {
             crate::ImportedKind::NotWorthwhile { .. } => {
                 self.not_worthwhile_files = self.not_worthwhile_files.saturating_add(1);
             }
-            crate::ImportedKind::Analyzed { .. } => {}
+            crate::ImportedKind::Analyzed { .. } => {
+                self.imported_analyzed = self.imported_analyzed.saturating_add(1)
+            }
         }
     }
 
@@ -469,6 +430,7 @@ impl StatisticsAccumulator {
 
         StatisticsPayload {
             utc_offset_minutes: self.utc_offset_minutes,
+            imported_analyzed: self.imported_analyzed,
             converted_files: self.converted_files,
             sized_converted_files: self.sized_converted_files,
             remuxed_files: self.remuxed_files,
@@ -556,21 +518,13 @@ pub enum HistoryStatus {
     Incomplete,
 }
 
-/// Stable identity for either an observed content row or an unresolved
-/// imported path row.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum HistoryRowKey {
-    Content(ContentKey),
-    Parked(crate::ImportPath),
-}
-
-/// One History row per native/adopted content or reportable parked import.
+/// One History row per native content key.
 /// Facts only — units, prefixes, and labels are presentation. Native width
 /// and height are post-rotation. Bitrate is derived in views from size and
 /// duration, matching the [`crate::VideoMeta`] contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRow {
-    pub key: HistoryRowKey,
+    pub key: ContentKey,
     pub status: HistoryStatus,
     pub source_run: Option<RunId>,
     pub happened_at: Option<UnixMillis>,
@@ -620,18 +574,7 @@ pub fn history_rows(state: &DurableState) -> Vec<HistoryRow> {
     let mut rows = Vec::new();
     for (content_key, record) in &state.records {
         let row = if let Some(verdict) = &record.verdict {
-            if verdict.source_run.is_none()
-                && let Some(imported) = &record.imported
-                && let Some(status) = imported_status(&imported.record)
-            {
-                imported_row(
-                    HistoryRowKey::Content(content_key.clone()),
-                    &imported.record,
-                    status,
-                )
-            } else {
-                verdict_row(content_key, record, verdict, state)
-            }
+            verdict_row(content_key, record, verdict, state)
         } else if let Some((run_id, run)) = latest_interruption.get(content_key) {
             interruption_row(content_key, record, *run_id, run)
         } else if !record.analyses.is_empty() {
@@ -640,27 +583,10 @@ pub fn history_rows(state: &DurableState) -> Vec<HistoryRow> {
                 record,
                 latest_analysis.get(content_key).copied(),
             )
-        } else if let Some(imported) = &record.imported
-            && let Some(status) = imported_status(&imported.record)
-        {
-            imported_row(
-                HistoryRowKey::Content(content_key.clone()),
-                &imported.record,
-                status,
-            )
         } else {
             continue;
         };
         rows.push(row);
-    }
-    for (import_path, imported) in &state.parked {
-        if let Some(status) = imported_status(imported) {
-            rows.push(imported_row(
-                HistoryRowKey::Parked(import_path.clone()),
-                imported,
-                status,
-            ));
-        }
     }
     rows
 }
@@ -668,7 +594,7 @@ pub fn history_rows(state: &DurableState) -> Vec<HistoryRow> {
 fn base_row(content_key: &ContentKey, record: &FileRecord, status: HistoryStatus) -> HistoryRow {
     let (width, height) = record.metadata.post_rotation_dimensions();
     HistoryRow {
-        key: HistoryRowKey::Content(content_key.clone()),
+        key: content_key.clone(),
         status,
         source_run: None,
         happened_at: None,
@@ -712,29 +638,22 @@ fn verdict_row(
             floor: *floor,
         },
     };
-    let run = verdict
-        .source_run
-        .and_then(|run_id| state.conversion_runs.get(&run_id));
+    let run = state.conversion_runs.get(&verdict.source_run);
     let (input_size, output_size) = joined_sizes(verdict, run, state, record);
     let analysis = run
         .and_then(|run| run.analysis.as_ref())
         .filter(|_| status == HistoryStatus::Converted);
-    let (carried_time, carried_crf, carried_quality) = carried_summary(&verdict.kind);
     let mut row = base_row(content_key, record, status);
-    row.source_run = verdict.source_run;
+    row.source_run = Some(verdict.source_run);
     row.happened_at = Some(
         run.and_then(|run| run.finished_at)
             .unwrap_or(verdict.decided_at),
     );
     row.input_size_bytes = input_size;
     row.output_size_bytes = output_size;
-    row.encoding_time_ms = run
-        .map(|run| phase_totals(Some(run)).1)
-        .or(carried_time.map(|duration| duration.0));
-    row.quality = analysis.map(analysis_quality).or(carried_quality);
-    row.crf = analysis
-        .map(|analysis| analysis.measurement.crf)
-        .or(carried_crf);
+    row.encoding_time_ms = run.map(|run| phase_totals(Some(run)).1);
+    row.quality = analysis.map(analysis_quality);
+    row.crf = analysis.map(|analysis| analysis.measurement.crf);
     row
 }
 
@@ -773,10 +692,8 @@ fn analyzed_row(
     latest: Option<(RunId, &AnalysisResult)>,
 ) -> HistoryRow {
     let mut row = base_row(content_key, record, HistoryStatus::Analyzed);
-    // Prefer the analysis attached to the latest run; a record can also carry
-    // analyses with no surviving run (future legacy adoption), in which case
-    // the deterministic last index entry — highest profile, highest target —
-    // stands in.
+    // Without a surviving run, the last index entry gives a deterministic
+    // choice by profile and target.
     let analysis = latest.map(|(_, analysis)| analysis).or_else(|| {
         record
             .analyses
@@ -790,46 +707,6 @@ fn analyzed_row(
     row
 }
 
-fn imported_status(imported: &ImportedHistoryRecord) -> Option<HistoryStatus> {
-    match imported.status {
-        ParkedStatus::Converted => Some(HistoryStatus::Converted),
-        ParkedStatus::NotWorthwhile => {
-            let (requested, floor) = imported.not_worthwhile_range();
-            Some(HistoryStatus::NotWorthwhile {
-                metric: ImportedHistoryRecord::METRIC,
-                requested,
-                floor,
-            })
-        }
-        ParkedStatus::Analyzed => Some(HistoryStatus::Analyzed),
-        ParkedStatus::Scanned => None,
-    }
-}
-
-fn imported_row(
-    key: HistoryRowKey,
-    imported: &ImportedHistoryRecord,
-    status: HistoryStatus,
-) -> HistoryRow {
-    HistoryRow {
-        key,
-        status,
-        source_run: None,
-        happened_at: Some(imported.decided_at),
-        codec: imported.video_codec.clone(),
-        container: None,
-        width: imported.width,
-        height: imported.height,
-        duration_ms: imported.duration_ms,
-        audio: None,
-        input_size_bytes: imported.size,
-        output_size_bytes: imported.output_size,
-        encoding_time_ms: imported.encoding_time.map(|duration| duration.0),
-        quality: imported_quality(imported),
-        crf: imported.crf,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -841,25 +718,17 @@ mod tests {
         analysis, assessed_observations, finished_run, identity, key, live, meta,
     };
     use crate::{
-        ArtifactIdentity, CompletionEvidence, Crf, DurableDelta, DurableState, DurationMs,
-        FailureFacts, FileRecord, FileTimeNs, ImportPath, ImportedHistoryRecord, ItemOutcome,
-        OutputState, OutputTransaction, ParkedStatus, QualityScore, QualityTarget, Replacement,
-        RunId, RunTotals, UnixMillis, Verdict, VerdictKind, VideoCodec,
+        ArtifactIdentity, CompletionEvidence, Crf, DurableState, DurationMs, FailureFacts,
+        FileRecord, ItemOutcome, OutputState, OutputTransaction, QualityScore, QualityTarget,
+        Replacement, RunId, RunTotals, UnixMillis, Verdict, VerdictKind, VideoCodec,
     };
 
     const DAY_MS: u64 = 86_400_000;
 
     fn assessed_statistics(state: &DurableState, utc_offset_minutes: i32) -> StatisticsPayload {
         let observations = assessed_observations(state);
-        let imports = state
-            .records
-            .values()
-            .filter_map(|record| record.imported.as_ref().map(|imported| &imported.record))
-            .chain(state.parked.values())
-            .filter_map(ImportedHistoryRecord::imported_fact);
         statistics_from_observations(
             &observations,
-            imports,
             crate::observation::run_totals(state),
             utc_offset_minutes,
         )
@@ -867,43 +736,6 @@ mod tests {
 
     fn converted(evidence: CompletionEvidence) -> ItemOutcome {
         ItemOutcome::Converted(evidence)
-    }
-
-    fn imported(status: ParkedStatus, codec: Option<VideoCodec>) -> ImportedHistoryRecord {
-        ImportedHistoryRecord {
-            status,
-            size: Some(10_000),
-            modified_ns: Some(FileTimeNs(1)),
-            video_codec: codec,
-            width: Some(1_280),
-            height: Some(720),
-            duration_ms: Some(60_000),
-            output_size: Some(4_000),
-            encoding_time: Some(DurationMs(120_000)),
-            crf: Some(Crf(30_000)),
-            vmaf: Some(QualityScore(9_512)),
-            target: Some(QualityTarget(95)),
-            requested_target: Some(QualityTarget(94)),
-            floor_target: Some(QualityTarget(91)),
-            decided_at: UnixMillis(DAY_MS * 20_000),
-        }
-    }
-
-    fn adopted_verdict(imported: &ImportedHistoryRecord) -> Verdict {
-        Verdict {
-            kind: VerdictKind::Converted {
-                output_content_key: None,
-                input_size: imported.size,
-                output_size: imported.output_size,
-                encoding_time: imported.encoding_time,
-                crf: imported.crf,
-                metric: crate::QualityMetric::Vmaf,
-                score: imported.vmaf,
-                target: imported.target,
-            },
-            source_run: None,
-            decided_at: imported.decided_at,
-        }
     }
 
     /// A state with one converted content per (input, output) pair, finished
@@ -917,7 +749,7 @@ mod tests {
             let mut record = FileRecord::new(meta(VideoCodec::Hevc, *input));
             record.verdict = Some(Verdict {
                 kind: VerdictKind::Converted {
-                    output_content_key: Some(key(&format!("output-{run:04}"))),
+                    output_content_key: key(&format!("output-{run:04}")),
                     input_size: None,
                     output_size: None,
                     encoding_time: None,
@@ -926,7 +758,7 @@ mod tests {
                     score: None,
                     target: None,
                 },
-                source_run: Some(RunId(run)),
+                source_run: RunId(run),
                 decided_at: finished,
             });
             state.records.insert(content_key.clone(), record);
@@ -980,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn file_counts_use_the_latest_decisive_observation_and_keep_imports_separate() {
+    fn file_counts_use_the_latest_decisive_observation() {
         let mut state = converted_state(&[(10_000, 4_000)], DAY_MS * 20_000);
         let content_key = key("content-0001");
         for (run_id, outcome) in [
@@ -1000,27 +832,10 @@ mod tests {
         if let Some(record) = state.records.get_mut(&content_key) {
             record.verdict = None;
             record.metadata = meta(VideoCodec::Av1, 1);
-            record.imported = Some(crate::ImportedProvenance {
-                import_path: ImportPath("/fixtures/imported.mkv".to_owned()),
-                record: imported(ParkedStatus::Converted, Some(VideoCodec::H264)),
-            });
         }
         let payload = assessed_statistics(&state, 0);
-        assert_eq!(payload.converted_files, 2);
-        assert_eq!(payload.total_reduction_bytes, 13_000);
-        assert_eq!(
-            payload.codecs,
-            vec![
-                CodecCount {
-                    codec: VideoCodec::H264,
-                    count: 1
-                },
-                CodecCount {
-                    codec: VideoCodec::Hevc,
-                    count: 1
-                }
-            ]
-        );
+        assert_eq!(payload.converted_files, 1);
+        assert_eq!(payload.total_reduction_bytes, 7000);
         assert_eq!(payload.runs.converted, 2);
         assert_eq!(payload.runs.failed, 1);
         assert_eq!(payload.runs.stopped, 1);
@@ -1034,7 +849,7 @@ mod tests {
         for observation in &mut observations {
             observation.finished_at = None;
         }
-        let payload = statistics_from_observations(&observations, [], RunTotals::default(), 0);
+        let payload = statistics_from_observations(&observations, RunTotals::default(), 0);
         assert_eq!(payload.total_reduction_bytes, 6_000);
         assert_eq!(payload.total_time_ms, 300_000);
         assert_eq!(payload.first_epoch_day, None);
@@ -1070,7 +885,7 @@ mod tests {
                 }
             }
         }
-        let payload = statistics_from_observations(&observations, [], RunTotals::default(), 0);
+        let payload = statistics_from_observations(&observations, RunTotals::default(), 0);
         assert_eq!(payload.converted_files, 3);
         assert_eq!(payload.sized_converted_files, 2);
         assert_eq!(payload.total_input_bytes, 2 * GIB);
@@ -1078,20 +893,43 @@ mod tests {
         assert_eq!(payload.gigabytes_per_hour, Some(0.5));
     }
 
+    fn imported(codec: Option<VideoCodec>, sizes: bool, time: bool) -> crate::ImportedFact {
+        crate::ImportedFact {
+            source: crate::TranslatedSource {
+                codec,
+                width: None,
+                height: None,
+                duration_ms: None,
+                size_bytes: Some(1_073_741_824),
+            },
+            metric: QualityMetric::Vmaf,
+            updated_at: None,
+            kind: crate::ImportedKind::Converted {
+                quality: crate::TranslatedQuality {
+                    crf: None,
+                    score: Some(QualityScore(9512)),
+                    target: None,
+                },
+                sizes: sizes.then_some(crate::MeasuredSizes {
+                    input: 1_073_741_824,
+                    output: 500_000_000,
+                }),
+                encode_duration: time.then_some(DurationMs(3_600_000)),
+            },
+        }
+    }
+
     #[test]
     fn throughput_excludes_sparse_imports_without_discarding_their_known_totals() {
-        let mut sized = imported(ParkedStatus::Converted, None);
-        sized.size = Some(1_073_741_824);
-        sized.output_size = Some(500_000_000);
-        sized.encoding_time = Some(DurationMs(3_600_000));
-        let mut no_time = sized.clone();
-        no_time.encoding_time = None;
-        let mut no_sizes = sized.clone();
-        no_sizes.output_size = None;
-        let imports = [sized, no_time, no_sizes]
-            .into_iter()
-            .filter_map(|record| record.imported_fact());
-        let payload = statistics_from_observations(&[], imports, RunTotals::default(), 0);
+        let mut totals = ImportedStatistics::new(0);
+        for (sizes, time) in [(true, true), (true, false), (false, true)] {
+            totals.add(&imported(None, sizes, time));
+        }
+        let Some(payload) = totals.finish() else {
+            panic!("missing imported facts")
+        };
+        assert_eq!(payload.runs, RunTotals::default());
+        assert_eq!(payload.first_epoch_day, None);
         assert_eq!(payload.converted_files, 3);
         assert_eq!(payload.total_input_bytes, 2 * 1_073_741_824);
         assert_eq!(payload.total_time_ms, 7_200_000);
@@ -1099,210 +937,16 @@ mod tests {
     }
 
     #[test]
-    fn imported_facts_keep_sparse_measurements_without_entering_native_accessors() {
-        let mut summary = imported(ParkedStatus::Converted, None);
-        summary.output_size = None;
-        let Some(fact) = summary.imported_fact() else {
-            panic!("converted import is reportable");
-        };
-        let payload = statistics_from_observations(&[], [fact], RunTotals::default(), 0);
-        assert_eq!(payload.converted_files, 1);
-        assert_eq!(payload.sized_converted_files, 0);
-        assert_eq!(payload.total_time_ms, 120_000);
-        assert!(payload.codecs.is_empty());
-        assert_eq!(payload.crf.map(|spread| spread.average), Some(30.0));
-        summary.status = ParkedStatus::Scanned;
-        assert!(summary.imported_fact().is_none());
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn parked_imports_project_complete_sparse_history_and_statistics() {
-        let mut state = DurableState::default();
-        state.parked.insert(
-            ImportPath("c:/history/analyzed.mkv".to_owned()),
-            imported(ParkedStatus::Analyzed, Some(VideoCodec::Hevc)),
-        );
-        state.parked.insert(
-            ImportPath("c:/history/converted.mkv".to_owned()),
-            imported(ParkedStatus::Converted, Some(VideoCodec::H264)),
-        );
-        state.parked.insert(
-            ImportPath("c:/history/declined.mkv".to_owned()),
-            imported(ParkedStatus::NotWorthwhile, Some(VideoCodec::Vp9)),
-        );
-        state.parked.insert(
-            ImportPath("c:/history/scanned.mkv".to_owned()),
-            imported(ParkedStatus::Scanned, None),
-        );
-
-        let payload = assessed_statistics(&state, 0);
-        assert_eq!(payload.converted_files, 1);
-        assert_eq!(payload.sized_converted_files, 1);
-        assert_eq!(payload.not_worthwhile_files, 1);
-        assert_eq!(payload.total_reduction_bytes, 6_000);
-        assert_eq!(payload.total_time_ms, 120_000);
-        assert_eq!(payload.runs, RunTotals::default());
-
-        let rows = history_rows(&state);
-        assert_eq!(rows.len(), 3);
-        assert!(rows.iter().all(|row| row.source_run.is_none()));
-        let analyzed = rows
-            .iter()
-            .find(|row| row.status == HistoryStatus::Analyzed)
-            .expect("parked analyzed row");
-        assert!(matches!(analyzed.key, HistoryRowKey::Parked(_)));
-        assert_eq!(analyzed.container, None);
-        assert_eq!(analyzed.audio, None);
-    }
-
-    #[test]
-    fn native_and_imported_vmaf_scores_aggregate_in_one_metric_group() {
-        let mut state = converted_state(&[(10_000, 5_000)], DAY_MS * 20_000);
-        let mut recorded = imported(ParkedStatus::Converted, Some(VideoCodec::H264));
-        recorded.vmaf = Some(QualityScore(9_900));
-        state.parked.insert(
-            ImportPath("/fixtures/imported.mkv".to_owned()),
-            recorded.clone(),
-        );
-        recorded.vmaf = None;
-        state
-            .parked
-            .insert(ImportPath("/fixtures/sparse.mkv".to_owned()), recorded);
-
-        let payload = assessed_statistics(&state, 0);
-        assert_eq!(payload.converted_files, 3);
-        assert_eq!(
-            payload.quality,
-            vec![QualitySpread {
-                metric: QualityMetric::Vmaf,
-                spread: ValueSpread {
-                    average: 97.06,
-                    minimum: 95.12,
-                    maximum: 99.0,
-                    count: 2
-                },
-            }]
-        );
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn one_to_one_adoption_preserves_statistics_and_imported_analysis_is_display_only() {
-        let import_path = ImportPath("c:/history/movie.mkv".to_owned());
-        let converted_import = imported(ParkedStatus::Converted, Some(VideoCodec::H264));
-        let mut state = DurableState::default();
-        state
-            .parked
-            .insert(import_path.clone(), converted_import.clone());
-        let before = assessed_statistics(&state, 0);
-
-        let content_key = key("movie-content");
-        state.records.insert(
-            content_key.clone(),
-            FileRecord::new(meta(VideoCodec::H264, 10_000)),
-        );
-        crate::fold(
-            &mut state,
-            &DurableDelta::ParkedAdopted {
-                import_path: import_path.clone(),
-                content_key: content_key.clone(),
-                imported: converted_import.clone(),
-                verdict: Some(adopted_verdict(&converted_import)),
-            },
-        );
-
-        assert_eq!(assessed_statistics(&state, 0), before);
-        assert_eq!(state.adopted_imports.len(), 1);
-        assert!(state.parked.is_empty());
-        assert_eq!(
-            history_rows(&state).first().expect("one history row").key,
-            HistoryRowKey::Content(content_key)
-        );
-
-        let analyzed_path = ImportPath("c:/history/analyzed-only.mkv".to_owned());
-        let analyzed = imported(ParkedStatus::Analyzed, Some(VideoCodec::Hevc));
-        state.parked.insert(analyzed_path.clone(), analyzed.clone());
-        crate::fold(
-            &mut state,
-            &DurableDelta::ParkedAdopted {
-                import_path: analyzed_path,
-                content_key: key("movie-content"),
-                imported: analyzed,
-                verdict: None,
-            },
-        );
-        assert!(
-            state
-                .records
-                .get(&key("movie-content"))
-                .expect("movie record")
-                .analyses
-                .is_empty()
-        );
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn many_import_paths_collapsing_to_one_content_count_once_after_adoption() {
-        let path_a = ImportPath("c:/history/a.mkv".to_owned());
-        let path_b = ImportPath("c:/history/b.mkv".to_owned());
-        let mut older = imported(ParkedStatus::Converted, Some(VideoCodec::H264));
-        older.decided_at = UnixMillis(DAY_MS * 19_999);
-        let newer = imported(ParkedStatus::Converted, Some(VideoCodec::Hevc));
-        let mut state = DurableState::default();
-        state.parked.insert(path_a.clone(), older.clone());
-        state.parked.insert(path_b.clone(), newer.clone());
-        assert_eq!(assessed_statistics(&state, 0).converted_files, 2);
-
-        let content_key = key("shared-content");
-        state.records.insert(
-            content_key.clone(),
-            FileRecord::new(meta(VideoCodec::Av1, 10_000)),
-        );
-        for (path, record) in [(path_a, older), (path_b.clone(), newer.clone())] {
-            crate::fold(
-                &mut state,
-                &DurableDelta::ParkedAdopted {
-                    import_path: path,
-                    content_key: content_key.clone(),
-                    imported: record.clone(),
-                    verdict: Some(adopted_verdict(&record)),
-                },
-            );
-        }
-
-        let payload = assessed_statistics(&state, 0);
-        assert_eq!(payload.converted_files, 1);
-        assert_eq!(payload.runs, RunTotals::default());
-        assert_eq!(state.adopted_imports.len(), 2);
-        assert_eq!(
-            state
-                .records
-                .get(&content_key)
-                .expect("shared content record")
-                .imported
-                .as_ref()
-                .map(|provenance| &provenance.import_path),
-            Some(&path_b)
-        );
-    }
-
-    #[test]
     fn codec_count_ties_use_canonical_ascending_order() {
-        let mut state = DurableState::default();
-        for (path, codec) in [
-            ("vp9.mkv", VideoCodec::Vp9),
-            ("h264.mkv", VideoCodec::H264),
-            ("av1.mkv", VideoCodec::Av1),
-        ] {
-            state.parked.insert(
-                ImportPath(path.to_owned()),
-                imported(ParkedStatus::Converted, Some(codec)),
-            );
+        let mut totals = ImportedStatistics::new(0);
+        for codec in [VideoCodec::Vp9, VideoCodec::H264, VideoCodec::Av1] {
+            totals.add(&imported(Some(codec), true, true));
         }
+        let Some(payload) = totals.finish() else {
+            panic!("missing imported facts")
+        };
         assert_eq!(
-            assessed_statistics(&state, 0)
+            payload
                 .codecs
                 .into_iter()
                 .map(|entry| entry.codec)
@@ -1387,11 +1031,11 @@ mod tests {
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn verdict_without_a_reportable_observation_is_history_only() {
         let mut state = DurableState::default();
-        let content_key = key("adopted");
+        let content_key = key("native");
         let mut record = FileRecord::new(meta(VideoCodec::H264, 5_000));
         record.verdict = Some(Verdict {
             kind: VerdictKind::Converted {
-                output_content_key: Some(key("adopted-out")),
+                output_content_key: key("native-out"),
                 input_size: None,
                 output_size: None,
                 encoding_time: None,
@@ -1400,7 +1044,7 @@ mod tests {
                 score: None,
                 target: None,
             },
-            source_run: Some(RunId(77)),
+            source_run: RunId(77),
             decided_at: UnixMillis(DAY_MS * 19_000),
         });
         state.records.insert(content_key.clone(), record);
@@ -1435,7 +1079,7 @@ mod tests {
                 input_size: None,
                 output_size: None,
             },
-            source_run: Some(RunId(50)),
+            source_run: RunId(50),
             decided_at: UnixMillis(DAY_MS * 20_000),
         });
         state.records.insert(content_key.clone(), record);
@@ -1541,7 +1185,7 @@ mod tests {
                 requested: QualityTarget(95),
                 floor: QualityTarget(90),
             },
-            source_run: Some(RunId(9)),
+            source_run: RunId(9),
             decided_at: UnixMillis(DAY_MS * 20_000),
         });
         state.records.insert(content_key.clone(), record);
@@ -1612,12 +1256,12 @@ mod tests {
         assert_eq!(rows.len(), 2);
         let converted_row = rows
             .iter()
-            .find(|row| row.key == HistoryRowKey::Content(converted_key.clone()))
+            .find(|row| row.key == converted_key)
             .expect("converted history row");
         assert_eq!(converted_row.status, HistoryStatus::Converted);
         let failed_row = rows
             .iter()
-            .find(|row| row.key == HistoryRowKey::Content(fresh_key.clone()))
+            .find(|row| row.key == fresh_key)
             .expect("failed history row");
         assert_eq!(
             failed_row.status,
@@ -1687,7 +1331,7 @@ mod tests {
                 requested: QualityTarget(95),
                 floor: QualityTarget(90),
             },
-            source_run: Some(RunId(1)),
+            source_run: RunId(1),
             decided_at: UnixMillis(0),
         });
         state.records.insert(content_key, record);

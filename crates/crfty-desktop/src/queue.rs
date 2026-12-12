@@ -1,3 +1,4 @@
+use crate::ui::keys;
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 use crfty_core::{
@@ -52,6 +53,9 @@ impl QueueView {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
         let queue = &model.snapshot.durable.queue;
         let control = model.writable() && actions.can_control();
+        if queue.is_empty() && matches!(self.confirm, Some(QueueCommandConfirmation::Clear(_))) {
+            self.confirm = None;
+        }
         self.toolbar(ui, model, actions);
         self.confirm_action(ui, model, actions);
         if let Some(item) = queue.iter().find(|item| active_run(item).is_some()) {
@@ -345,23 +349,15 @@ fn selection_actions(
     let focused = table_id.is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
     let movable = control && !rows.is_empty() && rows.iter().all(|item| pending(item));
     for (label, key, tip) in [
-        (
-            "Move up",
-            egui::Key::ArrowUp,
-            "Move pending items up  ·  Alt+Up",
-        ),
-        (
-            "Move down",
-            egui::Key::ArrowDown,
-            "Move pending items down  ·  Alt+Down",
-        ),
+        ("Move up", keys::UP, "Move pending items up"),
+        ("Move down", keys::DOWN, "Move pending items down"),
     ] {
-        if secondary(ui, movable, label, tip).clicked()
-            || (movable && focused && crate::ui::shortcut(ui, egui::Modifiers::ALT, key))
+        if secondary(ui, movable, label, &keys::hint(ui, key, tip)).clicked()
+            || (movable && focused && keys::pressed(ui, key))
         {
             let selected: BTreeSet<_> = rows.iter().map(|item| item.id).collect();
             let order = pending_order(queue);
-            let anchor = if key == egui::Key::ArrowDown {
+            let anchor = if key == keys::DOWN {
                 order
                     .iter()
                     .rposition(|id| selected.contains(id))
@@ -383,12 +379,14 @@ fn selection_actions(
         ui,
         removable,
         "Remove selected",
-        "Remove inactive items from the queue only  ·  Delete",
+        &keys::hint(
+            ui,
+            keys::REMOVE,
+            "Remove inactive items from the queue only",
+        ),
     )
     .clicked()
-        || (removable
-            && focused
-            && crate::ui::shortcut(ui, egui::Modifiers::NONE, egui::Key::Delete))
+        || (removable && focused && keys::pressed(ui, keys::REMOVE))
     {
         queue_command(
             ui,
@@ -812,6 +810,49 @@ fn edit_target(ui: &mut egui::Ui, target: &mut OutputTarget, settings: &crfty_co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resync_keeps_surviving_selection_and_dismisses_stale_clear_confirmation() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut model = Model::default();
+        model.snapshot.durable.queue = [1, 2, 3]
+            .map(|id| QueueItem {
+                id: QueueItemId(id),
+                input: PathBuf::from(format!("synthetic-{id}.mkv")),
+                operation: Operation::Convert,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::FollowSettings,
+                state: QueueItemState::Queued,
+            })
+            .to_vec();
+        let mut view = QueueView {
+            confirm: Some(QueueCommandConfirmation::Clear(model.queue_revision)),
+            ..QueueView::default()
+        };
+        view.table.selection.set([3, 2, 1]);
+        let mut actions = Actions::default();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(900.0, 520.0))
+            .build_ui_state(
+                |ui, (view, model): &mut (QueueView, Model)| view.show(ui, model, &mut actions),
+                (view, model),
+            );
+        harness.get_by_label("Clear the queue?");
+        let (_, model) = harness.state_mut();
+        model
+            .snapshot
+            .durable
+            .queue
+            .retain(|item| item.id != QueueItemId(2));
+        model.queue_revision += 1;
+        harness.run();
+        assert!(harness.query_by_label("Clear the queue?").is_none());
+        let (view, _) = harness.state();
+        assert_eq!(view.table.selection.cursor(), Some(3));
+        assert!(view.table.selection.keys().eq([1, 3]));
+    }
 
     #[test]
     fn queue_selection_controls_the_inspector_and_resets_when_empty() {

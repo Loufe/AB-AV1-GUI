@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AppState, ContentKey, DurableDelta, DurableState, JournalSequence, QueueItemState,
-    SessionState, UnixMillis, Verdict, VerdictKind, fold, media::validate_media_size,
+    SessionState, UnixMillis, Verdict, fold, media::validate_media_size,
     output::validate_output_delta, state::runtime_pair_matches,
 };
 
-pub const JOURNAL_SCHEMA_VERSION: u32 = 25;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 26;
 
 /// Compaction fires at an idle writer barrier when the journal is both large
 /// in absolute terms and dominated by dead upserts. The floor keeps
@@ -350,14 +350,6 @@ fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
             validate_verdict(state, key, verdict)?;
         }
     }
-    for imported in state.parked.values().chain(
-        state
-            .records
-            .values()
-            .filter_map(|record| record.imported.as_ref().map(|imported| &imported.record)),
-    ) {
-        imported.validate()?;
-    }
     Ok(())
 }
 
@@ -414,21 +406,14 @@ fn validate_verdict(
     key: &ContentKey,
     verdict: &Verdict,
 ) -> Result<(), &'static str> {
-    if let Some(run_id) = verdict.source_run {
-        if state.conversion_runs.get(&run_id).is_none_or(|run| {
+    if state
+        .conversion_runs
+        .get(&verdict.source_run)
+        .is_none_or(|run| {
             run.spec.content_key() != Some(key) || run.verdict().as_ref() != Some(verdict)
-        }) {
-            return Err("verdict disagrees with its source run");
-        }
-    } else if matches!(
-        verdict.kind,
-        VerdictKind::Remuxed { .. }
-            | VerdictKind::Converted {
-                output_content_key: Some(_),
-                ..
-            }
-    ) {
-        return Err("verdict with a verified output requires a source run");
+        })
+    {
+        return Err("verdict disagrees with its source run");
     }
     Ok(())
 }
@@ -641,49 +626,6 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
         }
         DurableDelta::Output(output) => {
             validate_output_delta(state, output)?;
-        }
-        DurableDelta::HistoryImported { records } => {
-            if records.is_empty() {
-                return Err("history import batch is empty");
-            }
-            let mut batch = std::collections::BTreeSet::new();
-            for (import_path, record) in records {
-                record.validate()?;
-                if import_path.0.is_empty() {
-                    return Err("history import key is empty");
-                }
-                let known = !batch.insert(import_path)
-                    || state.parked.contains_key(import_path)
-                    || state.adopted_imports.contains(import_path);
-                if known {
-                    return Err("history import repeats a known key");
-                }
-            }
-        }
-        DurableDelta::ParkedAdopted {
-            import_path,
-            content_key,
-            imported,
-            verdict,
-        } => {
-            imported.validate()?;
-            if let Some(verdict) = verdict {
-                validate_verdict(state, content_key, verdict)?;
-            }
-            let Some(parked) = state.parked.get(import_path) else {
-                return Err("adoption references a record that is not parked");
-            };
-            if parked != imported {
-                return Err("adoption facts differ from the parked record");
-            }
-            if !state.records.contains_key(content_key) {
-                return Err("adoption references a missing content record");
-            }
-        }
-        DurableDelta::ParkedRetired { import_path } => {
-            if !state.parked.contains_key(import_path) {
-                return Err("retirement references a record that is not parked");
-            }
         }
     }
     Ok(())

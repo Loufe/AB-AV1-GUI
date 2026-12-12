@@ -1,3 +1,4 @@
+use crate::ui::keys;
 use eframe::egui::{self, Key, Modifiers, RichText, Ui};
 use fastframe_ui::Icon;
 
@@ -25,11 +26,11 @@ impl Desktop {
 
     pub(super) fn chrome(&mut self, ui: &mut Ui) {
         for (view, key, _) in NAV {
-            if crate::ui::shortcut(ui, Modifiers::COMMAND, key) {
+            if keys::pressed(ui, egui::KeyboardShortcut::new(Modifiers::COMMAND, key)) {
                 self.navigate(ui.ctx(), view);
             }
         }
-        if crate::ui::shortcut(ui, Modifiers::NONE, Key::F1) {
+        if keys::pressed(ui, keys::HELP) {
             self.help_open = !self.help_open;
         }
         let p = palette(ui);
@@ -89,7 +90,7 @@ impl Desktop {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .button((crate::ui::icon(Icon::Info), "Help"))
-                        .on_hover_text("Shortcuts and workflows  ·  F1")
+                        .on_hover_text(keys::hint(ui, keys::HELP, "Shortcuts and workflows"))
                         .clicked()
                     {
                         self.help_open = !self.help_open;
@@ -172,26 +173,36 @@ impl Desktop {
                 });
             });
         if self.help_open {
-            egui::Window::new("CRFty help").open(&mut self.help_open)
-                .default_width(420.).show(ui.ctx(), |ui| {
+            egui::Window::new("CRFty help")
+                .open(&mut self.help_open)
+                .default_width(420.)
+                .vscroll(true)
+                .max_height((ui.ctx().content_rect().height() - 96.).max(160.))
+                .show(ui.ctx(), |ui| {
                     ui.strong("Preview before converting");
-                    ui.label("Choose folders in Analysis. Basic scan reads metadata. Queue an analysis to predict output size, or queue a conversion to encode. Start work in Queue.");
+                    ui.label("Choose folders in Analysis. Scan reads metadata.");
+                    ui.label("Queue an analysis to predict output size, or queue a conversion to encode. Start work in Queue.");
                     ui.separator();
-                    egui::Grid::new("shortcuts").show(ui, |ui| {
+                    egui::Grid::new("shortcuts").min_row_height(18.).show(ui, |ui| {
                         for (view, _, shortcut) in NAV {
-                            ui.monospace(shortcut); ui.label(view.label()); ui.end_row();
+                            ui.monospace(shortcut);
+                            ui.label(view.label());
+                            ui.end_row();
                         }
-                        for (keys, action) in [
-                            ("Ctrl+O", "Add files in Queue"),
-                            ("Ctrl+Shift+O", "Add folders in Queue"),
-                            ("Ctrl+Enter", "Start queue"),
-                            ("Alt+Up / Down", "Move pending selection"),
-                            ("Delete", "Remove queue selection"),
-                            ("Ctrl+F", "Find in Analysis or History"),
-                            ("F1", "Toggle help"),
-                            ("Ctrl+Q", "Quit"),
+                        for (binding, action) in [
+                            (keys::FILES, "Add files in Queue"),
+                            (keys::FOLDERS, "Add folders in Queue"),
+                            (keys::START, "Start queue"),
+                            (keys::UP, "Move pending selection up"),
+                            (keys::DOWN, "Move pending selection down"),
+                            (keys::REMOVE, "Remove queue selection"),
+                            (keys::FIND, "Find in Analysis or History"),
+                            (keys::HELP, "Toggle help"),
+                            (keys::QUIT, "Quit"),
                         ] {
-                            ui.monospace(keys); ui.label(action); ui.end_row();
+                            ui.monospace(ui.ctx().format_shortcut(&binding));
+                            ui.label(action);
+                            ui.end_row();
                         }
                     });
                     #[cfg(debug_assertions)]
@@ -235,29 +246,33 @@ fn appearance(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::{Harness,kittest::Queryable};
+    use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
     fn navigation_fits_minimum_window_and_shortcuts_reach_every_view() {
         for density in [Density::Standard, Density::Compact] {
             for theme in [egui::Theme::Dark, egui::Theme::Light] {
-                let mut harness = Harness::builder().with_size(egui::vec2(780.,520.))
-                    .build_ui_state(|ui,desktop: &mut Desktop| desktop.render(ui),Desktop::default());
+                let mut harness = Harness::builder()
+                    .with_size(egui::vec2(780., 520.))
+                    .build_ui_state(
+                        |ui, desktop: &mut Desktop| desktop.render(ui),
+                        Desktop::default(),
+                    );
                 harness.ctx.set_theme(theme);
                 density.apply(&harness.ctx);
                 harness.run_steps(3);
                 let mut edge = 0.;
-                for (view,key,_) in NAV {
-                    let button = harness.get_by_role_and_label(egui::Role::Button,view.label());
+                for (view, key, _) in NAV {
+                    let button = harness.get_by_role_and_label(egui::Role::Button, view.label());
                     let rect = button.rect();
                     assert!(rect.left() >= edge);
                     edge = rect.right();
-                    harness.key_press_modifiers(Modifiers::COMMAND,key);
+                    harness.key_press_modifiers(Modifiers::COMMAND, key);
                     harness.run_steps(2);
                     assert!(harness.state().view == view);
                 }
                 let notices = harness.get_by_label("Notices (0)").rect();
-                assert!(edge <= notices.left(),"{edge} vs {notices:?}");
+                assert!(edge <= notices.left(), "{edge} vs {notices:?}");
                 assert!(harness.get_by_label("Help").rect().right() <= 780.);
                 harness.key_press(Key::F1);
                 harness.run_steps(2);

@@ -47,7 +47,9 @@ pub(super) fn sort_menu(ui: &mut egui::Ui, sort: &mut Option<TableSort>) -> bool
                         .changed();
                 }
             }
-        }).response.labelled_by(label.id);
+        })
+        .response
+        .labelled_by(label.id);
     changed
 }
 

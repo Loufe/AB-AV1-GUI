@@ -151,8 +151,7 @@ impl AnalysisRuntime {
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
-            | Reply::Statistics(_)
-            | Reply::Imported { .. } => Err(AnalysisError::UnexpectedReply),
+            | Reply::Statistics(_) => Err(AnalysisError::UnexpectedReply),
         }
     }
 
@@ -213,8 +212,7 @@ impl AnalysisRuntime {
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
-            | Reply::Statistics(_)
-            | Reply::Imported { .. } => {
+            | Reply::Statistics(_) => {
                 return Err(AnalysisError::UnexpectedReply);
             }
         };
@@ -362,8 +360,7 @@ impl AnalysisRuntime {
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
-            | Reply::Statistics(_)
-            | Reply::Imported { .. } => Err(AnalysisError::UnexpectedReply),
+            | Reply::Statistics(_) => Err(AnalysisError::UnexpectedReply),
         }
     }
 

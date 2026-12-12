@@ -3,9 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnalysisProfile, AnalysisResult, ContentKey, Crf, DEFAULT_VMAF_TARGET, DestructiveIdentity,
-    DurationMs, MIN_VMAF_FALLBACK_TARGET, QualityMetric, QualityScore, QualityTarget, RunId,
-    UnixMillis,
+    AnalysisProfile, AnalysisResult, ContentKey, Crf, DestructiveIdentity, DurationMs,
+    QualityMetric, QualityScore, QualityTarget, RunId, UnixMillis,
 };
 
 const HALF_ROTATION_DEGREES: i16 = 180;
@@ -13,20 +12,6 @@ const QUARTER_ROTATION_DEGREES: i16 = 90;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PathHash(pub String);
-
-/// The normalized source-path key an imported history record is parked
-/// under. Normalization is v3's own documented rule (verbatim prefixes
-/// stripped, backslashes to slashes, lowercased) applied by the engine at
-/// import and at prepare time, so both sides of the match meet on the same
-/// spelling. Cleartext PII — a phase-5 scrub target.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ImportPath(pub String);
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileStamp {
-    pub size: u64,
-    pub modified_ns: Option<crate::FileTimeNs>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathBinding {
@@ -39,14 +24,6 @@ pub struct PathBinding {
 impl PathBinding {
     pub(crate) fn validate(&self, path_hash: &PathHash) -> Result<(), &'static str> {
         validate_media_identity(path_hash, &self.content_key, &self.identity)
-    }
-
-    #[must_use]
-    pub fn stamp(&self) -> FileStamp {
-        FileStamp {
-            size: self.identity.size,
-            modified_ns: self.identity.modified_ns,
-        }
     }
 }
 
@@ -180,38 +157,26 @@ pub(crate) fn validate_media_dimensions(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verdict {
     pub kind: VerdictKind,
-    /// `None`: decided before this app existed — the verdict was adopted
-    /// from a history import and no conversion run backs it.
-    pub source_run: Option<RunId>,
+    pub source_run: RunId,
     pub decided_at: UnixMillis,
 }
 
 /// Summary fields only: the full attempt list stays on the run outcome, and
 /// the produced artifact's full identity stays on the settled output
-/// transaction (`outputs[source_run]`). The measured summary (sizes, encode
-/// duration, achieved quality) is absorbed here at fold time so consumers
-/// never branch on provenance; every summary field is nullable because a
-/// history import — and a crash-recovered native success — cannot honestly
-/// supply it.
+/// transaction (`outputs[source_run]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VerdictKind {
     Converted {
-        /// `None`: adopted from a history import — the produced output was
-        /// never content-hashed.
-        output_content_key: Option<ContentKey>,
+        output_content_key: ContentKey,
         input_size: Option<u64>,
         output_size: Option<u64>,
         encoding_time: Option<DurationMs>,
         crf: Option<Crf>,
-        /// The metric of `score` and `target`: the deciding search's, or
-        /// VMAF for an adopted V2 record.
         metric: QualityMetric,
         score: Option<QualityScore>,
         target: Option<QualityTarget>,
     },
     Remuxed {
-        /// Required: imports never carry remuxes, so every remux verdict
-        /// names a settled, content-hashed output.
         output_content_key: ContentKey,
         input_size: Option<u64>,
         output_size: Option<u64>,
@@ -235,11 +200,6 @@ pub struct FileRecord {
     #[serde(with = "analysis_index")]
     pub analyses: BTreeMap<AnalysisProfile, BTreeMap<QualityTarget, AnalysisResult>>,
     pub verdict: Option<Verdict>,
-    /// The deterministic imported summary retained for History/Statistics
-    /// continuity. The complete re-import guard lives in
-    /// `DurableState::adopted_imports` because several paths may collapse
-    /// onto one content record.
-    pub imported: Option<ImportedProvenance>,
 }
 
 mod analysis_index {
@@ -272,7 +232,6 @@ impl FileRecord {
             metadata,
             analyses: BTreeMap::new(),
             verdict: None,
-            imported: None,
         }
     }
 
@@ -281,101 +240,5 @@ impl FileRecord {
             .entry(result.profile.clone())
             .or_default()
             .insert(result.successful_target, result);
-    }
-}
-
-/// The decisive standing of an imported history record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum ParkedStatus {
-    Scanned,
-    Analyzed,
-    NotWorthwhile,
-    Converted,
-}
-
-/// Historical facts imported from V2. The same value starts in the parked
-/// inbox and, after adoption, may survive as display-only provenance on a
-/// content record.
-/// Every field the import schema marks optional is nullable — the import
-/// carries what the source record actually said, nothing synthesized.
-/// Fixed-point integers only: durable state derives `Eq`, so any float
-/// representation is the converter script's problem, never this crate's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImportedHistoryRecord {
-    pub status: ParkedStatus,
-    /// Byte size of the source file when the record was decided: both the
-    /// freshness-stamp probe and the input size for a converted record's
-    /// summary.
-    pub size: Option<u64>,
-    pub modified_ns: Option<crate::FileTimeNs>,
-    pub video_codec: Option<VideoCodec>,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    pub duration_ms: Option<u64>,
-    pub output_size: Option<u64>,
-    pub encoding_time: Option<DurationMs>,
-    pub crf: Option<Crf>,
-    /// VMAF, as are the targets below: V2 measured no other metric
-    /// (`Self::METRIC`).
-    pub vmaf: Option<QualityScore>,
-    pub target: Option<QualityTarget>,
-    pub requested_target: Option<QualityTarget>,
-    pub floor_target: Option<QualityTarget>,
-    /// When the source record was decided, falling back to the import
-    /// instant when the source carried no timestamp.
-    pub decided_at: UnixMillis,
-}
-
-impl ImportedHistoryRecord {
-    pub const METRIC: QualityMetric = crate::ImportOrigin::V2History.quality_metric();
-
-    pub fn validate(&self) -> Result<(), &'static str> {
-        self.vmaf
-            .map_or(Ok(()), |score| Self::METRIC.validate_score(score))?;
-        for target in [self.target, self.requested_target, self.floor_target]
-            .into_iter()
-            .flatten()
-        {
-            Self::METRIC.validate_target(target)?;
-        }
-        if let (Some(requested), Some(floor)) = (self.requested_target, self.floor_target) {
-            Self::METRIC.validate_range(requested, floor)?;
-        }
-        Ok(())
-    }
-
-    /// The requested target and floor a not-worthwhile record stands for.
-    /// V2 may omit either end; a missing end takes the production default,
-    /// clamped so the range stays ordered against the end that is present.
-    #[must_use]
-    pub fn not_worthwhile_range(&self) -> (QualityTarget, QualityTarget) {
-        match (self.requested_target, self.floor_target) {
-            (Some(requested), Some(floor)) => (requested, floor),
-            (Some(requested), None) => (requested, MIN_VMAF_FALLBACK_TARGET.min(requested)),
-            (None, Some(floor)) => (DEFAULT_VMAF_TARGET.max(floor), floor),
-            (None, None) => (DEFAULT_VMAF_TARGET, MIN_VMAF_FALLBACK_TARGET),
-        }
-    }
-}
-
-/// The one deterministic imported summary retained on a content record.
-/// Every adopted path is guarded separately by `DurableState::adopted_imports`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImportedProvenance {
-    pub import_path: ImportPath,
-    pub record: ImportedHistoryRecord,
-}
-
-impl ImportedProvenance {
-    /// Whether this imported summary outranks the summary currently retained
-    /// on a content record: newer decision, then stronger status, then the
-    /// lexicographically smaller normalized path.
-    #[must_use]
-    pub fn outranks(&self, current: &Self) -> bool {
-        self.record.decided_at > current.record.decided_at
-            || (self.record.decided_at == current.record.decided_at
-                && (self.record.status > current.record.status
-                    || (self.record.status == current.record.status
-                        && self.import_path < current.import_path)))
     }
 }

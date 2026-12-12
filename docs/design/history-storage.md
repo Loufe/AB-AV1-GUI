@@ -1,6 +1,6 @@
 # History storage
 
-Status: SQLite backs production operations and native terminal recording. Bounded desktop browsing, translated import, and released-version migrations remain open.
+SQLite backs production operations, native terminal recording, bounded desktop browsing, and translated import. Released-version migrations remain open.
 
 The synchronous driver is the only writer. It uses rusqlite to commit an operational delta row log and relational History tables in one database (ADR-004). Core owns fold and replay.
 
@@ -43,7 +43,7 @@ One read transaction supplies page rows, total match count, continuation, and re
 
 The SQL schema version and serialized operational payload version are separate. From 3.0.0 onward, retained History migrations preserve identities, immutable facts, recording sequences, revision, and scrubbed-path absence. Pre-release data may require a fresh directory; migration rehearsals do not create an obligation to retain pre-release decoders.
 
-When a row is malformed or its operational payload version is unsupported, the engine reports degraded startup and suspends operational writes. A read-only connection can still query History while the driver holds the data-directory lock. The desktop History view needs to use that reader. Full release migration of queue state, saved analyses, and pending output transactions remains open. Any future repair must preserve assigned runtime IDs and settle pending output safely before writes resume.
+When a row is malformed or its operational payload version is unsupported, the engine reports degraded startup and suspends operational writes. A read-only connection can still query History while the driver holds the data-directory lock. The desktop History view uses that reader on a worker thread. Full release migration of queue state, saved analyses, and pending output transactions remains open. Any future repair must preserve assigned runtime IDs and settle pending output safely before writes resume.
 
 ## Persistence and recovery
 
@@ -69,4 +69,16 @@ The [driver tests](../../crates/crfty-engine/src/driver.rs) abort the production
 
 Released History migrations remain a separate required proof. The store initializes its pre-release schema and rejects unsupported SQL schema versions. Migration rehearsals must preserve existing queries, identifiers, sequences, revisions, and scrubbed paths. An interrupted migration must leave either the complete old schema or the complete new schema.
 
-The 100 ms first-paint guardrail is verified end to end when the desktop uses bounded History queries.
+## Desktop first paint
+
+The [desktop workload](../../crates/crfty-desktop/src/history/tests.rs) uses the [storage corpus](history-storage-workload.md#representative-volumes) of 35,000 native and 15,000 translated observations. Each trial reopens the engine before timing starts. The timer covers a fresh 900 × 520 egui view, its worker, a read transaction and the first populated frame. The test checks the accessible first row and the count of 44,750 matching observations. It polls every 5 ms. The headless harness excludes engine startup, GPU presentation and the window compositor.
+
+On Debian 13 with four available CPUs on a Ryzen 5 5600X and an ext4 temporary directory, 21 release trials gave a median of 24.9 ms and a 95th percentile of 30.8 ms. Both were below the 100 ms guardrail. The trials share the operating system file cache.
+
+SQLite’s query plan for the default view scans the observations table for the exact count. The page query walks `history_dated_DESC` in order and reads up to 51 matches to detect a continuation. For up to 50 rows, SQLite looks up each observation by its unique identity and uses owner indexes for attempts and paths. The count can grow in cost with the database even though the desktop receives a bounded page.
+
+Run the measurement with a temporary directory on the filesystem under test.
+
+```bash
+cargo test -p crfty-desktop --release --locked history_first_paint -- --ignored --nocapture
+```
