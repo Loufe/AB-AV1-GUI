@@ -1,0 +1,309 @@
+# Remote control and distributed execution
+
+Status: working proposal for CRFty V3. The source baseline is `d8856c0`.
+
+A Linux VM hosts a media library, runs the queue and keeps its History. A Windows desktop can manage the VM without installing media tools or mounting a share. When the user enables contribution, that desktop can encode a different file alongside the VM. Standalone mode keeps its in-process engine, native picker and direct file access.
+
+The unit of scheduling is a file. The unit of execution is one attempt at a media operation. Keeping those units distinct lets one machine reuse a downloaded input through search, fallback and encode while the coordinator decides whether each next operation is still valid.
+
+## One video per assignment
+
+**Separate devices convert separate videos.** The queue represents a library. The VM takes A and the desktop takes B. Whichever finishes first can take C. If only A exists, exactly one device works on A and the other stays idle. Extra devices can reduce the time to finish a library. They cannot accelerate an individual file.
+
+The coordinator assigns a complete video to one slot for the lifetime of a run. All fresh CRF searches, quality retries, decoder retries and the entire encode for that run execute on that device. Steps identify reports within a run. They are never independently schedulable. The VM can inspect the original, validate a returned file and publish it without encoding any part of the desktop's video. No segments, shared frames, speculative duplicate encodes, partial handoffs or merging results.
+
+**Lost contact.** An expired heartbeat revokes authority but cannot establish that the encoder stopped. Keep the affected source blocked across disconnection, controller retry, removal and re-addition, aliases and coordinator restart. Persist the assignment before authorizing execution. Clear the block only on confirmed process settlement or explicit operator confirmation that the original worker has stopped. Retry alone never clears it. Unrelated videos remain eligible. If a device disappears permanently, the trade-off is manual confirmation for that file. A new run begins from the whole input.
+
+## Design map
+
+| Question | Design boundary | Existing contract to preserve |
+| --- | --- | --- |
+| What starts, and what closes with the window? | [Launch modes](#launch-contract) and [controller lifetime](#the-controller-boundary) | [Desktop commands and events](event-stream.md) |
+| Who resolves a file chosen from Windows? | [Files and settings](#files-and-settings) | [Analysis](../ANALYSIS.md) |
+| Can B finish while A is running? | [Queue order](#the-concurrency-contract) and [stop races](#dispatch-and-cancellation-races) | [Queue identities](../QUEUE.md) and [History](../HISTORY.md) |
+| Which machine decides whether to retry? | [Media attempts](#the-execution-boundary) | [Supervision](../SUPERVISION.md) |
+| When can the desktop discard its copy? | [Transfer and settlement](#network-and-publication) | [Output ownership](../adr/020-own-output-promotion-as-a-journaled-transaction.md) |
+| Which tests prove the boundaries hold? | [Acceptance experiments](#capability-boundaries-and-acceptance-experiments) | [Testing](../TESTING.md) |
+
+### One conversion across two hosts
+
+The controller selects a Linux folder by reference. The VM observes the source, chooses the desktop slot and freezes its execution profile. The desktop downloads the file once. After search, the VM commits the measurement and opens the output transaction before authorizing encode. The desktop streams back a candidate. The VM verifies and publishes it, records History and acknowledges settlement.
+
+| Interruption | Authority and visible outcome |
+| --- | --- |
+| Window closes during a VM encode | The VM continues. Reconnecting restores progress |
+| Contributing window closes during its own encode | Offer finish and close or stop and close. Keep the process alive until the local worker settles. A separate headless worker is independent |
+| Worker loses contact before the VM accepts the candidate | The VM can revoke the assignment. A stale report cannot finish the item. Show interruption and offer explicit retry after confirmed process settlement |
+| Worker loses contact after acceptance | The VM finishes settlement. The worker queries status before discarding its candidate |
+| VM restarts | Invalidate sessions and recover the ledger before dispatch. Refresh the controller view and reject expired references |
+
+### Proposed choices to verify
+
+One executable on a minimal Linux installation, a loopback listener behind an encrypted tunnel, and strict queue order are working choices. Their tests are a clean install, a connection from a separate Windows host and a busy local slot with a server-only job at the head. The cost of strict order is visible idle capacity. The [explicit exclusions](#explicit-non-goals) apply regardless of these results.
+
+## Ownership
+
+```text
+Desktop views ── user actions and queries ──► Local connection or HTTP client
+                                                     │
+                                                     ▼
+                                         Coordinator on the media host
+                                           │        │           │
+                                  single writer   file I/O   run supervisor
+                                      │                         │
+                              SQLite and Settings       one slot per active file
+                                                         │               │
+                                                  local adapter    remote worker
+                                                         │               │
+                                                  server paths      scratch paths
+```
+
+| Decision | Owner | Boundary |
+| --- | --- | --- |
+| What can run and which evidence qualifies | Core reducer and policy | Pure decisions over supplied facts. No I/O or wall clock reads |
+| What the source and destination mean | Coordinator in the engine | Native paths, probes, reservations, publication and recovery |
+| What a tool actually did | Executor on the assigned host | One typed attempt, bounded diagnostics, progress and a settled report |
+| What survives a crash | Existing driver and History store | Commit before acknowledging a durable transition |
+| What crosses machines | Network adapter | Explicit role-specific requests and replies. No internal commands or filesystem handles |
+| What the user sees and selects | Desktop | Presentation, connection, focus and stable selections |
+
+Keep the existing crates through local refactoring. Add a network crate when the remote client exists. Keep transport dependencies there.
+
+## Launch contract
+
+Ship one user-facing `crfty` executable per platform and architecture. Select a validated launch mode before creating a window, locating media tools or taking a data-directory lock. Double-click opens the existing standalone application. A saved connection identifies the server and its credentials. The following examples use the profile `home`.
+
+| Invocation | Presentation | Queue owner | Execution on this host |
+| --- | --- | --- | --- |
+| `crfty` | Native window | Local, private | Local |
+| `crfty --serve` | Headless | Local, listening | Local |
+| `crfty --connect home` | Native window | Remote | None |
+| `crfty --connect home --contribute` | Native window | Remote | Contributing worker |
+| `crfty --worker home` | Headless | Remote | Contributing worker |
+
+These launch presets cover the supported combinations. A server starts a local slot by default. The coordinator retains local inspection and publication tools. The desktop contribution control and the launch flag use the same worker lifecycle. A user who wants contribution independent of the window can run the headless worker alongside a controller-only window. Give each worker exclusive ownership of its scratch workspace.
+
+Parse once into an enum with one variant per mode. Model the remote window's contribution as a field on that variant. Reject combined hosts, missing profiles and stray flags before side effects. Never fall back to standalone when a requested connection fails. A desktop connection owns views and optional contribution. Closing it cannot shut down the VM. A headless worker owns neither a library nor a History database.
+
+### Startup and packaging
+
+- Keep the existing `crfty` binary target. Let `main.rs` dispatch before constructing the viewport. Move the current window boot into a desktop entry function. Only that path creates egui or opens a native dialog.
+- Extract the local data-directory and `EngineConfig` construction from `crfty-desktop/src/runtime.rs::start_engine`. Standalone and server use the same builder, lock, logging and recovery. Supply a repaint callback for the window and a wake-free event consumer for the service. Remote modes skip coordinator startup entirely.
+- Keep role selection at startup. The single writer, core folds, adapter, tool verification and output settlement have no launch-mode branches. The listener is an additional coordinator client. Keep direct in-process dispatch for standalone operation.
+- Support listening on Linux. Keep standalone, remote control and contribution on Linux and Windows. Enforce the listening restriction in startup and packaging tests. Keep platform logic in process, filesystem and service adapters. A Windows build rejects `--serve` before opening a library.
+- Run the Linux release artifact under a service account with no display, desktop portal or session bus. Check its loader dependencies in a clean VM. The engine already depends on the system D-Bus library. Skip desktop idle inhibition in service mode. A missing session bus differs from a missing linked library. Confirm the release starts, drains events, processes a fixture, handles service stop and restarts with its queue intact. Use the same artifact for the graphical smoke test.
+- Windows release builds select the graphical subsystem. Surface startup errors in the window or a documented worker log, with a failing exit status on invalid launch. Test a detached worker without relying on console output. Preserve the packaged `crfty-media-relay.exe` helper used for explicit FFmpeg and ffprobe selection. It has no user-facing role.
+
+### Explicit non-goals
+
+- Automatic worker discovery, peer-to-peer transfers and shared filesystem optimizations
+- Intelligent load balancing, video chunk distribution and automatic mid-encode migration
+- A distributed database and multiple independent Analysis sessions
+- A web frontend and a custom network protocol
+
+Use saved connections, a single coordinator, one shared Analysis generation, ordered whole-file assignments and standard HTTP. A retry starts a new attempt. No execution state moves between hosts.
+
+Use concrete Rust types for the official CLI and FFmpeg. Local and remote are ways to reach the same implementation. A generic encoder plug-in interface adds no value here. Keep synchronous engine calls off the async reactor and off the renderer. File transfers, probes and process waits never occupy the writer.
+
+## The controller boundary
+
+The [desktop event contract](event-stream.md) already handles startup, backlog and reconnection. The coupling extends beyond command submission.
+
+| Existing code under `crates/` | Refactoring boundary |
+| --- | --- |
+| `crfty-desktop/src/app.rs` and `runtime.rs` | A connection owner handles startup, subscription and shutdown. Only an owned local runtime receives shutdown on close |
+| `crfty-desktop/src/history.rs` | Move the call to `engine.history_reader()` behind a page query. Preserve keyset cursors, filters, revisions and bounded results |
+| `crfty-desktop/src/queue.rs`, `analysis.rs` and `settings.rs` | Separate choosing media from native dialog calls. Gate reveal, open, drag-in and executable selection by host capabilities |
+| `crfty-engine/src/coordinator/mod.rs` | Keep `UserCommandSender` local. Translate public actions into its operations. One server subscriber drains engine events even with no connected window |
+| `crfty-engine/src/driver.rs` | Build a view after committed batches. Preserve ordering between a fresh baseline and later changes |
+
+**First cut.** Extract the History page query and connection lifetime in the local desktop. A screen asks for a page and receives the same result regardless of connection. Opening files, importing local History and changing executable paths remain explicit host operations. Avoid a single interface that exposes every internal engine capability.
+
+**Shared presentation.** Project queue rows, available actions, Analysis facts and worker summaries once, using the existing core rules. Local mode can feed the projection from its folded model. Remote mode projects on the server and sends display values and IDs. Keep the same row renderer and interaction code. No fake local paths, synthetic durable journal or second implementation of eligibility policy.
+
+**Reconnect.** Use one controlling desktop and one shared Analysis generation. The server drains the existing single subscriber. A reconnect acquires a fresh committed view plus all active progress. A bounded notification stream can tell the client which view to request again. Subscribe before fetching, retain notifications during the read and refresh on overflow. A broken link leaves the last view visible with mutations disabled. Discard replies from an old connection or generation. A timed-out mutation has an unknown result. Refresh before offering another submission.
+
+The existing `AppSnapshot` includes durable records and Settings. The controller needs the visible queue, Analysis view, tool readiness, active runs and aggregates. Keep History paged. Send elapsed durations in place of process-local `Instant` values. Measure large scans before designing remote deltas. A progress update must never require downloading the whole library.
+
+## Files and settings
+
+Use server-configured library roots with distinct read and write permissions. Browse one directory at a time. Give each listing an opaque reference scoped to the current server session. Resolve it on the host and reject expired references. Check the resolved object against the allowed root on use, including symlinks and reparse points. Restrict the service account to the intended directories.
+
+The browser reference selects a folder or file. The existing [Analysis generation and row IDs](../adr/017-keep-analysis-paths-engine-native.md) select discovered rows. A queue add resolves references while valid and persists native paths through the existing writer. Paths that cannot round-trip through the journal still produce `PathNotPersistable`. Browsability alone does not guarantee queue eligibility.
+
+A separate-folder target needs the source root as well as the chosen destination. Keep the current distinction between adding a folder and adding an individual file. Resolve the output on the VM. Check prospective destinations against other sources, including queued inputs. A replace request for `film.mp4` can target a separate queued `film.mkv`. Report this as a conflict even when overwrite is enabled. Serial execution alone cannot protect that second input.
+
+| Scope | Examples |
+| --- | --- |
+| Server | Library roots, queue, quality policy, destination, overwrite, History privacy |
+| Worker | Local executable locations, scratch directory, participation and capacity |
+| Desktop | Active connection, window, theme, display preferences |
+
+Remote management requires no local tool probe. A contributing desktop verifies its own tools. The VM still needs its media tools for inspection, local work, verification and recovery. Preserve degraded mode when tools are missing.
+
+Initialize logging once per process, including a desktop that also contributes a worker. Apply the existing [log privacy contract](../adr/014-scrub-paths-inside-the-log-sink.md) to both hosts. Exclude credentials, raw request bodies and authorization headers from diagnostics even when path masking is off. Keep hostnames out of durable worker evidence.
+
+## The concurrency contract
+
+The [queue contract](../QUEUE.md) relies on a finished prefix, one active row and a pending tail. Use a **dispatched prefix in dispatch order and a pending tail in user order**. A dispatched row can be active or finished. Completion never rearranges the list. Retry moves a row to the tail. A released reservation returns to the front of the pending tail. Release several together in their original order. Keep selection by `QueueItemId`.
+
+```text
+Queue order       A queued     B queued     C queued     D queued
+Two assignments   A running    B running    C queued     D queued
+B finishes        A running    B finished   C queued     D queued
+Reorder pending   A running    B finished   D queued     C queued
+Next dispatch     A running    B finished   D running    C queued
+```
+
+Use one server dispatcher and respect queue order. Prepare one head item at a time while existing encodes continue. Choose an available compatible slot after observation and before composing execution. Keep remuxes and standalone searches local. If only the VM can serve the head and it is busy, show that reason and wait for a capacity change. This deliberately keeps queue order even when the desktop waits. Reject an impossible request with an actionable reason to avoid a reserve and release loop.
+
+| Existing assumption | Required change |
+| --- | --- |
+| `crfty-core/src/reducer.rs` rejects a second reservation and finds one active run | Reserve only unassigned items. Bind a free slot at preparation. Validate the active item, claim and run on each transition |
+| `crfty-core/src/state.rs` releases in place and folds terminal verdicts by content | Preserve the pending tail on release. Serialize competing work for one probable content key and reapply policy after settlement |
+| `crfty-core/src/journal.rs` rejects a second live reservation and expects one active ID at the high-water mark | Share validation with live decisions. Continue allocating the next pair on reservation. Validate unique active pairs bounded by the retained mark, matching items, runs and output records |
+| `coordinator/session.rs` ends when one worker exhausts its loop | One supervisor owns admission, session completion and stop. An idle slot cannot finish a session |
+| `coordinator/supervision.rs` has one active cancellation scope | Register probes and adapters by run. Retain the session-wide cancellation latch through late registration |
+| `ab_av1/runtime.rs` has one busy slot | Keep one runtime per local execution slot and retain its busy guard |
+| `driver.rs` collects telemetry by run but keeps only one latest sample for reconnect | Keep a latest sample per active run, evict on terminal, restore all through `DesktopSnapshot` |
+| Desktop `queue.rs` finds the first active row | Render all active rows with worker and phase. Keep the full pending permutation for reorder |
+
+The writer alone grants assignments. Store the binding once and derive occupancy. A slot is local to a registered worker session. Keep socket handles, heartbeat timers and live credentials out of durable state. Record the execution profile and any worker provenance needed to interpret History. Worker display names can identify people and should stay out of anonymized records.
+
+Resolve names and collect native identities outside the reducer. Submit comparable resource facts for one atomic admission decision. Existing files require native identity checks for aliases. For absent targets, compare the resolved parent and host-native name. Fail closed on ambiguous destructive conflicts. Hold reservations through output settlement. External writers still require source and destination reassessment.
+
+If a previous worker has unknown termination status, exclude its source from dispatch while allowing other files through. If observed content matches work in flight, wait for that run and inspect again before preparing. Apply the existing `Refresh` and duplicate policy. A sampled content key predicts duplicate content. It cannot authorize replacement or prove transfer integrity.
+
+**Stop and recovery.** Drain closes admission while allowing assigned work to settle. Force Stop latches cancellation for every active scope. Cancelling one run leaves other slots available. An ordinary worker disconnect affects its assignment. An unknown SQLite commit result stops dispatch and requires recovery. Preserve [atomic terminal recording](../HISTORY.md) and quiescent compaction. Recover the active runs before accepting new work. Terminal order can differ from allocation order.
+
+### Dispatch and cancellation races
+
+Keep one session thread behind `Effect::StartWorker`. The driver already coalesces that effect in `reconcile_effects`. Starting a session thread per slot would fight both that rule and the supervisor's stop-and-join behaviour. Let the session thread manage a bounded set of run tasks. A remote slot advertises availability to that dispatcher. HTTP handlers never run a second reservation loop.
+
+1. On capacity, reserve one head row through the writer. Allow several prepared runs and at most one outstanding unprepared row. Register its probe cancellation before inspecting the source.
+2. Supply the observation, eligible slot and verified facts to preparation. Recheck the reservation, stop state, slot availability and conflicts in the writer. A slot lost during the probe leaves no published assignment. Release or wait for a capacity change, then reassess the source.
+3. Hand the committed assignment to its run task. The dispatcher returns to admission. The run task alone sequences attempts, checks and settlement. At completion it wakes the dispatcher and releases the slot after the writer accepts the outcome.
+4. When no queued item remains, wait for active runs. Check pending and active work together in the writer before changing a running session to idle. A queue add committed before that decision keeps dispatch alive. An add committed after idle waits for Start.
+
+Define drain precisely at the handoff. An assigned run finishes. Release an unassigned reservation when drain arrives. This changes the existing stop-after-file boundary from reservation to assignment. Keep targeted cancellation separate from `ActiveCancellation::force`, which sets a session-wide latch even when given a run ID. Otherwise stopping one row also cancels future rows.
+
+## The execution boundary
+
+[Session orchestration](../../crates/crfty-engine/src/coordinator/session.rs) already chooses skip, remux, analysis or encode. [Job orchestration](../../crates/crfty-engine/src/coordinator/job.rs) interleaves policy, source checks, tool launches and settlement. Extract the launch and report exchange from that code. Keep the surrounding decisions in one coordinator.
+
+```text
+Coordinator                                      Assigned slot
+observe → prepare → freeze profile
+authorize input ───────────────────────────────► materialize once
+check source → Search(target, mode) ───────────► ab-av1 crf-search
+assess source ◄───────────────────────────────── measurement or typed failure
+choose retry or durably record analysis
+check source → Encode(crf, mode) ──────────────► supervised FFmpeg
+assess source ◄───────────────────────────────── settled report and candidate size
+authorize upload ──────────────────────────────► stream candidate
+verify → promote → terminal commit
+acknowledge settlement ────────────────────────► release scratch
+```
+
+A local slot uses the original and journaled stage directly. A remote slot gets a private directory with safe names and a coordinator-selected container extension. Keep the local copy through retries. Place search scratch there too. The existing search adapter uses the system temporary directory, which can be a different volume from the configured workspace.
+
+Use small purpose-specific messages. The following shapes illustrate the division of responsibility.
+
+```rust
+enum Attempt {
+    Search(SearchParameters),
+    Encode(EncodeParameters),
+}
+
+struct AssignedAttempt {
+    run: RunId,
+    step: StepId,
+    operation: Attempt,
+}
+
+enum AttemptResult {
+    Searched(SearchMeasurement),
+    Encoded(CandidateFacts),
+    Failed(AttemptFailure),
+    Cancelled,
+}
+```
+
+The coordinator checks that a report matches the authorized operation and step. A step distinguishes two retries within the same run. Keep the existing claim and run identities. Only the server constructs `WorkerCommand`, `OutputDelta`, `SourceAssessment` and `ItemOutcome`. A remote worker never supplies a command line, executable, final path or verdict.
+
+- **Search.** Use the official CLI JSON adapter. Check the VM source before and after each settled attempt. Preserve unqualified measurements on source conflict. Record successful analysis before authorizing encode. A cache hit skips the search.
+- **Encode.** Use the existing directly supervised FFmpeg command and machine progress parser. Send one settled report. A failed hardware decode can trigger the existing software retry only after confirmed process cleanup and source reassessment. Local retries retain journaled restaging. Remote retries recreate only worker-owned scratch.
+- **Profiles.** Split portable verified revisions and decoder support from `LocatedTools`. Feed the chosen worker's facts into `compose_execution` before `select_job_action`. Preserve `permitted_profiles` and record actual decoder use. Analysis can show a cached prediction with its profile. Final reuse is decided at assignment.
+- **Timing.** Keep search and encode durations separate from transfer and queue wait. The worker measures tool time locally. The coordinator orders events and records wall-clock outcomes. No comparison of monotonic clocks across hosts.
+
+The extra round trip at each attempt boundary preserves source checks and fallback rules. It costs no extra media download. A brief disconnect can let a running tool finish. Starting a new attempt requires the coordinator again.
+
+## Network and publication
+
+Use one HTTP listener. Workers initiate all connections. Small typed requests carry control information. A streamed body carries media. A controller subscription carries notifications and progress. Keep a separate path for heartbeats so a slow upload cannot block cancellation. Use authentication even on a private network. Start on loopback behind an existing encrypted tunnel. Direct local network access needs authenticated encryption and explicit pairing. Keep controller and worker permissions distinct.
+
+| Exchange | Retry contract |
+| --- | --- |
+| Request work for a slot | Return its outstanding assignment if the original reply was lost |
+| Request current step | Return the same step until a matching result advances it. The worker retains its in-flight or completed attempt |
+| Report a result | A matching duplicate receives current status. A conflicting result or obsolete step cannot advance the run |
+| Renew or request cancellation status | Use server monotonic time. A lost controller connection has no effect on a worker lease |
+| Transfer input | Bind the stream to the authorized run and observed source. Restart a failed transfer after reassessment |
+| Transfer candidate | Allow one writer. Settle a partial stage before authorizing another transfer. Never append to partial bytes |
+| Query settlement | A lost final acknowledgement prompts a status read. Only the coordinator publishes or records a terminal observation |
+
+Bind authorization to the worker session, slot, active claim, run and expected operation. Validate on entry and again before accepting the result. Route cancellation, lease expiry and upload completion through one per-run owner. After a complete candidate has been accepted for server verification, the VM owns finalization even if the desktop disappears. An expiry before acceptance revokes authorization, closes the transfer and awaits cleanup before retry. A lost connection cannot prove a remote process has exited. Reject late results and let the worker settle its own process tree.
+
+On restart, invalidate worker sessions and use [startup recovery](../../crates/crfty-engine/src/coordinator/recovery.rs). Release unprepared reservations, settle output transactions and preserve prepared interruptions and unresolved source blocks. A retry gets a fresh claim and run. Require explicit retry after a prepared interruption.
+
+**Publication invariant.** Protect destination intent from the start of the encode. If the VM first samples the destination at upload time, an intervening file can become the apparent authorized preimage. Use [the existing output transaction](../../crates/crfty-engine/src/coordinator/output_flow.rs) before dispatching encode. Journal intent, create the stage exclusively and record its identity. Remote encoding leaves that stage empty until upload. Revalidate ownership on the opened staging handle before writing. Never truncate a path just because it has the expected name.
+
+Stream directly into that stage with bounded memory, expected length and a digest calculated during transfer at both ends. Compare the digests before publication. Preserve the normal sync, media inspection, source checks and promotion path. A transfer digest establishes agreement about the transmitted bytes. Existing `verify_av1` checks size, inspection stability and codec. For remote replacement, also check duration and expected stream preservation against the actual mapping rules, including the explicit exclusion of data streams. Neither check can establish the honesty of an untrusted encoder. Restrict participation to trusted hosts.
+
+Keep complete verified candidates on source conflict under the [existing retention policy](source-continuity.md). Only remove partial stages with proven ownership. A worker cleans its own scratch after confirmed settlement or confirmed rejection. Retain a completed local candidate across an ambiguous upload response. Check capacity on the worker and destination independently, and handle disk exhaustion during the write.
+
+### Tdarr comparison
+
+The closest comparison is an [unmapped node](https://docs.tdarr.io/docs/nodes/nodes/). It exchanges a working file without mounting the library. Tdarr [separates server and node roles](https://docs.tdarr.io/docs/installation/getting-started/) even when they run together. The [public project](https://github.com/HaveAGitGat/Tdarr) documents the product and packaging. Its internal scheduling algorithm and recovery guarantees remain unverified.
+
+| Observed behaviour | CRFty design |
+| --- | --- |
+| Tdarr [workers](https://docs.tdarr.io/docs/nodes/workers/) finish their current file when disabled. Cancelling a file leaves the worker eligible for more work | Distinguish **Finish and stop contributing**, **Cancel this file** and **Stop contributing now**. Close admission before cancelling for immediate stop. Show why a connected device is idle |
+| Unmapped processing transfers the working file. Additional files can stay behind on the node. Even a quick remote health check transfers the entire input | Keep discovery, probes, standalone analysis and remux on the VM. A desktop receives a conversion only after eligibility checks. Return one self-contained candidate. Never infer the output name from the scratch name |
+| Tdarr advises a dedicated cache because its cleaner removes unrelated files there | Treat the configured directory as a parent. Create a private workspace for each run. Only remove owned artifacts after settlement. Preserve unrelated files and outputs awaiting acknowledgement across restart |
+| [Job reports](https://docs.tdarr.io/docs/other/job-reports/) preserve the sequence of work on a file | Use the existing Queue inspector and History. Show the failed phase, transfer byte counts and recovery action. Retain the previous run when retrying. Apply the existing privacy rules |
+| The public [replacement plugin](https://github.com/HaveAGitGat/Tdarr_Plugins/blob/a4968bf8767e1bdb0d9ae313aad8888c41696d65/FlowPluginsTs/CommunityFlowPlugins/file/replaceOriginalFile/1.0.0/index.ts) stages beside the destination and attempts rollback. Its [copy helper](https://github.com/HaveAGitGat/Tdarr_Plugins/blob/a4968bf8767e1bdb0d9ae313aad8888c41696d65/FlowPluginsTs/FlowHelpers/1.0.0/fileMoveOrCopy.ts) checks byte counts and attempts a flush on the copy path | Retain the VM's journaled publication. Treat a failed sync as a failed publication even after all bytes arrive. Keep staged files out of discovery. Re-scan after restart to verify the completed verdict |
+
+A worker can still renew while its transfer makes no progress. Track the last byte advance separately from worker contact. Test a large synthetic candidate stalled mid-upload while heartbeats continue. Surface the waiting phase, allow cancellation, settle the writer before retry and let unrelated files proceed. Distinguish a stalled transfer from server verification after the last byte.
+
+## Implementation evidence
+
+| Boundary | Research finding and consequence |
+| --- | --- |
+| Service lifecycle | [systemd process termination](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html) distinguishes signalling the whole group from signalling the main process first. Test the packaged unit with an active child and forced shutdown. A manual shell run cannot establish service behaviour. |
+| Data placement | The History store requests write-ahead logging in `history_store/database.rs`. [SQLite's write-ahead logging restrictions](https://www.sqlite.org/wal.html) require a local database. Keep the data directory on the VM's local filesystem even when the VM mounts media storage. |
+| Root containment | [Linux path resolution](https://man7.org/linux/man-pages/man2/openat2.2.html) offers directory-relative constraints. Review safe Rust APIs against a directory swap between listing and use. Audit separately any path reopened by external media tools. |
+| Exclusive execution | [Job execution semantics](https://kubernetes.io/docs/concepts/workloads/controllers/job/#handling-pod-and-container-failures) illustrate how a job configured for one completion can still start twice. Keep the source blocked when worker termination is uncertain. |
+| Cancellation | [Tokio blocking tasks](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html) can continue after their caller aborts. Require a settled process report before releasing a slot. |
+| HTTP retries | [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2) distinguish retryable effects from ambiguous writes. Look up assignment or settlement state before repeating an operation whose reply was lost. |
+| Bounded transfer | [Axum body limits](https://docs.rs/axum/latest/axum/extract/struct.DefaultBodyLimit.html) depend on the extractor. Count streamed bytes independently. [HTTP digest fields](https://www.rfc-editor.org/rfc/rfc9530.html#section-6.5) can be lost in trailers. Require a verified digest before consuming input or publishing output. Test the actual client and transport. |
+| Publication | [TempPath persistence](https://docs.rs/tempfile/latest/tempfile/struct.TempPath.html#method.persist_noclobber) can leave a staging link after successful publication. Verify recovery with both names present. [Linux rename](https://man7.org/linux/man-pages/man2/rename.2.html) can replace an existing destination. A prior identity check alone cannot exclude a racing external writer. Document the supported filesystem assumptions. |
+
+## Capability boundaries and acceptance experiments
+
+Each capability below can be exercised independently. Remote control has value with a single sequential server worker. Parallel scheduling can be proved entirely on one machine. Running separate videos on two devices needs both.
+
+| Capability | Evidence that the boundary holds |
+| --- | --- |
+| Local controller separation | History paging, Analysis selection, queue editing and shutdown pass through the connection owner. The renderer performs no engine wait |
+| Headless control | A Windows controller without media tools browses Linux directories, scans, starts a queue, disconnects and returns to the correct active view. No share or GUI session on the VM |
+| Concurrent scheduling | A and B start. B completes. C starts. A is stopped. Replay every committed prefix. Check IDs, row order, telemetry, verdicts and one History observation per terminal run |
+| Portable attempts | A real search followed by an encode runs from an isolated workspace. Force a retry, a cancellation and a cleanup failure. The coordinator alone decides what follows |
+| Remote contribution | Run one VM slot and one desktop slot. Drop the link in each phase. Repeat a report, lose an upload acknowledgement and return an expired result. The current assignment alone can publish |
+| Destructive output | Exercise same-path replacement and separate retirement, two inputs with one stem, aliasing, a changed destination, a full disk and a crash after each journaled output transition |
+
+Extend the reducer and journal tests with deterministic interleavings. Exercise the real store in `durability.rs` and `history_storage_crash.rs`. Use existing real-process fixtures in `ab_av1_process.rs`, `ab_av1_real_media.rs` and `process_supervisor.rs`. Drive transport failures over loopback. Verify the mixed Windows and Linux pair separately with synthetic files, including a Linux filename Windows cannot create.
+
+Compare standalone behaviour against the same source build before refactoring. Record completed videos per library, queue wait, probe time, transfer bytes, scratch peaks, memory, frame responsiveness and reconnect size. Include a busy storage volume and an interrupted upload. Measure the same multi-file library in separate trials on the VM alone and on both hosts with distinct files per device. Report elapsed library time. Include a single-file control where the second device remains idle. Preserve the existing [History performance guardrails](history-storage-workload.md).
+
+Keep standalone execution independent of sockets, serialization and media copies.
