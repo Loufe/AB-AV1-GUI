@@ -89,6 +89,20 @@ The operational workload appends 199 batches to a copy of that store. It adds an
 
 Each operation used 21 trials on the same machine with the operating system file cache intact. This replay workload uses queue churn below the automatic compaction threshold. It gives no basis to tune the thresholds yet. The Desktop artifacts workflow runs the storage workload on Windows and Linux, with results for each reader order, imports, database sizes, and the active SQLite settings in the job logs.
 
+### Hosted release builds
+
+The [Windows and Linux release jobs](https://github.com/Loufe/AB-AV1-GUI/actions/runs/49005171625) measured the same workload at `106e8bd`. Both used SQLite 3.54.1 with schema 5 and the writer settings above. The closed History stores occupied 79,052,800 bytes on Ubuntu 24.04 and 81,915,904 bytes on Windows. Each cell gives the median and 95th percentile over 21 trials in milliseconds.
+
+| Operation | Ubuntu | Windows |
+| --- | ---: | ---: |
+| First populated History frame | 30.6 / 30.8 | 48.6 / 50.1 |
+| Read 50 rows with details | 23.5 / 23.8 | 40.8 / 43.7 |
+| Read page 400 from its cursor | 15.2 / 15.5 | 28.2 / 29.8 |
+| Reopen and replay operational log | 116.3 / 118.6 | 148.8 / 157.0 |
+| Reopen and replay operational snapshot | 2.3 / 2.3 | 4.2 / 5.0 |
+
+On separate runners, the extracted desktop archives blocked a second writer and restored a completed conversion in both Queue and History after restart. These checks used synthetic media and software rendering.
+
 ## Desktop first paint
 
 The [desktop workload](../../crates/crfty-desktop/src/history/tests.rs) uses the [storage corpus](history-storage-workload.md#representative-volumes) of 35,000 native and 15,000 translated observations. Each trial reopens the engine before timing starts. The timer covers a fresh 900 × 520 egui view, its worker, a read transaction and the first populated frame. The test checks the accessible first row and the count of 44,750 matching observations. It polls every 5 ms. The headless harness excludes engine startup, GPU presentation and the window compositor.

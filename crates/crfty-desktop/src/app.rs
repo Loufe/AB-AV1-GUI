@@ -697,6 +697,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_failure_does_not_prompt_for_undiscovered_tools() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let desktop = Desktop {
+            model: Model {
+                health: Health::Fatal("Another instance holds the data lock".into()),
+                ..Model::default()
+            },
+            ..Desktop::default()
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(780.0, 520.0))
+            .build_ui_state(|ui, desktop| desktop.render(ui), desktop);
+        harness.run();
+        harness.get_by_label("Another instance holds the data lock");
+        assert!(harness.query_by_label("Media tools needed").is_none());
+        assert!(harness.query_by_label("Recheck tools").is_none());
+    }
+
+    #[test]
     fn analysis_replacement_clears_feedback_and_ignores_a_late_cancellation_rejection()
     -> Result<(), Box<dyn std::error::Error>> {
         use crfty_core::{AnalysisActivity, AnalysisCommand, AnalysisDisplayText, Command, Reply};

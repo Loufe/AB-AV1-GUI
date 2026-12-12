@@ -18,7 +18,9 @@ impl QueueView {
         let selectable = model.writable() && actions.can_use_files();
         let idle = model.session == SessionState::Idle;
         let pending_count = queue.iter().filter(|item| pending(item)).count();
-        let blocker = idle.then(|| model.tools.blocking_summary()).flatten();
+        let blocker = (idle && model.writable())
+            .then(|| model.tools.blocking_summary())
+            .flatten();
         let settling = idle && model.snapshot.durable.has_active_item();
 
         if selectable && self.edit.is_none() && self.confirm.is_none() {
