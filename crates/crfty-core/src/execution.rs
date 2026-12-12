@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     DecodeMode, DecodePreference, ExecutionSettings, HardwareDecoder, OverwriteDecision, Settings,
-    ToolAvailability, ToolVerification, VideoCodec,
+    ToolAvailability, ToolRevisions, ToolVerification, VideoCodec,
 };
 
 /// Codec-appropriate hardware decoders in preference order: CUVID before
@@ -44,29 +44,49 @@ impl ExecutionUnavailable {
     }
 }
 
+/// A single execution slot's verified capabilities. Paths stay on its host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifiedToolFacts<'a> {
+    pub revisions: &'a ToolRevisions,
+    pub hardware_decoders: &'a BTreeSet<HardwareDecoder>,
+}
+
+impl ToolAvailability {
+    pub fn verified_facts(&self) -> Result<VerifiedToolFacts<'_>, ExecutionUnavailable> {
+        let Self::Located { verification, .. } = self else {
+            return Err(ExecutionUnavailable::ToolsMissing);
+        };
+        match verification {
+            ToolVerification::Pending => Err(ExecutionUnavailable::ToolsPending),
+            ToolVerification::Failed(_) => Err(ExecutionUnavailable::ToolsFailed),
+            ToolVerification::Verified {
+                revisions,
+                hardware_decoders,
+            } => Ok(VerifiedToolFacts {
+                revisions,
+                hardware_decoders,
+            }),
+        }
+    }
+}
+
 /// Compose the execution a claim runs with. The verified revisions become
 /// the profile's provenance, the item's overwrite decision resolves against
 /// Settings, and the decode mode is the first codec-appropriate decoder the
 /// probe found when hardware decode is enabled. `codec: None` (no observed
 /// media facts) composes software decode.
+#[must_use]
 pub fn compose_execution(
     base: &ExecutionSettings,
-    tools: &ToolAvailability,
+    tools: VerifiedToolFacts<'_>,
     settings: &Settings,
     overwrite: OverwriteDecision,
     codec: Option<&VideoCodec>,
-) -> Result<ExecutionSettings, ExecutionUnavailable> {
-    let (revisions, hardware_decoders) = match tools {
-        ToolAvailability::Missing { .. } => return Err(ExecutionUnavailable::ToolsMissing),
-        ToolAvailability::Located { verification, .. } => match verification {
-            ToolVerification::Pending => return Err(ExecutionUnavailable::ToolsPending),
-            ToolVerification::Failed(_) => return Err(ExecutionUnavailable::ToolsFailed),
-            ToolVerification::Verified {
-                revisions,
-                hardware_decoders,
-            } => (revisions, hardware_decoders),
-        },
-    };
+) -> ExecutionSettings {
+    let VerifiedToolFacts {
+        revisions,
+        hardware_decoders,
+    } = tools;
     let mut execution = base.clone();
     execution.profile.ab_av1_revision = revisions.ab_av1.clone();
     execution.profile.ffmpeg_revision = revisions.ffmpeg.clone();
@@ -85,7 +105,7 @@ pub fn compose_execution(
     } else {
         (DecodePreference::SoftwareOnly, DecodeMode::Software)
     };
-    Ok(execution)
+    execution
 }
 
 fn select_hardware_decoder(
@@ -131,15 +151,21 @@ mod tests {
         }
     }
 
-    fn verified(decoders: &[HardwareDecoder]) -> ToolAvailability {
-        located(ToolVerification::Verified {
-            revisions: ToolRevisions {
+    fn compose_for_decoders(
+        decoders: &[HardwareDecoder],
+        settings: &Settings,
+        overwrite: OverwriteDecision,
+        codec: Option<&VideoCodec>,
+    ) -> ExecutionSettings {
+        let facts = VerifiedToolFacts {
+            revisions: &ToolRevisions {
                 ab_av1: "ab".to_owned(),
                 ffmpeg: "ff".to_owned(),
                 encoder: "enc".to_owned(),
             },
-            hardware_decoders: decoders.iter().copied().collect(),
-        })
+            hardware_decoders: &decoders.iter().copied().collect(),
+        };
+        compose_execution(&base(), facts, settings, overwrite, codec)
     }
 
     fn base() -> ExecutionSettings {
@@ -148,7 +174,6 @@ mod tests {
 
     #[test]
     fn unverified_tools_cannot_compose_a_claim() {
-        let settings = Settings::default();
         let cases = [
             (
                 ToolAvailability::default(),
@@ -166,32 +191,18 @@ mod tests {
             ),
         ];
         for (tools, expected) in cases {
-            assert_eq!(
-                compose_execution(
-                    &base(),
-                    &tools,
-                    &settings,
-                    OverwriteDecision::FollowSettings,
-                    Some(&VideoCodec::H264)
-                ),
-                Err(expected)
-            );
+            assert_eq!(tools.verified_facts(), Err(expected));
         }
     }
 
     #[test]
     fn verified_revisions_become_the_profile_provenance() {
-        let composed = compose_execution(
-            &base(),
-            &verified(&[]),
+        let composed = compose_for_decoders(
+            &[],
             &Settings::default(),
             OverwriteDecision::FollowSettings,
             None,
-        )
-        .ok();
-        let Some(composed) = composed else {
-            panic!("expected composed execution");
-        };
+        );
         assert_eq!(composed.profile.ab_av1_revision, "ab");
         assert_eq!(composed.profile.ffmpeg_revision, "ff");
         assert_eq!(composed.profile.encoder_revision, "enc");
@@ -210,12 +221,8 @@ mod tests {
         ];
         for (overwrite, from_settings, expected) in cases {
             settings.output.overwrite_existing = from_settings;
-            let composed =
-                compose_execution(&base(), &verified(&[]), &settings, overwrite, None).ok();
-            assert_eq!(
-                composed.map(|execution| execution.overwrite_existing),
-                Some(expected)
-            );
+            let composed = compose_for_decoders(&[], &settings, overwrite, None);
+            assert_eq!(composed.overwrite_existing, expected);
         }
     }
 
@@ -250,24 +257,17 @@ mod tests {
             (&[HardwareDecoder::H264Cuvid], None, DecodeMode::Software),
         ];
         for (decoders, codec, expected) in cases {
-            let composed = compose_execution(
-                &base(),
-                &verified(decoders),
+            let composed = compose_for_decoders(
+                decoders,
                 &settings,
                 OverwriteDecision::FollowSettings,
                 codec,
-            )
-            .ok();
-            assert_eq!(
-                composed
-                    .as_ref()
-                    .map(|execution| execution.decode_preference),
-                Some(DecodePreference::HardwarePreferred)
             );
             assert_eq!(
-                composed.map(|execution| execution.profile.decode_mode),
-                Some(expected)
+                composed.decode_preference,
+                DecodePreference::HardwarePreferred
             );
+            assert_eq!(composed.profile.decode_mode, expected);
         }
     }
 
@@ -277,23 +277,13 @@ mod tests {
             hardware_decode: false,
             ..Settings::default()
         };
-        let composed = compose_execution(
-            &base(),
-            &verified(&[HardwareDecoder::H264Cuvid]),
+        let composed = compose_for_decoders(
+            &[HardwareDecoder::H264Cuvid],
             &settings,
             OverwriteDecision::FollowSettings,
             Some(&VideoCodec::H264),
-        )
-        .ok();
-        assert_eq!(
-            composed
-                .as_ref()
-                .map(|execution| execution.decode_preference),
-            Some(DecodePreference::SoftwareOnly)
         );
-        assert_eq!(
-            composed.map(|execution| execution.profile.decode_mode),
-            Some(DecodeMode::Software)
-        );
+        assert_eq!(composed.decode_preference, DecodePreference::SoftwareOnly);
+        assert_eq!(composed.profile.decode_mode, DecodeMode::Software);
     }
 }

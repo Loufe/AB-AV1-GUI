@@ -135,6 +135,7 @@ fn verify_ab_av1(tools: &MediaTools, cancellation: &Cancellation) -> StepResult 
         other => return other,
     }
     let request = SearchRequest {
+        scratch: directory.path().to_owned(),
         input,
         target_vmaf: 0.0,
         max_encoded_percent: 100_000.0,

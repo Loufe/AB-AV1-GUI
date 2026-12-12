@@ -1794,12 +1794,14 @@ mod tests {
         };
         let execution = compose_execution(
             &state.execution,
-            &state.tools,
+            state
+                .tools
+                .verified_facts()
+                .map_err(|reason| reason.summary().to_owned())?,
             &state.settings,
             OverwriteDecision::FollowSettings,
             Some(&metadata.codec),
-        )
-        .map_err(|reason| reason.summary().to_owned())?;
+        );
         let key = ContentKey("fixture".into());
         let mut record = FileRecord::new(metadata.clone());
         let result = AnalysisResult {

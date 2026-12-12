@@ -53,7 +53,9 @@ pub use estimation::{
     EstimateBasis, EstimateConfidence, EstimationModel, HistoricalTier, ResolutionBucket,
     TimeEstimate,
 };
-pub use execution::{ExecutionUnavailable, compose_execution, decoder_candidates};
+pub use execution::{
+    ExecutionUnavailable, VerifiedToolFacts, compose_execution, decoder_candidates,
+};
 pub use failure::{
     DIAGNOSTIC_TAIL_MAX_BYTES, DiagnosticTail, FailureFacts, FailureKind, UnqualifiedSearch,
 };

@@ -82,7 +82,3 @@ pub(super) fn measurement(
         from_cache: outcome.from_cache,
     })
 }
-
-pub(super) fn crf_to_f32(crf: Crf) -> f32 {
-    crf.0 as f32 / CRF_FIXED_SCALE as f32
-}

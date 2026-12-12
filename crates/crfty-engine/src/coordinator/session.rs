@@ -10,7 +10,7 @@ use crfty_core::{
 };
 
 use crate::{
-    ab_av1::AbAv1Runtime,
+    ab_av1::{AbAv1Runtime, attempt::MediaRun},
     driver::CommandSender,
     job::CancellationSource,
     media::{MediaError, MediaInspector},
@@ -29,7 +29,7 @@ use crate::clock::now_millis;
 #[derive(Clone, Copy)]
 pub(super) struct JobServices<'a> {
     pub(super) commands: &'a CommandSender,
-    pub(super) runtime: &'a AbAv1Runtime,
+    pub(super) media: MediaRun<'a>,
     pub(super) tools: &'a MediaTools,
     /// The run's cancellation scope: probes borrow its signal and adapter
     /// jobs register with it, so Force Stop reaches both.
@@ -263,9 +263,10 @@ fn process_job(
     input_duration_ms: Option<u64>,
 ) -> Result<(), String> {
     let mut tracker = PhaseTracker::new();
+    let scratch = std::env::temp_dir();
     let services = JobServices {
         commands,
-        runtime,
+        media: MediaRun::direct(runtime, tools, &job.spec.input, &scratch),
         tools,
         run,
         input_duration_ms,
@@ -307,8 +308,7 @@ fn process_job(
     let analysis = if let Some(selected) = job.spec.action.selected_analysis() {
         selected.clone()
     } else {
-        let searched = match search_with_fallback(commands, runtime, tools, run, job, &mut tracker)
-        {
+        let searched = match search_with_fallback(services, job, &mut tracker) {
             Ok(result) => result,
             Err(outcome) => {
                 terminal(commands, job, &mut tracker, outcome, None)?;

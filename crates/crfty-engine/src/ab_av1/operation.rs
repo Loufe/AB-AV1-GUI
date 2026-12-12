@@ -43,7 +43,10 @@ pub(crate) fn run_search_limited(
     if cancellation.is_cancelled() {
         return JobTerminal::Cancelled;
     }
-    let temporary = match tempfile::Builder::new().prefix("crfty-search-").tempdir() {
+    let temporary = match tempfile::Builder::new()
+        .prefix("crfty-search-")
+        .tempdir_in(&request.scratch)
+    {
         Ok(directory) => directory,
         Err(error) => {
             return JobTerminal::Failed(JobFailure::new(format!(

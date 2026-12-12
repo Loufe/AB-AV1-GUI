@@ -1405,14 +1405,8 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             let metadata = observation.as_ref().map(|observed| &observed.metadata);
             // The claim's decode mode follows the observed codec; without an
             // observation there is no codec to pick a decoder for.
-            let execution = match compose_execution(
-                &state.execution,
-                &state.tools,
-                &state.settings,
-                item.overwrite,
-                metadata.map(|metadata| &metadata.codec),
-            ) {
-                Ok(execution) => execution,
+            let slot = match state.tools.verified_facts() {
+                Ok(slot) => slot,
                 Err(unavailable) => {
                     return rejected(format!(
                         "cannot compose claim execution: {}",
@@ -1420,6 +1414,13 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                     ));
                 }
             };
+            let execution = compose_execution(
+                &state.execution,
+                slot,
+                &state.settings,
+                item.overwrite,
+                metadata.map(|metadata| &metadata.codec),
+            );
             let action =
                 select_job_action(metadata, record, item.operation, item.intent, &execution);
             let spec = JobSpec {

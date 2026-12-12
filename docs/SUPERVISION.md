@@ -2,6 +2,12 @@
 
 The engine gives each search, encode, and remux a fresh cancellation source. The controller can request cancellation repeatedly. The operation sees a sticky read-only signal and publishes its latest progress separately. Synchronous probes use the same signal inside their owning run or Analysis request. Force Stop can arrive before an adapter or session capability probe registers. Its scope retains the request and applies it on registration. [The queue contract](QUEUE.md#stopping-and-containment) defines how the reducer handles Stop After File and Force Stop.
 
+## Media attempts
+
+Each run binds an input to a single execution slot. The reducer uses the slot’s verified revisions and decoders to select reusable analysis. The coordinator chooses search targets and retries, checks the source between operations, and records analysis before authorizing an encode. The adapter receives one typed search or encode and returns one report.
+
+Standalone runs read the original and write to the journaled stage. An isolated run uses a private directory under the chosen scratch root. Search samples stay in that directory, alongside a single input and a separate candidate. The owner must keep the directory until the active operation settles and explicitly close it after consuming the candidate. A cleanup failure ends the retry sequence.
+
 ## Terminal reports
 
 A job publishes its report once, after the operation returns. The media operation validates its machine output, settles its process containment, joins both pipe readers, and accounts for temporary files it owns. The coordinator separately settles staging and updates durable state. A progress snapshot can be partial. Only a validated terminal result can authorize durable analysis or conversion evidence.

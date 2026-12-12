@@ -1,5 +1,6 @@
 //! Official ab-av1 CLI search and directly supervised FFmpeg encoding.
 
+pub mod attempt;
 pub(crate) mod operation;
 mod protocol;
 mod runtime;

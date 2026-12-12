@@ -46,11 +46,56 @@ const REAL_FIXTURE_AUDIO_SAMPLE_RATE: u32 = 48_000;
 const REAL_FIXTURE_AV1_PRESET: &str = "12";
 const REAL_FIXTURE_AV1_CRF: &str = "35";
 static REAL_MEDIA_TEST_LOCK: Mutex<()> = Mutex::new(());
+use crfty_engine::ab_av1::attempt::{EncodeAttempt, MediaRun, RunWorkspace, SearchAttempt};
 use crfty_engine::ab_av1::{
     AbAv1Runtime, EncodeRequest, FaultInjection, JobTerminal, SearchRequest,
 };
 use crfty_engine::coordinator::{EngineConfig, EngineRuntime};
 use crfty_engine::tools::MediaTools;
+
+#[test]
+#[ignore = "requires CRFTY_FFMPEG and CRFTY_FFPROBE with libsvtav1 and libvmaf"]
+fn real_isolated_attempts_reuse_one_input_and_clean_only_their_workspace()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _guard = lock_real_media_tests();
+    let tools = tools_from_environment();
+    let root = tempfile::tempdir()?;
+    let unrelated = root.path().join("input.mkv");
+    fs::write(&unrelated, b"unrelated")?;
+    let workspace = RunWorkspace::create(root.path(), crfty_core::VideoExtension::Mkv)?;
+    generate_fixture(&tools.ffmpeg, workspace.input(), "3", "256x144");
+    let input = fs::read(workspace.input())?;
+    let runtime = AbAv1Runtime::start()?;
+    let run = MediaRun::isolated(&runtime, &tools, &workspace);
+    let profile = real_engine_config(root.path(), &tools).execution.profile;
+    let report = run
+        .search(SearchAttempt {
+            target: REAL_CONTRACT_TARGET,
+            profile: &profile,
+        })?
+        .wait()?;
+    let JobTerminal::Completed(search) = report.terminal else {
+        return Err(format!("isolated search failed: {:?}", report.terminal).into());
+    };
+    let attempt = EncodeAttempt {
+        crf: crfty_core::Crf((search.crf * crfty_core::CRF_FIXED_SCALE as f32).round() as u32),
+        preset: profile.preset,
+        decode_mode: profile.decode_mode,
+    };
+    let report = run.encode(workspace.candidate(), attempt)?.wait()?;
+    assert_eq!(report.terminal, JobTerminal::Completed(()));
+    assert_eq!(probe_codec(&tools.ffprobe, workspace.candidate()), "av1");
+    assert_eq!(fs::read(workspace.input())?, input);
+    assert_eq!(
+        fs::read_dir(workspace.input().parent().ok_or("missing workspace")?)?.count(),
+        2
+    );
+    runtime.shutdown()?;
+    workspace.close()?;
+    assert_eq!(fs::read_dir(root.path())?.count(), 1);
+    assert_eq!(fs::read(unrelated)?, b"unrelated");
+    Ok(())
+}
 
 #[test]
 #[ignore = "requires CRFTY_FFMPEG and CRFTY_FFPROBE with libsvtav1 and libvmaf"]
@@ -81,8 +126,11 @@ fn real_search_encode_cancel_panic_and_reuse() {
         &stalled.ffprobe,
     )
     .expect("install blocking inspector");
+    let scratch = tempfile::tempdir_in(&directory).expect("search scratch");
+    let mut request = search_request(&blocked);
+    request.scratch = scratch.path().to_owned();
     let job = runtime
-        .start_search(stalled, search_request(&blocked))
+        .start_search(stalled, request)
         .expect("start blocked search");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !marker.exists() {
@@ -92,8 +140,21 @@ fn real_search_encode_cancel_panic_and_reuse() {
         );
         thread::sleep(Duration::from_millis(10));
     }
+    assert_eq!(
+        fs::read_dir(scratch.path())
+            .expect("active scratch")
+            .count(),
+        1
+    );
     job.cancel();
     assert_eq!(job.expect_report().terminal, JobTerminal::Cancelled);
+    assert_eq!(
+        fs::read_dir(scratch.path())
+            .expect("settled scratch")
+            .count(),
+        0
+    );
+    scratch.close().expect("close search scratch");
     let stopped = fs::read(&marker).expect("heartbeat at settlement");
     thread::sleep(Duration::from_millis(150));
     assert_eq!(
@@ -517,6 +578,7 @@ fn probe_output(ffprobe: &Path, input: &Path, arguments: &[&str]) -> Vec<u8> {
 
 fn search_request(input: &Path) -> SearchRequest {
     SearchRequest {
+        scratch: std::env::temp_dir(),
         input: input.to_owned(),
         target_vmaf: 80.0,
         max_encoded_percent: 500.0,

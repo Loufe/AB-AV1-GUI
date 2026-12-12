@@ -1,39 +1,29 @@
-//! Adapter runs for one claimed job: the encode path with its search and
-//! hardware-decode fallback, the remux path, and the report waits both use.
-
-use std::time::{Duration, Instant};
+//! Coordinator policy for search fallback, decoder retry and output settlement.
 
 use crfty_core::{
     AnalysisAttempt, AnalysisResult, ClaimedJob, DecodeMode, FailureFacts, FailureKind,
-    ItemOutcome, JobPhase, JobProgress, OutputDelta, OutputTransaction, PERCENT_BASIS_POINTS_SCALE,
-    QualityMetric, QualityTarget, RunId, SourceAssessment, Telemetry, UnqualifiedSearch,
+    ItemOutcome, JobPhase, OutputDelta, OutputTransaction, QualityTarget, SourceAssessment,
+    UnqualifiedSearch,
 };
 
 use crate::{
     ab_av1::{
-        AbAv1Runtime, EncodeRequest, JobFailureKind, JobTerminal, ProcessFailureKind,
-        SearchRequest, Telemetry as AdapterTelemetry,
+        JobFailureKind, JobTerminal, ProcessFailureKind,
+        attempt::{EncodeAttempt, SearchAttempt},
     },
     driver::CommandSender,
     failure::scrub_tail,
-    job::{JobHandle, JobReport},
-    rate::{RateSample, RateTracker},
+    job::JobReport,
+    rate::RateSample,
     remux::{self, RemuxRequest, RemuxTerminal},
-    tools::MediaTools,
 };
 
 use super::output_flow::{
     MediaOutputManager, PreparedOutput, abandon_output, finish_successful_output, submit_output,
 };
-use super::session::{JobServices, PhaseTracker, map_progress, publish_phase};
+use super::session::{JobServices, PhaseTracker, map_progress};
 use super::source::{SearchBoundary, assess_source, search_source_failure, source_failure};
-use super::supervision::RunScope;
-use super::telemetry::{
-    crf_to_f32, encode_progress, encode_rate_sample, measurement, output_position, remux_progress,
-    search_trial,
-};
-
-const ADAPTER_REPORT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+use super::telemetry::{encode_progress, measurement, remux_progress};
 
 /// Which adapter completed before settlement. The terminal outcome is built
 /// only after the output transaction settles.
@@ -66,48 +56,12 @@ pub(super) fn run_encode(
                 tracker,
             );
         }
-        let request = EncodeRequest {
-            input: job.spec.input.clone(),
-            output: transaction.staging.clone(),
-            crf: crf_to_f32(analysis.measurement.crf),
+        let attempt = EncodeAttempt {
+            crf: analysis.measurement.crf,
             preset: analysis.profile.preset,
             decode_mode,
         };
-        let handle = match services
-            .runtime
-            .start_encode(services.tools.clone(), request)
-        {
-            Ok(handle) => handle,
-            Err(error) => {
-                return abandon_output(
-                    &manager,
-                    services.commands,
-                    job,
-                    &transaction,
-                    ItemOutcome::Failed(FailureFacts::new(
-                        FailureKind::EncodeStart,
-                        error.to_string(),
-                    )),
-                    None,
-                    tracker,
-                );
-            }
-        };
-        publish_phase(
-            services.commands,
-            job.spec.run_id,
-            tracker,
-            JobPhase::Encoding,
-        );
-        let report = wait_for_report(
-            services.commands,
-            job.spec.run_id,
-            handle,
-            services.run,
-            tracker,
-            AdapterWork::Encode(services.input_duration_ms),
-        );
-        match report {
+        match services.encode_attempt(&transaction.staging, attempt, tracker) {
             Ok(JobReport {
                 terminal: JobTerminal::Completed(()),
                 final_telemetry,
@@ -228,13 +182,13 @@ pub(super) fn run_encode(
                     tracker,
                 );
             }
-            Err(message) => {
+            Err(failure) => {
                 return abandon_output(
                     &manager,
                     services.commands,
                     job,
                     &transaction,
-                    ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, message)),
+                    ItemOutcome::Failed(failure),
                     None,
                     tracker,
                 );
@@ -347,11 +301,8 @@ pub(super) fn run_remux(
         }
     };
     tracker.enter(JobPhase::Remuxing);
-    let report = monitor(
-        services.commands,
-        job.spec.run_id,
+    let report = services.monitor(
         handle,
-        services.run,
         tracker,
         (
             JobPhase::Remuxing,
@@ -441,10 +392,7 @@ pub(super) fn run_remux(
 }
 
 pub(super) fn search_with_fallback(
-    commands: &CommandSender,
-    runtime: &AbAv1Runtime,
-    tools: &MediaTools,
-    run: &RunScope<'_>,
+    services: JobServices<'_>,
     job: &ClaimedJob,
     tracker: &mut PhaseTracker,
 ) -> Result<AnalysisResult, ItemOutcome> {
@@ -456,58 +404,20 @@ pub(super) fn search_with_fallback(
         if let Some(failure) = search_source_failure(job, SearchBoundary::Before) {
             return Err(unqualified_search(failure, &profile, failed_attempts));
         }
-        let request = SearchRequest {
-            input: job.spec.input.clone(),
-            target_vmaf: match profile.metric {
-                QualityMetric::Vmaf => f32::from(target.0),
-            },
-            max_encoded_percent: profile.max_encoded_percent_basis_points as f32
-                / PERCENT_BASIS_POINTS_SCALE as f32,
-            preset: profile.preset,
-            samples: profile.samples,
-            sample_duration: Duration::from_millis(profile.sample_duration_ms),
-            thorough: profile.thorough,
-            decode_mode: profile.decode_mode,
+        let attempt = SearchAttempt {
+            target,
+            profile: &profile,
         };
-        let started_at = tracker.enter(JobPhase::Analyzing);
-        commands.publish_telemetry(Telemetry {
-            run_id: job.spec.run_id,
-            sequence: tracker.next_sequence(),
-            phase: JobPhase::Analyzing,
-            progress: JobProgress::Search {
-                target,
-                started_at,
-                last_trial: None,
-            },
-            fps_centi: None,
-            eta_ms: None,
-        });
-        let handle = runtime
-            .start_search(tools.clone(), request)
-            .map_err(|error| {
-                ItemOutcome::Failed(FailureFacts::new(
-                    FailureKind::SearchStart,
-                    error.to_string(),
-                ))
-            })?;
-        let report = wait_for_report(
-            commands,
-            job.spec.run_id,
-            handle,
-            run,
-            tracker,
-            AdapterWork::Search { target, started_at },
-        )
-        .map_err(|message| {
-            ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, message))
-        })?;
-        let settled = match &report.terminal {
+        let terminal = services
+            .search_attempt(attempt, tracker)
+            .map_err(ItemOutcome::Failed)?;
+        let settled = match &terminal {
             JobTerminal::Completed(_) => true,
             JobTerminal::Failed(failure) => !cleanup_failed(&failure.kind),
             JobTerminal::Cancelled | JobTerminal::Panicked { .. } => false,
         };
         if settled && let Some(failure) = search_source_failure(job, SearchBoundary::After) {
-            let last = match report.terminal {
+            let last = match terminal {
                 JobTerminal::Completed(outcome) => Some(outcome),
                 JobTerminal::Failed(failure) => match failure.kind {
                     JobFailureKind::NoGoodCrf { last } => Some(last),
@@ -529,7 +439,7 @@ pub(super) fn search_with_fallback(
             });
             return Err(unqualified_search(failure, &profile, failed_attempts));
         }
-        match report.terminal {
+        match terminal {
             JobTerminal::Completed(outcome) => {
                 let measured = measurement(outcome, profile.metric).map_err(|message| {
                     ItemOutcome::Failed(FailureFacts::new(FailureKind::SearchRun, message))
@@ -642,106 +552,4 @@ fn cleanup_failed(kind: &JobFailureKind) -> bool {
             kind: ProcessFailureKind::Cleanup
         }
     )
-}
-
-#[derive(Clone, Copy)]
-enum AdapterWork {
-    Search {
-        target: QualityTarget,
-        started_at: Instant,
-    },
-    Encode(Option<u64>),
-}
-
-fn wait_for_report<T: Send + 'static>(
-    commands: &CommandSender,
-    run_id: RunId,
-    handle: JobHandle<JobTerminal<T>, AdapterTelemetry>,
-    run: &RunScope<'_>,
-    tracker: &mut PhaseTracker,
-    work: AdapterWork,
-) -> Result<JobReport<JobTerminal<T>, AdapterTelemetry>, String> {
-    let settings = match work {
-        AdapterWork::Search { .. } => (JobPhase::Analyzing, None),
-        AdapterWork::Encode(duration) => (JobPhase::Encoding, duration.map(|ms| ms as f64)),
-    };
-    monitor(
-        commands,
-        run_id,
-        handle,
-        run,
-        tracker,
-        settings,
-        |update| match (update, work) {
-            (AdapterTelemetry::Search(trial), AdapterWork::Search { target, started_at }) => {
-                Some((
-                    JobProgress::Search {
-                        target,
-                        started_at,
-                        last_trial: Some(search_trial(trial)),
-                    },
-                    None,
-                ))
-            }
-            (AdapterTelemetry::Encode(encode), AdapterWork::Encode(_)) => {
-                Some((output_position(encode), Some(encode_rate_sample(encode))))
-            }
-            _ => {
-                tracing::warn!("adapter reported progress for a different operation");
-                None
-            }
-        },
-    )
-}
-
-fn monitor<T: Send + 'static, P: Clone + PartialEq + Send + 'static>(
-    commands: &CommandSender,
-    run_id: RunId,
-    mut handle: JobHandle<T, P>,
-    run: &RunScope<'_>,
-    tracker: &mut PhaseTracker,
-    (phase, total_work): (JobPhase, Option<f64>),
-    map: impl Fn(&P) -> Option<(JobProgress, Option<RateSample>)>,
-) -> Result<JobReport<T, P>, String> {
-    let _registration = run.register_adapter(handle.cancellation_source());
-    let started = Instant::now();
-    let mut rates = RateTracker::new(total_work);
-    let mut last_update = None;
-    let mut last_published = None;
-    loop {
-        if let Some(report) = handle
-            .recv_report(ADAPTER_REPORT_POLL_INTERVAL)
-            .map_err(|error| error.to_string())?
-        {
-            return Ok(report);
-        }
-        let Some(update) = handle.latest_telemetry() else {
-            continue;
-        };
-        if last_update.as_ref() == Some(&update) {
-            continue;
-        }
-        let mapped = map(&update);
-        // Re-reading the same snapshot would flatten the measured rate between real updates.
-        last_update = Some(update);
-        let Some((progress, sample)) = mapped else {
-            continue;
-        };
-        let elapsed = started.elapsed();
-        if let Some(sample) = sample {
-            rates.record(elapsed, &sample);
-        }
-        let published = (progress, rates.fps_centi(), rates.eta_ms(elapsed));
-        if last_published.as_ref() != Some(&published) {
-            commands.publish_telemetry(Telemetry {
-                run_id,
-                sequence: tracker.next_sequence(),
-                phase,
-                progress: published.0.clone(),
-                fps_centi: published.1,
-                eta_ms: published.2,
-            });
-            last_published = Some(published);
-        }
-    }
 }

@@ -4,6 +4,7 @@ use crfty_core::{DecodeMode, DiagnosticTail};
 
 #[derive(Debug, Clone)]
 pub struct SearchRequest {
+    pub scratch: PathBuf,
     pub input: PathBuf,
     pub target_vmaf: f32,
     pub max_encoded_percent: f32,

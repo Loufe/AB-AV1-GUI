@@ -4,6 +4,7 @@
 //! The work itself lives in the submodules: startup recovery, supervision,
 //! the session and job pipeline, and output settlement.
 
+mod attempt;
 mod job;
 mod output_flow;
 mod output_path;

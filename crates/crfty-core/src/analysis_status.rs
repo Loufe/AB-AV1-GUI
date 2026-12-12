@@ -269,13 +269,15 @@ pub(crate) fn project_row_status(state: &AppState, facts: ScanFacts<'_>) -> Anal
             state.durable.records.get(output_content_key),
         ),
     };
-    let composed = compose_execution(
-        &state.execution,
-        &state.tools,
-        &state.settings,
-        OverwriteDecision::FollowSettings,
-        metadata.map(|metadata| &metadata.codec),
-    );
+    let composed = state.tools.verified_facts().map(|slot| {
+        compose_execution(
+            &state.execution,
+            slot,
+            &state.settings,
+            OverwriteDecision::FollowSettings,
+            metadata.map(|metadata| &metadata.codec),
+        )
+    });
     let execution = composed.as_ref().unwrap_or(&state.execution);
     let analyze = select_job_action(
         metadata,
@@ -582,16 +584,16 @@ mod tests {
     }
 
     fn composed(state: &AppState, codec: &VideoCodec) -> ExecutionSettings {
-        match compose_execution(
+        let Ok(slot) = state.tools.verified_facts() else {
+            panic!("fixture tools must be verified");
+        };
+        compose_execution(
             &state.execution,
-            &state.tools,
+            slot,
             &state.settings,
             OverwriteDecision::FollowSettings,
             Some(codec),
-        ) {
-            Ok(execution) => execution,
-            Err(reason) => panic!("fixture tools must compose: {reason:?}"),
-        }
+        )
     }
 
     fn result_for(execution: &ExecutionSettings) -> AnalysisResult {

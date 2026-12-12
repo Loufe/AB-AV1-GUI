@@ -162,6 +162,10 @@ pub(super) struct RunScope<'a> {
 }
 
 impl RunScope<'_> {
+    pub(super) fn id(&self) -> RunId {
+        self.run_id
+    }
+
     /// The cancellation every supervised probe in this run must be given.
     pub(super) fn probes(&self) -> &Cancellation {
         &self.probes
