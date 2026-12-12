@@ -4,6 +4,8 @@ Run the same CRFty release on the Linux host and the Windows or Linux desktop. T
 
 ## Prepare the Linux host
 
+Use a fresh data directory for this preview if your existing queue was created with an earlier journal schema. The host preserves incompatible journals and cannot process them. Keep the original data directory for access to its History.
+
 Add videos to the queue in the Linux desktop application and close it. Start the service under the same account with the same data directory. Set `CRFTY_DATA_DIR` to an absolute path if you used a custom data directory.
 
 Create the server profile once. This example uses port 9856 and generates a random token with OpenSSL. The subshell refuses to overwrite an existing profile.

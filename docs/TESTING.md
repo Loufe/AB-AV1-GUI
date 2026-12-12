@@ -18,6 +18,10 @@ vale --glob='!{**/AGENTS.md,**/CLAUDE.md,docs/templates/*.md}' --minAlertLevel=e
 
 Rust tests use the production lint policy. Keep reusable JSON fixtures for domain decisions and process protocols. Run fixture tools against synthetic or anonymized inputs.
 
+## Remote controller acceptance
+
+The [Linux remote harness](../.github/scripts/accept-remote.sh) runs the packaged service and controller under separate data directories. A synthetic queue starts through the desktop shortcut. The controller has an empty tool search path. The test verifies credential rejection, a live process heartbeat across a window close, reconnection to the active job, drain and clean service shutdown. The controller must leave its local data directory untouched.
+
 ## Linux headless acceptance
 
 The [headless harness](../.github/scripts/accept-headless.sh) runs the extracted desktop binary with an empty environment except for an isolated data directory, an empty search path and a controlled search override for the first run. It sends SIGTERM during a blocked search, verifies that its descendant stops, then reopens the queue and converts the remaining synthetic input with real media tools. A final empty run checks repeat startup. The fixture inspects the output, queue and History after shutdown.
