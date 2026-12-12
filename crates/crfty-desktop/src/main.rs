@@ -9,6 +9,7 @@ mod queue;
 mod runtime;
 mod settings;
 mod statistics;
+mod ui;
 
 use eframe::egui;
 

@@ -11,6 +11,12 @@ pub struct AnalysisGenerationId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AnalysisRowId(pub u64);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnalysisSelection {
+    AllFiles,
+    Selected { row_ids: Vec<AnalysisRowId> },
+}
+
 /// The complete public identity of an Analysis row. Row ids are allocated
 /// only within one generation and must never be accepted on their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

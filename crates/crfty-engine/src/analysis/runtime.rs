@@ -3,7 +3,7 @@
 //! serves whichever request currently holds the slot.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::PathBuf,
     sync::{Arc, Condvar, Mutex},
@@ -11,8 +11,8 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisActivity, AnalysisCommand, AnalysisGenerationId, AnalysisRowId, Command, LocatedTools,
-    Reply,
+    AnalysisActivity, AnalysisCommand, AnalysisGenerationId, AnalysisRowId, AnalysisSelection,
+    Command, LocatedTools, Reply,
 };
 
 use crate::{driver::CommandSender, process_supervisor::ProcessCancellation};
@@ -244,6 +244,7 @@ impl AnalysisRuntime {
     pub(crate) fn begin_basic_scan(
         &self,
         generation: AnalysisGenerationId,
+        selection: AnalysisSelection,
     ) -> Result<(), AnalysisError> {
         let _gate = lock(&self.start_gate);
         if lock(&self.control.state).shutting_down {
@@ -265,6 +266,24 @@ impl AnalysisRuntime {
             }
             registry
         };
+        let selected = match selection {
+            AnalysisSelection::AllFiles => None,
+            AnalysisSelection::Selected { row_ids } => {
+                let rows = &lock(&registry).rows;
+                if row_ids.is_empty()
+                    || row_ids.iter().any(|id| {
+                        !rows
+                            .get(id)
+                            .is_some_and(|row| row.kind == NativeEntryKind::File)
+                    })
+                {
+                    return Err(AnalysisError::Rejected(
+                        "Select files from the current Analysis folder to scan".to_owned(),
+                    ));
+                }
+                Some(BTreeSet::from_iter(row_ids))
+            }
+        };
         match self
             .commands
             .submit(Command::Analysis(AnalysisCommand::BeginBasicScan {
@@ -277,6 +296,7 @@ impl AnalysisRuntime {
             _ => return Err(AnalysisError::UnexpectedReply),
         }
         let request = BasicScanRequest {
+            selected,
             generation,
             registry,
             ffprobe,

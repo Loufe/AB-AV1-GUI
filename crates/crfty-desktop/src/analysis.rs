@@ -1,16 +1,21 @@
+mod order;
+mod toolbar;
+use order::{sort_menu, visible_rows};
+
 use crfty_core::{
     AnalysisActivity, AnalysisDirectoryFailure, AnalysisFileScan, AnalysisGeneration,
-    AnalysisGenerationId, AnalysisQueueExclusion, AnalysisQueueRequest, AnalysisQueueSelection,
-    AnalysisRow, AnalysisRowEntry, AnalysisRowId, AnalysisRowStatus, AnalysisScanFailure,
-    ApplicableLevel, ConversionSummary, Operation, ReuseStanding, RowEligibility, VideoMeta,
+    AnalysisGenerationId, AnalysisRow, AnalysisRowEntry, AnalysisRowId, AnalysisRowStatus,
+    AnalysisScanFailure, ApplicableLevel, ConversionSummary, ReuseStanding, RowEligibility,
+    VideoMeta,
 };
 use eframe::egui;
 use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
 
 use crate::{
-    app::{Actions, Completion, View, file_dialog},
+    app::Actions,
     display::{MISSING, bytes, codec, duration, opt_bytes, skip_reason, status},
     runtime::Model,
+    ui::{palette, section, table},
 };
 
 #[derive(Default)]
@@ -21,15 +26,8 @@ pub(crate) struct AnalysisView {
     visible: Vec<AnalysisRowId>,
     revision: Option<u64>,
     filter: String,
-    sort: Sort,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Sort {
-    #[default]
-    Discovery,
-    Name,
-    Largest,
+    total_files: usize,
+    subtitle: String,
 }
 
 impl AnalysisView {
@@ -48,113 +46,65 @@ impl AnalysisView {
                     }
                 });
             }
-            self.table = TableState::default();
+            self.table.selection.clear();
             self.revision = None;
             self.filter.clear();
         }
 
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    model.writable() && actions.can_use_files(),
-                    egui::Button::new("Choose folders…"),
-                )
-                .clicked()
-            {
-                let start = model.snapshot.settings.last_input_folder.clone();
-                actions.files(
-                    ui.ctx(),
-                    View::Analysis,
-                    "choose Analysis folders",
-                    move |sender| {
-                        let roots = file_dialog(start)
-                            .set_title("Choose folders to analyze")
-                            .pick_folders()
-                            .unwrap_or_default();
-                        if !roots.is_empty() {
-                            sender
-                                .begin_analysis_discovery(roots)
-                                .map_err(|error| error.to_string())?;
-                        }
-                        Ok(Completion::Done)
-                    },
-                );
-            }
-            if let Some(current) = current {
-                let can_scan = matches!(
-                    current.activity,
-                    AnalysisActivity::Discovered | AnalysisActivity::Ready
-                ) && model.tools.blocking_summary().is_none();
-                let busy = matches!(
-                    current.activity,
-                    AnalysisActivity::Discovering | AnalysisActivity::BasicScanning
-                );
-                if ui
-                    .add_enabled(
-                        can_scan && model.writable() && actions.can_control(),
-                        egui::Button::new("Basic scan"),
-                    )
-                    .clicked()
-                {
-                    let generation = current.id;
-                    actions.analysis_command(ui.ctx(), generation, "basic scan", move |sender| {
-                        sender
-                            .begin_analysis_basic_scan(generation)
-                            .map_err(|error| error.to_string())?;
-                        Ok(Completion::Done)
-                    });
-                }
-                if ui
-                    .add_enabled(
-                        busy && actions.can_control(),
-                        egui::Button::new("Cancel scan"),
-                    )
-                    .clicked()
-                {
-                    let generation = current.id;
-                    actions.analysis_command(ui.ctx(), generation, "cancel scan", move |sender| {
-                        sender
-                            .cancel_analysis(generation)
-                            .map_err(|error| error.to_string())?;
-                        Ok(Completion::Done)
-                    });
-                }
-                if busy {
-                    ui.spinner();
-                }
-                ui.label(activity(&current.activity));
-            }
-        });
-
         let Some(current) = current else {
-            ui.label("Choose folders to discover videos. Basic scan reads media metadata before you queue files.");
+            ui.heading("Analysis");
+            crate::ui::empty(
+                ui,
+                fastframe_ui::Icon::Search,
+                "Find videos worth converting",
+                "Scan folders for metadata, then queue an optional analysis to predict output size.",
+            );
+            ui.vertical_centered(|ui| toolbar::choose(ui, model, actions));
             return;
         };
+        let changed = self.revision != Some(model.analysis_revision);
+        if changed {
+            let mut files = 0;
+            let mut scanned = 0;
+            let mut predicted = 0;
+            let mut input_bytes = 0u64;
+            let mut output_bytes = 0u64;
+            for row in current.rows.values() {
+                if !matches!(row.entry, AnalysisRowEntry::File { .. }) {
+                    continue;
+                }
+                files += 1;
+                if let Some(status) = standing(row) {
+                    scanned += 1;
+                    if let ApplicableLevel::Analyzed { prediction } = &status.applicable
+                        && let Some(media) = metadata(row)
+                    {
+                        predicted += 1;
+                        input_bytes = input_bytes.saturating_add(media.size_bytes);
+                        output_bytes = output_bytes.saturating_add(prediction.predicted_size);
+                    }
+                }
+            }
+            self.total_files = files;
+            self.subtitle = format!(
+                "{}  ·  {scanned} of {files} scanned",
+                activity(&current.activity)
+            );
+            if predicted > 0 {
+                use std::fmt::Write;
+                let _ = write!(
+                    self.subtitle,
+                    "  ·  Predicted for {predicted} of {files} files   {} to {}",
+                    bytes(input_bytes),
+                    bytes(output_bytes)
+                );
+            }
+        }
+        section(ui, "Analysis", &self.subtitle);
         if let AnalysisActivity::Failed { detail } = &current.activity {
             status(ui, detail, true);
         }
 
-        let mut needs_filter = self.revision != Some(model.analysis_revision);
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Filter");
-            needs_filter |= ui
-                .add(egui::TextEdit::singleline(&mut self.filter).id(filter_id))
-                .labelled_by(label.id)
-                .changed();
-            let previous = self.sort;
-            egui::ComboBox::new("analysis-sort", "Sort")
-                .selected_text(sort_label(self.sort))
-                .show_ui(ui, |ui| {
-                    for sort in [Sort::Discovery, Sort::Name, Sort::Largest] {
-                        ui.selectable_value(&mut self.sort, sort, sort_label(sort));
-                    }
-                });
-            needs_filter |= self.sort != previous;
-        });
-        if needs_filter {
-            self.revision = Some(model.analysis_revision);
-            self.visible = visible_rows(current, &self.filter, self.sort);
-        }
         let selected: Vec<_> = self
             .table
             .selection
@@ -167,67 +117,49 @@ impl AnalysisView {
                     .is_some_and(|row| matches!(row.entry, AnalysisRowEntry::File { .. }))
             })
             .collect();
-        let hidden_selected = if self.filter.trim().is_empty() || selected.is_empty() {
-            0
-        } else {
-            let keys: std::collections::BTreeSet<_> = selected.iter().collect();
-            selected.len() - self.visible.iter().filter(|id| keys.contains(id)).count()
-        };
-        let can_add = model.writable() && current.activity.is_live() && actions.can_control();
+        toolbar::commands(
+            ui,
+            model,
+            current,
+            actions,
+            &toolbar::Scope {
+                selected: &selected,
+                total: self.total_files,
+                has_selection: !self.table.selection.is_empty(),
+            },
+        );
+        let focus_filter = crate::ui::shortcut(ui, egui::Modifiers::COMMAND, egui::Key::F);
         ui.horizontal_wrapped(|ui| {
-            for (label, operation, all_files) in [
-                ("Queue analysis for selected", Operation::Analyze, false),
-                ("Queue conversion for selected", Operation::Convert, false),
-                ("Queue analysis for all files", Operation::Analyze, true),
-                ("Queue conversion for all files", Operation::Convert, true),
-            ] {
-                let has_files = if all_files {
-                    !current.rows.is_empty()
-                } else {
-                    !selected.is_empty()
-                };
-                if ui
-                    .add_enabled(can_add && has_files, egui::Button::new(label))
-                    .clicked()
-                {
-                    let selection = if all_files {
-                        AnalysisQueueSelection::AllFiles
-                    } else {
-                        AnalysisQueueSelection::Selected {
-                            row_ids: selected.clone(),
-                        }
-                    };
-                    let generation = current.id;
-                    actions.analysis_command(
-                        ui.ctx(),
-                        generation,
-                        "queue Analysis files",
-                        move |sender| {
-                            let summary = sender
-                                .enqueue_analysis(AnalysisQueueRequest {
-                                    generation,
-                                    selection,
-                                    operation,
-                                })
-                                .map_err(|error| error.to_string())?;
-                            let mut message = format!("Added {} to the queue", summary.added);
-                            for (exclusion, count) in summary.excluded {
-                                use std::fmt::Write;
-                                let why = match &exclusion {
-                                    AnalysisQueueExclusion::Folder => "Folder",
-                                    AnalysisQueueExclusion::DuplicateIdentity => "Duplicate file",
-                                    AnalysisQueueExclusion::ScanFailed => "Scan failed",
-                                    AnalysisQueueExclusion::Policy { reason } => {
-                                        skip_reason(reason)
-                                    }
-                                };
-                                let _ = write!(message, "\n{count} skipped · {why}");
-                            }
-                            Ok(Completion::Message(message))
-                        },
-                    );
-                }
+            let filter = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .id(filter_id)
+                        .hint_text("Filter files or folders   Ctrl+F"),
+                )
+                .accessible_name("Filter");
+            if focus_filter {
+                filter.request_focus();
             }
+            let sort_changed = sort_menu(ui, &mut self.table.sort);
+            if changed || filter.changed() || sort_changed {
+                self.revision = Some(model.analysis_revision);
+                self.visible = visible_rows(current, &self.filter, self.table.sort.as_ref());
+            }
+            let hidden_selected = if self.filter.trim().is_empty() || selected.is_empty() {
+                0
+            } else {
+                selected.len()
+                    - self
+                        .visible
+                        .iter()
+                        .filter(|id| {
+                            self.table.selection.contains(id.0)
+                                && current.rows.get(id).is_some_and(|row| {
+                                    matches!(row.entry, AnalysisRowEntry::File { .. })
+                                })
+                        })
+                        .count()
+            };
             let mut count = format!(
                 "{} selected · {} visible",
                 selected.len(),
@@ -236,34 +168,79 @@ impl AnalysisView {
             if hidden_selected > 0 {
                 count.push_str(&format!(" · {hidden_selected} selected hidden by filter"));
             }
-            ui.label(count);
+            let colors = palette(ui);
+            ui.colored_label(
+                if hidden_selected > 0 {
+                    colors.warning
+                } else {
+                    colors.muted
+                },
+                count,
+            );
+            if !self.table.selection.is_empty() && ui.link("Clear selection").clicked() {
+                self.table.selection.clear();
+            }
+            if !self.filter.trim().is_empty() && self.total_files > self.visible.len() {
+                ui.colored_label(colors.warning, "All includes filtered files");
+            }
         });
 
         if self.visible.is_empty() {
-            ui.label("No matching rows.");
+            ui.label(if !self.filter.trim().is_empty() {
+                "No matching files. Edit the filter to show more."
+            } else if current.activity == AnalysisActivity::Discovering {
+                "Looking for videos…"
+            } else {
+                "No videos found. Check the extensions in Settings or choose another folder."
+            });
             return;
         }
         let columns = [
-            Column::new("file", "File").fill().min_width(125.0),
-            Column::new("folder", "Folder").fill().min_width(100.0),
-            Column::new("level", "Standing").width(128.0),
-            Column::new("codec", "Codec").width(68.0),
-            Column::new("input", "Input size").width(85.0),
-            Column::new("output", "Output size").width(125.0),
+            Column::new("file", "File")
+                .fill()
+                .min_width(140.0)
+                .sortable(),
+            Column::new("folder", "Folder")
+                .fill()
+                .min_width(105.0)
+                .hide_below(820.0),
+            Column::new("level", "Status").width(145.0),
+            Column::new("codec", "Codec").width(80.0).hide_below(640.0),
+            Column::new("input", "Input")
+                .width(100.0)
+                .text_right()
+                .sortable(),
+            Column::new("output", "Output")
+                .width(165.0)
+                .text_right()
+                .sortable(),
+            Column::new("reduction", "Reduction")
+                .width(120.0)
+                .text_right()
+                .sortable()
+                .hide_below(740.0),
         ];
-        let details = self
+        if let Some(row) = self
             .table
             .selection
             .cursor()
-            .and_then(|key| current.rows.get(&AnalysisRowId(key)));
-        let table = Table::new(&mut self.table, &columns)
+            .and_then(|key| current.rows.get(&AnalysisRowId(key)))
+        {
+            egui::Panel::bottom("analysis-details")
+                .frame(crate::ui::inspector(ui))
+                .default_size(112.0)
+                .size_range(52.0..=ui.available_height().max(104.0) * 0.5)
+                .resizable(true)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| show_details(ui, row));
+                });
+        }
+        let table = table(ui, Table::new(&mut self.table, &columns))
             .id_salt(("analysis-table", current.id.0))
             .accessibility_label("Analysis files")
-            .stripe(true)
+            .reorder_columns(true)
             .multi_select(true)
-            .max_height(
-                (ui.available_height() - if details.is_some() { 106.0 } else { 12.0 }).max(100.0),
-            )
+            .max_height(ui.available_height())
             .show(
                 ui,
                 &mut Rows {
@@ -272,8 +249,9 @@ impl AnalysisView {
                 },
             );
         self.table_id = Some(table.response.id);
-        if let Some(row) = details {
-            show_details(ui, row);
+        if table.sort_changed {
+            self.revision = None;
+            ui.ctx().request_repaint();
         }
     }
 }
@@ -283,44 +261,10 @@ fn activity(activity: &AnalysisActivity) -> &'static str {
         AnalysisActivity::Discovering => "Discovering files",
         AnalysisActivity::Discovered => "Discovery complete",
         AnalysisActivity::BasicScanning => "Scanning media",
-        AnalysisActivity::Ready => "Basic scan complete",
+        AnalysisActivity::Ready => "Ready",
         AnalysisActivity::Cancelled => "Cancelled",
         AnalysisActivity::Failed { .. } => "Scan failed",
     }
-}
-
-fn sort_label(sort: Sort) -> &'static str {
-    match sort {
-        Sort::Discovery => "Discovery order",
-        Sort::Name => "File name",
-        Sort::Largest => "Largest input first",
-    }
-}
-
-fn visible_rows(generation: &AnalysisGeneration, filter: &str, sort: Sort) -> Vec<AnalysisRowId> {
-    let filter = filter.trim().to_lowercase();
-    let mut rows: Vec<_> = generation
-        .rows
-        .values()
-        .filter(|row| !matches!(row.entry, AnalysisRowEntry::Folder { failure: None }))
-        .filter(|row| filter.is_empty() || row.display_path.text.to_lowercase().contains(&filter))
-        .collect();
-    match sort {
-        Sort::Discovery => {}
-        Sort::Name => rows.sort_by(|left, right| {
-            left.display_name
-                .text
-                .cmp(&right.display_name.text)
-                .then_with(|| left.id.cmp(&right.id))
-        }),
-        Sort::Largest => rows.sort_by_key(|row| {
-            (
-                std::cmp::Reverse(metadata(row).map(|media| media.size_bytes)),
-                row.id,
-            )
-        }),
-    }
-    rows.into_iter().map(|row| row.id).collect()
 }
 
 fn metadata(row: &AnalysisRow) -> Option<&VideoMeta> {
@@ -336,6 +280,9 @@ fn metadata(row: &AnalysisRow) -> Option<&VideoMeta> {
 }
 
 fn standing(row: &AnalysisRow) -> Option<&AnalysisRowStatus> {
+    if file_failure(row).is_some() {
+        return None;
+    }
     match &row.entry {
         AnalysisRowEntry::File {
             scan:
@@ -382,16 +329,39 @@ fn level(row: &AnalysisRow) -> &'static str {
     }
 }
 
+fn output_bytes(row: &AnalysisRow) -> Option<u64> {
+    match &standing(row)?.applicable {
+        ApplicableLevel::Analyzed { prediction } => Some(prediction.predicted_size),
+        ApplicableLevel::Converted {
+            summary:
+                ConversionSummary::Encoded { output_size, .. }
+                | ConversionSummary::Remuxed { output_size, .. },
+        } => *output_size,
+        _ => None,
+    }
+}
+
+fn reduction(row: &AnalysisRow) -> Option<f64> {
+    let input = match &standing(row)?.applicable {
+        ApplicableLevel::Analyzed { .. } => metadata(row)?.size_bytes,
+        ApplicableLevel::Converted {
+            summary:
+                ConversionSummary::Encoded { input_size, .. }
+                | ConversionSummary::Remuxed { input_size, .. },
+        } => (*input_size)?,
+        _ => return None,
+    };
+    let output = output_bytes(row)?;
+    (input > 0).then(|| 100.0 * (1.0 - output as f64 / input as f64))
+}
+
 fn output_size(row: &AnalysisRow) -> String {
-    match standing(row).map(|status| &status.applicable) {
-        Some(ApplicableLevel::Analyzed { prediction }) => {
-            format!("{} predicted", bytes(prediction.predicted_size))
-        }
-        Some(ApplicableLevel::Converted { summary }) => match summary {
-            ConversionSummary::Encoded { output_size, .. }
-            | ConversionSummary::Remuxed { output_size, .. } => opt_bytes(*output_size),
-        },
-        _ => MISSING.to_owned(),
+    if let Some(ApplicableLevel::Analyzed { prediction }) =
+        standing(row).map(|status| &status.applicable)
+    {
+        format!("{} predicted", bytes(prediction.predicted_size))
+    } else {
+        opt_bytes(output_bytes(row))
     }
 }
 
@@ -421,10 +391,31 @@ fn directory_failure_description(failure: &AnalysisDirectoryFailure) -> &str {
 }
 
 fn show_details(ui: &mut egui::Ui, row: &AnalysisRow) {
-    ui.separator();
     ui.label(&row.display_path.text);
+    if row.display_path.lossy {
+        ui.colored_label(
+            palette(ui).warning,
+            "Some characters in this path cannot be displayed.",
+        );
+    }
     if let Some(failure) = file_failure(row) {
         status(ui, file_failure_description(failure), true);
+        if metadata(row).is_some() {
+            ui.colored_label(
+                palette(ui).warning,
+                "Previous metadata shown. Scan again to refresh.",
+            );
+        }
+        if let AnalysisScanFailure::TimedOut { diagnostic }
+        | AnalysisScanFailure::Rejected { diagnostic }
+        | AnalysisScanFailure::InvalidOutput { diagnostic, .. }
+        | AnalysisScanFailure::Supervision { diagnostic, .. } = failure
+            && !diagnostic.text.is_empty()
+        {
+            ui.collapsing("Diagnostic details", |ui| {
+                ui.label(&diagnostic.text);
+            });
+        }
     }
     if let AnalysisRowEntry::Folder {
         failure: Some(failure),
@@ -530,12 +521,56 @@ impl TableDelegate for Rows<'_> {
                 .label(ui, &row.display_name.text)
                 .on_hover_text(&row.display_path.text),
             "folder" => cell.label(ui, self.folder(row)),
-            "level" => cell.label(ui, level(row)),
+            "level" => {
+                let colors = palette(ui);
+                let color = match level(row) {
+                    "Scan failed" | "Folder unreadable" => colors.danger,
+                    "Scanned · stale" => colors.warning,
+                    "Converted" => colors.success,
+                    "Analyzed" => colors.active,
+                    "Discovered" => colors.muted,
+                    _ => ui.visuals().text_color(),
+                };
+                cell.label(ui, egui::RichText::new(level(row)).color(color))
+            }
+            "reduction" => {
+                let colors = palette(ui);
+                let Some(value) = reduction(row) else {
+                    cell.label(ui, MISSING);
+                    return;
+                };
+                let predicted = matches!(
+                    standing(row).map(|status| &status.applicable),
+                    Some(ApplicableLevel::Analyzed { .. })
+                );
+                let color = if value < 0.0 {
+                    colors.warning
+                } else if predicted {
+                    colors.active
+                } else {
+                    colors.success
+                };
+                let suffix = if predicted { " pred." } else { "" };
+                cell.label(
+                    ui,
+                    egui::RichText::new(format!("{value:.1}%{suffix}")).color(color),
+                )
+            }
             "codec" => cell.label(
                 ui,
                 metadata(row).map_or_else(|| MISSING.to_owned(), |media| codec(&media.codec)),
             ),
-            "input" => cell.label(ui, opt_bytes(metadata(row).map(|media| media.size_bytes))),
+            "input" => {
+                let value = opt_bytes(metadata(row).map(|media| media.size_bytes));
+                if metadata(row).is_some() && file_failure(row).is_some() {
+                    cell.label(
+                        ui,
+                        egui::RichText::new(format!("{value} old")).color(palette(ui).warning),
+                    )
+                } else {
+                    cell.label(ui, value)
+                }
+            }
             "output" => cell.label(ui, output_size(row)),
             _ => return,
         };
@@ -565,6 +600,64 @@ mod tests {
             },
             display_name: display(name),
             display_path: display(name),
+        }
+    }
+
+    fn converted(id: u64, input_size: Option<u64>, output_size: Option<u64>) -> AnalysisRow {
+        let mut row = file(id, "settled.mkv");
+        row.entry = AnalysisRowEntry::File {
+            scan: AnalysisFileScan::SettledOutput {
+                source_content_key: crfty_core::ContentKey("input".into()),
+                output_content_key: crfty_core::ContentKey("output".into()),
+                metadata: None,
+                refresh_failure: None,
+                status: Box::new(AnalysisRowStatus {
+                    applicable: ApplicableLevel::Converted {
+                        summary: ConversionSummary::Remuxed {
+                            input_size,
+                            output_size,
+                            decided_at: crfty_core::UnixMillis(0),
+                            source_run: None,
+                        },
+                    },
+                    historical: crfty_core::HistoricalLevel::Converted,
+                    analyze: RowEligibility::Eligible,
+                    convert: RowEligibility::Eligible,
+                }),
+            },
+        };
+        row
+    }
+
+    #[test]
+    fn reductions_use_source_measurements_and_leave_sparse_facts_last() {
+        let small = converted(2, Some(400), Some(100));
+        let larger = converted(3, Some(200), Some(300));
+        assert_eq!(reduction(&small), Some(75.0));
+        assert_eq!(reduction(&larger), Some(-50.0));
+        assert_eq!(reduction(&converted(1, None, Some(20))), None);
+        assert_eq!(reduction(&converted(1, Some(0), Some(20))), None);
+        let generation = AnalysisGeneration {
+            id: AnalysisGenerationId(1),
+            roots: Vec::new(),
+            activity: AnalysisActivity::Ready,
+            rows: [file(1, "unknown.mkv"), small, larger]
+                .into_iter()
+                .map(|row| (row.id, row))
+                .collect(),
+        };
+        for (direction, expected) in [
+            (fastframe_ui::ColumnSort::Ascending, [3, 2, 1]),
+            (fastframe_ui::ColumnSort::Descending, [2, 3, 1]),
+        ] {
+            let sort = fastframe_ui::TableSort {
+                column: "reduction".to_owned(),
+                sort: direction,
+            };
+            assert_eq!(
+                visible_rows(&generation, "", Some(&sort)),
+                expected.map(AnalysisRowId)
+            );
         }
     }
 
@@ -634,7 +727,12 @@ mod tests {
         let (view, model, _) = harness.state();
         assert_eq!(selected(view), [2, 3].into_iter().collect());
         assert_eq!(view.visible, [AnalysisRowId(10_004), AnalysisRowId(3)]);
-        harness.get_by_value("2 selected · 2 visible · 1 selected hidden by filter");
+        assert!(
+            harness
+                .query_all_by_value("2 selected · 2 visible · 1 selected hidden by filter")
+                .next()
+                .is_some()
+        );
         let mut recovered = model.analysis.clone();
         let recovered_generation = recovered.current.as_mut().ok_or("missing generation")?;
         recovered_generation

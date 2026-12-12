@@ -1,0 +1,327 @@
+use eframe::egui::{self, Key, Modifiers, RichText};
+
+use super::{
+    Add, AnalysisIntent, Operation, QueueCommand, QueueView, SessionCommand, SessionState, View,
+    active_run, clearable, operation, pending, queue_command, session,
+};
+use crate::{
+    app::Actions,
+    runtime::Model,
+    ui::{palette, primary, secondary, section},
+};
+
+impl QueueView {
+    pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
+        let queue = &model.snapshot.durable.queue;
+        let control = model.writable() && actions.can_control();
+        let selectable = model.writable() && actions.can_use_files();
+        let idle = model.session == SessionState::Idle;
+        let pending_count = queue.iter().filter(|item| pending(item)).count();
+        let blocker = idle.then(|| model.tools.blocking_summary()).flatten();
+        let settling = idle && model.snapshot.durable.has_active_item();
+
+        if selectable && self.edit.is_none() && self.confirm.is_none() {
+            let dropped: Vec<_> = ui.input(|input| {
+                input
+                    .raw
+                    .dropped_files
+                    .iter()
+                    .map(|file| file.path().to_path_buf())
+                    .collect()
+            });
+            if !dropped.is_empty() && ui.memory(|memory| memory.top_modal_layer().is_none()) {
+                self.add(ui, actions, model, Add::Dropped(dropped));
+            } else if crate::ui::shortcut(ui, Modifiers::COMMAND | Modifiers::SHIFT, Key::O) {
+                self.add(ui, actions, model, Add::Folders);
+            } else if crate::ui::shortcut(ui, Modifiers::COMMAND, Key::O) {
+                self.add(ui, actions, model, Add::Files);
+            }
+        }
+
+        if !queue.is_empty() || !idle {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    let mut summary = format!("{pending_count} pending · {} total", queue.len());
+                    let errors = queue
+                        .iter()
+                        .filter(|item| {
+                            matches!(
+                                item.state,
+                                super::QueueItemState::Finished(super::ItemOutcome::Failed(_))
+                            )
+                        })
+                        .count();
+                    if errors > 0 {
+                        summary.push_str(&format!(" · {errors} failed"));
+                    }
+                    section(ui, "Queue", &summary);
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if idle {
+                        let enabled =
+                            control && pending_count > 0 && blocker.is_none() && !settling;
+                        let hint = if pending_count == 0 {
+                            "Add files or retry a finished item first."
+                        } else if settling {
+                            "Waiting for the interrupted run to finish."
+                        } else {
+                            blocker
+                                .as_deref()
+                                .unwrap_or("Process pending files in order  ·  Ctrl+Enter")
+                        };
+                        if primary(ui, enabled, "Start queue", hint).clicked()
+                            || (enabled
+                                && self.edit.is_none()
+                                && self.confirm.is_none()
+                                && crate::ui::shortcut(ui, Modifiers::COMMAND, Key::Enter))
+                        {
+                            session(ui, actions, SessionCommand::Start);
+                        }
+                    } else {
+                        self.stop_controls(ui, actions, model, control);
+                    }
+                    ui.menu_button(("More", crate::ui::chevron()), |ui| {
+                        if secondary(
+                            ui,
+                            control && queue.iter().any(clearable),
+                            "Clear completed",
+                            "Remove finished items except failures. Files stay on disk.",
+                        )
+                        .clicked()
+                        {
+                            queue_command(ui, actions, QueueCommand::ClearCompleted);
+                            ui.close();
+                        }
+                        if secondary(
+                            ui,
+                            control && idle,
+                            "Clear queue…",
+                            "Remove all items when the queue is idle. Files stay on disk.",
+                        )
+                        .clicked()
+                        {
+                            self.confirm =
+                                Some(QueueCommandConfirmation::Clear(model.queue_revision));
+                            ui.close();
+                        }
+                    })
+                    .response
+                    .on_hover_text("Queue cleanup");
+                });
+            });
+        }
+        if let Some(reason) = blocker {
+            egui::Frame::group(ui.style())
+                .fill(palette(ui).surface)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(palette(ui).warning, "Media tools needed");
+                        ui.label(reason);
+                        if secondary(
+                            ui,
+                            control,
+                            "Recheck tools",
+                            "Look for installed tools again. Choose locations in Settings.",
+                        )
+                        .clicked()
+                        {
+                            actions.recheck_tools(ui.ctx(), View::Queue);
+                        }
+                    });
+                });
+        } else if settling {
+            ui.label("Settling the interrupted run");
+        }
+
+        if queue.is_empty() {
+            crate::ui::empty(
+                ui,
+                fastframe_ui::Icon::Folder,
+                "Drop videos or folders here",
+                "Add videos to the queue or open Analysis to preview savings first.",
+            );
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() * 0.5 - 158.0).max(0.0));
+                self.add_controls(ui, actions, model, true);
+            });
+        }
+    }
+
+    pub(super) fn add_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        actions: &mut Actions,
+        model: &Model,
+        empty: bool,
+    ) {
+        let selectable = model.writable() && actions.can_use_files();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x *= 0.25;
+            let button = if empty { primary } else { secondary };
+            if button(ui, selectable, "Add files…", "Add video files  ·  Ctrl+O").clicked() {
+                self.add(ui, actions, model, Add::Files);
+            }
+            ui.add_enabled_ui(selectable, |ui| {
+                ui.menu_button(crate::ui::chevron(), |ui| {
+                    if ui
+                        .button("Add folders…")
+                        .on_hover_text("Ctrl+Shift+O")
+                        .clicked()
+                    {
+                        self.add(ui, actions, model, Add::Folders);
+                        ui.close();
+                    }
+                })
+                .response
+                .accessible_name("Add options")
+                .on_hover_text("Add folders  ·  Ctrl+Shift+O");
+            });
+        });
+        let intent = match self.intent {
+            AnalysisIntent::ReuseIfFresh => "reuse analysis",
+            AnalysisIntent::Refresh => "search again",
+        };
+        ui.menu_button(
+            (
+                format!("{} · {intent}", operation(self.operation)),
+                crate::ui::chevron(),
+            ),
+            |ui| {
+                ui.strong("New items");
+                ui.radio_value(&mut self.operation, Operation::Convert, "Convert")
+                    .on_hover_text("Find a quality setting and encode the video.");
+                ui.radio_value(&mut self.operation, Operation::Analyze, "Analyze")
+                    .on_hover_text(
+                        "Find a quality setting and predict output size without encoding.",
+                    );
+                ui.separator();
+                ui.radio_value(
+                    &mut self.intent,
+                    AnalysisIntent::ReuseIfFresh,
+                    "Reuse eligible results",
+                )
+                .on_hover_text("Skip the quality search when an applicable result exists.");
+                ui.radio_value(&mut self.intent, AnalysisIntent::Refresh, "Search again")
+                    .on_hover_text("Run a new quality search even if one is available.");
+            },
+        )
+        .response
+        .on_hover_text("Choose how to process newly added files. Existing items stay unchanged.");
+    }
+
+    fn stop_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        actions: &mut Actions,
+        model: &Model,
+        control: bool,
+    ) {
+        if model.session == SessionState::ForceStopping {
+            ui.spinner();
+            ui.label("Stopping");
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x *= 0.25;
+            let running = model.session == SessionState::Running;
+            let label = if running {
+                "Stop after file"
+            } else {
+                "Finishing current file"
+            };
+            if secondary(
+                ui,
+                control && running,
+                label,
+                "Finish this file and leave the rest pending.",
+            )
+            .clicked()
+            {
+                session(ui, actions, SessionCommand::StopAfterCurrent);
+            }
+            ui.add_enabled_ui(control, |ui| {
+                ui.menu_button(crate::ui::chevron(), |ui| {
+                    if ui
+                        .button(RichText::new("Force stop…").color(palette(ui).danger))
+                        .clicked()
+                    {
+                        self.confirm = Some(QueueCommandConfirmation::ForceStop(
+                            model.snapshot.durable.queue.iter().find_map(active_run),
+                        ));
+                        ui.close();
+                    }
+                })
+                .response
+                .accessible_name("Stop options")
+                .on_hover_text("Interrupt the current job");
+            });
+        });
+    }
+
+    pub(super) fn confirm_action(&mut self, ui: &egui::Ui, model: &Model, actions: &mut Actions) {
+        let Some(action) = self.confirm else { return };
+        let (title, description, label) = match action {
+            QueueCommandConfirmation::Clear(version)
+                if version == model.queue_revision && model.session == SessionState::Idle =>
+            {
+                (
+                    "Clear the queue?",
+                    "Remove all pending and finished items. Files stay on disk.",
+                    "Clear queue",
+                )
+            }
+            QueueCommandConfirmation::ForceStop(id)
+                if matches!(
+                    model.session,
+                    SessionState::Running | SessionState::StopAfterCurrent
+                ) && id == model.snapshot.durable.queue.iter().find_map(active_run) =>
+            {
+                (
+                    "Force stop now?",
+                    "Interrupt the current operation. Unfinished work may be lost.",
+                    "Force stop",
+                )
+            }
+            _ => {
+                self.confirm = None;
+                return;
+            }
+        };
+        let response = egui::Modal::new(egui::Id::unique("queue-confirm")).show(ui.ctx(), |ui| {
+            ui.heading(title);
+            ui.label(description);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        model.writable() && actions.can_control(),
+                        egui::Button::new(RichText::new(label).color(palette(ui).danger)),
+                    )
+                    .clicked()
+                {
+                    match action {
+                        QueueCommandConfirmation::Clear(_) => {
+                            queue_command(ui, actions, QueueCommand::Clear)
+                        }
+                        QueueCommandConfirmation::ForceStop(_) => {
+                            session(ui, actions, SessionCommand::ForceStop)
+                        }
+                    }
+                    ui.close();
+                }
+            });
+        });
+        if response.should_close() {
+            self.confirm = None;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum QueueCommandConfirmation {
+    Clear(u64),
+    ForceStop(Option<super::RunId>),
+}

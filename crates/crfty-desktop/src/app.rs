@@ -1,3 +1,4 @@
+mod chrome;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -30,14 +31,6 @@ pub(crate) enum View {
 }
 
 impl View {
-    const ALL: [Self; 5] = [
-        Self::Queue,
-        Self::Analysis,
-        Self::History,
-        Self::Statistics,
-        Self::Settings,
-    ];
-
     fn label(self) -> &'static str {
         match self {
             Self::Queue => "Queue",
@@ -284,6 +277,9 @@ pub(crate) struct Desktop {
     settings: SettingsView,
     close: Close,
     notices_open: bool,
+    help_open: bool,
+    #[cfg(debug_assertions)]
+    gallery_open: bool,
     // Drop the engine after its workers have settled.
     engine: Option<EngineRuntime>,
 }
@@ -300,10 +296,7 @@ impl Desktop {
                 },
             ),
         };
-        context.all_styles_mut(|style| {
-            style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-            style.spacing.button_padding = egui::vec2(10.0, 5.0);
-        });
+        crate::ui::Density::default().apply(context);
         Self {
             startup,
             model,
@@ -535,42 +528,10 @@ impl eframe::App for Desktop {
 
 impl Desktop {
     fn render(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("navigation").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("CRFty");
-                ui.separator();
-                for view in View::ALL {
-                    if ui
-                        .selectable_label(self.view == view, view.label())
-                        .clicked()
-                    {
-                        if self.view == View::Settings && view != View::Settings {
-                            self.settings.finish_tool_edit(ui.ctx(), &mut self.actions);
-                        }
-                        self.view = view;
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("Theme")
-                        .on_hover_text("Switch between light and dark")
-                        .clicked()
-                    {
-                        let theme = if ui.visuals().dark_mode {
-                            egui::Theme::Light
-                        } else {
-                            egui::Theme::Dark
-                        };
-                        ui.ctx().set_theme(theme);
-                    }
-                    let notices = format!("Notices ({})", self.model.notices.len());
-                    if ui.selectable_label(self.notices_open, notices).clicked() {
-                        self.notices_open = !self.notices_open;
-                    }
-                });
-            });
-        });
-        egui::CentralPanel::default().show(ui, |ui| {
+        self.chrome(ui);
+        let frame = egui::Frame::central_panel(ui.style())
+            .inner_margin(crate::ui::Density::current(ui.ctx()).margin());
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             self.health(ui);
             self.actions.show_feedback(ui, self.view);
             if self.model.show_notice

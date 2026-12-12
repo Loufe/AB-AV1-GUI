@@ -8,20 +8,14 @@ use std::{
 
 use crate::{
     AnalysisFileScan, AnalysisGenerationId, AnalysisIntent, AnalysisRowEntry, AnalysisRowId,
-    AppState, Operation, OverwriteDecision, QueueAddRequest, RowEligibility, SkipReason,
-    TimestampReliability,
+    AnalysisSelection, AppState, Operation, OverwriteDecision, QueueAddRequest, RowEligibility,
+    SkipReason, TimestampReliability,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AnalysisQueueSelection {
-    AllFiles,
-    Selected { row_ids: Vec<AnalysisRowId> },
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisQueueRequest {
     pub generation: AnalysisGenerationId,
-    pub selection: AnalysisQueueSelection,
+    pub selection: AnalysisSelection,
     pub operation: Operation,
 }
 
@@ -83,8 +77,8 @@ pub(crate) fn plan_analysis_enqueue(
     state.settings.output.target(None)?;
     let mut summary = AnalysisQueueSummary::default();
     let selected = match request.selection {
-        AnalysisQueueSelection::AllFiles => None,
-        AnalysisQueueSelection::Selected { row_ids } => {
+        AnalysisSelection::AllFiles => None,
+        AnalysisSelection::Selected { row_ids } => {
             let mut selected = BTreeSet::new();
             for id in row_ids {
                 if !current.rows.contains_key(&id) {
@@ -191,7 +185,7 @@ mod tests {
 
     fn enqueue_rejected(
         state: &mut AppState,
-        selection: AnalysisQueueSelection,
+        selection: AnalysisSelection,
         files: Vec<AnalysisQueueFile>,
     ) -> Rejection {
         let before = state.clone();
@@ -284,7 +278,7 @@ mod tests {
         }
     }
 
-    fn request(selection: AnalysisQueueSelection, operation: Operation) -> AnalysisQueueRequest {
+    fn request(selection: AnalysisSelection, operation: Operation) -> AnalysisQueueRequest {
         AnalysisQueueRequest {
             generation: AnalysisGenerationId(1),
             selection,
@@ -294,7 +288,7 @@ mod tests {
 
     fn enqueue(
         state: &mut AppState,
-        selection: AnalysisQueueSelection,
+        selection: AnalysisSelection,
         files: Vec<AnalysisQueueFile>,
     ) -> crate::Applied {
         apply_ok(
@@ -309,8 +303,8 @@ mod tests {
     #[test]
     fn empty_selected_and_bulk_actions_are_noops_even_with_history_only_inputs() {
         for selection in [
-            AnalysisQueueSelection::AllFiles,
-            AnalysisQueueSelection::Selected {
+            AnalysisSelection::AllFiles,
+            AnalysisSelection::Selected {
                 row_ids: Vec::new(),
             },
         ] {
@@ -337,7 +331,7 @@ mod tests {
         ];
         let mut state = state(rows);
         let files = vec![file(3), file(2), file(1)];
-        let applied = enqueue(&mut state, AnalysisQueueSelection::AllFiles, files);
+        let applied = enqueue(&mut state, AnalysisSelection::AllFiles, files);
         assert_eq!(
             applied.reply,
             SuccessReply::AnalysisQueued(AnalysisQueueSummary {
@@ -366,7 +360,7 @@ mod tests {
             row(1, AnalysisFileScan::Discovered),
             row(2, AnalysisFileScan::Discovered),
         ]);
-        let selection = |ids: Vec<u64>| AnalysisQueueSelection::Selected {
+        let selection = |ids: Vec<u64>| AnalysisSelection::Selected {
             row_ids: ids.into_iter().map(AnalysisRowId).collect(),
         };
         let first = plan_analysis_enqueue(
@@ -406,7 +400,7 @@ mod tests {
         alias.input = file(3).input;
         let applied = enqueue(
             &mut state,
-            AnalysisQueueSelection::AllFiles,
+            AnalysisSelection::AllFiles,
             vec![file(1), file(2), file(3), alias],
         );
         assert_eq!(
@@ -445,14 +439,14 @@ mod tests {
         ]);
         enqueue(
             &mut state,
-            AnalysisQueueSelection::Selected {
+            AnalysisSelection::Selected {
                 row_ids: vec![AnalysisRowId(4)],
             },
             vec![file(4)],
         );
         let applied = enqueue(
             &mut state,
-            AnalysisQueueSelection::Selected {
+            AnalysisSelection::Selected {
                 row_ids: (1..=4).map(AnalysisRowId).collect(),
             },
             vec![file(3), file(4)],
@@ -491,7 +485,7 @@ mod tests {
                 let applied = apply_ok(
                     &mut state,
                     Command::Analysis(AnalysisCommand::Enqueue {
-                        request: request(AnalysisQueueSelection::AllFiles, operation),
+                        request: request(AnalysisSelection::AllFiles, operation),
                         files: vec![file(1)],
                     }),
                 );
@@ -516,14 +510,14 @@ mod tests {
         let before = state.durable.clone();
         let unknown = enqueue_rejected(
             &mut state,
-            AnalysisQueueSelection::Selected {
+            AnalysisSelection::Selected {
                 row_ids: vec![AnalysisRowId(9)],
             },
             vec![file(1)],
         );
         assert_eq!(unknown.reason, "queue action names an unknown Analysis row");
         let captured = Command::Analysis(AnalysisCommand::Enqueue {
-            request: request(AnalysisQueueSelection::AllFiles, Operation::Analyze),
+            request: request(AnalysisSelection::AllFiles, Operation::Analyze),
             files: vec![file(1)],
         });
         apply_ok(
@@ -560,7 +554,7 @@ mod tests {
                 current.activity = activity;
             }
             let rejection =
-                enqueue_rejected(&mut state, AnalysisQueueSelection::AllFiles, vec![file(1)]);
+                enqueue_rejected(&mut state, AnalysisSelection::AllFiles, vec![file(1)]);
             assert_eq!(
                 rejection,
                 Rejection {
@@ -581,7 +575,7 @@ mod tests {
             Command::Settings(SettingsCommand::Set { settings }),
         );
         assert_eq!(changed.reply, SuccessReply::Accepted);
-        enqueue(&mut state, AnalysisQueueSelection::AllFiles, vec![file(1)]);
+        enqueue(&mut state, AnalysisSelection::AllFiles, vec![file(1)]);
         assert_eq!(
             state.durable.queue.first().map(|item| &item.output_target),
             Some(&OutputTarget::SeparateFolder {
@@ -595,7 +589,7 @@ mod tests {
     fn removed_ids_survive_replay_and_snapshot_compaction() -> Result<(), Box<dyn std::error::Error>>
     {
         let mut state = state(vec![row(1, AnalysisFileScan::Discovered)]);
-        let added = enqueue(&mut state, AnalysisQueueSelection::AllFiles, vec![file(1)]);
+        let added = enqueue(&mut state, AnalysisSelection::AllFiles, vec![file(1)]);
         let removed = apply_ok(&mut state, Command::Queue(QueueCommand::Clear));
         let mut bytes = encode_record(&crate::JournalEnvelope {
             sequence: JournalSequence(0),
@@ -611,7 +605,7 @@ mod tests {
         assert_eq!(journal.state.queue_item_id_high_water, 1);
         let compacted = encode_snapshot("test", UnixMillis(0), JournalSequence(2), &journal.state)?;
         state.durable = replay(&compacted).state;
-        let next = enqueue(&mut state, AnalysisQueueSelection::AllFiles, vec![file(1)]);
+        let next = enqueue(&mut state, AnalysisSelection::AllFiles, vec![file(1)]);
         assert_eq!(
             state.durable.queue.first().map(|item| item.id),
             Some(QueueItemId(2))
@@ -630,7 +624,7 @@ mod tests {
         let before = state.durable.clone();
         let rejection = enqueue_rejected(
             &mut state,
-            AnalysisQueueSelection::AllFiles,
+            AnalysisSelection::AllFiles,
             vec![file(1), file(2)],
         );
         assert_eq!(
@@ -646,7 +640,7 @@ mod tests {
     fn replay_rejects_reused_gapped_zero_and_inexact_queue_ids()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut state = state(vec![row(1, AnalysisFileScan::Discovered)]);
-        let added = enqueue(&mut state, AnalysisQueueSelection::AllFiles, vec![file(1)]);
+        let added = enqueue(&mut state, AnalysisSelection::AllFiles, vec![file(1)]);
         apply_ok(&mut state, Command::Queue(QueueCommand::Clear));
         let Some(crate::DurableDelta::QueueAdded { items }) = added.durable.first() else {
             return Err("expected an added item".into());
@@ -683,7 +677,7 @@ mod tests {
             std::ffi::OsString::from_wide(&[0xd800])
         };
         native.input = unsupported.into();
-        let applied = enqueue(&mut state, AnalysisQueueSelection::AllFiles, vec![native]);
+        let applied = enqueue(&mut state, AnalysisSelection::AllFiles, vec![native]);
         assert_eq!(
             applied.reply,
             SuccessReply::AnalysisQueued(AnalysisQueueSummary {
@@ -708,7 +702,7 @@ mod tests {
         ]);
         let applied = enqueue(
             &mut state,
-            AnalysisQueueSelection::AllFiles,
+            AnalysisSelection::AllFiles,
             vec![file(1), file(2), file(3)],
         );
         assert_eq!(
@@ -739,7 +733,7 @@ mod tests {
         let mut state = state(vec![row(1, stale_scan), row(2, stale_output)]);
         let applied = enqueue(
             &mut state,
-            AnalysisQueueSelection::AllFiles,
+            AnalysisSelection::AllFiles,
             vec![file(1), file(2)],
         );
         assert_eq!(
@@ -756,7 +750,7 @@ mod tests {
         let mut folder = row(1, AnalysisFileScan::Discovered);
         folder.entry = AnalysisRowEntry::Folder { failure: None };
         let mut state = state(vec![folder, row(2, AnalysisFileScan::Discovered)]);
-        let applied = enqueue(&mut state, AnalysisQueueSelection::AllFiles, vec![file(2)]);
+        let applied = enqueue(&mut state, AnalysisSelection::AllFiles, vec![file(2)]);
         assert_eq!(
             applied.reply,
             SuccessReply::AnalysisQueued(AnalysisQueueSummary {
@@ -771,7 +765,7 @@ mod tests {
         let mut state = state(Vec::new());
         state.settings.output.default_mode = DefaultOutputMode::SeparateFolder;
         state.settings.output.separate_folder = None;
-        let rejection = enqueue_rejected(&mut state, AnalysisQueueSelection::AllFiles, Vec::new());
+        let rejection = enqueue_rejected(&mut state, AnalysisSelection::AllFiles, Vec::new());
         assert_eq!(
             rejection,
             Rejection {
@@ -783,7 +777,7 @@ mod tests {
     #[test]
     fn the_typed_reply_is_the_only_summary() {
         let mut state = state(vec![row(1, AnalysisFileScan::Discovered)]);
-        let applied = enqueue(&mut state, AnalysisQueueSelection::AllFiles, vec![file(1)]);
+        let applied = enqueue(&mut state, AnalysisSelection::AllFiles, vec![file(1)]);
         assert!(matches!(applied.reply, SuccessReply::AnalysisQueued(_)));
         assert!(applied.ephemeral.is_empty());
     }

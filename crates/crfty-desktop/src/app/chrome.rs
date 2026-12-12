@@ -1,0 +1,268 @@
+use eframe::egui::{self, Key, Modifiers, RichText, Ui};
+use fastframe_ui::Icon;
+
+use super::{Desktop, Health, SessionState, View};
+use crate::{
+    display, queue,
+    ui::{Density, palette},
+};
+
+const NAV: [(View, Key, &str); 5] = [
+    (View::Queue, Key::Num1, "Ctrl+1"),
+    (View::Analysis, Key::Num2, "Ctrl+2"),
+    (View::History, Key::Num3, "Ctrl+3"),
+    (View::Statistics, Key::Num4, "Ctrl+4"),
+    (View::Settings, Key::Num5, "Ctrl+5"),
+];
+
+impl Desktop {
+    fn navigate(&mut self, ctx: &egui::Context, view: View) {
+        if self.view == View::Settings && view != View::Settings {
+            self.settings.finish_tool_edit(ctx, &mut self.actions);
+        }
+        self.view = view;
+    }
+
+    pub(super) fn chrome(&mut self, ui: &mut Ui) {
+        for (view, key, _) in NAV {
+            if crate::ui::shortcut(ui, Modifiers::COMMAND, key) {
+                self.navigate(ui.ctx(), view);
+            }
+        }
+        if crate::ui::shortcut(ui, Modifiers::NONE, Key::F1) {
+            self.help_open = !self.help_open;
+        }
+        let p = palette(ui);
+        let frame = egui::Frame::NONE
+            .fill(p.surface)
+            .inner_margin(egui::Margin::symmetric(
+                Density::current(ui.ctx()).margin(),
+                6,
+            ));
+        egui::Panel::top("navigation").frame(frame).show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                if ui.available_width() < 860. {
+                    ui.spacing_mut().button_padding.x = 6.;
+                    ui.spacing_mut().item_spacing.x = 4.;
+                }
+                ui.set_height(ui.spacing().interact_size.y);
+                let (logo, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(24.), egui::Sense::hover());
+                let center = logo.center();
+                let arc = (0..=32)
+                    .map(|i| {
+                        let angle = std::f32::consts::FRAC_PI_4 * (1. + 6. * i as f32 / 32.);
+                        center + egui::Vec2::angled(angle) * 9.5
+                    })
+                    .collect();
+                ui.painter()
+                    .add(egui::Shape::line(arc, egui::Stroke::new(3., p.accent)));
+                ui.painter().add(egui::Shape::convex_polygon(
+                    vec![
+                        center + egui::vec2(-1., -5.),
+                        center + egui::vec2(8., 0.),
+                        center + egui::vec2(-1., 5.),
+                    ],
+                    p.text,
+                    egui::Stroke::NONE,
+                ));
+                ui.label(RichText::new("CRFty").strong().size(18.));
+                ui.add_space(8.);
+                for (view, _, shortcut) in NAV {
+                    let selected = self.view == view;
+                    let label =
+                        RichText::new(view.label()).color(if selected { p.accent } else { p.text });
+                    let button = ui
+                        .add(egui::Button::new(label).frame_when_inactive(false))
+                        .on_hover_text(format!("{}  ·  {shortcut}", view.label()));
+                    if selected {
+                        ui.painter().hline(
+                            button.rect.x_range(),
+                            button.rect.bottom() + 4.,
+                            (2., p.accent),
+                        );
+                    }
+                    if button.clicked() {
+                        self.navigate(ui.ctx(), view);
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button((crate::ui::icon(Icon::Info), "Help"))
+                        .on_hover_text("Shortcuts and workflows  ·  F1")
+                        .clicked()
+                    {
+                        self.help_open = !self.help_open;
+                    }
+                    ui.menu_button((crate::ui::icon(Icon::Palette), "Theme"), appearance)
+                        .response
+                        .on_hover_text("Colour scheme and table density");
+                    let notices = format!("Notices ({})", self.model.notices.len());
+                    if ui
+                        .selectable_label(self.notices_open, (crate::ui::icon(Icon::Bell), notices))
+                        .on_hover_text("Recent messages and warnings")
+                        .clicked()
+                    {
+                        self.notices_open = !self.notices_open;
+                    }
+                });
+            });
+        });
+        egui::Panel::bottom("session")
+            .frame(frame.inner_margin(egui::Margin::symmetric(14, 3)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let pending = self
+                        .model
+                        .snapshot
+                        .durable
+                        .queue
+                        .iter()
+                        .filter(|i| queue::pending(i))
+                        .count();
+                    let tools_missing = self.model.tools.blocking_summary().is_some();
+                    let (color, status) = match self.model.health {
+                        Health::Ready if self.model.session != SessionState::Idle => {
+                            (p.active, "Running")
+                        }
+                        Health::Ready if tools_missing => (p.warning, "Tool setup required"),
+                        Health::Ready => (p.success, "Ready"),
+                        Health::Starting => (p.muted, "Starting"),
+                        Health::Reconnecting => (p.warning, "Reconnecting"),
+                        Health::Fatal(_) | Health::Degraded(_) => (p.danger, "Unavailable"),
+                    };
+                    ui.add(Icon::Circle.size(12.).color(color));
+                    ui.colored_label(color, status);
+                    if self.model.session != SessionState::Idle {
+                        let run = self
+                            .model
+                            .snapshot
+                            .durable
+                            .queue
+                            .iter()
+                            .find_map(queue::active_run);
+                        let mut label = match self.model.session {
+                            SessionState::StopAfterCurrent => "Finishing current file".to_string(),
+                            SessionState::ForceStopping => "Stopping".to_string(),
+                            _ => "Preparing".to_string(),
+                        };
+                        if let Some(data) = run.and_then(|id| self.model.telemetry.get(&id)) {
+                            if self.model.session == SessionState::Running {
+                                label = display::phase(data.phase).to_owned();
+                            }
+                            if let Some(eta) = data.eta_ms {
+                                label.push_str(&format!("  ·  ETA {}", display::duration(eta)));
+                            }
+                        }
+                        if ui.link(label).on_hover_text("Show active job").clicked() {
+                            self.navigate(ui.ctx(), View::Queue);
+                        }
+                    } else if tools_missing
+                        && matches!(self.model.health, Health::Ready)
+                        && ui.link("Configure tools").clicked()
+                    {
+                        self.navigate(ui.ctx(), View::Settings);
+                        self.settings.open_tools();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.link(format!("Queue  ·  {pending} pending")).clicked() {
+                            self.navigate(ui.ctx(), View::Queue);
+                        }
+                    });
+                });
+            });
+        if self.help_open {
+            egui::Window::new("CRFty help").open(&mut self.help_open)
+                .default_width(420.).show(ui.ctx(), |ui| {
+                    ui.strong("Preview before converting");
+                    ui.label("Choose folders in Analysis. Basic scan reads metadata. Queue an analysis to predict output size, or queue a conversion to encode. Start work in Queue.");
+                    ui.separator();
+                    egui::Grid::new("shortcuts").show(ui, |ui| {
+                        for (view, _, shortcut) in NAV {
+                            ui.monospace(shortcut); ui.label(view.label()); ui.end_row();
+                        }
+                        for (keys, action) in [
+                            ("Ctrl+O", "Add files in Queue"),
+                            ("Ctrl+Shift+O", "Add folders in Queue"),
+                            ("Ctrl+Enter", "Start queue"),
+                            ("Alt+Up / Down", "Move pending selection"),
+                            ("Delete", "Remove queue selection"),
+                            ("Ctrl+F", "Find in Analysis or History"),
+                            ("F1", "Toggle help"),
+                            ("Ctrl+Q", "Quit"),
+                        ] {
+                            ui.monospace(keys); ui.label(action); ui.end_row();
+                        }
+                    });
+                    #[cfg(debug_assertions)]
+                    if ui.button("Component gallery").clicked() { self.gallery_open = true; }
+                });
+        }
+        #[cfg(debug_assertions)]
+        if self.gallery_open {
+            egui::Window::new("Component gallery")
+                .open(&mut self.gallery_open)
+                .show(ui.ctx(), crate::ui::gallery);
+        }
+    }
+}
+
+fn appearance(ui: &mut Ui) {
+    ui.strong("Appearance");
+    for (label, theme) in [("Light", egui::Theme::Light), ("Dark", egui::Theme::Dark)] {
+        if ui
+            .selectable_label(ui.ctx().theme() == theme, label)
+            .clicked()
+        {
+            ui.ctx().set_theme(theme);
+        }
+    }
+    ui.separator();
+    ui.strong("Density");
+    for (label, density) in [
+        ("Standard", Density::Standard),
+        ("Compact", Density::Compact),
+    ] {
+        if ui
+            .selectable_label(Density::current(ui.ctx()) == density, label)
+            .clicked()
+        {
+            density.apply(ui.ctx());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness,kittest::Queryable};
+
+    #[test]
+    fn navigation_fits_minimum_window_and_shortcuts_reach_every_view() {
+        for density in [Density::Standard, Density::Compact] {
+            for theme in [egui::Theme::Dark, egui::Theme::Light] {
+                let mut harness = Harness::builder().with_size(egui::vec2(780.,520.))
+                    .build_ui_state(|ui,desktop: &mut Desktop| desktop.render(ui),Desktop::default());
+                harness.ctx.set_theme(theme);
+                density.apply(&harness.ctx);
+                harness.run_steps(3);
+                let mut edge = 0.;
+                for (view,key,_) in NAV {
+                    let button = harness.get_by_role_and_label(egui::Role::Button,view.label());
+                    let rect = button.rect();
+                    assert!(rect.left() >= edge);
+                    edge = rect.right();
+                    harness.key_press_modifiers(Modifiers::COMMAND,key);
+                    harness.run_steps(2);
+                    assert!(harness.state().view == view);
+                }
+                let notices = harness.get_by_label("Notices (0)").rect();
+                assert!(edge <= notices.left(),"{edge} vs {notices:?}");
+                assert!(harness.get_by_label("Help").rect().right() <= 780.);
+                harness.key_press(Key::F1);
+                harness.run_steps(2);
+                assert!(harness.state().help_open);
+            }
+        }
+    }
+}

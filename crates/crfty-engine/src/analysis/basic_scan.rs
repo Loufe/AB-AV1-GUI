@@ -2,7 +2,7 @@
 //! files, and the typed failures a probe can report.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -34,6 +34,7 @@ const MAX_SCAN_WORKERS: usize = 8;
 const SCAN_QUEUE_MULTIPLIER: usize = 2;
 
 pub(super) struct BasicScanRequest {
+    pub(super) selected: Option<BTreeSet<AnalysisRowId>>,
     pub(super) generation: AnalysisGenerationId,
     pub(super) registry: Arc<Mutex<AnalysisGenerationRegistry>>,
     pub(super) ffprobe: PathBuf,
@@ -50,7 +51,13 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
     let tasks: Vec<BasicScanTask> = lock(&request.registry)
         .rows
         .iter()
-        .filter(|(_, row)| row.kind == NativeEntryKind::File)
+        .filter(|(id, row)| {
+            row.kind == NativeEntryKind::File
+                && request
+                    .selected
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(*id))
+        })
         .map(|(row_id, row)| BasicScanTask {
             row_id: *row_id,
             path: row.path.clone(),

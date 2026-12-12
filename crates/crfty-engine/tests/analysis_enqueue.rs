@@ -3,10 +3,10 @@
 use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 use crfty_core::{
-    AnalysisActivity, AnalysisDelta, AnalysisQueueRequest, AnalysisQueueSelection,
-    AnalysisRowEntry, AnalysisSnapshot, DefaultOutputMode, DurableDelta, EphemeralDelta,
-    ExecutionSettings, LocatedTool, LocatedTools, Operation, OutputTarget, QueueCommand, Reply,
-    Settings, SettingsCommand, ToolRevisions, ToolSource, fold_analysis,
+    AnalysisActivity, AnalysisDelta, AnalysisQueueRequest, AnalysisRowEntry, AnalysisSelection,
+    AnalysisSnapshot, DefaultOutputMode, DurableDelta, EphemeralDelta, ExecutionSettings,
+    LocatedTool, LocatedTools, Operation, OutputTarget, QueueCommand, Reply, Settings,
+    SettingsCommand, ToolRevisions, ToolSource, fold_analysis,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
@@ -95,7 +95,7 @@ fn captured_native_paths_committed_settings_and_concurrent_ids_survive_restart()
         workers.push(std::thread::spawn(move || {
             commands.enqueue_analysis(AnalysisQueueRequest {
                 generation: generation.id,
-                selection: AnalysisQueueSelection::Selected { row_ids: vec![id] },
+                selection: AnalysisSelection::Selected { row_ids: vec![id] },
                 operation: Operation::Analyze,
             })
         }));
@@ -149,7 +149,7 @@ fn captured_native_paths_committed_settings_and_concurrent_ids_survive_restart()
     discover(&engine, &media)?;
     let stale = engine.commands.enqueue_analysis(AnalysisQueueRequest {
         generation: generation.id,
-        selection: AnalysisQueueSelection::AllFiles,
+        selection: AnalysisSelection::AllFiles,
         operation: Operation::Convert,
     });
     assert!(
@@ -172,7 +172,7 @@ fn captured_native_paths_committed_settings_and_concurrent_ids_survive_restart()
     let generation = snapshot.current.ok_or("missing restarted generation")?;
     let summary = engine.commands.enqueue_analysis(AnalysisQueueRequest {
         generation: generation.id,
-        selection: AnalysisQueueSelection::AllFiles,
+        selection: AnalysisSelection::AllFiles,
         operation: Operation::Convert,
     })?;
     assert_eq!(summary.added, 1);

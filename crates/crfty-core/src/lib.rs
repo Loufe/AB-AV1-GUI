@@ -31,9 +31,9 @@ pub use analysis::{
     AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisDiagnosticTail,
     AnalysisDirectoryFailure, AnalysisDisplayText, AnalysisFileScan, AnalysisGeneration,
     AnalysisGenerationId, AnalysisRow, AnalysisRowEntry, AnalysisRowId, AnalysisRowRef,
-    AnalysisScanFailure, AnalysisSnapshot, BasicScanDisposition, CurrentFileIdentity,
-    FreshnessReason, ObservationStability, TimestampReliability, fold_analysis,
-    observation_stability,
+    AnalysisScanFailure, AnalysisSelection, AnalysisSnapshot, BasicScanDisposition,
+    CurrentFileIdentity, FreshnessReason, ObservationStability, TimestampReliability,
+    fold_analysis, observation_stability,
 };
 pub(crate) use analysis::{
     AnalysisMutationError, FreshnessDecision, apply_analysis_mutation, begin_analysis_generation,
@@ -41,8 +41,7 @@ pub(crate) use analysis::{
 };
 pub(crate) use analysis_enqueue::plan_analysis_enqueue;
 pub use analysis_enqueue::{
-    AnalysisQueueExclusion, AnalysisQueueFile, AnalysisQueueRequest, AnalysisQueueSelection,
-    AnalysisQueueSummary,
+    AnalysisQueueExclusion, AnalysisQueueFile, AnalysisQueueRequest, AnalysisQueueSummary,
 };
 pub use analysis_status::{
     ANALYSIS_REFRESH_BATCH_ROWS, AnalysisRowStatus, ApplicableLevel, ConversionSummary,
