@@ -10,7 +10,7 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileSystemFacts {
     pub staging: DestructiveObservation,
-    pub final_path: DestructiveObservation,
+    pub final_path: Option<DestructiveObservation>,
     pub original: Option<DestructiveObservation>,
     pub staging_artifact: Option<ArtifactIdentity>,
     pub final_artifact: Option<ArtifactIdentity>,
@@ -62,12 +62,17 @@ pub fn recover_output(
     facts: &FileSystemFacts,
 ) -> OutputRecoveryAction {
     match &transaction.state {
+        OutputState::Retired { .. }
+        | OutputState::Abandoned
+        | OutputState::Retained { .. }
+        | OutputState::Conflict { .. } => OutputRecoveryAction::None,
+        OutputState::Ready { staging_identity } => {
+            recover_ready(transaction, staging_identity, facts)
+        }
+        _ if facts.final_path.is_none() => final_inspection_conflict(),
         OutputState::Started => recover_started(transaction, facts),
         OutputState::StagingCreated { initial } => {
             recover_staging_created(transaction, initial, facts)
-        }
-        OutputState::Ready { staging_identity } => {
-            recover_ready(transaction, staging_identity, facts)
         }
         OutputState::Committed { final_identity } => {
             recover_committed(transaction, final_identity, facts)
@@ -93,10 +98,6 @@ pub fn recover_output(
                 run_id: transaction.run_id,
             },
         ),
-        OutputState::Retired { .. }
-        | OutputState::Abandoned
-        | OutputState::Retained { .. }
-        | OutputState::Conflict { .. } => OutputRecoveryAction::None,
     }
 }
 
@@ -160,7 +161,7 @@ fn recover_ready(
     if transaction.final_preimage.is_none()
         && facts.staging_artifact.as_ref() == Some(staging_identity)
         && facts.staging == DestructiveObservation::Present(staging_identity.destructive.clone())
-        && facts.final_path == facts.staging
+        && facts.final_path.as_ref() == Some(&facts.staging)
     {
         let assessment = facts.assess_original(&transaction.input_identity);
         if assessment != SourceAssessment::Matched {
@@ -184,7 +185,7 @@ fn recover_ready(
     match (&facts.staging, &facts.final_path, &facts.final_artifact) {
         (
             DestructiveObservation::Absent,
-            DestructiveObservation::Present(final_destructive),
+            Some(DestructiveObservation::Present(final_destructive)),
             Some(final_identity),
         ) if staging_identity.matches_promoted(final_identity)
             && &final_identity.destructive == final_destructive =>
@@ -221,6 +222,9 @@ fn recover_ready(
                     assessment,
                 );
             }
+            let Some(final_observation) = final_observation else {
+                return final_inspection_conflict();
+            };
             if !observation_matches_preimage(final_observation, &transaction.final_preimage) {
                 return conflict("destination changed before promotion");
             }
@@ -231,6 +235,7 @@ fn recover_ready(
                 expected_final: transaction.final_preimage.clone(),
             }
         }
+        (_, None, _) => final_inspection_conflict(),
         _ => conflict("output files do not match the recorded ready state"),
     }
 }
@@ -240,7 +245,10 @@ fn recover_committed(
     final_identity: &ArtifactIdentity,
     facts: &FileSystemFacts,
 ) -> OutputRecoveryAction {
-    if facts.final_path != DestructiveObservation::Present(final_identity.destructive.clone())
+    if facts.final_path.as_ref()
+        != Some(&DestructiveObservation::Present(
+            final_identity.destructive.clone(),
+        ))
         || facts.final_artifact.as_ref() != Some(final_identity)
     {
         return conflict("committed output identity changed");
@@ -267,7 +275,10 @@ fn recover_retire_intent(
     final_identity: &ArtifactIdentity,
     facts: &FileSystemFacts,
 ) -> OutputRecoveryAction {
-    if facts.final_path != DestructiveObservation::Present(final_identity.destructive.clone())
+    if facts.final_path.as_ref()
+        != Some(&DestructiveObservation::Present(
+            final_identity.destructive.clone(),
+        ))
         || facts.final_artifact.as_ref() != Some(final_identity)
     {
         return conflict("output changed before original retirement");
@@ -332,11 +343,15 @@ fn observation_matches_preimage(
 }
 
 fn conflict(detail: &str) -> OutputRecoveryAction {
-    // Every conflict recover_output itself detects is an identity mismatch:
-    // the observed files no longer match the ledger. Inspection failures are
-    // reported by the engine, which cannot see this far.
     OutputRecoveryAction::Conflict(RecoveryConflict {
         kind: ConflictKind::IdentityMismatch,
         detail: detail.to_owned(),
+    })
+}
+
+fn final_inspection_conflict() -> OutputRecoveryAction {
+    OutputRecoveryAction::Conflict(RecoveryConflict {
+        kind: ConflictKind::InspectionFailed,
+        detail: "could not inspect the destination".to_owned(),
     })
 }

@@ -181,6 +181,12 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
     {
         return Err(format!("fixture rejected {}", input.display()).into());
     }
+    if let Some(input) = env::args_os().next_back().map(PathBuf::from)
+        && input.ends_with("change-after-promotion.mkv")
+    {
+        fs::File::open(&input)?.read_exact(&mut [0; 1])?;
+        read_after_source_change(&input.with_extension("mp4"))?;
+    }
     // The marker is created by the selected invocation's descendant, so
     // tests can cancel at a transaction boundary without racing a timer.
     if let Some(input) = env::args_os().next_back().map(PathBuf::from)
@@ -249,6 +255,7 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
             || argument.contains("already-av1_remuxed.mkv")
             || argument.contains("search-ladder_sw.mkv")
             || argument.contains("encode-ladder_hw.mkv")
+            || argument.contains("change-after-promotion.mkv")
     });
     let probe = if verifies_staging || probes_av1 {
         PROBE.replace("\"codec_name\": \"h264\"", "\"codec_name\": \"av1\"")
@@ -785,8 +792,8 @@ fn run_source_continuity_contract(
     mut arguments: impl Iterator<Item = OsString>,
 ) -> Result<(), Box<dyn Error>> {
     use crfty_core::{
-        Crf, DurableDelta, FailureKind, JobProgress, QualityScore, QualityTarget, SearchTrial,
-        SourceAssessment,
+        Crf, DurableDelta, FailureKind, JobProgress, OutputDelta, QualityScore, QualityTarget,
+        RetainedLocation, SearchTrial, SourceAssessment,
     };
     use crfty_engine::driver::DriverEvent;
 
@@ -819,23 +826,43 @@ fn run_source_continuity_contract(
     let mut retained_runs = Vec::new();
     let mut interrupted_search = None;
     let cases = [
-        ("change-during-search.mkv", 0, false),
-        ("change-during-encode.mkv", 1, true),
-        ("change-during-remux-already-av1.mp4", 0, true),
-        ("change-before-software-retry.mkv", 1, false),
+        ("change-during-search.mkv", 0, None),
+        (
+            "change-during-encode.mkv",
+            1,
+            Some(RetainedLocation::Staging),
+        ),
+        (
+            "change-during-remux-already-av1.mp4",
+            0,
+            Some(RetainedLocation::Staging),
+        ),
+        ("change-before-software-retry.mkv", 1, None),
+        (
+            "change-after-promotion.mp4",
+            1,
+            Some(RetainedLocation::Destination),
+        ),
     ];
-    for (seed, (name, expected_analyses, retains_artifact)) in (1_u8..).zip(cases) {
+    for (seed, (name, expected_analyses, retained_location)) in (1_u8..).zip(cases) {
         let search_case = name == "change-during-search.mkv";
+        let software_retry_case = name == "change-before-software-retry.mkv";
+        let promoted = retained_location == Some(RetainedLocation::Destination);
         let fallback_target = QualityTarget(DEFAULT_VMAF_TARGET.0 - VMAF_FALLBACK_STEP);
         let input = directory.join(name);
+        let output_target = if promoted {
+            OutputTarget::Replace
+        } else {
+            OutputTarget::Suffix {
+                suffix: "_converted".to_owned(),
+            }
+        };
         write_distinct_media(&input, seed)?;
         accepted_reply(engine.commands.submit_queue(add_one(
             &input,
             Operation::Convert,
             AnalysisIntent::Refresh,
-            OutputTarget::Suffix {
-                suffix: "_converted".to_owned(),
-            },
+            output_target,
         ))?)?;
         accepted_reply(engine.commands.submit_session(SessionCommand::Start)?)?;
         if search_case {
@@ -876,6 +903,9 @@ fn run_source_continuity_contract(
             assert_eq!(fallback_started, started_at);
         }
         wait_for_file(&input.with_extension("opened"))?;
+        if promoted {
+            assert_eq!(fs::read(input.with_extension("mkv"))?, vec![0_u8; 4096]);
+        }
         let previous_size = fs::metadata(&input)?.len();
         let mut file = fs::OpenOptions::new().append(true).open(&input)?;
         file.write_all(b"external write")?;
@@ -887,8 +917,10 @@ fn run_source_continuity_contract(
         fs::write(input.with_extension("read"), b"read")?;
 
         let mut analysis_records = 0;
+        let mut preparations = 0;
         let run_id = loop {
             match engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)? {
+                DriverEvent::Durable(DurableDelta::ItemPrepared { .. }) => preparations += 1,
                 DriverEvent::Durable(DurableDelta::AnalysisRecorded { .. }) => {
                     analysis_records += 1;
                 }
@@ -904,6 +936,15 @@ fn run_source_continuity_contract(
                         })
                     {
                         return Err(format!("unexpected failure kind for {name}").into());
+                    }
+                    if software_retry_case {
+                        assert!(
+                            facts
+                                .message
+                                .contains("before retrying with software decode")
+                        );
+                        assert_eq!(preparations, 1, "retry must use the prepared job");
+                        assert!(!input.with_extension("software").exists());
                     }
                     match (search_case, facts.unqualified_search) {
                         (true, Some(search)) => {
@@ -938,6 +979,11 @@ fn run_source_continuity_contract(
                         "encoding reached output staging after a search source change".into(),
                     );
                 }
+                DriverEvent::Durable(DurableDelta::Output(OutputDelta::RetireOriginalIntent {
+                    ..
+                })) if promoted => {
+                    return Err("a changed original was authorized for retirement".into());
+                }
                 DriverEvent::Fatal { message } => return Err(message.into()),
                 _ => {}
             }
@@ -945,11 +991,8 @@ fn run_source_continuity_contract(
         if analysis_records != expected_analyses {
             return Err("only the unaffected search may publish reusable evidence".into());
         }
-        if retains_artifact {
-            retained_runs.push((run_id, expected_analyses > 0));
-        }
-        if input.with_extension("software").exists() {
-            return Err("software retry started after the baseline changed".into());
+        if let Some(location) = retained_location {
+            retained_runs.push((run_id, expected_analyses > 0, location, changed_size));
         }
         wait_for_idle(&engine)?;
     }
@@ -985,9 +1028,10 @@ fn run_source_continuity_contract(
             return Err("replay changed rejected search evidence or qualified it".into());
         }
     }
-    for (run_id, has_analysis) in retained_runs {
-        assert_retained_source_conflict(&snapshot.durable, run_id, has_analysis)?;
-        assert_retained_source_conflict(&compacted.state, run_id, has_analysis)?;
+    for (run_id, has_analysis, location, changed_size) in retained_runs {
+        for state in [&snapshot.durable, &compacted.state] {
+            assert_retained_source_conflict(state, run_id, has_analysis, location, changed_size)?;
+        }
     }
     restarted.shutdown()?;
     Ok(())
@@ -1035,23 +1079,40 @@ fn assert_retained_source_conflict(
     state: &crfty_core::DurableState,
     run_id: crfty_core::RunId,
     has_analysis: bool,
+    location: crfty_core::RetainedLocation,
+    changed_size: u64,
 ) -> Result<(), Box<dyn Error>> {
-    use crfty_core::OutputState;
+    use crfty_core::{FailureKind, OutputState, RetainedLocation, SourceAssessment};
 
     let transaction = state.outputs.get(&run_id).ok_or("missing output ledger")?;
     let retained = transaction
         .retained_path()
-        .ok_or("verified staging was not retained")?;
-    if !matches!(transaction.state, OutputState::Retained { .. })
-        || fs::metadata(retained)?.len() != 4096
-        || transaction.final_path.exists()
-    {
-        return Err("a source conflict must preserve staging without promoting it".into());
+        .ok_or("verified output was not retained")?;
+    let OutputState::Retained { artifact } = &transaction.state else {
+        return Err("verified output is missing from the ledger".into());
+    };
+    assert_eq!(artifact.assessment, SourceAssessment::PropertiesChanged);
+    assert_eq!(artifact.identity.destructive.size, 4096);
+    assert_eq!(artifact.location, location);
+    assert_eq!(fs::read(retained)?, vec![0_u8; 4096]);
+    assert_eq!(fs::metadata(&transaction.input)?.len(), changed_size);
+    match location {
+        RetainedLocation::Staging => assert!(!transaction.final_path.exists()),
+        RetainedLocation::Destination => assert!(!transaction.staging.exists()),
     }
     let run = state
         .conversion_runs
         .get(&run_id)
         .ok_or("missing conversion run")?;
+    let Some(ItemOutcome::Failed(facts)) = &run.outcome else {
+        return Err("source conflict did not survive replay".into());
+    };
+    assert_eq!(
+        facts.kind,
+        FailureKind::SourceConflict {
+            assessment: SourceAssessment::PropertiesChanged,
+        }
+    );
     if run.analysis.is_some() != has_analysis || run.output_content_key.is_some() {
         return Err(
             "the failed encode must keep its qualified search and produce no verdict".into(),

@@ -302,11 +302,20 @@ impl<I: ArtifactInspector> OutputManager<I> {
     pub fn facts(&self, transaction: &OutputTransaction) -> Result<FileSystemFacts, OutputError> {
         let staging = observe_file(&self.inspector, &transaction.staging)
             .map_err(|error| OutputError::new("failed to inspect staging path", error))?;
-        let final_path = observe_file(&self.inspector, &transaction.final_path)
-            .map_err(|error| OutputError::new("failed to inspect final path", error))?;
-        let needs_staging_artifact = matches!(transaction.state, OutputState::Ready { .. });
-        let needs_final_artifact = (needs_staging_artifact
-            && matches!(staging, DestructiveObservation::Absent))
+        let ready = matches!(transaction.state, OutputState::Ready { .. });
+        let final_path = match observe_file(&self.inspector, &transaction.final_path) {
+            Ok(observed) => Some(observed),
+            Err(error)
+                if ready
+                    && transaction.replacement == Replacement::ReplaceInPlace
+                    && transaction.input == transaction.final_path =>
+            {
+                tracing::warn!(run_id = transaction.run_id.0, %error, "could not assess the original");
+                None
+            }
+            Err(error) => return Err(OutputError::new("failed to inspect final path", error)),
+        };
+        let needs_final_artifact = (ready && matches!(staging, DestructiveObservation::Absent))
             || matches!(
                 transaction.state,
                 OutputState::Committed { .. } | OutputState::RetireIntent { .. }
@@ -315,20 +324,23 @@ impl<I: ArtifactInspector> OutputManager<I> {
             staging_artifact: inspect_present_media(
                 &self.inspector,
                 &transaction.staging,
-                &staging,
-                needs_staging_artifact,
+                Some(&staging),
+                ready,
             )
             .map_err(|error| OutputError::new("failed to verify staging artifact", error))?,
             final_artifact: inspect_present_media(
                 &self.inspector,
                 &transaction.final_path,
-                &final_path,
+                final_path.as_ref(),
                 needs_final_artifact,
             )
             .map_err(|error| OutputError::new("failed to verify final artifact", error))?,
             staging,
+            // A failed same-path inspection also disqualifies the source.
+            original: final_path
+                .as_ref()
+                .and_then(|_| self.observe_original(transaction)),
             final_path,
-            original: self.observe_original(transaction),
         })
     }
 
@@ -415,12 +427,17 @@ impl<I: ArtifactInspector> OutputManager<I> {
                         },
                     }));
                 }
-                require_observation(
-                    &self.inspector,
-                    &final_path,
-                    expected_final.as_ref(),
-                    "destination changed before promotion",
-                )?;
+                let destination_checked = transaction.replacement == Replacement::ReplaceInPlace
+                    && final_path == transaction.input
+                    && expected_final.as_ref() == Some(&transaction.input_identity);
+                if !destination_checked {
+                    require_observation(
+                        &self.inspector,
+                        &final_path,
+                        expected_final.as_ref(),
+                        "destination changed before promotion",
+                    )?;
+                }
                 if expected_final.is_none() {
                     let mut path =
                         tempfile::TempPath::try_from_path(&staging).map_err(|error| {
@@ -558,10 +575,10 @@ fn observe_file<I: ArtifactInspector>(
 fn inspect_present_media<I: ArtifactInspector>(
     inspector: &I,
     path: &Path,
-    observation: &DestructiveObservation,
+    observation: Option<&DestructiveObservation>,
     required: bool,
 ) -> Result<Option<ArtifactIdentity>, MediaError> {
-    if required && matches!(observation, DestructiveObservation::Present(_)) {
+    if required && matches!(observation, Some(DestructiveObservation::Present(_))) {
         inspector.inspect_media(path).map(Some)
     } else {
         Ok(None)
