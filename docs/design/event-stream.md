@@ -4,11 +4,11 @@
 
 The synchronous driver owns application state. The native desktop calls `UserCommandSender` and consumes `DriverEvent` in process. The engine publishes a startup snapshot followed by ordered deltas and health events. The desktop uses the core folds for durable, Settings, and Analysis state. It holds its own selection, scroll, filters, and view state.
 
-The engine wakes the desktop when it publishes an event or disconnects. The window drains a bounded batch per update and schedules another frame while events remain. On overflow, the window keeps the last complete state visible while it subscribes again. The driver publishes a fresh snapshot after the current batch has committed, with the latest published telemetry for the active run. The new stream delivers subsequent events in order. The existing command channel stays independent of the event buffer. If the driver has stopped and cannot accept a snapshot request, the desktop disables submissions and reports the disconnect. Normal shutdown joins the engine after the window stops polling.
+The engine wakes the desktop after delivering an event or disconnecting the stream. The public buffer holds 1,024 events. On overflow, the window consumes the buffered events and keeps the resulting state visible while it subscribes again. The driver publishes a fresh snapshot after the current batch has committed, with the latest published telemetry for the active run. The new stream delivers subsequent events in order. The command channel stays independent of the event buffer. If the driver has stopped and cannot accept a snapshot request, the desktop disables submissions and reports the disconnect. Normal shutdown joins the engine after the window stops polling.
 
 A panic in the wake callback is logged and leaves the forwarding loop available for subsequent events. A committed import with new records publishes `HistoryChanged` to refresh History and Statistics.
 
-Each frame processes up to 256 events. A full batch schedules another frame. The desktop defers close decisions and Analysis results tied to a generation until it drains the backlog and receives any requested snapshot. This keeps an old session or generation from deciding the outcome.
+Each frame processes up to 256 events. A full batch schedules another frame. The desktop defers close decisions, generation-scoped Analysis results, and Statistics replies until it drains the backlog and receives any requested snapshot.
 
 ## Publication and durability
 
@@ -25,9 +25,11 @@ Ordinary ephemeral events precede durable events within an applied command. Fina
 
 The desktop accepts one control operation and one file operation at a time. File pickers, folder expansion, import preparation, and log scrubbing run away from rendering and can overlap a control operation. Workers publish results through channels and request a repaint. The desktop owns the threads until they settle. The driver remains the single writer.
 
-Direct and Analysis enqueue return typed summaries after commit. Statistics requests return their payload directly. A History worker reads up to 50 observations per page through the engine’s read-only SQLite connection. A change to the query, a new terminal recording or a fresh snapshot invalidates the pending result. A revision change between pages restarts browsing at the first page.
+Direct and Analysis enqueue return typed summaries after commit. The Statistics view requests native totals from the driver and imported totals from the engine's read-only History reader. A History change or fresh snapshot clears the displayed Statistics and invalidates any older reply. The view requests a new result when it is visible.
 
-Queue drag and keyboard reorder submit the complete pending order. The active item stays outside every reorder. The desktop translates the drop to a command, and the driver's committed order remains authoritative. The reducer rejects a stale pending order. The desktop drops vanished keys from the selection and keeps the cursor on a surviving selected row. A change to the queue revision invalidates an open clear confirmation.
+A History worker requests up to 50 observations per page from SQLite. Each read uses one read-only transaction for the page, its details and its revision. A query change, a terminal queue update, a History write or a fresh snapshot invalidates the pending result. A database revision change between pages restarts browsing at the first page.
+
+Queue drag and keyboard reorder submit the complete pending order. The active item stays outside every reorder. A queue revision change invalidates an in-flight drag and a clear confirmation. If membership changes after a reorder is submitted, the reducer rejects the stale order. The desktop keeps the driver's committed order visible, drops vanished keys from the selection, and keeps focus and the cursor on surviving selections.
 
 ## Progress
 

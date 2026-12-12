@@ -120,8 +120,11 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
         },
     );
 
-    for _ in wakes.try_iter() {}
-    for _ in 0..=PUBLIC_EVENT_CHANNEL_CAPACITY {
+    // Queue addition and the one-batch discovery's reset, rows and completion.
+    for _ in 0..4 {
+        wakes.recv_timeout(TIMEOUT)?;
+    }
+    for _ in 0..PUBLIC_EVENT_CHANNEL_CAPACITY {
         assert!(matches!(
             commands.submit_queue(QueueCommand::ReorderPending {
                 pending_order: Vec::new()
@@ -129,10 +132,6 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
             Reply::Rejected { .. }
         ));
     }
-    for _ in 0..=PUBLIC_EVENT_CHANNEL_CAPACITY {
-        wakes.recv_timeout(TIMEOUT)?;
-    }
-
     let hidden = file(&media, "while-stalled.mkv")?;
     desktop
         .actions
@@ -145,6 +144,10 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
                 )
                 .map(Completion::Queued)
         });
+    // The committed queue addition overflows the buffer and triggers the last wake.
+    for _ in 0..=PUBLIC_EVENT_CHANNEL_CAPACITY {
+        wakes.recv_timeout(TIMEOUT)?;
+    }
     let fresh_generation = commands.begin_analysis_discovery(vec![media.clone()])?;
     let mut settings = desktop.model.snapshot.settings.clone();
     settings.hardware_decode = !settings.hardware_decode;
@@ -367,6 +370,109 @@ fn close_waits_for_recovery_or_fatal_state_without_using_the_stale_session() {
 }
 
 #[test]
+fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
+-> Result<(), Box<dyn std::error::Error>> {
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let directory = tempfile::tempdir()?;
+    let export = directory.path().join("import.json");
+    std::fs::write(
+        &export,
+        r#"{"import_version":1,"records":[{"record_key":"0000000000000001","status":"converted"}]}"#,
+    )?;
+    let engine = EngineRuntime::start(config(directory.path()))?;
+    let commands = engine.commands.clone();
+    let mut desktop = desktop(engine);
+    desktop.view = View::Statistics;
+    let context = egui::Context::default();
+    let (published, ready) = mpsc::channel();
+    let renderer = thread::current().id();
+    context.set_repaint_observer(move |_| {
+        if thread::current().id() != renderer {
+            let _ = published.send(());
+        }
+    });
+
+    desktop.poll(&context);
+    let revision = desktop.model.history_revision;
+    context
+        .run_ui(egui::RawInput::default(), |ui| desktop.render(ui))
+        .drop_without_applying_deltas();
+    ready.recv_timeout(TIMEOUT)?;
+    assert!(desktop.actions.control.is_some());
+    commands
+        .import_history(&export)
+        .map_err(|error| format!("import fixture failed: {error:?}"))?;
+    wait_until(|| {
+        desktop.poll_engine_events(&context) && desktop.model.history_revision != revision
+    })?;
+    wait_until(|| {
+        desktop
+            .actions
+            .settle(&context, &mut desktop.settings, &mut desktop.model, true);
+        desktop.actions.control.is_none()
+    })?;
+    assert!(desktop.model.statistics.is_none());
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1000.0, 660.0))
+        .build_ui_state(
+            |ui, desktop: &mut Desktop| {
+                desktop.poll(ui.ctx());
+                desktop.render(ui);
+            },
+            desktop,
+        );
+    wait_until(|| {
+        harness.step();
+        harness.query_by_label("Imported V2 History").is_some()
+    })?;
+    harness.get_by_label("Sizes available for 0 of 1 conversions");
+
+    let desktop = harness.state_mut();
+    let revision = desktop.model.history_revision;
+    let failure = "Synthetic Statistics read failure";
+    assert!(
+        desktop
+            .actions
+            .statistics_command(&context, revision, move |_| { Err(failure.to_owned()) })
+    );
+    ready.recv_timeout(TIMEOUT)?;
+    desktop.engine.as_mut().ok_or("missing engine")?.events = mpsc::channel().1;
+    desktop.poll(&context);
+    assert!(desktop.actions.control.is_some());
+    assert!(desktop.model.statistics.is_some());
+    wait_until(|| {
+        desktop.poll(&context);
+        desktop.model.writable() && desktop.actions.control.is_none()
+    })?;
+    assert_ne!(desktop.model.history_revision, revision);
+    assert!(!desktop.actions.feedback.contains_key(&View::Statistics));
+    assert!(desktop.model.notices.is_empty());
+
+    assert!(desktop.actions.statistics_command(
+        &context,
+        desktop.model.history_revision,
+        move |_| Err(failure.to_owned())
+    ));
+    wait_until(|| {
+        desktop.poll(&context);
+        desktop.actions.control.is_none()
+    })?;
+    assert!(desktop.model.statistics.is_none());
+    assert_eq!(
+        desktop
+            .actions
+            .feedback
+            .get(&View::Statistics)
+            .and_then(|feedback| feedback.result.as_ref().err())
+            .map(String::as_str),
+        Some(failure)
+    );
+    Ok(())
+}
+
+#[test]
 fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
 -> Result<(), Box<dyn std::error::Error>> {
     use egui_kittest::{
@@ -413,6 +519,72 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
         .ok_or("missing table focus")?;
     harness.get_by_label("2 selected");
     harness.get_by_label("3 pending");
+
+    let row = |harness: &Harness<'_, Desktop>, name: &str| {
+        harness
+            .get_by_role_and_label(egui::Role::Row, &format!("{name}.mkv, Analyze, Pending"))
+            .rect()
+    };
+    let drag_block = |harness: &mut Harness<'_, Desktop>| {
+        let source = row(harness, "two").center();
+        let first = row(harness, "one");
+        let destination = egui::pos2(source.x, first.top() + 2.0);
+        harness.hover_at(source);
+        harness.drag_at(source);
+        harness.step();
+        harness.hover_at(destination);
+        harness.step();
+        assert!(egui::DragAndDrop::has_payload_of_type::<
+            fastframe_ui::TableRows,
+        >(&harness.ctx));
+        destination
+    };
+    let release_at = |harness: &Harness<'_, Desktop>, pos| {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    };
+    let drop = drag_block(&mut harness);
+    let revision = harness.state().model.queue_revision;
+    harness
+        .state_mut()
+        .engine
+        .as_mut()
+        .ok_or("missing engine")?
+        .events = mpsc::channel().1;
+    wait_until(|| {
+        harness.step();
+        harness.state().model.writable() && harness.state().model.queue_revision != revision
+    })?;
+    release_at(&harness, drop);
+    harness.step();
+    assert!(harness.state().actions.can_control());
+    assert_eq!(
+        order(harness.state()),
+        [QueueItemId(1), QueueItemId(2), QueueItemId(3)]
+    );
+    assert_eq!(harness.ctx.memory(|memory| memory.focused()), Some(focus));
+    harness.get_by_label("2 selected");
+
+    let drop = drag_block(&mut harness);
+    release_at(&harness, drop);
+    wait_until(|| {
+        harness.step();
+        order(harness.state()) == [QueueItemId(2), QueueItemId(3), QueueItemId(1)]
+            && harness.state().actions.can_control()
+    })?;
+    assert_eq!(harness.ctx.memory(|memory| memory.focused()), Some(focus));
+    harness.get_by_label("2 selected");
+
+    harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+    wait_until(|| {
+        harness.step();
+        order(harness.state()) == [QueueItemId(1), QueueItemId(2), QueueItemId(3)]
+            && harness.state().actions.can_control()
+    })?;
 
     let context = harness.ctx.clone();
     let (release, wait) = mpsc::channel();
@@ -464,13 +636,14 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
 
     let move_up = harness.get_by_role_and_label(egui::Role::Button, "Move up");
     assert!(!move_up.accesskit_node().is_disabled());
-    move_up.click();
+    harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowUp);
     wait_until(|| {
         harness.step();
         order(harness.state()) == [QueueItemId(3), QueueItemId(1)]
             && harness.state().actions.can_control()
     })?;
     assert!(!harness.state().actions.feedback.contains_key(&View::Queue));
+    assert_eq!(harness.ctx.memory(|memory| memory.focused()), Some(focus));
     Ok(())
 }
 

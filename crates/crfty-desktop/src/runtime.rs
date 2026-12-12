@@ -200,8 +200,7 @@ impl Model {
                 self.snapshot = snapshot;
                 self.queue_revision = self.queue_revision.wrapping_add(1);
                 self.health = Health::Ready;
-                self.history_revision = self.history_revision.wrapping_add(1);
-                self.history_browse_changed = true;
+                self.history_changed();
             }
             DriverEvent::ViewSnapshot(snapshot) => {
                 self.snapshot = snapshot.app;
@@ -216,8 +215,7 @@ impl Model {
                     .collect();
                 self.health = snapshot.degraded.map_or(Health::Ready, Health::Degraded);
                 self.queue_revision = self.queue_revision.wrapping_add(1);
-                self.history_revision = self.history_revision.wrapping_add(1);
-                self.history_browse_changed = true;
+                self.history_changed();
                 self.analysis_revision = self.analysis_revision.wrapping_add(1);
             }
             DriverEvent::Durable(delta) => {
@@ -233,23 +231,14 @@ impl Model {
                 ) {
                     self.queue_revision = self.queue_revision.wrapping_add(1);
                 }
-                if matches!(
-                    delta,
-                    DurableDelta::ItemPrepared { .. }
-                        | DurableDelta::AnalysisRecorded { .. }
-                        | DurableDelta::ItemFinished { .. }
-                        | DurableDelta::Output(_)
-                        | DurableDelta::MediaObserved { .. }
-                ) {
-                    self.history_revision = self.history_revision.wrapping_add(1);
+                match delta {
+                    DurableDelta::ItemFinished { .. } => self.history_changed(),
+                    DurableDelta::Output(_) => self.invalidate_statistics(),
+                    _ => {}
                 }
-                self.history_browse_changed |= matches!(delta, DurableDelta::ItemFinished { .. });
                 fold(&mut self.snapshot.durable, &delta);
             }
-            DriverEvent::HistoryChanged => {
-                self.history_revision = self.history_revision.wrapping_add(1);
-                self.history_browse_changed = true;
-            }
+            DriverEvent::HistoryChanged => self.history_changed(),
             DriverEvent::Config(delta) => fold_config(&mut self.snapshot.settings, &delta),
             DriverEvent::Ephemeral(delta) => self.apply_ephemeral(delta),
             DriverEvent::Degraded(report) => self.health = Health::Degraded(report),
@@ -263,6 +252,16 @@ impl Model {
             DriverEvent::Fatal { message } => self.health = Health::Fatal(message),
             DriverEvent::Effect(_) => {}
         }
+    }
+
+    fn history_changed(&mut self) {
+        self.history_browse_changed = true;
+        self.invalidate_statistics();
+    }
+
+    fn invalidate_statistics(&mut self) {
+        self.history_revision = self.history_revision.wrapping_add(1);
+        self.statistics = None;
     }
 
     fn apply_ephemeral(&mut self, delta: EphemeralDelta) {
@@ -449,6 +448,97 @@ mod tests {
             matches!(notice.severity, NoticeSeverity::Error)
                 && !notice.message.contains("private-media")
         }));
+    }
+
+    #[test]
+    fn a_fresh_view_replaces_active_progress_and_health() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crfty_core::{
+            ClaimId, JobPhase, JobProgress, OutputTarget, OverwriteDecision, QueueItem,
+            QueueItemId, QueueItemState,
+        };
+        use crfty_engine::driver::DesktopSnapshot;
+
+        let run_id = RunId(2);
+        let telemetry = Telemetry {
+            run_id,
+            sequence: 4,
+            phase: JobPhase::Encoding,
+            progress: JobProgress::OutputPositionMs(200),
+            fps_centi: Some(500),
+            eta_ms: Some(1000),
+        };
+        let mut model = Model {
+            health: Health::Reconnecting,
+            ..Model::default()
+        };
+        let mut app = AppSnapshot::default();
+        app.durable.queue.push(QueueItem {
+            id: QueueItemId(2),
+            input: PathBuf::from("synthetic.mkv"),
+            operation: Operation::Convert,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: OutputTarget::Replace,
+            overwrite: OverwriteDecision::FollowSettings,
+            state: QueueItemState::Running {
+                claim_id: ClaimId(2),
+                run_id,
+            },
+        });
+        let aggregates = SessionAggregates {
+            completed: 1,
+            ..SessionAggregates::default()
+        };
+        let context = egui::Context::default();
+        let (stream, events) = mpsc::channel();
+        let mut snapshot = DesktopSnapshot {
+            app,
+            analysis: AnalysisSnapshot::default(),
+            tools: ToolAvailability::default(),
+            session: SessionState::Running,
+            aggregates,
+            telemetry: Some(telemetry.clone()),
+            degraded: None,
+        };
+        stream.send(DriverEvent::ViewSnapshot(Box::new(snapshot.clone())))?;
+        assert!(matches!(
+            model.drain_events(&events, &context),
+            EventDrain::CaughtUp
+        ));
+        assert!(model.writable());
+        assert_eq!(model.snapshot.durable.queue, snapshot.app.durable.queue);
+        assert_eq!(model.session, SessionState::Running);
+        assert_eq!(model.aggregates, aggregates);
+        assert_eq!(model.telemetry.get(&run_id), Some(&telemetry));
+
+        let update = Telemetry {
+            sequence: 5,
+            progress: JobProgress::OutputPositionMs(300),
+            ..telemetry
+        };
+        stream.send(DriverEvent::Ephemeral(EphemeralDelta::Telemetry(
+            update.clone(),
+        )))?;
+        model.drain_events(&events, &context);
+        assert_eq!(model.telemetry.get(&run_id), Some(&update));
+        stream.send(DriverEvent::Ephemeral(EphemeralDelta::TelemetryCleared {
+            run_id,
+        }))?;
+        model.drain_events(&events, &context);
+        assert!(model.telemetry.is_empty());
+
+        snapshot.session = SessionState::Idle;
+        snapshot.app.durable.queue.clear();
+        snapshot.telemetry = None;
+        snapshot.degraded = Some("Synthetic degraded report".to_owned());
+        stream.send(DriverEvent::ViewSnapshot(Box::new(snapshot)))?;
+        model.drain_events(&events, &context);
+        assert!(
+            matches!(&model.health, Health::Degraded(report) if report == "Synthetic degraded report")
+        );
+        assert!(!model.writable());
+        assert!(model.telemetry.is_empty());
+        Ok(())
     }
 
     fn settle(

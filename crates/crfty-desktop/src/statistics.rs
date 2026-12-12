@@ -3,7 +3,7 @@ use eframe::egui;
 use egui_plot::{Bar, BarChart, HoverPosition, Line, Plot};
 
 use crate::{
-    app::{Actions, Completion, View},
+    app::{Actions, Completion},
     display::{MISSING, bytes, codec, duration, signed_bytes},
     runtime::Model,
     ui::{palette, tool},
@@ -110,17 +110,12 @@ impl StatisticsView {
 
     fn request(&mut self, ui: &egui::Ui, model: &Model, actions: &mut Actions) {
         let utc_offset_minutes = jiff::ZonedDateTime::now().offset().seconds() / 60;
-        if actions.command(
-            ui.ctx(),
-            View::Statistics,
-            "read statistics",
-            move |sender| {
-                Ok(Completion::Statistics(Statistics {
-                    native: sender.read_statistics(utc_offset_minutes)?,
-                    imported: sender.read_imported_statistics(utc_offset_minutes)?,
-                }))
-            },
-        ) {
+        if actions.statistics_command(ui.ctx(), model.history_revision, move |sender| {
+            Ok(Completion::Statistics(Statistics {
+                native: sender.read_statistics(utc_offset_minutes)?,
+                imported: sender.read_imported_statistics(utc_offset_minutes)?,
+            }))
+        }) {
             self.requested_revision = Some(model.history_revision);
         }
     }
