@@ -36,6 +36,8 @@ Statistics shows one History source at a time. Put conversion totals above the c
 
 Keep chart values available as text. Use the activity and success colours for the reduction histogram and flag larger outputs separately. Give the savings trend a full row when the window is tall enough. Show codec counts and shares alongside their bars, including files with missing codec data.
 
+Preview layout changes in native windows at 780 × 520, 1280 × 720, 1920 × 1080 and ultrawide sizes. Check both sides of layout breakpoints and compare 4K at 100% and 200% scaling. Use synthetic data and check chart labels, overflow and keyboard access.
+
 Use F1 for the shortcut list and the debug component gallery. Test the smallest window at both densities, including keyboard navigation, a filtered selection, long names, missing tools and interrupted work. The desktop tests check contrast, keyboard access, navigation bounds and scope. Native previews should also exercise the system font scale and actual file picker.
 
 The [SVG mark](../../crates/crfty-desktop/icons/icon.svg) supplies the 512-pixel window and launcher image `icon.png` and the Windows file `icon.ico` with sizes of 16, 24, 32, 48, 64, 128 and 256 pixels. Regenerate both assets when changing the mark. The Linux desktop entry matches the Wayland application ID and the X11 executable class.
