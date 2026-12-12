@@ -1306,6 +1306,7 @@ mod tests {
             Command::Session(SessionCommand::Start),
             Command::Worker(WorkerCommand::ReserveNext),
             Command::Worker(WorkerCommand::PrepareReserved {
+                slot: crfty_core::ExecutionSlotId::LOCAL,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(1),
                 run_id: RunId(2),
@@ -1613,6 +1614,7 @@ mod tests {
             Command::Session(SessionCommand::Start),
             Command::Worker(WorkerCommand::ReserveNext),
             Command::Worker(WorkerCommand::PrepareReserved {
+                slot: crfty_core::ExecutionSlotId::LOCAL,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(1),
                 run_id: RunId(2),

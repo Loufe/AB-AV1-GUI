@@ -50,6 +50,7 @@ fn converted() -> Model {
                 },
             }),
             spec: JobSpec {
+                slot: crfty_core::ExecutionSlotId::LOCAL,
                 item_id,
                 claim_id: ClaimId(1),
                 run_id,

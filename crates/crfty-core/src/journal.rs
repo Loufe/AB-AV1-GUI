@@ -6,7 +6,7 @@ use crate::{
     output::validate_output_delta, state::runtime_pair_matches,
 };
 
-pub const JOURNAL_SCHEMA_VERSION: u32 = 26;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 27;
 
 /// Compaction fires at an idle writer barrier when the journal is both large
 /// in absolute terms and dominated by dead upserts. The floor keeps
@@ -354,24 +354,38 @@ fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
 }
 
 fn validate_retained_queue(state: &DurableState) -> Result<(), &'static str> {
-    let mut active_count = 0;
+    let mut dispatch_closed = false;
+    let mut previous_run = None;
+    let mut assignments: Vec<&crate::JobSpec> = Vec::new();
     for item in &state.queue {
         item.output_target.validate()?;
         let (claim_id, run_id, started) = match item.state {
-            QueueItemState::Queued | QueueItemState::Finished(_) => continue,
+            QueueItemState::Queued => {
+                dispatch_closed = true;
+                continue;
+            }
+            _ if dispatch_closed => {
+                return Err("snapshot queue has work after its dispatch boundary");
+            }
+            QueueItemState::Finished(_) => continue,
             QueueItemState::Reserved { claim_id, run_id } => (claim_id, run_id, None),
             QueueItemState::Claimed { claim_id, run_id } => (claim_id, run_id, Some(false)),
             QueueItemState::Running { claim_id, run_id } => (claim_id, run_id, Some(true)),
         };
-        active_count += 1;
-        if active_count > 1
-            || run_id.0 != state.runtime_id_high_water
+        if previous_run.is_some_and(|previous| run_id <= previous)
             || !runtime_pair_matches(claim_id, run_id)
         {
             return Err("snapshot queue has inconsistent active identities");
         }
+        previous_run = Some(run_id);
         match started {
-            None => crate::reducer::validate_reservation(state, item.id, claim_id, run_id)?,
+            None => {
+                if run_id.0 != state.runtime_id_high_water {
+                    return Err("snapshot reservation is not the latest allocation");
+                }
+                crate::reducer::validate_reservation(state, item.id, claim_id, run_id)?;
+                dispatch_closed = true;
+            }
             Some(started) => {
                 let run = state
                     .conversion_runs
@@ -384,6 +398,10 @@ fn validate_retained_queue(state: &DurableState) -> Result<(), &'static str> {
                 {
                     return Err("snapshot active run disagrees with its queue item");
                 }
+                for other in &assignments {
+                    run.spec.validate_distinct_assignment(other)?;
+                }
+                assignments.push(&run.spec);
             }
         }
     }
@@ -494,23 +512,14 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             if (job.claim_id, job.run_id) != state.next_runtime_ids()? {
                 return Err("reservation does not use the next runtime identity pair");
             }
-            let matches_item = state.queue.iter().any(|item| {
+            let matches_item = state.next_reservable()?.is_some_and(|item| {
                 item.id == job.item_id
                     && item.input == job.input
                     && item.operation == job.operation
                     && item.intent == job.intent
                     && item.output_target == job.output_target
-                    && matches!(item.state, QueueItemState::Queued)
             });
-            let active = state.queue.iter().any(|item| {
-                matches!(
-                    item.state,
-                    QueueItemState::Reserved { .. }
-                        | QueueItemState::Claimed { .. }
-                        | QueueItemState::Running { .. }
-                )
-            });
-            if !matches_item || active {
+            if !matches_item {
                 return Err("reservation does not match an available queue item");
             }
         }
@@ -525,6 +534,11 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
         }
         DurableDelta::ItemPrepared { spec } => {
             spec.validate_prepared(spec.run_id)?;
+            for id in state.active_run_ids() {
+                if let Some(run) = state.conversion_runs.get(&id) {
+                    spec.validate_distinct_assignment(&run.spec)?;
+                }
+            }
             let matches_item = state.queue.iter().any(|item| {
                 spec.matches_queue_item(item)
                     && matches!(

@@ -35,6 +35,9 @@ use crfty_engine::{
     tools::MediaTools,
 };
 
+#[path = "support/concurrent_runs.rs"]
+mod concurrent_runs;
+
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// The ab-av1 encoder runtime is a process-wide singleton, so tests that
@@ -725,6 +728,7 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
         driver
             .commands
             .submit(Command::Worker(WorkerCommand::PrepareReserved {
+                slot: crfty_core::ExecutionSlotId::LOCAL,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(1),
                 run_id: RunId(2),
@@ -791,6 +795,7 @@ fn terminal_publishes_final_telemetry_and_clear_before_item_finished() {
         Command::Session(SessionCommand::Start),
         Command::Worker(WorkerCommand::ReserveNext),
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crfty_core::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -874,6 +879,7 @@ fn restart_after_committed_terminal_folds_to_finished_snapshot() {
         Command::Session(SessionCommand::Start),
         Command::Worker(WorkerCommand::ReserveNext),
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crfty_core::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -1237,6 +1243,7 @@ fn seed_active_output_run(
         Command::Session(SessionCommand::Start),
         Command::Worker(WorkerCommand::ReserveNext),
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crfty_core::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id,
@@ -1708,6 +1715,7 @@ fn seed_output_recovery(
         Command::Session(SessionCommand::Start),
         Command::Worker(WorkerCommand::ReserveNext),
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crfty_core::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -2932,6 +2940,7 @@ fn resources_protect_late_adds_and_retries_until_settlement()
         Command::Session(SessionCommand::Start),
         Command::Worker(WorkerCommand::ReserveNext),
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crfty_core::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -2951,6 +2960,7 @@ fn resources_protect_late_adds_and_retries_until_settlement()
         }),
         Command::Worker(WorkerCommand::ReserveNext),
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crfty_core::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(2),
             claim_id: ClaimId(3),
             run_id,

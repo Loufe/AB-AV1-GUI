@@ -10,11 +10,13 @@ Queue membership and order survive restart through the operational journal in SQ
 
 ## Shape and identities
 
-The queue has a finished prefix, at most one active item, and a queued tail. Active means `Reserved`, `Claimed`, or `Running`. The worker always reserves the first queued item; finishing it extends the finished prefix. Reorder changes only the queued tail. Retry moves a finished item to the tail.
+The queue has a dispatched prefix and a pending tail. A dispatched row can be active or finished. Reservations take the first pending row in user order. At most one row can await preparation. Releasing that reservation puts it back at the front of the pending tail. Completion keeps each row in dispatch order, even when a later run finishes first. Reorder changes only the pending tail. Retry moves a finished item to the tail.
 
 A `QueueItemId` identifies the row across edits and retries. The reducer allocates it when an add is accepted and retains the highest allocated ID after removal, compaction, and restart. Each reservation durably allocates a fresh `ClaimId` and `RunId` from a separate retained high-water mark. Removing an item, releasing a reservation, compaction, and restart do not reclaim those runtime IDs. Exhaustion rejects the complete add batch or reservation without mutating the queue. A prepared run retains its own lineage after its queue item is removed or retried.
 
-Worker commands carry the item, claim, and run identities. Preparation, start, analysis recording, and terminal recording validate the matching active state. Stale commands cannot finish a later retry, and an already terminal run cannot receive another outcome.
+At preparation, the writer binds a free execution slot to the immutable job. A slot stays occupied until the run reaches a terminal state. Concurrent runs need distinct paths, path hashes, native file identities and probable content keys. Missing source evidence prevents overlap. Refresh cannot bypass this check. The production worker uses one local slot.
+
+Worker commands carry the item, claim, and run identities. Preparation, start, analysis recording, and terminal recording validate the matching active state. Stale commands cannot finish a later retry, and an already terminal run cannot receive another outcome. Replay validates the same assignment rules. An older active run can sit below the runtime high-water mark. History follows terminal recording order.
 
 ## Protecting inputs and outputs
 
@@ -59,9 +61,9 @@ The desktop uses selected row IDs and the drop position to move a [stable block]
 
 The supervisor joins any previous session worker before replacing it. The worker processes one item at a time:
 
-1. `ReserveNext` requires a running session with no active item. It selects the first queued row and persists its reservation and fresh identities. An empty queue returns no job.
+1. `ReserveNext` requires a running session with no reservation awaiting preparation. It selects the first queued row and persists its reservation and fresh identities. An empty queue returns no job.
 2. The worker opens the run's cancellation scope and inspects the input. Probe failure is logged and preparation continues without reusable observation facts. Force Stop during inspection abandons the reservation as stopped.
-3. `PrepareReserved` validates the reservation and composes execution from current driver-owned settings, verified tools, the observed codec, and the item's overwrite decision. It chooses the action and any reusable analysis, persists changed media facts and the immutable `JobSpec`, creates the run, and marks the item `Claimed`.
+3. `PrepareReserved` validates the reservation, checks the execution slot and composes execution from current driver-owned settings, verified tools, the observed codec, and the item's overwrite decision. It chooses the action and any reusable analysis, persists changed media facts and the immutable `JobSpec`, creates the run, and marks the item `Claimed`.
 4. `Started` persists the start timestamp and marks the matching prepared item `Running`.
 5. The coordinator executes the prepared action, records successful analysis when needed, settles any output transaction, and submits one terminal command.
 6. The worker attempts the next reservation. An empty queue or stopping session ends the loop. `Finished` returns the session to idle only when no item remains active.
@@ -89,9 +91,9 @@ The terminal command carries the outcome, completion time, monotonic phase spans
 
 ## Stopping and containment
 
-Stop After File changes `Running` to `StopAfterCurrent`. It sends no cancellation effect. A reservation already made continues through inspection, preparation, search, encode or remux, and settlement. The next `ReserveNext` is refused. If Stop arrives before the first reservation, the capability probe completes and no item is claimed.
+Stop After File changes `Running` to `StopAfterCurrent`. It sends no cancellation effect. A prepared run continues through settlement. If inspection is in progress, the worker finishes the inspection and releases the reservation without creating a run. The next `ReserveNext` is refused. If Stop arrives before the first reservation, the capability probe completes and no item is claimed.
 
-Force Stop is accepted from `Running` or `StopAfterCurrent`. It sets `ForceStopping` and sends cancellation to the active run, or to session work when no run exists. The supervisor latches that intent: a probe, run scope, or adapter registered afterward observes it on registration. The worker awaits a report and output settlement rather than treating the request itself as completion. Both stopping states remain non-idle until `Finished` confirms there is no active item.
+Force Stop is accepted from `Running` or `StopAfterCurrent`. It sets `ForceStopping` and sends cancellation to every active run, or to session work when no run exists. The supervisor latches that intent: a probe, run scope, or adapter registered afterward observes it on registration. The worker awaits a report and output settlement rather than treating the request itself as completion. Both stopping states remain non-idle until `Finished` confirms there is no active item.
 
 Search, encode, remux, and direct probes observe the same kind of sticky cancellation signal. Search, encode, and remux each get a fresh source. The [supervision contract](SUPERVISION.md) defines terminal report precedence and who joins each worker.
 

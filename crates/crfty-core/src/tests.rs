@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+mod concurrency;
 mod resources;
 mod source_continuity;
 
@@ -335,6 +336,7 @@ fn preparation_requires_verified_tools() {
     let prepared = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: job.item_id,
             claim_id: job.claim_id,
             run_id: job.run_id,
@@ -1030,6 +1032,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
         ConversionRun {
             search_assessment: None,
             spec: crate::JobSpec {
+                slot: crate::ExecutionSlotId::LOCAL,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(2),
                 run_id,
@@ -1649,6 +1652,7 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
     let prepared = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -1689,6 +1693,7 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
     let prepared = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(2),
             claim_id: ClaimId(3),
             run_id: RunId(4),
@@ -1735,17 +1740,16 @@ fn queue_order(state: &AppState) -> Vec<u64> {
     state.durable.queue.iter().map(|item| item.id.0).collect()
 }
 
-/// Asserts the id order and the frozen-prefix invariant: every finished item
-/// precedes the active item, which precedes every queued item.
+/// Dispatched items keep their positions regardless of completion order.
 fn assert_queue_shape(state: &AppState, expected: &[u64]) {
     assert_eq!(queue_order(state), expected);
     let mut frontier = 0;
     for item in &state.durable.queue {
         let class = match item.state {
-            QueueItemState::Finished(_) => 0,
-            QueueItemState::Reserved { .. }
+            QueueItemState::Finished(_)
             | QueueItemState::Claimed { .. }
-            | QueueItemState::Running { .. } => 1,
+            | QueueItemState::Running { .. } => 0,
+            QueueItemState::Reserved { .. } => 1,
             QueueItemState::Queued => 2,
         };
         assert!(class >= frontier, "queue prefix invariant violated");
@@ -2038,6 +2042,7 @@ fn media_record_and_analysis_checkpoint_replay_as_one_state() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -2200,6 +2205,7 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
     let prepared = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -2487,6 +2493,7 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
     let prepared = apply_ok(
         &mut app,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -2718,6 +2725,7 @@ fn failed_terminal_invariants_check_conflict_state_and_diagnostic_bound() {
     let prepared = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -3025,6 +3033,7 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
     let prepared = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -3171,6 +3180,7 @@ fn started_requires_the_same_prepared_claim_in_live_state_and_replay()
     let prepared = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -3917,6 +3927,7 @@ fn reserve_and_prepare_observed(
     apply_ok(
         state,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: job.item_id,
             claim_id: job.claim_id,
             run_id: job.run_id,
@@ -3966,6 +3977,7 @@ fn verdict_fixture(
         }),
         Some(DurableDelta::ItemPrepared {
             spec: Box::new(crate::JobSpec {
+                slot: crate::ExecutionSlotId::LOCAL,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(2),
                 run_id: RunId(run),
@@ -4135,6 +4147,7 @@ fn latest_decisive_run_wins_the_verdict() {
         &mut state,
         &DurableDelta::ItemPrepared {
             spec: Box::new(crate::JobSpec {
+                slot: crate::ExecutionSlotId::LOCAL,
                 item_id: QueueItemId(2),
                 claim_id: ClaimId(8),
                 run_id: RunId(9),
@@ -4753,6 +4766,7 @@ fn claim_not_worthwhile_skip_respects_the_fallback_floor() {
 #[test]
 fn enqueue_time_skip_reasons_are_never_terminal_outcomes() {
     let spec = crate::JobSpec {
+        slot: crate::ExecutionSlotId::LOCAL,
         item_id: QueueItemId(1),
         claim_id: ClaimId(2),
         run_id: RunId(3),
@@ -5361,6 +5375,7 @@ fn retry_flows_through_the_next_reservation_and_replays() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -5826,6 +5841,7 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -5880,6 +5896,7 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(2),
             claim_id: ClaimId(3),
             run_id: RunId(4),
@@ -5945,6 +5962,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -6097,6 +6115,7 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
     for command in [
         Command::Worker(WorkerCommand::ReserveNext),
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),

@@ -499,6 +499,7 @@ impl From<&crate::MediaObservation> for PreparedSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobSpec {
+    pub slot: crate::ExecutionSlotId,
     pub item_id: QueueItemId,
     pub claim_id: ClaimId,
     pub run_id: RunId,
@@ -514,6 +515,25 @@ pub struct JobSpec {
 }
 
 impl JobSpec {
+    /// A refresh can bypass cached evidence, but cannot authorize concurrent
+    /// work on a source already assigned to another slot.
+    pub(crate) fn validate_distinct_assignment(&self, other: &Self) -> Result<(), &'static str> {
+        if self.slot == other.slot {
+            return Err("execution slot is already occupied");
+        }
+        let (Some(source), Some(active)) = (&self.source, &other.source) else {
+            return Err("concurrent assignment requires observed source identities");
+        };
+        if self.input == other.input
+            || source.path_hash == active.path_hash
+            || source.identity.file_id == active.identity.file_id
+            || source.facts.content_key == active.facts.content_key
+        {
+            return Err("source is already assigned to an active run");
+        }
+        Ok(())
+    }
+
     pub(crate) fn matches_queue_item(&self, item: &crate::QueueItem) -> bool {
         self.item_id == item.id
             && self.input == item.input

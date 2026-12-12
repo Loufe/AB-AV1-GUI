@@ -218,12 +218,13 @@ pub(super) fn run_session(
             continue;
         }
         let prepared = commands.submit(Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crfty_core::ExecutionSlotId::LOCAL,
             item_id: reserved.item_id,
             claim_id,
             run_id,
             observation,
         }));
-        let job = prepared_job(prepared, |reason| {
+        let Some(job) = prepared_job(prepared, |reason| {
             require_accepted(
                 "record rejected preparation",
                 commands.submit(Command::Worker(WorkerCommand::AbandonReservation {
@@ -236,7 +237,10 @@ pub(super) fn run_session(
                     ),
                 })),
             )
-        })?;
+        })?
+        else {
+            break;
+        };
         require_accepted(
             "mark worker item started",
             commands.submit(Command::Worker(WorkerCommand::Started {
@@ -407,9 +411,9 @@ pub(super) fn publish_phase(
 fn prepared_job(
     reply: Result<Reply, crate::driver::SubmitError>,
     record_rejection: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<Box<ClaimedJob>, String> {
+) -> Result<Option<Box<ClaimedJob>>, String> {
     match reply {
-        Ok(Reply::Claimed(Some(job))) => Ok(job),
+        Ok(Reply::Claimed(job)) => Ok(job),
         Ok(Reply::Rejected { reason }) => {
             record_rejection(&reason)
                 .map_err(|error| format!("preparation rejected: {reason}; {error}"))?;
@@ -435,7 +439,6 @@ mod tests {
             }),
             Err(SubmitError::Disconnected),
             Err(SubmitError::ReplyDisconnected),
-            Ok(Reply::Claimed(None)),
             Ok(Reply::Accepted),
         ] {
             let mut recorded = false;

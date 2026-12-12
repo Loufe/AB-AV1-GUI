@@ -311,6 +311,7 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
         Command::Session(SessionCommand::Start),
         Command::Worker(WorkerCommand::ReserveNext),
         Command::Worker(WorkerCommand::PrepareReserved {
+            slot: crfty_core::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),

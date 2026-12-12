@@ -106,10 +106,10 @@ pub use resources::{ResourceFacts, ResourceIdentity};
 pub use settings::{DefaultOutputMode, Settings, ToolPathSettings, VideoExtension};
 pub use state::{
     AppSnapshot, AppState, ClaimId, CompletionEvidence, ConfigDelta, ConversionRun, DurableDelta,
-    DurableState, ItemOutcome, JobProgress, JournalSequence, LocatedTool, LocatedTools, MediaTool,
-    PhaseSpan, ProbeFailure, QueueItem, QueueItemId, QueueItemState, RunId, SearchTrial,
-    SessionAggregates, SessionState, Telemetry, ToolAvailability, ToolCapability,
-    ToolLocationFailure, ToolSource, ToolVerification, fold, fold_config,
+    DurableState, ExecutionSlotId, ItemOutcome, JobProgress, JournalSequence, LocatedTool,
+    LocatedTools, MediaTool, PhaseSpan, ProbeFailure, QueueItem, QueueItemId, QueueItemState,
+    RunId, SearchTrial, SessionAggregates, SessionState, Telemetry, ToolAvailability,
+    ToolCapability, ToolLocationFailure, ToolSource, ToolVerification, fold, fold_config,
 };
 pub use time::{DurationMs, FileTimeNs, UnixMillis};
 pub use translated::{

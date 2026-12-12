@@ -37,6 +37,7 @@ pub(crate) fn prepared_for(
     execution.profile.ffmpeg_revision = "synthetic-ffmpeg".to_owned();
     execution.profile.encoder_revision = "synthetic-encoder".to_owned();
     let spec = JobSpec {
+        slot: crfty_core::ExecutionSlotId::LOCAL,
         item_id: item.id,
         claim_id: reserved.claim_id,
         run_id: reserved.run_id,

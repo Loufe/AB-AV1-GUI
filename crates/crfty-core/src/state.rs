@@ -27,6 +27,12 @@ numeric_id!(QueueItemId);
 numeric_id!(ClaimId);
 numeric_id!(RunId);
 numeric_id!(JournalSequence);
+numeric_id!(ExecutionSlotId);
+
+impl ExecutionSlotId {
+    /// The standalone coordinator's single local execution slot.
+    pub const LOCAL: Self = Self(0);
+}
 
 impl QueueItemId {
     pub(crate) fn next_after(high_water: u64) -> Result<Self, &'static str> {
@@ -343,14 +349,31 @@ pub(crate) fn runtime_pair_matches(claim_id: ClaimId, run_id: RunId) -> bool {
 impl DurableState {
     #[must_use]
     pub fn has_active_item(&self) -> bool {
-        self.queue.iter().any(|item| {
-            matches!(
-                item.state,
-                QueueItemState::Reserved { .. }
-                    | QueueItemState::Claimed { .. }
-                    | QueueItemState::Running { .. }
-            )
+        self.active_run_ids().next().is_some()
+    }
+
+    pub(crate) fn active_run_ids(&self) -> impl Iterator<Item = RunId> {
+        self.queue.iter().filter_map(|item| match item.state {
+            QueueItemState::Reserved { run_id, .. }
+            | QueueItemState::Claimed { run_id, .. }
+            | QueueItemState::Running { run_id, .. } => Some(run_id),
+            QueueItemState::Queued | QueueItemState::Finished(_) => None,
         })
+    }
+
+    /// The lone unassigned reservation is the last dispatched row. Releasing
+    /// it in place makes it the head of the pending tail again.
+    pub(crate) fn next_reservable(&self) -> Result<Option<&QueueItem>, &'static str> {
+        for item in &self.queue {
+            match item.state {
+                QueueItemState::Queued => return Ok(Some(item)),
+                QueueItemState::Reserved { .. } => {
+                    return Err("another item is awaiting preparation");
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
     }
 
     // The persisted runtime ID range is part of journal replay validation.

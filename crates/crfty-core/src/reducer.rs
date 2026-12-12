@@ -183,6 +183,7 @@ impl ReservationDisposition {
 pub enum WorkerCommand {
     ReserveNext,
     PrepareReserved {
+        slot: crate::ExecutionSlotId,
         item_id: QueueItemId,
         claim_id: ClaimId,
         run_id: RunId,
@@ -1344,9 +1345,14 @@ fn apply_session(state: &AppState, command: SessionCommand) -> Result<Applied, R
             applied
                 .ephemeral
                 .push(EphemeralDelta::SessionChanged(SessionState::ForceStopping));
-            applied.effects.push(Effect::KillActiveRun {
-                run_id: active_run(state),
-            });
+            for run_id in state.durable.active_run_ids() {
+                applied.effects.push(Effect::KillActiveRun {
+                    run_id: Some(run_id),
+                });
+            }
+            if applied.effects.is_empty() {
+                applied.effects.push(Effect::KillActiveRun { run_id: None });
+            }
             Ok(applied)
         }
         SessionCommand::ForceStop => rejected("session is not running"),
@@ -1359,18 +1365,14 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             if state.closing || state.session != SessionState::Running {
                 return rejected("session is not accepting another claim");
             }
-            if active_run(state).is_some() {
-                return rejected("another queue item is active");
-            }
-            let Some(item) = state
-                .durable
-                .queue
-                .iter()
-                .find(|item| matches!(item.state, QueueItemState::Queued))
-            else {
-                let mut applied = Applied::accepted();
-                applied.reply = SuccessReply::Reserved(None);
-                return Ok(applied);
+            let item = match state.durable.next_reservable() {
+                Ok(Some(item)) => item,
+                Ok(None) => {
+                    let mut applied = Applied::accepted();
+                    applied.reply = SuccessReply::Reserved(None);
+                    return Ok(applied);
+                }
+                Err(reason) => return rejected(reason),
             };
             let (claim_id, run_id) = match state.durable.next_runtime_ids() {
                 Ok(ids) => ids,
@@ -1393,6 +1395,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             Ok(applied)
         }
         WorkerCommand::PrepareReserved {
+            slot,
             item_id,
             claim_id,
             run_id,
@@ -1410,14 +1413,27 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             ) {
                 return rejected("worker preparation has a stale reservation");
             }
+            if state.session == SessionState::Idle {
+                return rejected("cannot prepare a reservation outside a session");
+            }
+            if state.session != SessionState::Running || state.closing {
+                let mut applied = Applied::accepted();
+                applied.durable.push(DurableDelta::ReservationReleased {
+                    item_id,
+                    claim_id,
+                    run_id,
+                });
+                applied.reply = SuccessReply::Claimed(None);
+                return Ok(applied);
+            }
             let record = observation
                 .as_ref()
                 .and_then(|observed| state.durable.records.get(&observed.binding.content_key));
             let metadata = observation.as_ref().map(|observed| &observed.metadata);
             // The claim's decode mode follows the observed codec; without an
             // observation there is no codec to pick a decoder for.
-            let slot = match state.tools.verified_facts() {
-                Ok(slot) => slot,
+            let tools = match state.tools.verified_facts() {
+                Ok(tools) => tools,
                 Err(unavailable) => {
                     return rejected(format!(
                         "cannot compose claim execution: {}",
@@ -1427,7 +1443,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             };
             let execution = compose_execution(
                 &state.execution,
-                slot,
+                tools,
                 &state.settings,
                 item.overwrite,
                 metadata.map(|metadata| &metadata.codec),
@@ -1435,6 +1451,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             let action =
                 select_job_action(metadata, record, item.operation, item.intent, &execution);
             let spec = JobSpec {
+                slot,
                 item_id,
                 claim_id,
                 run_id,
@@ -1475,9 +1492,6 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             claim_id,
             run_id,
         } => {
-            if state.session != SessionState::Idle {
-                return rejected("reservation release requires idle recovery");
-            }
             if let Err(reason) = validate_reservation(&state.durable, item_id, claim_id, run_id) {
                 return rejected(reason);
             }
@@ -1599,6 +1613,9 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             }
             let mut applied = Applied::accepted();
             if let Some(telemetry) = final_telemetry {
+                if telemetry.run_id != run_id {
+                    return rejected("terminal telemetry belongs to another run");
+                }
                 applied.ephemeral.push(EphemeralDelta::Telemetry(telemetry));
             }
             applied
@@ -1620,7 +1637,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             Ok(applied)
         }
         WorkerCommand::Finished => {
-            if active_run(state).is_some() {
+            if state.durable.has_active_item() {
                 return rejected("worker cannot finish while an item is active");
             }
             if state.session == SessionState::Idle {
@@ -1794,20 +1811,6 @@ fn validate_completion_sizes(
 
 fn find_item(state: &AppState, item_id: QueueItemId) -> Option<&QueueItem> {
     state.durable.queue.iter().find(|item| item.id == item_id)
-}
-
-fn active_run(state: &AppState) -> Option<RunId> {
-    state
-        .durable
-        .queue
-        .iter()
-        .find_map(|item| match item.state {
-            QueueItemState::Claimed { run_id, .. } | QueueItemState::Running { run_id, .. } => {
-                Some(run_id)
-            }
-            QueueItemState::Reserved { run_id, .. } => Some(run_id),
-            QueueItemState::Queued | QueueItemState::Finished(_) => None,
-        })
 }
 
 pub(crate) fn validate_started(
