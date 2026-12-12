@@ -152,6 +152,11 @@ pub struct PairPage {
     pub next: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrubReport {
+    pub observations_scrubbed: u64,
+}
+
 impl HistoryStore {
     pub fn open(directory: &Path) -> Result<Self> {
         let lock = DataLock::acquire(directory)
@@ -260,16 +265,18 @@ impl HistoryStore {
         Ok(plan.report)
     }
 
-    pub fn scrub(&mut self) -> Result<()> {
+    pub fn scrub(&mut self) -> Result<ScrubReport> {
         let transaction = self.database.transaction(true)?;
-        if transaction
+        let observations_scrubbed = transaction
             .database
-            .execute("DELETE FROM observation_paths", &[])?
-            > 0
-        {
+            .execute("DELETE FROM observation_paths", &[])?;
+        if observations_scrubbed > 0 {
             advance_revision(transaction.database)?;
         }
-        transaction.commit()
+        transaction.commit()?;
+        Ok(ScrubReport {
+            observations_scrubbed,
+        })
     }
 
     pub fn detail(&mut self, id: &ObservationId) -> Result<Option<Entry>> {

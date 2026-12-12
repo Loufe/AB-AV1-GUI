@@ -522,12 +522,20 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
         })?,
         Reply::Accepted
     );
-    fs::write(&file, IMPORT_JSON.replace("1123456789abcdef", "invalid"))?;
-    assert!(matches!(
-        engine.commands.import_history(&file),
-        Err(ImportFailure::Invalid(_))
-    ));
-    assert!(engine.commands.read_imported_statistics(0)?.is_none());
+    for invalid in [
+        IMPORT_JSON.replace("1123456789abcdef", "invalid"),
+        IMPORT_JSON.replace(
+            r#""status":"analyzed""#,
+            r#""status":"analyzed","video_codec":"/synthetic/leak.mkv""#,
+        ),
+    ] {
+        fs::write(&file, invalid)?;
+        assert!(matches!(
+            engine.commands.import_history(&file),
+            Err(ImportFailure::Invalid(_))
+        ));
+        assert!(engine.commands.read_imported_statistics(0)?.is_none());
+    }
     fs::write(&file, IMPORT_JSON)?;
     let report = engine
         .commands
@@ -541,7 +549,7 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
         engine.events.recv_timeout(Duration::from_secs(3))?,
         DriverEvent::HistoryChanged
     ) {}
-    let page = || {
+    let page = |engine: &EngineRuntime| {
         engine.history_reader().browse(PageRequest {
             order: Order::Recorded,
             direction: Direction::Ascending,
@@ -551,11 +559,14 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
             limit: 50,
         })
     };
-    assert!(
-        page()?
+    let mut recorded = page(&engine)?;
+    assert_eq!(
+        recorded
             .entries
-            .first()
-            .is_some_and(|row| row.paths.is_some())
+            .iter()
+            .filter(|row| row.paths.is_some())
+            .count(),
+        1
     );
     assert_eq!(engine.commands.read_statistics(0)?.converted_files, 0);
     let imported = engine
@@ -571,9 +582,21 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
         (1, 1, 700)
     );
     assert_eq!(imported.first_epoch_day, None);
+    assert_eq!(engine.commands.scrub_history()?.observations_scrubbed, 1);
+    while !matches!(
+        engine.events.recv_timeout(Duration::from_secs(3))?,
+        DriverEvent::HistoryChanged
+    ) {}
+    let scrubbed = page(&engine)?;
+    assert_eq!(scrubbed.revision, recorded.revision + 1);
+    recorded.entries.iter_mut().for_each(|row| row.paths = None);
+    assert_eq!(scrubbed.entries, recorded.entries);
+    assert_eq!(engine.commands.scrub_history()?.observations_scrubbed, 0);
+    assert_eq!(page(&engine)?.revision, scrubbed.revision);
     engine.shutdown()?;
-    HistoryStore::open(path)?.scrub()?;
     let engine = start()?;
+    assert_eq!(page(&engine)?.entries, scrubbed.entries);
+    assert_eq!(page(&engine)?.revision, scrubbed.revision);
     let report = engine
         .commands
         .import_history(&file)
@@ -582,13 +605,28 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
         (report.inserted, report.duplicates, report.conflicts.len()),
         (0, 3, 1)
     );
+    assert_eq!(page(&engine)?.entries, scrubbed.entries);
+    assert_eq!(page(&engine)?.revision, scrubbed.revision);
     settings.privacy.anonymize_history = true;
     assert_eq!(
+        engine.commands.submit_settings(SettingsCommand::Set {
+            settings: settings.clone()
+        })?,
+        Reply::Accepted
+    );
+    let config = path.join("config.json");
+    let saved = path.join("saved-config.json");
+    fs::rename(&config, &saved)?;
+    fs::create_dir(&config)?;
+    settings.privacy.anonymize_history = false;
+    assert!(matches!(
         engine
             .commands
             .submit_settings(SettingsCommand::Set { settings })?,
-        Reply::Accepted
-    );
+        Reply::Rejected { .. }
+    ));
+    fs::remove_dir(&config)?;
+    fs::rename(saved, config)?;
     fs::write(
         &file,
         IMPORT_JSON.replace("0123456789abcdef", "2123456789abcdef"),
@@ -598,16 +636,13 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
         .import_history(&file)
         .map_err(|error| format!("{error:?}"))?;
     assert_eq!(report.inserted, 1);
-    let page = engine.history_reader().browse(PageRequest {
-        order: Order::Recorded,
-        direction: Direction::Ascending,
-        outcomes: None,
-        search: None,
-        after: None,
-        limit: 50,
-    })?;
-    assert_eq!(page.matched, 3);
-    assert!(page.entries.iter().all(|row| row.paths.is_none()));
+    let final_page = page(&engine)?;
+    assert_eq!(final_page.matched, 3);
+    assert!(final_page.entries.iter().all(|row| row.paths.is_none()));
+    engine.shutdown()?;
+    let engine = start()?;
+    assert_eq!(page(&engine)?.entries, final_page.entries);
+    assert_eq!(page(&engine)?.revision, final_page.revision);
     engine.shutdown()?;
     Ok(())
 }
@@ -616,7 +651,7 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
 /// fall under the degraded gate's blanket rejection.
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn history_import_is_rejected_while_degraded() {
+fn history_writes_are_rejected_while_degraded() {
     let directory = TestDirectory::new("import-degraded");
     let path = directory.path();
     let driver =
@@ -634,6 +669,10 @@ fn history_import_is_rejected_while_degraded() {
         engine.commands.import_history(&file),
         Err(crfty_engine::coordinator::ImportFailure::Unavailable)
     ));
+    assert_eq!(
+        engine.commands.scrub_history(),
+        Err(crfty_engine::coordinator::ScrubFailure::Unavailable)
+    );
     engine.shutdown().expect("degraded shutdown");
 }
 

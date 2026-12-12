@@ -14,7 +14,9 @@ pub mod workload;
 
 pub use operational::OperationalState;
 pub use query::{Cursor, Direction, Order, OutcomeClass, Page, PageRequest};
-pub use store::{BrowsePage, Entry, HistoryReader, HistoryStore, ImportError, PairPage};
+pub use store::{
+    BrowsePage, Entry, HistoryReader, HistoryStore, ImportError, PairPage, ScrubReport,
+};
 
 use std::fmt;
 

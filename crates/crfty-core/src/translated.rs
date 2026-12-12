@@ -153,9 +153,17 @@ impl TranslatedObservation {
         }
     }
 
-    /// Rejects the facts native validation rejects, wherever the fact is
-    /// present.
+    /// Validates imported technical facts, including the only free-form
+    /// technical field supplied by the V2 exchange.
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(VideoCodec::Other(name)) = &self.source.codec
+            && (name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
+        {
+            return Err("video codec must be a codec identifier");
+        }
         let metric = self.origin.quality_metric();
         match &self.outcome {
             TranslatedOutcome::Analyzed { quality }
@@ -389,6 +397,22 @@ mod tests {
             declined(Some(QualityTarget(101)), None).validate(),
             Err("VMAF targets must be in 0..=100")
         );
+    }
+
+    #[test]
+    fn translated_codecs_accept_identifiers_and_refuse_paths() {
+        let mut observation = converted("00000000000000a1", 30_000);
+        for identifier in ["mpeg2video", "vp8", "mpeg_4", "codec-1"] {
+            observation.source.codec = Some(VideoCodec::Other(identifier.to_owned()));
+            assert_eq!(observation.validate(), Ok(()));
+        }
+        for path in ["", "/synthetic/source", r"C:\Synthetic\source", "movie.mkv"] {
+            observation.source.codec = Some(VideoCodec::Other(path.to_owned()));
+            assert_eq!(
+                observation.validate(),
+                Err("video codec must be a codec identifier")
+            );
+        }
     }
 
     #[test]

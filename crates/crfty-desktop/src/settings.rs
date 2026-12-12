@@ -26,13 +26,19 @@ enum Category {
     About,
 }
 
+#[derive(Clone, Copy)]
+enum ScrubTarget {
+    Logs,
+    History,
+}
+
 #[derive(Default)]
 pub(crate) struct SettingsView {
     category: Category,
     committed: Option<Settings>,
     draft: Settings,
     tool_edit: Option<ToolEdit>,
-    confirm_scrub: bool,
+    confirm_scrub: Option<ScrubTarget>,
 }
 
 struct ToolEdit {
@@ -212,7 +218,7 @@ impl SettingsView {
                                 );
                                 ui.colored_label(
                                     palette(ui).muted,
-                                    "Existing History and operational paths stay unchanged.",
+                                    "Applies to future entries after saving.",
                                 );
                             });
                         });
@@ -226,12 +232,24 @@ impl SettingsView {
                             )
                             .clicked()
                             {
-                                self.confirm_scrub = true;
+                                self.confirm_scrub = Some(ScrubTarget::Logs);
                             }
                             ui.colored_label(
                                 palette(ui).warning,
                                 "Permanently replaces paths in application logs.",
                             );
+                        });
+                        setting(ui, "Existing History", |ui, _| {
+                            if secondary(
+                                ui,
+                                actions.can_use_files(),
+                                "Scrub existing History…",
+                                "Review permanently removing paths from History.",
+                            )
+                            .clicked()
+                            {
+                                self.confirm_scrub = Some(ScrubTarget::History);
+                            }
                         });
                     });
                 }
@@ -248,36 +266,54 @@ impl SettingsView {
                 }
             });
 
-        if self.confirm_scrub {
-            let response = egui::Modal::new(egui::Id::unique("scrub-logs")).show(ui.ctx(), |ui| {
-                ui.heading("Anonymize paths in existing logs?");
-                ui.label("This rewrites the application log files in place. You cannot undo it.");
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(
-                            actions.can_use_files(),
-                            egui::Button::new(
-                                egui::RichText::new("Scrub logs").color(palette(ui).danger),
-                            ),
-                        )
-                        .clicked()
-                    {
-                        actions.files(ui.ctx(), View::Settings, "scrub logs", |_| {
-                            let result = crfty_engine::logging::scrub_log_files()?;
-                            Ok(Completion::Message(format!(
-                                "{} examined · {} anonymized · {} failed",
-                                result.total, result.modified, result.failed
-                            )))
-                        });
-                        ui.close();
-                    }
+        if let Some(target) = self.confirm_scrub {
+            let (title, detail, action) = match target {
+                ScrubTarget::Logs => (
+                    "Anonymize paths in existing logs?",
+                    "This rewrites the application log files in place. You cannot undo it.",
+                    "Scrub logs",
+                ),
+                ScrubTarget::History => (
+                    "Remove paths from existing History?",
+                    "This permanently removes source and output paths from History records. History keeps the conversion and analysis results.",
+                    "Scrub History",
+                ),
+            };
+            let response =
+                egui::Modal::new(egui::Id::unique("confirm-scrub")).show(ui.ctx(), |ui| {
+                    ui.heading(title);
+                    ui.label(detail);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                writable && actions.can_use_files(),
+                                egui::Button::new(
+                                    egui::RichText::new(action).color(palette(ui).danger),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            match target {
+                                ScrubTarget::Logs => {
+                                    actions.files(ui.ctx(), View::Settings, "scrub logs", |_| {
+                                        let result = crfty_engine::logging::scrub_log_files()?;
+                                        Ok(Completion::Message(format!(
+                                            "{} examined · {} anonymized · {} failed",
+                                            result.total, result.modified, result.failed
+                                        )))
+                                    });
+                                }
+                                ScrubTarget::History => actions.scrub_history(ui.ctx()),
+                            }
+                            ui.close();
+                        }
+                    });
                 });
-            });
             if response.should_close() {
-                self.confirm_scrub = false;
+                self.confirm_scrub = None;
             }
         }
     }
