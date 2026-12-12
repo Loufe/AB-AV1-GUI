@@ -221,7 +221,14 @@ impl Actions {
                     model.notice("Queue", NoticeSeverity::Info, message);
                 }
                 Ok(Completion::Statistics(statistics)) => model.statistics = Some(*statistics),
-                Err(error) => show_result(Err(error)),
+                Err(error) => {
+                    show_result(Err(error));
+                    model.notice(
+                        view.label(),
+                        NoticeSeverity::Warning,
+                        format!("A request failed in the {} view.", view.label()),
+                    );
+                }
             }
         }
     }
@@ -597,25 +604,39 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
 
     use super::*;
 
     #[test]
-    fn analysis_replacement_clears_feedback_and_late_command_errors() -> Result<(), String> {
-        use std::time::{Duration, Instant};
+    fn analysis_replacement_clears_feedback_and_ignores_a_late_cancellation_rejection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crfty_core::{AnalysisActivity, AnalysisCommand, AnalysisDisplayText, Command, Reply};
+        use crfty_engine::driver::DriverHandle;
 
+        let directory = tempfile::tempdir()?;
+        let driver = DriverHandle::start(directory.path(), directory.path().join("config.json"))?;
+        let events = driver.events().ok_or("missing driver events")?;
+        let begin =
+            |root: &str| match driver
+                .commands
+                .submit(Command::Analysis(AnalysisCommand::Begin {
+                    roots: vec![AnalysisDisplayText {
+                        text: root.to_owned(),
+                        lossy: false,
+                    }],
+                })) {
+                Ok(Reply::AnalysisStarted { generation }) => Ok(generation),
+                other => Err(format!("could not start Analysis fixture: {other:?}")),
+            };
         let mut actions = Actions::default();
         let context = egui::Context::default();
-        let first = AnalysisGenerationId(1);
-        let replacement = AnalysisGenerationId(2);
+        let first = begin("first")?;
         let mut model = Model::default();
-        model.analysis.current = Some(crfty_core::AnalysisGeneration {
-            id: first,
-            activity: crfty_core::AnalysisActivity::Discovered,
-            roots: Vec::new(),
-            rows: BTreeMap::new(),
-        });
+        model.drain_events(events, &context);
         let mut settings = SettingsView::default();
         actions.feedback.insert(
             View::Analysis,
@@ -627,27 +648,95 @@ mod tests {
         actions.settle(&context, &mut settings, &mut model);
         assert!(actions.feedback.contains_key(&View::Analysis));
 
-        let current = model
-            .analysis
-            .current
-            .as_mut()
-            .ok_or("missing generation")?;
-        current.id = replacement;
+        let replacement = begin("replacement")?;
+        let reply = driver
+            .commands
+            .submit(Command::Analysis(AnalysisCommand::SetActivity {
+                generation: first,
+                activity: AnalysisActivity::Cancelled,
+            }))?;
+        assert!(matches!(reply, Reply::Rejected { .. }));
         actions.control = Some(ActionTask {
             view: View::Analysis,
             generation: Some(first),
-            task: Task::spawn(&egui::Context::default(), "fixture", || {
-                Err("stale cancellation".to_owned())
+            task: Task::spawn(&context, "cancel scan fixture", move || {
+                accepted(Ok(reply))?;
+                Ok(Completion::Done)
             })?,
         });
+        model.drain_events(events, &context);
+        settle_control(&mut actions, &context, &mut settings, &mut model);
+        assert_eq!(
+            model.analysis.current.as_ref().map(|current| current.id),
+            Some(replacement),
+        );
+        assert!(!actions.feedback.contains_key(&View::Analysis));
+        assert!(model.notices.is_empty());
+        assert!(!model.show_notice);
+        Ok(())
+    }
+
+    #[test]
+    fn current_analysis_failure_keeps_details_in_the_submitting_view()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crfty_core::{AnalysisActivity, AnalysisGeneration, EphemeralDelta};
+        use crfty_engine::driver::DriverEvent;
+
+        const REASON: &str = "could not read /tmp/private-media.mkv";
+        let context = egui::Context::default();
+        let generation = AnalysisGenerationId(1);
+        let mut model = Model::default();
+        model.analysis.current = Some(AnalysisGeneration {
+            id: generation,
+            activity: AnalysisActivity::Discovered,
+            roots: Vec::new(),
+            rows: BTreeMap::new(),
+        });
+        let mut actions = Actions {
+            control: Some(ActionTask {
+                view: View::Analysis,
+                generation: Some(generation),
+                task: Task::spawn(&context, "basic scan fixture", || Err(REASON.to_owned()))?,
+            }),
+            ..Actions::default()
+        };
+        let (send_event, events) = mpsc::channel();
+        send_event.send(DriverEvent::Ephemeral(EphemeralDelta::CommandRejected {
+            reason: REASON.to_owned(),
+        }))?;
+        model.drain_events(&events, &context);
+        settle_control(
+            &mut actions,
+            &context,
+            &mut SettingsView::default(),
+            &mut model,
+        );
+        let feedback = actions
+            .feedback
+            .get(&View::Analysis)
+            .ok_or("missing feedback")?;
+        assert_eq!(feedback.result, Err(REASON.to_owned()));
+        assert_eq!(model.notices.len(), 1);
+        let notice = model.notices.front().ok_or("missing action notice")?;
+        assert_eq!(notice.source, "Analysis");
+        assert!(matches!(notice.severity, NoticeSeverity::Warning));
+        assert_eq!(notice.message, "A request failed in the Analysis view.");
+        assert!(model.show_notice);
+        Ok(())
+    }
+
+    fn settle_control(
+        actions: &mut Actions,
+        context: &egui::Context,
+        settings: &mut SettingsView,
+        model: &mut Model,
+    ) {
         let deadline = Instant::now() + Duration::from_secs(2);
         while actions.control.is_some() && Instant::now() < deadline {
-            actions.settle(&context, &mut settings, &mut model);
+            actions.settle(context, settings, model);
             std::thread::yield_now();
         }
         assert!(actions.control.is_none());
-        assert!(!actions.feedback.contains_key(&View::Analysis));
-        Ok(())
     }
 
     #[test]

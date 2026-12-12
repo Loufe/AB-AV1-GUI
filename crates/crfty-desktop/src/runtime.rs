@@ -276,11 +276,8 @@ impl Model {
                 NoticeSeverity::Error,
                 "The worker stopped unexpectedly.".to_owned(),
             ),
-            EphemeralDelta::CommandRejected { .. } => self.notice(
-                "Engine",
-                NoticeSeverity::Warning,
-                "A request was rejected. The view that submitted it shows the reason.".to_owned(),
-            ),
+            // Desktop actions report failures with the submitting view and generation.
+            EphemeralDelta::CommandRejected { .. } => {}
         }
     }
 
@@ -432,14 +429,14 @@ mod tests {
     fn notices_stay_bounded_and_omit_raw_engine_diagnostics() {
         let mut model = Model::default();
         for _ in 0..NOTICE_LIMIT + 3 {
-            model.apply(DriverEvent::Ephemeral(EphemeralDelta::CommandRejected {
-                reason: "could not read /tmp/private-media.mkv".to_owned(),
+            model.apply(DriverEvent::Ephemeral(EphemeralDelta::WorkerCrashed {
+                message: "could not read /tmp/private-media.mkv".to_owned(),
             }));
         }
         model.apply(DriverEvent::Snapshot(AppSnapshot::default()));
         assert_eq!(model.notices.len(), NOTICE_LIMIT);
         assert!(model.notices.iter().all(|notice| {
-            matches!(notice.severity, NoticeSeverity::Warning)
+            matches!(notice.severity, NoticeSeverity::Error)
                 && !notice.message.contains("private-media")
         }));
     }
