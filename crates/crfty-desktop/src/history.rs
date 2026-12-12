@@ -140,9 +140,45 @@ impl HistoryView {
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: &mut Actions, can_import: bool) {
+        let (mut previous, mut next) = (false, false);
         let find = keys::pressed(ui, keys::FIND);
         ui.horizontal_wrapped(|ui| {
             ui.heading("History");
+            if let Some(page) = &self.page
+                && !page.entries.is_empty()
+            {
+                let offset = self.page_starts.len() * PAGE_SIZE;
+                if !self.page_starts.is_empty() || page.next.is_some() {
+                    previous = crate::ui::tool(
+                        ui,
+                        fastframe_ui::Icon::ChevronLeft,
+                        "Previous page",
+                        "Show the previous page",
+                        !self.page_starts.is_empty(),
+                        false,
+                    )
+                    .clicked();
+                    next = crate::ui::tool(
+                        ui,
+                        fastframe_ui::Icon::ChevronRight,
+                        "Next page",
+                        "Show the next page",
+                        page.next.is_some(),
+                        false,
+                    )
+                    .clicked();
+                }
+                ui.colored_label(
+                    palette(ui).muted,
+                    format!(
+                        "{}–{} of {} records",
+                        offset + 1,
+                        offset + page.entries.len(),
+                        page.matched
+                    ),
+                );
+                ui.separator();
+            }
             if secondary(
                 ui,
                 can_import && actions.can_use_files(),
@@ -158,10 +194,9 @@ impl HistoryView {
         let previous_sort = self.sort;
         let mut search_changed = false;
         ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Search file names");
             let search = ui
                 .add(egui::TextEdit::singleline(&mut self.search).hint_text("Filter by name…"))
-                .labelled_by(label.id)
+                .accessible_name("Search file names")
                 .on_hover_text(keys::hint(
                     ui,
                     keys::FIND,
@@ -246,35 +281,6 @@ impl HistoryView {
             }
             return;
         }
-        let offset = self.page_starts.len() * PAGE_SIZE;
-        let (mut previous, mut next) = (false, false);
-        ui.horizontal_wrapped(|ui| {
-            if !self.page_starts.is_empty() || page.next.is_some() {
-                previous = secondary(
-                    ui,
-                    !self.page_starts.is_empty(),
-                    "Previous page",
-                    "Show the previous set of records.",
-                )
-                .clicked();
-                next = secondary(
-                    ui,
-                    page.next.is_some(),
-                    "Next page",
-                    "Show the next set of records.",
-                )
-                .clicked();
-            }
-            ui.colored_label(
-                palette(ui).muted,
-                format!(
-                    "{}–{} of {} records",
-                    offset + 1,
-                    offset + page.entries.len(),
-                    page.matched
-                ),
-            );
-        });
         if previous || next {
             if previous {
                 self.page_starts.pop();

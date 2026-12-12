@@ -26,10 +26,7 @@ pub(crate) fn secondary(
 
 pub(crate) fn section(ui: &mut Ui, title: &str, subtitle: &str) {
     ui.heading(title);
-    if !subtitle.is_empty() {
-        ui.colored_label(palette(ui).muted, subtitle);
-    }
-    ui.add_space(ui.spacing().item_spacing.y);
+    ui.colored_label(palette(ui).muted, subtitle);
 }
 
 pub(crate) fn table<'a>(ui: &Ui, table: Table<'a>) -> Table<'a> {
@@ -40,11 +37,13 @@ pub(crate) fn table<'a>(ui: &Ui, table: Table<'a>) -> Table<'a> {
 #[cfg(debug_assertions)]
 pub(crate) fn gallery(ui: &mut Ui) {
     let p = palette(ui);
-    section(
-        ui,
-        "Actions",
-        "Use Theme to compare both palettes and densities.",
-    );
+    ui.horizontal_wrapped(|ui| {
+        section(
+            ui,
+            "Actions",
+            "Use Theme to compare palettes and densities.",
+        )
+    });
     ui.horizontal(|ui| {
         primary(ui, true, "Start queue", "Primary action");
         secondary(ui, true, "Add files…", "Secondary action");
@@ -71,6 +70,26 @@ pub(crate) fn icon(icon: fastframe_ui::Icon) -> egui::Atom<'static> {
     })
 }
 
+pub(crate) fn tool(
+    ui: &mut Ui,
+    symbol: fastframe_ui::Icon,
+    name: &str,
+    tip: &str,
+    enabled: bool,
+    selected: bool,
+) -> Response {
+    let side = ui.spacing().interact_size.y;
+    let button = Button::new(icon(symbol))
+        .min_size(egui::Vec2::splat(side))
+        .frame_when_inactive(false)
+        .selected(selected);
+    let response = ui.add_enabled(enabled, button).accessible_name(name);
+    if response.has_focus() && !response.hovered() && !egui::Popup::is_any_open(ui.ctx()) {
+        response.show_tooltip_text(tip);
+    }
+    response.on_hover_text(tip).on_disabled_hover_text(tip)
+}
+
 pub(crate) fn chevron() -> egui::Atom<'static> {
     icon(fastframe_ui::Icon::ChevronDown)
 }
@@ -91,7 +110,7 @@ pub(crate) fn inspector(ui: &Ui) -> egui::Frame {
     egui::Frame::group(ui.style())
         .fill(palette(ui).surface)
         .outer_margin(egui::Margin {
-            top: 8,
+            top: 4,
             ..Default::default()
         })
 }

@@ -101,7 +101,26 @@ impl AnalysisView {
                 );
             }
         }
-        section(ui, "Analysis", &self.subtitle);
+        let focus_filter = keys::pressed(ui, keys::FIND);
+        ui.horizontal_wrapped(|ui| {
+            section(ui, "Analysis", &self.subtitle);
+            let filter = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .id(filter_id)
+                        .desired_width(214.)
+                        .hint_text(keys::hint(ui, keys::FIND, "Filter files or folders")),
+                )
+                .accessible_name("Filter");
+            if focus_filter {
+                filter.request_focus();
+            }
+            let sort_changed = sort_menu(ui, &mut self.table.sort);
+            if changed || filter.changed() || sort_changed {
+                self.revision = Some(model.analysis_revision);
+                self.visible = visible_rows(current, &self.filter, self.table.sort.as_ref());
+            }
+        });
         if let AnalysisActivity::Failed { detail } = &current.activity {
             status(ui, detail, true);
         }
@@ -118,35 +137,26 @@ impl AnalysisView {
                     .is_some_and(|row| matches!(row.entry, AnalysisRowEntry::File { .. }))
             })
             .collect();
-        toolbar::commands(
-            ui,
-            model,
-            current,
-            actions,
-            &toolbar::Scope {
-                selected: &selected,
-                total: self.total_files,
-                has_selection: !self.table.selection.is_empty(),
-            },
-        );
-        let focus_filter = keys::pressed(ui, keys::FIND);
         ui.horizontal_wrapped(|ui| {
-            let filter = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .id(filter_id)
-                        .hint_text(keys::hint(ui, keys::FIND, "Filter files or folders")),
-                )
-                .accessible_name("Filter");
-            if focus_filter {
-                filter.request_focus();
+            toolbar::commands(
+                ui,
+                model,
+                current,
+                actions,
+                &toolbar::Scope {
+                    selected: &selected,
+                    total: self.total_files,
+                    has_selection: !self.table.selection.is_empty(),
+                },
+            );
+            if !self.table.selection.is_empty() && ui.link("Clear selection").clicked() {
+                self.table.selection.clear();
+                return;
             }
-            let sort_changed = sort_menu(ui, &mut self.table.sort);
-            if changed || filter.changed() || sort_changed {
-                self.revision = Some(model.analysis_revision);
-                self.visible = visible_rows(current, &self.filter, self.table.sort.as_ref());
+            if self.filter.trim().is_empty() {
+                return;
             }
-            let hidden_selected = if self.filter.trim().is_empty() || selected.is_empty() {
+            let hidden_selected = if selected.is_empty() {
                 0
             } else {
                 selected.len()
@@ -178,10 +188,7 @@ impl AnalysisView {
                 },
                 count,
             );
-            if !self.table.selection.is_empty() && ui.link("Clear selection").clicked() {
-                self.table.selection.clear();
-            }
-            if !self.filter.trim().is_empty() && self.total_files > self.visible.len() {
+            if self.total_files > self.visible.len() && self.table.selection.is_empty() {
                 ui.colored_label(colors.warning, "All includes filtered files");
             }
         });
@@ -204,7 +211,7 @@ impl AnalysisView {
             Column::new("folder", "Folder")
                 .fill()
                 .min_width(105.0)
-                .hide_below(820.0),
+                .hide_below(920.0),
             Column::new("level", "Status").width(145.0),
             Column::new("codec", "Codec").width(80.0).hide_below(640.0),
             Column::new("input", "Input")
@@ -219,7 +226,7 @@ impl AnalysisView {
                 .width(120.0)
                 .text_right()
                 .sortable()
-                .hide_below(740.0),
+                .hide_below(760.0),
         ];
         if let Some(row) = self
             .table

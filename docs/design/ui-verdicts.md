@@ -21,12 +21,14 @@ Review both light and dark themes on the installed desktop.
 | Logical points | Standard | Compact |
 | --- | ---: | ---: |
 | Body text | 14 | 13 |
-| Table row and header | 30 | 24 |
-| Controls | 32 | 28 |
-| Horizontal gap | 8 | 6 |
-| Workspace margin | 16 | 12 |
+| Table row and header | 28 | 24 |
+| Controls | 28 | 24 |
+| Horizontal gap | 6 | 4 |
+| Workspace margin | 12 | 8 |
 
-Use one prominent action per workspace. Place frequent alternatives on a labelled split button. Scan, Analyze and Convert name their scope and file count. Selection includes filtered rows. The chevron offers all files once and preserves the selection. Selection actions remain beside the table, with details in a resizable inspector. Queue cleanup lives under More. Force stop requires a separate confirmation.
+Use one prominent action per workspace. Place frequent alternatives on a labelled split button. Scan, Analyze and Convert name their scope and file count. Selection includes filtered rows. The chevron offers all files once and preserves the selection. Selection actions remain beside the table, with details in a resizable inspector. Queue cleanup lives in the ellipsis menu. Force stop requires a separate confirmation.
+
+Keep counts and status beside the heading when space allows. Use the shared `ui::tool` for familiar icon actions with accessible names and tooltips on hover and keyboard focus. Keep labels for first use, task scope and destructive actions.
 
 Use F1 for the shortcut list and the debug component gallery. Test the smallest window at both densities, including keyboard navigation, a filtered selection, long names, missing tools and interrupted work. The desktop tests check contrast, keyboard access, navigation bounds and scope. Native previews should also exercise the system font scale and actual file picker.
 
