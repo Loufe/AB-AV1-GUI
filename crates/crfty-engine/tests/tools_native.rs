@@ -8,10 +8,12 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "support/native_media.rs"]
+mod native_media;
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, Instant},
 };
 
@@ -27,9 +29,6 @@ use crfty_engine::{
     tools::discovery::DiscoveryEnvironment,
 };
 
-const FIXTURE_DURATION_SECONDS: &str = "2";
-const FIXTURE_SIZE: &str = "1280x720";
-const FIXTURE_FRAME_RATE: u8 = 24;
 const CONTRACT_TARGET: QualityTarget = QualityTarget(80);
 const CONTRACT_PRESET: u8 = 12;
 const CONTRACT_MAX_ENCODED_PERCENT_BASIS_POINTS: u32 = 50_000;
@@ -109,7 +108,7 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     assert_eq!(tools.ffprobe.path, ffprobe);
 
     let input = base.join("sample tëst….mkv");
-    generate_fixture(&ffmpeg, &input);
+    native_media::generate_fixture(&ffmpeg, &input).expect("generate fixture");
     assert_eq!(
         engine
             .commands
@@ -202,7 +201,10 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
         "unexpected outcome: {outcome:?}"
     );
     let output = base.join("sample tëst…_av1.mkv");
-    assert_eq!(probe_codec(&ffprobe, &output), "av1");
+    assert_eq!(
+        native_media::probe_codec(&ffprobe, &output).expect("probe output"),
+        "av1"
+    );
     engine.shutdown().expect("coordinator shutdown");
     fs::remove_dir_all(&base).expect("remove unicode contract directory");
 }
@@ -268,52 +270,6 @@ fn absolute_environment_path(name: &str) -> PathBuf {
         path.display()
     );
     path
-}
-
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn generate_fixture(ffmpeg: &Path, output: &Path) {
-    let status = Command::new(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi"])
-        .arg("-i")
-        .arg(format!(
-            "testsrc2=size={FIXTURE_SIZE}:rate={FIXTURE_FRAME_RATE}:duration={FIXTURE_DURATION_SECONDS}"
-        ))
-        .args(["-f", "lavfi", "-i"])
-        .arg(format!(
-            "sine=frequency=1000:sample_rate=48000:duration={FIXTURE_DURATION_SECONDS}"
-        ))
-        .args(["-c:v", "ffv1", "-c:a", "pcm_s16le"])
-        .arg(output)
-        .status()
-        .expect("run fixture-generation ffmpeg");
-    assert!(status.success(), "fixture generation failed: {status}");
-}
-
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn probe_codec(ffprobe: &Path, input: &Path) -> String {
-    let output = Command::new(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=codec_name",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-        ])
-        .arg(input)
-        .output()
-        .expect("run output ffprobe");
-    assert!(
-        output.status.success(),
-        "output probe failed: {}",
-        output.status
-    );
-    String::from_utf8(output.stdout)
-        .expect("ffprobe returned UTF-8")
-        .trim()
-        .to_owned()
 }
 
 fn drain_until(

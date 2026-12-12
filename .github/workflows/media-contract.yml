@@ -10,6 +10,7 @@ on:
       - crates/crfty-engine/Cargo.toml
       - crates/crfty-engine/src/**
       - crates/crfty-engine/tests/**
+      - .github/scripts/install-media-tools.ps1
       - .github/workflows/media-contract.yml
   pull_request:
     branches: [rewrite, 'feature/**', 'fix/**', 'refactor/**']
@@ -19,18 +20,11 @@ on:
       - crates/crfty-engine/Cargo.toml
       - crates/crfty-engine/src/**
       - crates/crfty-engine/tests/**
+      - .github/scripts/install-media-tools.ps1
       - .github/workflows/media-contract.yml
 
 permissions:
   contents: read
-
-# FFmpeg is user-supplied in the product (ADR-023); these suites need a real
-# build with libsvtav1 and libvmaf, so the job installs BtbN's rolling n8.1
-# release at run time. The release tag is stable while its bytes advance,
-# which is why no checksum or cache is kept: the suites verify behaviour, not
-# an artifact.
-env:
-  FFMPEG_RELEASE_BASE: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
 
 jobs:
   media-contract:
@@ -47,71 +41,21 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - name: Select stable Rust
         run: rustup default stable
-      - name: Install FFmpeg on Linux
+      - name: Install native Linux build dependencies
         if: runner.os == 'Linux'
-        shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y libdbus-1-dev pkg-config
-          archive="$RUNNER_TEMP/ffmpeg.tar.xz"
-          curl --fail --location --retry 3 --output "$archive" "$FFMPEG_RELEASE_BASE/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz"
-          mkdir -p .ci/ffmpeg
-          tar --extract --xz --file "$archive" --directory .ci/ffmpeg --strip-components=1
-          .ci/ffmpeg/bin/ffmpeg -hide_banner -version | head -n 1
-      - name: Install FFmpeg on Windows
-        if: runner.os == 'Windows'
+      - name: Install official ab-av1 and FFmpeg
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
-          $extract = Join-Path $env:RUNNER_TEMP 'ffmpeg-extract'
-          Invoke-WebRequest -Uri "$env:FFMPEG_RELEASE_BASE/ffmpeg-n8.1-latest-win64-gpl-8.1.zip" -OutFile $archive
-          Expand-Archive -Path $archive -DestinationPath $extract
-          New-Item -ItemType Directory -Force -Path .ci/ffmpeg | Out-Null
-          $root = Get-ChildItem -Path $extract -Directory | Select-Object -First 1
-          Move-Item -Path (Join-Path $root.FullName '*') -Destination .ci/ffmpeg
-          & .ci/ffmpeg/bin/ffmpeg.exe -hide_banner -version | Select-Object -First 1
-      - name: Install official ab-av1 on Linux
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          mkdir -p .ci/ab-av1
-          curl --fail --location --retry 3 --output "$RUNNER_TEMP/ab-av1.tar.zst" https://github.com/alexheretic/ab-av1/releases/download/v0.11.7/ab-av1-v0.11.7-x86_64-unknown-linux-musl.tar.zst
-          tar --zstd --extract --file "$RUNNER_TEMP/ab-av1.tar.zst" --directory .ci/ab-av1
-      - name: Install official ab-av1 on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path .ci/ab-av1 | Out-Null
-          Invoke-WebRequest -Uri https://github.com/alexheretic/ab-av1/releases/download/v0.11.7/ab-av1.exe -OutFile .ci/ab-av1/ab-av1.exe
-      - name: Run real-media contract on Linux
-        if: runner.os == 'Linux'
-        env:
-          CRFTY_AB_AV1: ${{ github.workspace }}/.ci/ab-av1/ab-av1
-          CRFTY_FFMPEG: ${{ github.workspace }}/.ci/ffmpeg/bin/ffmpeg
-          CRFTY_FFPROBE: ${{ github.workspace }}/.ci/ffmpeg/bin/ffprobe
+          $tools = & .github/scripts/install-media-tools.ps1 (Join-Path $env:RUNNER_TEMP "native-media")
+          "CRFTY_AB_AV1=$($tools.ab_av1)" >> $env:GITHUB_ENV
+          "CRFTY_FFMPEG=$($tools.ffmpeg)" >> $env:GITHUB_ENV
+          "CRFTY_FFPROBE=$($tools.ffprobe)" >> $env:GITHUB_ENV
+      - name: Run real-media contract
         run: cargo test -p crfty-engine --all-features --locked --test ab_av1_real_media -- --ignored --nocapture
-      - name: Run real-media contract on Windows
-        if: runner.os == 'Windows'
-        env:
-          CRFTY_AB_AV1: ${{ github.workspace }}/.ci/ab-av1/ab-av1.exe
-          CRFTY_FFMPEG: ${{ github.workspace }}/.ci/ffmpeg/bin/ffmpeg.exe
-          CRFTY_FFPROBE: ${{ github.workspace }}/.ci/ffmpeg/bin/ffprobe.exe
-        run: cargo test -p crfty-engine --all-features --locked --test ab_av1_real_media -- --ignored --nocapture
-      # The native tool contract copies these binaries into a spaces + Unicode
-      # directory, configures them through Settings paths with no PATH, and
-      # runs the session-start probe plus a full convert from there; the env
-      # vars only locate the source binaries.
-      - name: Run native tool contract on Linux
-        if: runner.os == 'Linux'
-        env:
-          CRFTY_AB_AV1: ${{ github.workspace }}/.ci/ab-av1/ab-av1
-          CRFTY_FFMPEG: ${{ github.workspace }}/.ci/ffmpeg/bin/ffmpeg
-          CRFTY_FFPROBE: ${{ github.workspace }}/.ci/ffmpeg/bin/ffprobe
-        run: cargo test -p crfty-engine --all-features --locked --test tools_native -- --ignored --nocapture
-      - name: Run native tool contract on Windows
-        if: runner.os == 'Windows'
-        env:
-          CRFTY_AB_AV1: ${{ github.workspace }}/.ci/ab-av1/ab-av1.exe
-          CRFTY_FFMPEG: ${{ github.workspace }}/.ci/ffmpeg/bin/ffmpeg.exe
-          CRFTY_FFPROBE: ${{ github.workspace }}/.ci/ffmpeg/bin/ffprobe.exe
+      # Only the Settings paths locate the test binaries. The environment
+      # variables locate the originals of the tools copied into the test directory.
+      - name: Run native tool contract
         run: cargo test -p crfty-engine --all-features --locked --test tools_native -- --ignored --nocapture

@@ -7,18 +7,26 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "README.md"
+      - "LICENSE"
       - "crates/**"
       - "tools/export_history_v3.py"
       - "docs/HISTORY_IMPORT.md"
+      - ".github/scripts/accept-desktop.ps1"
+      - ".github/scripts/install-media-tools.ps1"
       - ".github/workflows/desktop-artifacts.yml"
   pull_request:
     branches: [rewrite]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "README.md"
+      - "LICENSE"
       - "crates/**"
       - "tools/export_history_v3.py"
       - "docs/HISTORY_IMPORT.md"
+      - ".github/scripts/accept-desktop.ps1"
+      - ".github/scripts/install-media-tools.ps1"
       - ".github/workflows/desktop-artifacts.yml"
 
 permissions:
@@ -35,11 +43,11 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-      - name: Install native Linux build and smoke test dependencies
+      - name: Install native Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libegl-dev libgl-dev libgl1-mesa-dri xvfb xauth xdotool
+          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libegl-dev libgl-dev libgl1-mesa-dri
       - name: Select stable Rust
         run: rustup toolchain install stable --profile minimal
       - name: Build the desktop and media relay
@@ -64,7 +72,7 @@ jobs:
           $ui = $sources["fastframe-ui"]
           Copy-Item -Path (Join-Path $ui "NOTICE"), (Join-Path $ui "../../LICENSE") -Destination $fastframe
           Copy-Item -Path (Join-Path $ui "src/icon/lucide/LICENSE.txt") -Destination (Join-Path $fastframe "Lucide-LICENSE.txt")
-      - name: Package and open the Linux desktop
+      - name: Package the Linux desktop
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -76,37 +84,8 @@ jobs:
           cp -r "$RUNNER_TEMP/third-party-notices" "$stage/"
           cp crates/crfty-desktop/io.github.loufe.crfty.desktop "$stage/"
           cp crates/crfty-desktop/icons/icon.png "$stage/io.github.loufe.crfty.png"
-          (
-            cd "$stage"
-            export CRFTY_DATA_DIR="$RUNNER_TEMP/smoke-data"
-            export CRFTY_AB_AV1="$RUNNER_TEMP/absent-ab-av1"
-            export CRFTY_FFMPEG="$RUNNER_TEMP/absent-ffmpeg"
-            export CRFTY_FFPROBE="$RUNNER_TEMP/absent-ffprobe"
-            export LIBGL_ALWAYS_SOFTWARE=1
-            # Keep X11 available when the last client exits between launches.
-            timeout 60s xvfb-run -a --server-args="-screen 0 1280x1024x24 -nolisten tcp -noreset" bash -e -c '
-              for pass in 1 2; do
-                ./crfty &
-                app=$!
-                trap "kill $app 2>/dev/null || true" EXIT
-                until window=$(xdotool search --all --onlyvisible --limit 1 --pid "$app" --name CRFty); do
-                  kill -0 "$app"
-                  sleep 0.1
-                done
-                until test -f "$CRFTY_DATA_DIR/crfty.sentinel" && test -f "$CRFTY_DATA_DIR/history.db"; do
-                  kill -0 "$app"
-                  sleep 0.1
-                done
-                xdotool windowfocus "$window" key ctrl+q
-                wait "$app"
-                test -f "$CRFTY_DATA_DIR/history.db"
-                test ! -e "$CRFTY_DATA_DIR/crfty.sentinel"
-                trap - EXIT
-              done
-            '
-          )
           tar -C "$RUNNER_TEMP" -czf dist/CRFty-linux-x86_64.tar.gz crfty-linux
-      - name: Package and open the Windows desktop
+      - name: Package the Windows desktop
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -117,60 +96,6 @@ jobs:
           Copy-Item docs/HISTORY_IMPORT.md "$stage/docs/"
           Copy-Item -Path target/release/crfty.exe, target/release/crfty-media-relay.exe, README.md, LICENSE -Destination $stage
           Copy-Item -Recurse -Path (Join-Path $env:RUNNER_TEMP "third-party-notices") -Destination $stage
-          # Keep the hosted runner's software OpenGL driver out of the archive.
-          $smoke = Join-Path $env:RUNNER_TEMP "windows-smoke"
-          Copy-Item -Recurse -Path $stage -Destination $smoke
-          $mesa = Join-Path $env:RUNNER_TEMP "mesa.7z"
-          Invoke-WebRequest "https://github.com/mmozeiko/build-mesa/releases/download/26.3.1/mesa-llvmpipe-x64-26.3.1.7z" -OutFile $mesa
-          if ((Get-FileHash -Algorithm SHA256 -Path $mesa).Hash -ne "08145a3717e0c1be0d97b74b53070f14eb39cb2f7de22f84fe20d1a581299c12") {
-            throw "Unexpected Mesa archive checksum"
-          }
-          7z x $mesa "-o$smoke" opengl32.dll libEGL.dll
-          if ($LASTEXITCODE -ne 0) { throw "Failed to extract Mesa" }
-          $env:CRFTY_DATA_DIR = Join-Path $env:RUNNER_TEMP "smoke-data"
-          $env:CRFTY_AB_AV1 = Join-Path $env:RUNNER_TEMP "absent-ab-av1.exe"
-          $env:CRFTY_FFMPEG = Join-Path $env:RUNNER_TEMP "absent-ffmpeg.exe"
-          $env:CRFTY_FFPROBE = Join-Path $env:RUNNER_TEMP "absent-ffprobe.exe"
-          $sentinel = Join-Path $env:CRFTY_DATA_DIR "crfty.sentinel"
-          $database = Join-Path $env:CRFTY_DATA_DIR "history.db"
-          foreach ($pass in 1, 2) {
-            $stderr = Join-Path $env:RUNNER_TEMP "smoke-$pass.stderr"
-            $app = Start-Process (Join-Path $smoke "crfty.exe") -WorkingDirectory $smoke -RedirectStandardError $stderr -PassThru
-            try {
-              $timer = [System.Diagnostics.Stopwatch]::StartNew()
-              # Window creation and the database marker can precede the first
-              # interactive frame. Target the app window once it processes input.
-              if (!$app.WaitForInputIdle(30000)) {
-                throw "CRFty did not start processing window messages on run $pass"
-              }
-              while ($app.MainWindowHandle -eq 0 -or $app.MainWindowTitle -ne "CRFty" -or !(Test-Path $sentinel) -or !(Test-Path $database)) {
-                $app.Refresh()
-                if ($app.HasExited) {
-                  Get-Content $stderr -Tail 20
-                  throw "CRFty exited during startup on run $pass with code $($app.ExitCode)"
-                }
-                if ($timer.Elapsed.TotalSeconds -gt 30) {
-                  throw "CRFty did not open its window and data directory on run $pass"
-                }
-                Start-Sleep -Milliseconds 100
-              }
-              if (!$app.CloseMainWindow()) {
-                throw "Windows rejected the close request on run $pass"
-              }
-              if (!$app.WaitForExit(10000)) {
-                $app.Refresh()
-                throw "Close timed out on run $pass (window=$($app.MainWindowHandle), responding=$($app.Responding), sentinel=$(Test-Path $sentinel))"
-              }
-              if ($app.ExitCode -ne 0) {
-                throw "CRFty exited with code $($app.ExitCode) on run $pass"
-              }
-              if (!(Test-Path $database) -or (Test-Path $sentinel)) {
-                throw "CRFty did not close the database cleanly on run $pass"
-              }
-            } finally {
-              if (!$app.HasExited) { $app.Kill() }
-            }
-          }
           Compress-Archive -Path $stage -DestinationPath dist/CRFty-windows-x86_64.zip
       - name: Upload the desktop archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -178,3 +103,77 @@ jobs:
           name: CRFty-${{ runner.os }}-x86_64
           path: dist/*
           if-no-files-found: error
+      - name: Build the installed acceptance fixture
+        run: cargo +stable build --release --locked -p crfty-engine --features contract-test-fixture --bin crfty-contract-fixture
+      - name: Stage the test harness
+        shell: pwsh
+        run: |
+          $harness = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "desktop-harness")
+          $binary = if ($IsWindows) { "crfty-contract-fixture.exe" } else { "crfty-contract-fixture" }
+          Copy-Item "target/release/$binary", ".github/scripts/accept-desktop.ps1", ".github/scripts/install-media-tools.ps1" -Destination $harness.FullName
+      - name: Upload the test harness separately
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-harness-${{ runner.os }}
+          path: ${{ runner.temp }}/desktop-harness/
+          if-no-files-found: error
+
+  installed:
+    name: Installed desktop (${{ matrix.os }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - name: Download the shipping archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: CRFty-${{ runner.os }}-x86_64
+          path: ${{ runner.temp }}/desktop-archive
+      - name: Download the test harness
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: desktop-harness-${{ runner.os }}
+          path: ${{ runner.temp }}/desktop-harness
+      - name: Install Linux runtime and display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-3 libegl1 libgl1 libgl1-mesa-dri libwayland-client0 libxkbcommon-x11-0 xvfb xauth xdotool imagemagick desktop-file-utils
+      - name: Verify the extracted desktop
+        id: acceptance
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "desktop-acceptance"
+          if ($IsWindows) {
+            ./desktop-harness/accept-desktop.ps1 -Archive "$env:RUNNER_TEMP/desktop-archive/CRFty-windows-x86_64.zip" -Root $root
+          } else {
+            $env:LIBGL_ALWAYS_SOFTWARE = "1"
+            xvfb-run -a --server-args="-screen 0 1280x1024x24 -nolisten tcp -noreset" pwsh -NoProfile -File desktop-harness/accept-desktop.ps1 `
+              -Archive "$env:RUNNER_TEMP/desktop-archive/CRFty-linux-x86_64.tar.gz" -Root $root
+          }
+      - name: Upload Linux window captures
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-acceptance-${{ runner.os }}
+          path: ${{ runner.temp }}/desktop-acceptance/results/*.png
+      - name: Record the installed test result
+        if: always()
+        shell: pwsh
+        env:
+          ARCHIVE_ARTIFACT: CRFty-${{ runner.os }}-x86_64
+          TEST_RESULT: ${{ steps.acceptance.outcome }}
+        run: |
+          $archive = Get-ChildItem (Join-Path $env:RUNNER_TEMP "desktop-archive") -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          "### $env:ARCHIVE_ARTIFACT" >> $env:GITHUB_STEP_SUMMARY
+          "- Revision $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          if ($archive) {
+            $sha256 = (Get-FileHash -LiteralPath $archive.FullName).Hash
+            "- Archive $($archive.Name) (SHA-256 $sha256)" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "- Installed acceptance $env:TEST_RESULT" >> $env:GITHUB_STEP_SUMMARY
