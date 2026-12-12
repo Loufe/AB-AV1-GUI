@@ -22,13 +22,17 @@ Rust tests use the production lint policy. Keep reusable JSON fixtures for domai
 
 - [Rust](../.github/workflows/rust.yml) checks format, lints, and tests on Windows and Linux. Its dependency job checks bans, licenses and sources across the full graph. It checks advisories separately for each shipped target with all features enabled. Combining the targets would incorrectly include Linux dependencies of Windows-only crates.
 - [Native media contract](../.github/workflows/media-contract.yml) exercises the official ab-av1 JSON protocol and real FFmpeg execution on Windows and Linux. Its media tools are test inputs.
-- [Desktop artifacts](../.github/workflows/desktop-artifacts.yml) builds the native Windows and Linux binaries and stages their redistributable files. The Windows archive includes the media relay beside the executable.
+- [Desktop artifacts](../.github/workflows/desktop-artifacts.yml) builds the native Windows and Linux binaries and stages their redistributable files. Each runner measures the first populated History frame against 50,000 synthetic observations. The Windows archive includes the media relay beside the executable.
   Both runners open and close the app twice with software OpenGL. The Windows runner adds Mesa to a temporary copy of the staged files and excludes it from the archive.
 - [Documentation](../.github/workflows/docs.yml) checks Markdown, terminology, and readability.
 
 ## Desktop acceptance
 
 Use a clean data directory. Start without media tools. Verify the missing-tool details and configure user-installed executables through Settings. Discover a representative folder, scan it, select a range, and queue both Analyze and Convert. Exercise keyboard-only navigation, pending block reorder, stop, and force stop. After restart, inspect durable outcomes in History. Check keyboard focus after replacing a folder. The desktop omits native screen reader integration. The native package and GPU path require a real desktop session.
+
+### Check imported records
+
+Use a synthetic V2 export containing a pathless decision and repeated keys. Import it from History while the queue is idle. Check the inserted, duplicate and conflict counts. Restart and retry the export. Expect zero insertions and unchanged native Statistics. Verify that translated rows have no file actions. The [SQLite scenarios](../crates/crfty-engine/tests/history_storage.rs) check browsing and revision changes. The [crash tests](../crates/crfty-engine/tests/history_storage_crash.rs) interrupt the writer on each side of commit and retry the same batch.
 
 ### Inspect retained output after restart
 

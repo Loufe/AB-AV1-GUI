@@ -471,6 +471,41 @@ fn import_config(path: &Path) -> EngineConfig {
 }
 
 #[test]
+fn imported_statistics_count_each_key_across_read_pages() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let path = directory.path();
+    let file = path.join("multi-page.json");
+    let records: Vec<_> = (0..401)
+        .map(|id| {
+            serde_json::json!({
+                "record_key": format!("{id:016x}"),
+                "status": "analyzed"
+            })
+        })
+        .collect();
+    fs::write(
+        &file,
+        serde_json::to_vec(&serde_json::json!({"import_version":1,"records":records}))?,
+    )?;
+    let engine = EngineRuntime::start(import_config(path))?;
+    for inserted in [401, 0] {
+        let report = engine
+            .commands
+            .import_history(&file)
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(report.inserted, inserted);
+        let imported = engine
+            .commands
+            .read_imported_statistics(0)?
+            .ok_or("missing imported statistics")?;
+        assert_eq!(imported.imported_analyzed, 401);
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
+#[test]
 fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
 -> Result<(), Box<dyn std::error::Error>> {
     use crfty_engine::coordinator::ImportFailure;
