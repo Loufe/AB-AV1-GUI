@@ -90,7 +90,7 @@ function Get-AppWindow($Process) {
     }
 }
 
-function Open-App {
+function Open-App([switch] $BlockSearch) {
     $start = [System.Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $appPath
     $start.WorkingDirectory = $package
@@ -100,6 +100,7 @@ function Open-App {
     foreach ($override in "CRFTY_AB_AV1", "CRFTY_FFMPEG", "CRFTY_FFPROBE") {
         $null = $start.Environment.Remove($override)
     }
+    if ($BlockSearch) { $start.Environment["CRFTY_AB_AV1"] = $fixture }
     [System.Diagnostics.Process]::Start($start)
 }
 
@@ -149,6 +150,16 @@ function Close-App($Process) {
     if ($Process.ExitCode -ne 0) { throw "CRFty exited with code $($Process.ExitCode)" }
 }
 
+function Start-QueueUntil($Process, $Marker) {
+    Wait-ForWriter $Process
+    Wait-Until {
+        if (Test-Path -LiteralPath $Marker -PathType Leaf) { return $true }
+        Send-AppKey $Process '^{ENTER}' 'ctrl+Return'
+        Start-Sleep -Seconds 2
+        $false
+    } 180 "installed Queue to produce $Marker"
+}
+
 function Assert-CleanShutdown {
     if (!(Test-Path -LiteralPath $database) -or (Test-Path -LiteralPath $sentinel)) {
         throw "CRFty did not close its data directory cleanly"
@@ -174,15 +185,33 @@ try {
 
     $tools = & (Join-Path $PSScriptRoot "install-media-tools.ps1") (Join-Path $Root "media tools été 動画")
     & $fixture installed-desktop seed $data $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
+    # A heartbeat proves the search and its descendant are both running.
+    $app = Open-App -BlockSearch
+    $heartbeat = Join-Path $data "cancel-search-stop.heartbeat"
+    Start-QueueUntil $app $heartbeat
+    Send-AppKey $app '^3' 'ctrl+3'
+    Send-AppKey $app '^f' 'ctrl+f'
+    Save-AppImage $app "history-during-search"
+    Send-AppKey $app '^q' 'ctrl+q'
+    Start-Sleep -Milliseconds 500
+    # Reverse Tab selects the last action in the modal, Stop now and close.
+    Send-AppKey $app '+{TAB}' 'shift+Tab'
+    Start-Sleep -Milliseconds 300
+    Save-AppImage $app "confirm-stop"
+    Send-AppKey $app '{ENTER}' 'Return'
+    if (!$app.WaitForExit(20000) -or $app.ExitCode -ne 0) { throw "Stop now and close failed" }
+    Assert-CleanShutdown
+    $lastBeat = Get-Content -LiteralPath $heartbeat -Raw
+    Start-Sleep -Milliseconds 300
+    if ((Get-Content -LiteralPath $heartbeat -Raw) -ne $lastBeat) { throw "Search outlived shutdown" }
+
+    $app = Open-App -BlockSearch
+    Start-QueueUntil $app (Join-Path $data "cancel-search-interrupt.heartbeat")
+    $app.Kill($true)
+    if (!$app.WaitForExit(10000) -or !(Test-Path -LiteralPath $sentinel)) { throw "Expected an interrupted session" }
+
     $app = Open-App
-    Wait-ForWriter $app
-    $output = Join-Path $data "synthetic clip_av1.mkv"
-    Wait-Until {
-        if (Test-Path -LiteralPath $output -PathType Leaf) { return $true }
-        Send-AppKey $app '^{ENTER}' 'ctrl+Return'
-        Start-Sleep -Seconds 2
-        $false
-    } 180 "AV1 output from the installed Queue"
+    Start-QueueUntil $app (Join-Path $data "synthetic clip_av1.mkv")
     Close-App $app
     Assert-CleanShutdown
 
@@ -201,6 +230,6 @@ try {
     throw
 } finally {
     foreach ($process in $second, $app) {
-        if ($null -ne $process -and !$process.HasExited) { $process.Kill() }
+        if ($null -ne $process -and !$process.HasExited) { $process.Kill($true) }
     }
 }

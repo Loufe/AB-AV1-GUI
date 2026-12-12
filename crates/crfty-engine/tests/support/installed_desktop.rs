@@ -9,9 +9,10 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisIntent, AnalysisProfile, CompletionEvidence, EncodeMeasurement, ExecutionSettings,
-    ItemOutcome, Observation, ObservedOutcome, Operation, QueueItemState, Reply, Settings,
-    SettingsCommand, ToolPathSettings,
+    AnalysisActivity, AnalysisDelta, AnalysisIntent, AnalysisProfile, AnalysisQueueExclusion,
+    AnalysisQueueRequest, AnalysisSelection, CompletionEvidence, EncodeMeasurement, EphemeralDelta,
+    ExecutionSettings, HistoryOutcome, ItemOutcome, Observation, ObservedOutcome, Operation,
+    QueueItemState, Reply, Settings, SettingsCommand, ToolAvailability, ToolPathSettings,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, EngineStartError, ToolsConfig},
@@ -77,27 +78,95 @@ fn next_path(arguments: &mut impl Iterator<Item = OsString>) -> Result<PathBuf, 
 fn seed(config: EngineConfig, data: &Path, tools: ToolPathSettings) -> Result<(), Box<dyn Error>> {
     let input = data.join(INPUT);
     generate_fixture(tools.ffmpeg.as_deref().ok_or("missing FFmpeg")?, &input)?;
+    let media = data.join("scan");
+    fs::create_dir(&media)?;
+    let broken = media.join("reject-broken.mkv");
+    fs::write(&broken, b"invalid media")?;
+    fs::copy(&input, media.join("prediction.mkv"))?;
+
     let engine = EngineRuntime::start(config)?;
-    let settings = Settings {
+    let mut settings = Settings {
         hardware_decode: false,
         tools,
         ..Settings::default()
     };
+    settings.privacy.anonymize_history = true;
+    settings.privacy.anonymize_logs = true;
     let reply = engine
         .commands
         .submit_settings(SettingsCommand::Set { settings })?;
     if reply != Reply::Accepted {
         return Err(format!("fixture Settings rejected: {reply:?}").into());
     }
-    let summary = engine.commands.queue_add_paths(
-        vec![input],
-        Operation::Convert,
-        AnalysisIntent::ReuseIfFresh,
+    while !matches!(
+        engine.events.recv_timeout(SNAPSHOT_TIMEOUT)?,
+        DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(
+            ToolAvailability::Located { .. }
+        ))
+    ) {}
+
+    // The search fixture blocks on these two inputs so the installed app can
+    // stop one run explicitly and lose the other during an abrupt exit.
+    let stopped = data.join("cancel-search-stop.mkv");
+    let interrupted = data.join("cancel-search-interrupt.mkv");
+    fs::copy(&input, &stopped)?;
+    fs::copy(&input, &interrupted)?;
+    enqueue(
+        &engine,
+        vec![stopped, interrupted, broken],
+        Operation::Analyze,
     )?;
-    if summary.added != 1 || !summary.skipped.is_empty() {
-        return Err(format!("fixture queue item was not added: {summary:?}").into());
+
+    let generation = engine.commands.begin_analysis_discovery(vec![media])?;
+    for expected in [
+        AnalysisActivity::Discovered,
+        AnalysisActivity::BasicScanning,
+        AnalysisActivity::Ready,
+    ] {
+        loop {
+            if let DriverEvent::Ephemeral(EphemeralDelta::Analysis(
+                AnalysisDelta::ActivityChanged { activity, .. },
+            )) = engine.events.recv_timeout(SNAPSHOT_TIMEOUT)?
+            {
+                if activity != expected {
+                    return Err(format!("expected {expected:?}, got {activity:?}").into());
+                }
+                break;
+            }
+        }
+        if expected == AnalysisActivity::Discovered {
+            engine
+                .commands
+                .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)?;
+        }
     }
+    let summary = engine.commands.enqueue_analysis(AnalysisQueueRequest {
+        generation,
+        selection: AnalysisSelection::AllFiles,
+        operation: Operation::Analyze,
+    })?;
+    if summary.added != 1 || summary.excluded != [(AnalysisQueueExclusion::ScanFailed, 1)] {
+        return Err(format!("unexpected partial scan: {summary:?}").into());
+    }
+    // Queue owns one row per path. Convert a byte-identical copy to check reuse.
+    enqueue(&engine, vec![input], Operation::Convert)?;
     engine.shutdown()?;
+    Ok(())
+}
+
+fn enqueue(
+    engine: &EngineRuntime,
+    paths: Vec<PathBuf>,
+    operation: Operation,
+) -> Result<(), Box<dyn Error>> {
+    let count = paths.len();
+    let summary =
+        engine
+            .commands
+            .queue_add_paths(paths, operation, AnalysisIntent::ReuseIfFresh)?;
+    if summary.added as usize != count || !summary.skipped.is_empty() {
+        return Err(format!("fixture queue items were not added: {summary:?}").into());
+    }
     Ok(())
 }
 
@@ -106,16 +175,23 @@ fn verify(config: EngineConfig, data: &Path) -> Result<(), Box<dyn Error>> {
     let DriverEvent::Snapshot(snapshot) = engine.events.recv_timeout(SNAPSHOT_TIMEOUT)? else {
         return Err("no persisted queue snapshot".into());
     };
-    let [item] = snapshot.durable.queue.as_slice() else {
-        return Err("expected one restored queue item".into());
+    let queue = &snapshot.durable.queue;
+    let [stopped, interrupted, failed, analyzed, converted] = queue.as_slice() else {
+        return Err("expected five restored queue items".into());
     };
-    if !matches!(
-        item.state,
-        QueueItemState::Finished(ItemOutcome::Converted(
-            CompletionEvidence::LiveEncode { .. }
-        ))
-    ) {
-        return Err(format!("installed encode did not finish: {:?}", item.state).into());
+    use QueueItemState::Finished;
+    if !matches!(stopped.state, Finished(ItemOutcome::Stopped))
+        || !matches!(interrupted.state, Finished(ItemOutcome::Incomplete))
+        || !matches!(&failed.state, Finished(ItemOutcome::Failed(facts)) if !facts.message.is_empty())
+        || !matches!(analyzed.state, Finished(ItemOutcome::Analyzed))
+        || !matches!(
+            converted.state,
+            Finished(ItemOutcome::Converted(
+                CompletionEvidence::LiveEncode { .. }
+            ))
+        )
+    {
+        return Err(format!("unexpected restored queue: {queue:?}").into());
     }
     let ffprobe = snapshot
         .settings
@@ -127,19 +203,39 @@ fn verify(config: EngineConfig, data: &Path) -> Result<(), Box<dyn Error>> {
     if probe_codec(ffprobe, &output)? != "av1" {
         return Err("installed output is not AV1".into());
     }
+    let expected = [
+        HistoryOutcome::Stopped,
+        HistoryOutcome::Incomplete,
+        HistoryOutcome::Failed,
+        HistoryOutcome::Analyzed,
+        HistoryOutcome::Converted,
+    ];
     let history = engine.history_reader().browse(PageRequest {
-        order: Order::Date,
-        direction: Direction::Descending,
-        outcomes: None,
+        order: Order::Recorded,
+        direction: Direction::Ascending,
+        outcomes: Some(expected.into_iter().collect()),
         search: None,
         after: None,
-        limit: 2,
+        limit: expected.len() + 1,
     })?;
-    let [entry] = history.entries.as_slice() else {
-        return Err("expected one restored History entry".into());
+    let outcomes: Vec<_> = history
+        .entries
+        .iter()
+        .map(|entry| HistoryOutcome::of(&entry.observation))
+        .collect();
+    if outcomes != expected || history.entries.iter().any(|entry| entry.paths.is_some()) {
+        return Err(format!("expected five pathless History outcomes, got {outcomes:?}").into());
+    }
+    let [.., analysis, conversion] = history.entries.as_slice() else {
+        return Err("missing History results".into());
     };
-    let Observation::Native(native) = &entry.observation else {
+    let (Observation::Native(prediction), Observation::Native(native)) =
+        (&analysis.observation, &conversion.observation)
+    else {
         return Err("expected native History evidence".into());
+    };
+    let ObservedOutcome::Analyzed { search: original } = &prediction.outcome else {
+        return Err("missing initial prediction".into());
     };
     let ObservedOutcome::Converted { search, encode } = &native.outcome else {
         return Err("expected search and encode evidence in History".into());
@@ -153,7 +249,9 @@ fn verify(config: EngineConfig, data: &Path) -> Result<(), Box<dyn Error>> {
         .ab_av1
         .as_deref()
         .ok_or("missing persisted ab-av1 path")?;
-    if search.duration.is_none()
+    if original.duration.is_none()
+        || search.duration.is_some()
+        || original.analysis != search.analysis
         || native.revisions.ab_av1 != executable_revision(ab_av1)?
         || native.revisions.ffmpeg.is_empty()
         || native.revisions.encoder != native.revisions.ffmpeg
@@ -163,7 +261,7 @@ fn verify(config: EngineConfig, data: &Path) -> Result<(), Box<dyn Error>> {
         return Err("History is missing live search, tool provenance, or measured sizes".into());
     }
     println!(
-        "Restored converted queue item and native History evidence (FFmpeg {})",
+        "Restored five outcomes, reused prediction and verified pathless History (FFmpeg {})",
         native.revisions.ffmpeg
     );
     engine.shutdown()?;
