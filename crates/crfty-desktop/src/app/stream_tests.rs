@@ -411,12 +411,8 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
         .ctx
         .memory(|memory| memory.focused())
         .ok_or("missing table focus")?;
-    assert!(
-        harness
-            .query_all_by_value("2 selected · 3 pending")
-            .next()
-            .is_some()
-    );
+    harness.get_by_label("2 selected");
+    harness.get_by_label("3 pending · 3 total");
 
     let context = harness.ctx.clone();
     let (release, wait) = mpsc::channel();
@@ -455,12 +451,8 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
     })?;
     assert_eq!(order(harness.state()), [QueueItemId(1), QueueItemId(3)]);
     assert_eq!(harness.ctx.memory(|memory| memory.focused()), Some(focus));
-    assert!(
-        harness
-            .query_all_by_value("1 selected · 2 pending")
-            .next()
-            .is_some()
-    );
+    harness.get_by_label("1 selected");
+    harness.get_by_label("2 pending · 2 total");
     let reason = harness
         .state()
         .actions

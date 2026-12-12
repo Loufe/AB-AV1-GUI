@@ -3,6 +3,7 @@ Name=CRFty
 Comment=Analyze and convert videos to AV1
 Exec=crfty
 Icon=io.github.loufe.crfty
+StartupWMClass=crfty
 Terminal=false
 Type=Application
 Categories=AudioVideo;Video;

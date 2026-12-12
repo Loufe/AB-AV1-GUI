@@ -510,3 +510,26 @@ fn history_first_paint() -> Result<(), Box<dyn std::error::Error>> {
     report("History first paint", samples);
     Ok(())
 }
+
+#[test]
+fn shortcut_focuses_search_and_reset_clears_filters() {
+    let mut actions = Actions::default();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 480.0))
+        .build_ui_state(
+            |ui, view: &mut HistoryView| view.show(ui, &mut actions, false),
+            HistoryView {
+                outcome: Some(HistoryOutcome::Failed),
+                ..HistoryView::default()
+            },
+        );
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    harness.step();
+    harness.event(egui::Event::Text("demo".to_owned()));
+    harness.step();
+    assert_eq!(harness.state().search, "demo");
+    harness.get_by_label("Reset filters").click();
+    harness.step();
+    assert!(harness.state().search.is_empty());
+    assert_eq!(harness.state().outcome, None);
+}

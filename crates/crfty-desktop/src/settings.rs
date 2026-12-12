@@ -10,14 +10,25 @@ use crate::{
     app::{Actions, Completion, View, file_dialog},
     display::status,
     runtime::{Model, accepted},
+    ui::{palette, primary, secondary},
 };
 
 const TOOL_GUIDE: &str = "https://github.com/Loufe/AB-AV1-GUI/blob/rewrite/README.md#media-tools";
 
 const RELEASES_URL: &str = "https://github.com/Loufe/AB-AV1-GUI/releases";
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+enum Category {
+    #[default]
+    Files,
+    Tools,
+    Privacy,
+    About,
+}
+
 #[derive(Default)]
 pub(crate) struct SettingsView {
+    category: Category,
     committed: Option<Settings>,
     draft: Settings,
     tool_edit: Option<ToolEdit>,
@@ -74,6 +85,10 @@ impl PathField {
 }
 
 impl SettingsView {
+    pub(crate) fn open_tools(&mut self) {
+        self.category = Category::Tools;
+    }
+
     pub(crate) fn choose_path(&mut self, field: PathField, path: Option<PathBuf>) {
         if let Some(path) = path {
             *field.access(&mut self.draft) = Some(path);
@@ -105,6 +120,9 @@ impl SettingsView {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
         let settings = &model.snapshot.settings;
+        if self.committed.is_none() && model.tools.blocking_summary().is_some() {
+            self.category = Category::Tools;
+        }
         if let Some(committed) = &mut self.committed {
             committed.tools.clone_from(&settings.tools);
             self.draft.tools.clone_from(&settings.tools);
@@ -115,23 +133,23 @@ impl SettingsView {
         }
 
         let writable = model.writable() && actions.can_control();
-        egui::Panel::bottom("settings-actions").show(ui, |ui| {
-            let draft = &mut self.draft;
-            let validation = draft.validate();
-            if let Err(reason) = validation {
-                status(ui, reason, true);
-            }
-            ui.add_enabled_ui(writable, |ui| {
-                ui.horizontal(|ui| {
-                    let changed = draft != settings;
-                    if ui
-                        .add_enabled(
-                            changed && validation.is_ok(),
-                            egui::Button::new("Save settings"),
-                        )
-                        .clicked()
+        if &self.draft != settings {
+            egui::Panel::bottom("settings-actions").show(ui, |ui| {
+                let validation = self.draft.validate();
+                if let Err(reason) = validation {
+                    status(ui, reason, true);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Unsaved changes");
+                    if primary(
+                        ui,
+                        writable && validation.is_ok(),
+                        "Save settings",
+                        "Apply all edits across categories.",
+                    )
+                    .clicked()
                     {
-                        let saved = draft.clone();
+                        let saved = self.draft.clone();
                         actions.command(ui.ctx(), View::Settings, "save settings", move |sender| {
                             accepted(sender.submit_settings(SettingsCommand::SetPreferences {
                                 settings: saved,
@@ -139,84 +157,99 @@ impl SettingsView {
                             Ok(Completion::Message("Settings saved".to_owned()))
                         });
                     }
-                    if ui
-                        .add_enabled(changed, egui::Button::new("Discard edits"))
-                        .clicked()
+                    if secondary(
+                        ui,
+                        writable,
+                        "Discard edits",
+                        "Restore saved preferences in all categories.",
+                    )
+                    .clicked()
                     {
-                        *draft = settings.clone();
+                        self.draft.clone_from(settings);
                     }
                 });
             });
+        }
+
+        let previous = self.category;
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Settings");
+            ui.separator();
+            for (category, label) in [
+                (Category::Files, "Files & output"),
+                (Category::Tools, "Media tools"),
+                (Category::Privacy, "Privacy & data"),
+                (Category::About, "About"),
+            ] {
+                ui.selectable_value(&mut self.category, category, label);
+            }
         });
-        egui::ScrollArea::vertical().id_salt("settings").show(ui, |ui| {
-            ui.heading("Media tools");
-            ui.label("Choose an executable or enter its absolute path. Blank paths use PATH. Environment overrides take precedence.");
-            ui.add_enabled_ui(writable, |ui| {
-                for (field, tool, saved) in [
-                    (PathField::AbAv1, MediaTool::AbAv1, &settings.tools.ab_av1),
-                    (PathField::Ffmpeg, MediaTool::Ffmpeg, &settings.tools.ffmpeg),
-                    (PathField::Ffprobe, MediaTool::Ffprobe, &settings.tools.ffprobe),
-                ] {
-                    let mut value = match &self.tool_edit {
-                        Some(edit) if edit.tool == tool => edit.path.clone(),
-                        _ => saved.clone(),
-                    };
-                    let response = path_field(ui, actions, field, &mut value);
-                    if response.changed() {
-                        self.tool_edit = Some(ToolEdit { tool, path: value, finished: false });
-                    }
-                    if response.lost_focus()
-                        && self.tool_edit.as_ref().is_some_and(|edit| edit.tool == tool)
-                    {
-                        self.finish_tool_edit(ui.ctx(), actions);
-                    }
+        if previous == Category::Tools && self.category != Category::Tools {
+            self.finish_tool_edit(ui.ctx(), actions);
+        }
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt(("settings", self.category))
+            .show(ui, |ui| match self.category {
+                Category::Files => {
+                    ui.add_enabled_ui(writable, |ui| {
+                        input_and_output(ui, actions, &mut self.draft)
+                    });
                 }
-                if ui.button("Recheck tool locations").clicked() {
-                    if self.tool_edit.is_some() {
-                        self.finish_tool_edit(ui.ctx(), actions);
-                    } else if actions.can_control() {
-                        actions.recheck_tools(ui.ctx(), View::Settings);
-                    }
+                Category::Tools => self.tools(ui, model, actions, writable),
+                Category::Privacy => {
+                    ui.heading("Log files");
+                    ui.add_enabled_ui(writable, |ui| {
+                        let draft = &mut self.draft;
+                        path_field(ui, actions, PathField::Logs, &mut draft.log_folder);
+                        ui.checkbox(&mut draft.privacy.anonymize_logs, "Anonymize paths in logs")
+                            .on_hover_text("Applies to future log messages after saving.");
+                        ui.separator();
+                        ui.strong("Existing logs");
+                        ui.label(
+                            "Scrubbing permanently replaces paths in existing application logs.",
+                        );
+                        if secondary(
+                            ui,
+                            actions.can_use_files(),
+                            "Scrub existing logs…",
+                            "Review the change before rewriting files.",
+                        )
+                        .clicked()
+                        {
+                            self.confirm_scrub = true;
+                        }
+                        ui.separator();
+                        ui.strong("History");
+                        ui.checkbox(
+                            &mut draft.privacy.anonymize_history,
+                            "Omit file paths from new History entries and imports",
+                        );
+                        ui.label("Existing History and operational paths are unchanged.");
+                    });
+                }
+                Category::About => {
+                    ui.heading(format!("CRFty {}", env!("CARGO_PKG_VERSION")));
+                    ui.label("Quality-targeted AV1 analysis and conversion");
+                    open_link(ui, actions, "View releases on GitHub", RELEASES_URL);
                 }
             });
-            tools_status(ui, &model.tools);
-            open_link(ui, actions, "Media tool installation guide", TOOL_GUIDE);
-            ui.separator();
-
-            ui.add_enabled_ui(writable, |ui| {
-                let draft = &mut self.draft;
-                input_and_output(ui, actions, draft);
-                ui.separator();
-
-                ui.heading("Privacy and maintenance");
-                path_field(ui, actions, PathField::Logs, &mut draft.log_folder);
-                ui.checkbox(&mut draft.privacy.anonymize_logs, "Anonymize paths in logs");
-                ui.checkbox(&mut draft.privacy.anonymize_history, "Omit file paths from new History entries and imports");
-                ui.label("Existing History and operational paths are unchanged.");
-                if ui
-                    .add_enabled(actions.can_use_files(), egui::Button::new("Scrub existing logs…"))
-                    .clicked()
-                {
-                    self.confirm_scrub = true;
-                }
-            });
-
-            ui.separator();
-            ui.heading("About");
-            ui.label(format!("CRFty {}", env!("CARGO_PKG_VERSION")));
-            open_link(ui, actions, "View releases on GitHub", RELEASES_URL);
-        });
 
         if self.confirm_scrub {
             let response = egui::Modal::new(egui::Id::unique("scrub-logs")).show(ui.ctx(), |ui| {
                 ui.heading("Anonymize paths in existing logs?");
-                ui.label("This rewrites the application log files in place.");
+                ui.label("This rewrites the application log files in place. You cannot undo it.");
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         ui.close();
                     }
                     if ui
-                        .add_enabled(actions.can_use_files(), egui::Button::new("Scrub logs"))
+                        .add_enabled(
+                            actions.can_use_files(),
+                            egui::Button::new(
+                                egui::RichText::new("Scrub logs").color(palette(ui).danger),
+                            ),
+                        )
                         .clicked()
                     {
                         actions.files(ui.ctx(), View::Settings, "scrub logs", |_| {
@@ -234,6 +267,63 @@ impl SettingsView {
                 self.confirm_scrub = false;
             }
         }
+    }
+
+    fn tools(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions, writable: bool) {
+        let settings = &model.snapshot.settings;
+        ui.heading("Executable locations");
+        ui.label(
+            "Tool paths save automatically when you leave a field. Leave it blank to use PATH.",
+        );
+        ui.colored_label(palette(ui).muted, "Environment overrides take precedence.");
+        ui.add_enabled_ui(writable, |ui| {
+            for (field, tool, saved) in [
+                (PathField::AbAv1, MediaTool::AbAv1, &settings.tools.ab_av1),
+                (PathField::Ffmpeg, MediaTool::Ffmpeg, &settings.tools.ffmpeg),
+                (
+                    PathField::Ffprobe,
+                    MediaTool::Ffprobe,
+                    &settings.tools.ffprobe,
+                ),
+            ] {
+                let mut value = match &self.tool_edit {
+                    Some(edit) if edit.tool == tool => edit.path.clone(),
+                    _ => saved.clone(),
+                };
+                let response = path_field(ui, actions, field, &mut value);
+                if response.changed() {
+                    self.tool_edit = Some(ToolEdit {
+                        tool,
+                        path: value,
+                        finished: false,
+                    });
+                }
+                if response.lost_focus()
+                    && self
+                        .tool_edit
+                        .as_ref()
+                        .is_some_and(|edit| edit.tool == tool)
+                {
+                    self.finish_tool_edit(ui.ctx(), actions);
+                }
+            }
+            if secondary(
+                ui,
+                true,
+                "Recheck tool locations",
+                "Search the configured paths and PATH again.",
+            )
+            .clicked()
+            {
+                if self.tool_edit.is_some() {
+                    self.finish_tool_edit(ui.ctx(), actions);
+                } else if actions.can_control() {
+                    actions.recheck_tools(ui.ctx(), View::Settings);
+                }
+            }
+        });
+        tools_status(ui, &model.tools);
+        open_link(ui, actions, "Media tool installation guide", TOOL_GUIDE);
     }
 }
 
@@ -256,7 +346,7 @@ fn open_link(
 }
 
 fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settings) {
-    ui.heading("Input and output");
+    ui.heading("Input");
     path_field(ui, actions, PathField::Input, &mut draft.last_input_folder);
     ui.horizontal_wrapped(|ui| {
         ui.label("Scan extensions");
@@ -279,6 +369,8 @@ fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settin
             }
         }
     });
+    ui.separator();
+    ui.heading("Output");
     egui::ComboBox::new("default-output", "Default output")
         .selected_text(mode(draft.output.default_mode))
         .show_ui(ui, |ui| {
@@ -291,7 +383,12 @@ fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settin
             }
         });
     match draft.output.default_mode {
-        DefaultOutputMode::Replace => {}
+        DefaultOutputMode::Replace => {
+            ui.colored_label(
+                palette(ui).warning,
+                "Successful conversions replace the original file.",
+            );
+        }
         DefaultOutputMode::Suffix => {
             let label = ui.label("Output suffix");
             ui.text_edit_singleline(&mut draft.output.suffix)
@@ -310,6 +407,8 @@ fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settin
         &mut draft.output.overwrite_existing,
         "Overwrite existing output files",
     );
+    ui.separator();
+    ui.heading("Decoding");
     ui.checkbox(
         &mut draft.hardware_decode,
         "Use hardware decoding when available",
@@ -372,17 +471,29 @@ fn path_field(
             let mut text = value
                 .as_ref()
                 .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
-            let label = ui.label(field.label());
-            let response = ui.text_edit_singleline(&mut text).labelled_by(label.id);
+            let label = ui.add_sized(
+                [
+                    ui.spacing().interact_size.y * 5.0,
+                    ui.spacing().interact_size.y,
+                ],
+                egui::Label::new(field.label()).halign(egui::Align::LEFT),
+            );
+            let width = (ui.available_width() - ui.spacing().interact_size.y * 4.0)
+                .max(ui.spacing().text_edit_width / 2.0);
+            let response = ui
+                .add(egui::TextEdit::singleline(&mut text).desired_width(width))
+                .labelled_by(label.id);
             if response.changed() {
                 *value = (!text.trim().is_empty()).then(|| PathBuf::from(text));
             }
-            if ui
-                .add_enabled(
-                    actions.can_use_files(),
-                    egui::Button::new(format!("Browse for {}…", field.label())),
-                )
-                .clicked()
+            if secondary(
+                ui,
+                actions.can_use_files(),
+                "Browse…",
+                &format!("Browse for {}…", field.label()),
+            )
+            .labelled_by(label.id)
+            .clicked()
             {
                 let start = value.as_ref().and_then(|path| {
                     if field.media_tool().is_some() {
@@ -416,4 +527,38 @@ fn path_field(
         .inner
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    use super::*;
+
+    #[test]
+    fn switching_categories_preserves_pending_preferences() {
+        let model = Model::default();
+        let mut actions = Actions::default();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(900.0, 480.0))
+            .build_ui_state(
+                |ui, view: &mut SettingsView| view.show(ui, &model, &mut actions),
+                SettingsView::default(),
+            );
+        assert_eq!(harness.state().category, Category::Tools);
+        harness.get_by_label("Files & output").click();
+        harness.run();
+        let folder = std::env::temp_dir().join("fixture-input");
+        harness
+            .state_mut()
+            .choose_path(PathField::Input, Some(folder.clone()));
+        harness.get_by_label("Privacy & data").click();
+        harness.run();
+        harness.get_by_label("Unsaved changes");
+        harness.get_by_label("Omit file paths from new History entries and imports");
+        harness.get_by_label("Files & output").click();
+        harness.run();
+        assert_eq!(harness.state().category, Category::Files);
+        assert_eq!(harness.state().draft.last_input_folder, Some(folder));
+    }
 }

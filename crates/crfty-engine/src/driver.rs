@@ -2080,8 +2080,8 @@ mod tests {
         use crate::analysis::{AnalysisGenerationRegistry, NativeEntryKind};
         use crfty_core::{
             AnalysisCommand, AnalysisDisplayText, AnalysisFileScan, AnalysisGenerationId,
-            AnalysisQueueRequest, AnalysisQueueSelection, AnalysisQueueSummary, AnalysisRow,
-            AnalysisRowEntry,
+            AnalysisQueueRequest, AnalysisQueueSummary, AnalysisRow, AnalysisRowEntry,
+            AnalysisSelection,
         };
         use std::sync::{Arc, Mutex};
 
@@ -2090,7 +2090,7 @@ mod tests {
         let command = super::DriverCommand::AnalysisQueue {
             request: AnalysisQueueRequest {
                 generation,
-                selection: AnalysisQueueSelection::AllFiles,
+                selection: AnalysisSelection::AllFiles,
                 operation: Operation::Analyze,
             },
             registry: Arc::clone(&registry),

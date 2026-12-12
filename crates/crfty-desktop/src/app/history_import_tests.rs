@@ -65,9 +65,7 @@ fn history_import_updates_browse_and_statistics_through_the_file_lane()
 
     harness.state_mut().view = View::History;
     wait_for(&mut harness, |harness| {
-        harness
-            .query_by_label("Completed work appears here.")
-            .is_some()
+        harness.query_by_label("No completed work yet").is_some()
     })?;
     let import_disabled = |harness: &Harness<'_, Desktop>| {
         harness

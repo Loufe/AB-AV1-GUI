@@ -1,3 +1,4 @@
+use crate::ui::keys;
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 use crfty_core::{
@@ -18,6 +19,10 @@ use crate::{
     runtime::{Model, accepted},
 };
 
+mod toolbar;
+use crate::ui::{palette, secondary, table};
+use toolbar::QueueCommandConfirmation;
+
 const MIN_TABLE_HEIGHT: f32 = 100.0;
 
 pub(crate) struct QueueView {
@@ -25,7 +30,9 @@ pub(crate) struct QueueView {
     operation: Operation,
     intent: AnalysisIntent,
     edit: Option<Edit>,
-    clear_revision: Option<u64>,
+    confirm: Option<QueueCommandConfirmation>,
+    inspect: bool,
+    table_id: Option<egui::Id>,
 }
 
 impl Default for QueueView {
@@ -35,7 +42,9 @@ impl Default for QueueView {
             operation: Operation::Convert,
             intent: AnalysisIntent::ReuseIfFresh,
             edit: None,
-            clear_revision: None,
+            confirm: None,
+            inspect: true,
+            table_id: None,
         }
     }
 }
@@ -43,107 +52,23 @@ impl Default for QueueView {
 impl QueueView {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
         let queue = &model.snapshot.durable.queue;
-        let writable = model.writable();
-        let control = writable && actions.can_control();
-        let selectable = writable && actions.can_use_files();
-        let idle = model.session == SessionState::Idle;
-
-        let dropped_files: Vec<_> = ui.input(|input| {
-            input
-                .raw
-                .dropped_files
-                .iter()
-                .map(|file| file.path().to_path_buf())
-                .collect()
-        });
-        if !dropped_files.is_empty() && selectable {
-            self.add(ui, actions, model, Add::Dropped(dropped_files));
+        let control = model.writable() && actions.can_control();
+        if queue.is_empty() && matches!(self.confirm, Some(QueueCommandConfirmation::Clear(_))) {
+            self.confirm = None;
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(selectable, egui::Button::new("Add files…"))
-                .clicked()
-            {
-                self.add(ui, actions, model, Add::Files);
-            }
-            if ui
-                .add_enabled(selectable, egui::Button::new("Add folders…"))
-                .clicked()
-            {
-                self.add(ui, actions, model, Add::Folders);
-            }
-            operation_menu(ui, &mut self.operation);
-            intent_menu(ui, &mut self.intent);
-            ui.separator();
-            if idle {
-                let tool_issue = model.tools.blocking_summary();
-                let reason = tool_issue.as_deref().or_else(|| {
-                    model
-                        .snapshot
-                        .durable
-                        .has_active_item()
-                        .then_some("Settling the interrupted run")
-                });
-                let start = ui.add_enabled(
-                    control && reason.is_none() && queue.iter().any(pending),
-                    egui::Button::new("Start queue"),
-                );
-                if start.clicked() {
-                    session(ui, actions, SessionCommand::Start);
-                }
-                if let Some(reason) = reason {
-                    ui.label(reason);
-                }
-                if tool_issue.is_some()
-                    && ui
-                        .add_enabled(control, egui::Button::new("Recheck tools"))
-                        .clicked()
-                {
-                    actions.recheck_tools(ui.ctx(), View::Queue);
-                }
-            } else {
-                if ui
-                    .add_enabled(
-                        control && model.session == SessionState::Running,
-                        egui::Button::new("Stop after file"),
-                    )
-                    .clicked()
-                {
-                    session(ui, actions, SessionCommand::StopAfterCurrent);
-                }
-                if ui
-                    .add_enabled(
-                        control && model.session != SessionState::ForceStopping,
-                        egui::Button::new("Force stop"),
-                    )
-                    .clicked()
-                {
-                    session(ui, actions, SessionCommand::ForceStop);
-                }
-                ui.label(match model.session {
-                    SessionState::Running => "Running",
-                    SessionState::StopAfterCurrent => "Finishing the current file",
-                    SessionState::ForceStopping => "Stopping",
-                    SessionState::Idle => "",
-                });
-            }
-        });
-
+        self.toolbar(ui, model, actions);
+        self.confirm_action(ui, model, actions);
         if let Some(item) = queue.iter().find(|item| active_run(item).is_some()) {
-            progress(ui, model, item);
-        }
-
-        if self
-            .edit
-            .as_ref()
-            .is_some_and(|edit| !queue.iter().any(|item| item.id == edit.id))
-        {
-            self.edit = None;
+            egui::Frame::group(ui.style())
+                .fill(palette(ui).raised)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    progress(ui, model, item);
+                });
         }
         if queue.is_empty() {
-            self.clear_revision = None;
             self.table.selection.clear();
-            ui.label("Add files or folders here, or queue them from Analysis.");
+            self.edit = None;
             return;
         }
 
@@ -151,13 +76,12 @@ impl QueueView {
             .iter()
             .filter(|item| self.table.selection.contains(item.id.0))
             .collect();
-        let selected: BTreeSet<_> = selected_rows.iter().map(|item| item.id).collect();
-        if selected.len() != self.table.selection.len() {
+        if selected_rows.len() != self.table.selection.len() {
             let cursor = self
                 .table
                 .selection
                 .cursor()
-                .filter(|&key| selected.contains(&QueueItemId(key)));
+                .filter(|key| selected_rows.iter().any(|item| item.id.0 == *key));
             self.table.selection.set(
                 cursor.into_iter().chain(
                     selected_rows
@@ -167,93 +91,81 @@ impl QueueView {
                 ),
             );
         }
+
         ui.horizontal_wrapped(|ui| {
-            let movable =
-                !selected_rows.is_empty() && selected_rows.iter().all(|item| pending(item));
-            for (label, down) in [("Move up", false), ("Move down", true)] {
-                if ui
-                    .add_enabled(control && movable, egui::Button::new(label))
-                    .clicked()
-                {
-                    let order = pending_order(queue);
-                    let anchor = if down {
-                        order
-                            .iter()
-                            .rposition(|id| selected.contains(id))
-                            .map(|index| index.saturating_add(2))
-                    } else {
-                        order
-                            .iter()
-                            .position(|id| selected.contains(id))
-                            .map(|index| index.saturating_sub(1))
-                    };
-                    if let Some(anchor) = anchor {
-                        move_items(ui, actions, &order, &selected, anchor.min(order.len()));
-                    }
+            self.add_controls(ui, actions, model, false);
+            if !selected_rows.is_empty() {
+                ui.separator();
+                ui.strong(format!("{} selected", selected_rows.len()));
+                if selected_rows.len() == 1 {
+                    ui.toggle_value(&mut self.inspect, "Details")
+                        .on_hover_text("Show or hide the inspector  ·  Enter to open");
                 }
+                selection_actions(ui, actions, queue, &selected_rows, control, self.table_id);
             }
-            let removable = !selected_rows.is_empty()
-                && selected_rows.iter().all(|item| active_run(item).is_none());
-            if ui
-                .add_enabled(control && removable, egui::Button::new("Remove selected"))
-                .clicked()
-            {
-                queue_command(
-                    ui,
-                    actions,
-                    QueueCommand::RemoveMany {
-                        item_ids: selected_rows.iter().map(|item| item.id).collect(),
-                    },
-                );
-            }
-            if ui
-                .add_enabled(
-                    control && queue.iter().any(clearable),
-                    egui::Button::new("Clear completed"),
-                )
-                .clicked()
-            {
-                queue_command(ui, actions, QueueCommand::ClearCompleted);
-            }
-            if ui
-                .add_enabled(control && idle, egui::Button::new("Clear queue"))
-                .clicked()
-            {
-                self.clear_revision = Some(model.queue_revision);
-            }
-            ui.label(format!(
-                "{} selected · {} pending",
-                selected_rows.len(),
-                queue.iter().filter(|item| pending(item)).count()
-            ));
         });
-        if self.clear_revision == Some(model.queue_revision) {
-            self.clear_dialog(ui, actions, control && idle);
-        } else {
-            self.clear_revision = None;
+        if let [item] = selected_rows.as_slice()
+            && self.inspect
+        {
+            egui::Panel::bottom("queue-inspector")
+                .resizable(true)
+                .default_size(140.0)
+                .min_size(76.0)
+                .max_size((ui.available_height() - MIN_TABLE_HEIGHT).max(76.0))
+                .frame(crate::ui::inspector(ui))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("inspect", item.id.0))
+                        .show(ui, |ui| {
+                            self.details(ui, actions, model, item);
+                        });
+                });
         }
 
         let columns = [
-            Column::new("file", "File").fill().min_width(180.0),
+            Column::new("file", "File").fill().min_width(160.0),
             Column::new("operation", "Operation").width(110.0),
-            Column::new("status", "Status").width(180.0),
-            Column::new("output", "Output").width(178.0),
+            Column::new("status", "Status").width(168.0),
+            Column::new("output", "Output")
+                .width(178.0)
+                .hide_below(680.0),
         ];
-        let reserve = if selected_rows.len() == 1 {
-            165.0
-        } else {
-            24.0
-        };
-        let response = Table::new(&mut self.table, &columns)
+        let response = table(ui, Table::new(&mut self.table, &columns))
             .id_salt("queue-table")
             .accessibility_label("Conversion queue")
-            .stripe(true)
             .multi_select(true)
             .drag_rows(control)
             .drag_tag(model.queue_revision)
             .drop_between_rows(control)
-            .max_height((ui.available_height() - reserve).max(MIN_TABLE_HEIGHT))
+            .max_height(ui.available_height().max(MIN_TABLE_HEIGHT))
             .show(ui, &mut QueueRows { queue, model });
+        self.table_id = Some(response.response.id);
+        if response.activated.is_some() {
+            self.inspect = true;
+        }
+
+        egui::Popup::menu(&response.response)
+            .open_memory(
+                response
+                    .secondary_clicked
+                    .map(|_| egui::SetOpenCommand::Bool(true)),
+            )
+            .at_pointer_fixed()
+            .show(|ui| {
+                let selected: Vec<_> = queue
+                    .iter()
+                    .filter(|item| self.table.selection.contains(item.id.0))
+                    .collect();
+                if let [item] = selected.as_slice() {
+                    if ui.button("Show details").clicked() {
+                        self.inspect = true;
+                        ui.close();
+                    }
+                    self.item_actions(ui, actions, model, item);
+                    ui.separator();
+                }
+                selection_actions(ui, actions, queue, &selected, control, None);
+            });
 
         if let Some(gap) = response.dropped
             && let Some(drag) = egui::DragAndDrop::take_payload::<TableRows>(ui.ctx())
@@ -267,38 +179,13 @@ impl QueueView {
             move_items(ui, actions, &order, &moved, destination);
         }
 
-        if let Some(item) = selected_rows.first()
-            && selected_rows.len() == 1
-        {
-            self.details(ui, actions, model, item);
-        }
         if let Some(edit) = self.edit.as_mut()
-            && edit.show(ui, actions, model)
+            && (!queue
+                .iter()
+                .any(|item| item.id == edit.id && active_run(item).is_none())
+                || edit.show(ui, actions, model))
         {
             self.edit = None;
-        }
-    }
-
-    fn clear_dialog(&mut self, ui: &egui::Ui, actions: &mut Actions, enabled: bool) {
-        let id = egui::Id::unique("clear-queue");
-        let response = egui::Modal::new(id).show(ui.ctx(), |ui| {
-            ui.heading("Clear the queue?");
-            ui.label("Pending and finished items will be removed from the queue.");
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(enabled, egui::Button::new("Clear queue"))
-                    .clicked()
-                {
-                    queue_command(ui, actions, QueueCommand::Clear);
-                    ui.close();
-                }
-            });
-        });
-        if response.should_close() {
-            self.clear_revision = None;
         }
     }
 
@@ -335,17 +222,19 @@ impl QueueView {
         model: &Model,
         item: &QueueItem,
     ) {
-        ui.separator();
-        ui.label(item.input.display().to_string());
+        ui.strong(basename(&item.input));
+        ui.colored_label(palette(ui).muted, item.input.display().to_string());
+        if item.operation == Operation::Convert {
+            ui.label(format!(
+                "Output · {}",
+                crate::display::output(&item.output_target)
+            ));
+        }
         if let QueueItemState::Finished(ItemOutcome::Failed(failure)) = &item.state {
             status(ui, &failure.message, true);
             if !failure.diagnostic.as_str().is_empty() {
                 ui.collapsing("Diagnostic details", |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(90.0)
-                        .show(ui, |ui| {
-                            ui.monospace(failure.diagnostic.as_str());
-                        });
+                    ui.monospace(failure.diagnostic.as_str());
                 });
             }
         }
@@ -365,68 +254,147 @@ impl QueueView {
             ui.label(format!("Retained output · {}", path.display()));
         }
         ui.horizontal_wrapped(|ui| {
+            self.item_actions(ui, actions, model, item);
             let files = actions.can_use_files();
-            if ui
-                .add_enabled(files, egui::Button::new("Open source"))
-                .clicked()
-            {
-                actions.open_path(ui.ctx(), View::Queue, item.input.clone(), open_path);
-            }
-            if ui
-                .add_enabled(files, egui::Button::new("Show source folder"))
-                .clicked()
-            {
-                actions.open_path(ui.ctx(), View::Queue, item.input.clone(), reveal_path);
-            }
-            let openable = retained.or_else(|| {
-                output
-                    .filter(|output| output.promoted_identity().is_some())
-                    .map(|output| output.final_path.as_path())
+            ui.add_enabled_ui(files, |ui| {
+                ui.menu_button(("Open", crate::ui::chevron()), |ui| {
+                    if ui
+                        .add_enabled(files, egui::Button::new("Open source"))
+                        .clicked()
+                    {
+                        actions.open_path(ui.ctx(), View::Queue, item.input.clone(), open_path);
+                    }
+                    if ui
+                        .add_enabled(files, egui::Button::new("Show source folder"))
+                        .clicked()
+                    {
+                        actions.open_path(ui.ctx(), View::Queue, item.input.clone(), reveal_path);
+                    }
+                    let openable = retained.or_else(|| {
+                        output
+                            .filter(|output| output.promoted_identity().is_some())
+                            .map(|output| output.final_path.as_path())
+                    });
+                    if let Some(path) = openable
+                        && ui
+                            .add_enabled(
+                                files,
+                                egui::Button::new(if retained.is_some() {
+                                    "Open retained output"
+                                } else {
+                                    "Open output"
+                                }),
+                            )
+                            .clicked()
+                    {
+                        actions.open_path(ui.ctx(), View::Queue, path.to_path_buf(), open_path);
+                    }
+                })
             });
-            if let Some(path) = openable
-                && ui
-                    .add_enabled(
-                        files,
-                        egui::Button::new(if retained.is_some() {
-                            "Open retained output"
-                        } else {
-                            "Open output"
-                        }),
-                    )
-                    .clicked()
-            {
-                actions.open_path(ui.ctx(), View::Queue, path.to_path_buf(), open_path);
-            }
-            let can_edit = model.writable() && actions.can_control();
-            if matches!(item.state, QueueItemState::Finished(_))
-                && ui
-                    .add_enabled(can_edit, egui::Button::new("Retry"))
-                    .clicked()
-            {
-                queue_command(
-                    ui,
-                    actions,
-                    QueueCommand::Retry {
-                        item_id: item.id,
-                        patch: None,
-                    },
-                );
-            }
-            if active_run(item).is_none()
-                && ui
-                    .add_enabled(
-                        can_edit && model.session == SessionState::Idle,
-                        egui::Button::new(if pending(item) {
-                            "Edit item…"
-                        } else {
-                            "Edit and retry…"
-                        }),
-                    )
-                    .clicked()
-            {
-                self.edit = Some(Edit::new(item));
-            }
         });
+    }
+
+    fn item_actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        actions: &mut Actions,
+        model: &Model,
+        item: &QueueItem,
+    ) {
+        let can_edit = model.writable() && actions.can_control();
+        if matches!(item.state, QueueItemState::Finished(_))
+            && secondary(
+                ui,
+                can_edit,
+                "Retry",
+                "Queue this item again with the same settings.",
+            )
+            .clicked()
+        {
+            queue_command(
+                ui,
+                actions,
+                QueueCommand::Retry {
+                    item_id: item.id,
+                    patch: None,
+                },
+            );
+        }
+        if active_run(item).is_none()
+            && secondary(
+                ui,
+                can_edit && model.session == SessionState::Idle,
+                if pending(item) {
+                    "Edit item…"
+                } else {
+                    "Edit and retry…"
+                },
+                "Change operation, analysis or output settings when the queue is idle.",
+            )
+            .clicked()
+        {
+            self.edit = Some(Edit::new(item));
+        }
+    }
+}
+
+fn selection_actions(
+    ui: &mut egui::Ui,
+    actions: &mut Actions,
+    queue: &[QueueItem],
+    rows: &[&QueueItem],
+    control: bool,
+    table_id: Option<egui::Id>,
+) {
+    let focused = table_id.is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
+    let movable = control && !rows.is_empty() && rows.iter().all(|item| pending(item));
+    for (label, key, tip) in [
+        ("Move up", keys::UP, "Move pending items up"),
+        ("Move down", keys::DOWN, "Move pending items down"),
+    ] {
+        if secondary(ui, movable, label, &keys::hint(ui, key, tip)).clicked()
+            || (movable && focused && keys::pressed(ui, key))
+        {
+            let selected: BTreeSet<_> = rows.iter().map(|item| item.id).collect();
+            let order = pending_order(queue);
+            let anchor = if key == keys::DOWN {
+                order
+                    .iter()
+                    .rposition(|id| selected.contains(id))
+                    .map(|index| index.saturating_add(2))
+            } else {
+                order
+                    .iter()
+                    .position(|id| selected.contains(id))
+                    .map(|index| index.saturating_sub(1))
+            };
+            if let Some(anchor) = anchor {
+                move_items(ui, actions, &order, &selected, anchor.min(order.len()));
+            }
+        }
+    }
+    let removable =
+        control && !rows.is_empty() && rows.iter().all(|item| active_run(item).is_none());
+    if secondary(
+        ui,
+        removable,
+        "Remove selected",
+        &keys::hint(
+            ui,
+            keys::REMOVE,
+            "Remove inactive items from the queue only",
+        ),
+    )
+    .clicked()
+        || (removable && focused && keys::pressed(ui, keys::REMOVE))
+    {
+        queue_command(
+            ui,
+            actions,
+            QueueCommand::RemoveMany {
+                item_ids: rows.iter().map(|item| item.id).collect(),
+            },
+        );
     }
 }
 
@@ -450,7 +418,7 @@ fn queue_command(ui: &egui::Ui, actions: &mut Actions, command: QueueCommand) {
     });
 }
 
-fn pending(item: &QueueItem) -> bool {
+pub(crate) fn pending(item: &QueueItem) -> bool {
     item.state == QueueItemState::Queued
 }
 
@@ -458,7 +426,7 @@ fn clearable(item: &QueueItem) -> bool {
     matches!(&item.state, QueueItemState::Finished(outcome) if !matches!(outcome, ItemOutcome::Failed(_)))
 }
 
-fn active_run(item: &QueueItem) -> Option<RunId> {
+pub(crate) fn active_run(item: &QueueItem) -> Option<RunId> {
     match item.state {
         QueueItemState::Reserved { run_id, .. }
         | QueueItemState::Claimed { run_id, .. }
@@ -511,8 +479,8 @@ fn reordered(
 
 fn progress(ui: &mut egui::Ui, model: &Model, item: &QueueItem) {
     let telemetry = active_run(item).and_then(|run| model.telemetry.get(&run));
+    ui.add(egui::Label::new(egui::RichText::new(basename(&item.input)).strong()).truncate());
     ui.horizontal_wrapped(|ui| {
-        ui.strong(basename(&item.input));
         let Some(telemetry) = telemetry else {
             ui.spinner();
             ui.label("Preparing");
@@ -549,7 +517,7 @@ fn progress(ui: &mut egui::Ui, model: &Model, item: &QueueItem) {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
             return;
         }
-        ui.label(phase(telemetry.phase));
+        ui.colored_label(palette(ui).active, phase(telemetry.phase));
         let fraction = match telemetry.progress {
             JobProgress::OutputPositionMs(position) => model
                 .snapshot
@@ -562,11 +530,13 @@ fn progress(ui: &mut egui::Ui, model: &Model, item: &QueueItem) {
             _ => None,
         };
         if let Some(fraction) = fraction {
+            let fraction = fraction.clamp(0.0, 1.0);
             ui.add(
-                egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
-                    .desired_width(170.0)
-                    .show_percentage(),
+                egui::ProgressBar::new(fraction)
+                    .desired_width((ui.available_width() * 0.58).max(120.0))
+                    .fill(palette(ui).active),
             );
+            ui.strong(format!("{:.0}%", fraction * 100.0));
         } else {
             ui.spinner();
         }
@@ -578,10 +548,13 @@ fn progress(ui: &mut egui::Ui, model: &Model, item: &QueueItem) {
         }
     });
     let totals = &model.aggregates;
-    ui.label(format!(
-        "{} converted · {} remuxed · {} analyzed · {} failed · {} skipped",
-        totals.completed, totals.remuxed, totals.analyzed, totals.failed, totals.skipped
-    ));
+    ui.colored_label(
+        palette(ui).muted,
+        format!(
+            "{} converted · {} remuxed · {} analyzed · {} failed · {} skipped",
+            totals.completed, totals.remuxed, totals.analyzed, totals.failed, totals.skipped
+        ),
+    );
 }
 
 struct QueueRows<'a> {
@@ -659,7 +632,25 @@ impl TableDelegate for QueueRows<'_> {
                 .label(ui, basename(&item.input))
                 .on_hover_text(item.input.display().to_string()),
             "operation" => cell.label(ui, operation(item.operation)),
-            "status" => cell.label(ui, self.state_label(item)),
+            "status" => {
+                let colors = palette(ui);
+                let label = egui::RichText::new(self.state_label(item));
+                let styled = match &item.state {
+                    QueueItemState::Queued => label.color(colors.muted),
+                    QueueItemState::Finished(ItemOutcome::Failed(_)) => {
+                        label.strong().color(colors.danger)
+                    }
+                    QueueItemState::Finished(ItemOutcome::Stopped | ItemOutcome::Incomplete) => {
+                        label.color(colors.warning)
+                    }
+                    QueueItemState::Finished(
+                        ItemOutcome::Skipped { .. } | ItemOutcome::NotWorthwhile { .. },
+                    ) => label.color(colors.muted),
+                    QueueItemState::Finished(_) => label.color(colors.success),
+                    _ => label.strong().color(colors.active),
+                };
+                cell.label(ui, styled)
+            }
             "output" if item.operation == Operation::Convert => {
                 cell.label(ui, output(&item.output_target))
             }
@@ -837,7 +828,7 @@ mod tests {
             })
             .to_vec();
         let mut view = QueueView {
-            clear_revision: Some(model.queue_revision),
+            confirm: Some(QueueCommandConfirmation::Clear(model.queue_revision)),
             ..QueueView::default()
         };
         view.table.selection.set([3, 2, 1]);
@@ -861,6 +852,43 @@ mod tests {
         let (view, _) = harness.state();
         assert_eq!(view.table.selection.cursor(), Some(3));
         assert!(view.table.selection.keys().eq([1, 3]));
+    }
+
+    #[test]
+    fn queue_selection_controls_the_inspector_and_resets_when_empty() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut model = Model::default();
+        model.snapshot.durable.queue.push(QueueItem {
+            id: QueueItemId(42),
+            input: PathBuf::from("synthetic.mkv"),
+            operation: Operation::Analyze,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: OutputTarget::Replace,
+            overwrite: OverwriteDecision::FollowSettings,
+            state: QueueItemState::Queued,
+        });
+        let mut actions = Actions::default();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(780.0, 520.0))
+            .build_ui_state(
+                |ui, (view, model): &mut (QueueView, Model)| view.show(ui, model, &mut actions),
+                (QueueView::default(), model),
+            );
+        assert!(harness.query_by_label("Remove selected").is_none());
+        harness
+            .get_by_role_and_label(egui::Role::Row, "synthetic.mkv, Analyze, Pending")
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label("Edit item…");
+        harness.get_by_label("Details").click();
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Edit item…").is_none());
+        harness.get_by_label("Remove selected");
+        harness.state_mut().1.snapshot.durable.queue.clear();
+        harness.run_steps(3);
+        assert!(harness.state().0.table.selection.is_empty());
+        harness.get_by_label("Add files…");
     }
 
     #[test]

@@ -8,8 +8,26 @@ Production desktop presentation rules for the five views.
 - **D6, queue drag**: Reorder operates on pending items. A multi-selection moves as one stable block. The table supplies the selected identities and drop position, and the driver commits the full pending permutation.
 - **D7, statistics charts**: `chart-1` is the identity orange; the remaining series are hue-spaced for adjacent-series contrast at matched lightness.
 - **D8, information access**: essential information is reachable by keyboard, never by hover alone, and displayed values use fixed unambiguous formats (dates render as `YYYY-MM-DD`).
-- **D9, settings**: Users edit a draft and save the complete validated object. The engine publishes committed settings after persistence.
+- **D9, settings**: Users edit a draft and save the complete validated object. Media tool paths apply on field completion and trigger a recheck. The engine publishes committed settings after persistence.
 - **D10, widget verification**: Test native interactions through the renderer-independent egui harness and exercise the installed desktop separately.
-- **D11, presentation language**: status columns use text colour and weight plus at most one small icon, no pill chips. Estimates step down a three-state confidence ramp (exact after analyze, muted estimate after scan, blank before) replacing the `~`/`~~` jargon; estimated times explain their basis on demand. Reasons ride the item they describe, and every view has a named empty/first-run state.
+- **D11, presentation language**: status columns use text colour and weight plus at most one small icon, no pill chips. Estimates step down a three-state confidence ramp (labelled prediction after analysis, muted estimate when available, dash for missing data) replacing the `~`/`~~` jargon; estimated times explain their basis on demand. Reasons ride the item they describe, and every view has a named empty/first-run state.
 
 Review both light and dark themes on the installed desktop.
+
+## Shared presentation
+
+[The desktop theme](../../crates/crfty-desktop/src/ui/theme.rs) defines semantic colours and typography for both egui and Fastframe. Orange marks the primary action and current view. Blue marks activity or selection. Green, amber and red reinforce the text of outcomes, warnings and failures. Charts and controls read the same palette.
+
+| Logical points | Standard | Compact |
+| --- | ---: | ---: |
+| Body text | 14 | 13 |
+| Table row and header | 30 | 24 |
+| Controls | 32 | 28 |
+| Horizontal gap | 8 | 6 |
+| Workspace margin | 16 | 12 |
+
+Use one prominent action per workspace. Place frequent alternatives on a labelled split button. Scan, Analyze and Convert name their scope and file count. Selection includes filtered rows. The chevron offers all files once and preserves the selection. Selection actions remain beside the table, with details in a resizable inspector. Queue cleanup lives under More. Force stop requires a separate confirmation.
+
+Use F1 for the shortcut list and the debug component gallery. Test the smallest window at both densities, including keyboard navigation, a filtered selection, long names, missing tools and interrupted work. The desktop tests check contrast, keyboard access, navigation bounds and scope. Native previews should also exercise the system font scale and actual file picker.
+
+The [SVG mark](../../crates/crfty-desktop/icons/icon.svg) supplies the 512-pixel window and launcher image `icon.png` and the Windows file `icon.ico` with sizes of 16, 24, 32, 48, 64, 128 and 256 pixels. Regenerate both assets when changing the mark. The Linux desktop entry matches the Wayland application ID and the X11 executable class.

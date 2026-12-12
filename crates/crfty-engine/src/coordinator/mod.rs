@@ -23,9 +23,10 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisGenerationId, AppSnapshot, Command, ExecutionSettings, HardwareDecoder, LocatedTools,
-    ProjectionCommand, QueueCommand, Reply, SessionCommand, SettingsCommand, SystemCommand,
-    ToolAvailability, ToolRevisions, ToolVerification, ToolsCommand,
+    AnalysisGenerationId, AnalysisSelection, AppSnapshot, Command, ExecutionSettings,
+    HardwareDecoder, LocatedTools, ProjectionCommand, QueueCommand, Reply, SessionCommand,
+    SettingsCommand, SystemCommand, ToolAvailability, ToolRevisions, ToolVerification,
+    ToolsCommand,
 };
 
 use crate::{
@@ -462,8 +463,9 @@ impl UserCommandSender {
     pub fn begin_analysis_basic_scan(
         &self,
         generation: AnalysisGenerationId,
+        selection: AnalysisSelection,
     ) -> Result<(), crate::analysis::AnalysisError> {
-        self.analysis.begin_basic_scan(generation)
+        self.analysis.begin_basic_scan(generation, selection)
     }
 
     pub fn submit_queue(&self, command: QueueCommand) -> Result<Reply, crate::driver::SubmitError> {

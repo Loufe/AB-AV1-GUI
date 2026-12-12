@@ -1,3 +1,4 @@
+use crate::ui::keys;
 use std::{collections::BTreeSet, path::Path};
 
 use crfty_core::{
@@ -16,6 +17,7 @@ use crate::{
     app::{Actions, View},
     display::{MISSING, codec, duration, opt_bytes, status},
     runtime::Task,
+    ui::{palette, secondary, table},
 };
 
 pub(crate) mod import;
@@ -138,25 +140,39 @@ impl HistoryView {
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: &mut Actions, can_import: bool) {
+        let find = keys::pressed(ui, keys::FIND);
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("History");
+            if secondary(
+                ui,
+                can_import && actions.can_use_files(),
+                "Import V2 History…",
+                "Choose a V2 History export to add imported records.",
+            )
+            .clicked()
+            {
+                import::pick(ui, actions);
+            }
+        });
         let previous_outcome = self.outcome;
         let previous_sort = self.sort;
         let mut search_changed = false;
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    can_import && actions.can_use_files(),
-                    egui::Button::new("Import V2 History…"),
-                )
-                .clicked()
-            {
-                import::pick(ui, actions);
-            }
             let label = ui.label("Search file names");
-            search_changed = ui
-                .text_edit_singleline(&mut self.search)
+            let search = ui
+                .add(egui::TextEdit::singleline(&mut self.search).hint_text("Filter by name…"))
                 .labelled_by(label.id)
-                .changed();
-            egui::ComboBox::new("history-status", "Status")
+                .on_hover_text(keys::hint(
+                    ui,
+                    keys::FIND,
+                    "Find a literal part of the file name",
+                ));
+            if find {
+                search.request_focus();
+            }
+            search_changed = search.changed();
+            let label = ui.label("Status");
+            egui::ComboBox::from_id_salt("history-status")
                 .selected_text(self.outcome.map_or("Completed work", outcome_label))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.outcome, None, "Completed work");
@@ -167,14 +183,32 @@ impl HistoryView {
                             outcome_label(outcome),
                         );
                     }
-                });
-            egui::ComboBox::new("history-sort", "Sort")
+                })
+                .response
+                .labelled_by(label.id);
+            let label = ui.label("Sort");
+            egui::ComboBox::from_id_salt("history-sort")
                 .selected_text(self.sort.label())
                 .show_ui(ui, |ui| {
                     for sort in [Sort::Recent, Sort::Name, Sort::Input] {
                         ui.selectable_value(&mut self.sort, sort, sort.label());
                     }
-                });
+                })
+                .response
+                .labelled_by(label.id);
+            if (!self.search.is_empty() || self.outcome.is_some())
+                && secondary(
+                    ui,
+                    true,
+                    "Reset filters",
+                    "Clear the name and return to completed work.",
+                )
+                .clicked()
+            {
+                self.search.clear();
+                self.outcome = None;
+                search_changed = true;
+            }
         });
         if search_changed || self.outcome != previous_outcome || self.sort != previous_sort {
             self.table.selection.clear();
@@ -183,7 +217,7 @@ impl HistoryView {
         }
         if let Some(error) = &self.error {
             status(ui, error, true);
-            if ui.button("Refresh History").clicked() {
+            if secondary(ui, true, "Refresh History", "Retry the current search.").clicked() {
                 self.restart();
                 ui.ctx().request_repaint();
             }
@@ -195,31 +229,51 @@ impl HistoryView {
             return;
         };
         if page.entries.is_empty() {
-            ui.label(if self.search.is_empty() && self.outcome.is_none() {
-                "Completed work appears here."
+            if self.search.is_empty() && self.outcome.is_none() {
+                crate::ui::empty(
+                    ui,
+                    fastframe_ui::Icon::Clock,
+                    "No completed work yet",
+                    "Use the status filter to see failed, stopped or interrupted runs.",
+                );
             } else {
-                "No records match the current filters."
-            });
+                crate::ui::empty(
+                    ui,
+                    fastframe_ui::Icon::Clock,
+                    "No matching records",
+                    "Try another file name or reset the filters.",
+                );
+            }
             return;
         }
         let offset = self.page_starts.len() * PAGE_SIZE;
         let (mut previous, mut next) = (false, false);
         ui.horizontal_wrapped(|ui| {
-            previous = ui
-                .add_enabled(
+            if !self.page_starts.is_empty() || page.next.is_some() {
+                previous = secondary(
+                    ui,
                     !self.page_starts.is_empty(),
-                    egui::Button::new("Previous page"),
+                    "Previous page",
+                    "Show the previous set of records.",
                 )
                 .clicked();
-            next = ui
-                .add_enabled(page.next.is_some(), egui::Button::new("Next page"))
+                next = secondary(
+                    ui,
+                    page.next.is_some(),
+                    "Next page",
+                    "Show the next set of records.",
+                )
                 .clicked();
-            ui.label(format!(
-                "{}–{} of {} records",
-                offset + 1,
-                offset + page.entries.len(),
-                page.matched
-            ));
+            }
+            ui.colored_label(
+                palette(ui).muted,
+                format!(
+                    "{}–{} of {} records",
+                    offset + 1,
+                    offset + page.entries.len(),
+                    page.matched
+                ),
+            );
         });
         if previous || next {
             if previous {
@@ -237,34 +291,54 @@ impl HistoryView {
             Column::new("name", "Source").fill().min_width(130.0),
             Column::new("status", "Status").width(143.0),
             Column::new("date", "Date").width(106.0),
-            Column::new("codec", "Codec").width(66.0),
-            Column::new("input", "Input").width(85.0),
-            Column::new("output", "Output").width(85.0),
+            Column::new("codec", "Codec").width(75.0).hide_below(680.),
+            Column::new("input", "Input").width(95.0).text_right(),
+            Column::new("output", "Output").width(95.0).text_right(),
         ];
-        let detail_height = if self.table.selection.cursor().is_some() {
-            119.0
-        } else {
-            12.0
-        };
-        let mut table = Table::new(&mut self.table, &columns)
+        let selected = self.table.selection.cursor();
+        if let Some(entry) =
+            selected.and_then(|key| page.entries.iter().find(|entry| entry.seq == key))
+        {
+            let control = ui.spacing().interact_size.y;
+            let limit = (ui.available_height() / 2.0).max(control * 2.0);
+            egui::Panel::bottom("history-inspector")
+                .frame(crate::ui::inspector(ui))
+                .resizable(true)
+                .default_size((control * 6.0).min(limit))
+                .size_range(control * 2.0..=limit)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(format!(
+                            "Record {}  ·  {}",
+                            entry.seq,
+                            outcome_label(HistoryOutcome::of(&entry.observation))
+                        ));
+                        if secondary(ui, true, "Close details", "Return to the full table.")
+                            .clicked()
+                        {
+                            self.table.selection.clear();
+                        }
+                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt(("history-record", entry.seq))
+                        .show(ui, |ui| show_detail(ui, entry, actions));
+                });
+        }
+        let mut table = table(ui, Table::new(&mut self.table, &columns))
             .id_salt("history-table")
             .accessibility_label("Conversion history")
-            .stripe(true)
-            .max_height((ui.available_height() - detail_height).max(100.0));
+            .max_height(ui.available_height());
         if std::mem::take(&mut self.scroll_to_start) {
             table = table.scroll_to_row(0, Some(egui::Align::TOP));
         }
         table.show(ui, &mut Rows(&page.entries));
-        if let Some(key) = self.table.selection.cursor()
-            && let Some(entry) = page.entries.iter().find(|entry| entry.seq == key)
-        {
-            show_detail(ui, entry, actions);
+        if selected != self.table.selection.cursor() {
+            ui.ctx().request_repaint();
         }
     }
 }
 
 fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
-    ui.separator();
     match &entry.paths {
         Some(paths) => ui.label(paths.source.to_string_lossy()),
         None => ui.label("Source path unavailable"),
@@ -303,9 +377,6 @@ fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
         if let Some(time) = source.duration {
             ui.label(format!("Duration {}", duration(time)));
         }
-        if let Some(time) = facts.took {
-            ui.label(format!("Encode time {}", duration(time)));
-        }
         if let Some(score) = score(&entry.observation) {
             let label = match score.metric {
                 QualityMetric::Vmaf => "VMAF",
@@ -317,29 +388,38 @@ fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
         }
         if let Some(prediction) = prediction {
             ui.label(format!(
-                "Predicted output {}",
-                opt_bytes(Some(prediction.predicted_size))
-            ));
-            ui.label(format!(
-                "Predicted encode time {}",
+                "Predicted output {}  ·  Encode time {}",
+                opt_bytes(Some(prediction.predicted_size)),
                 duration(prediction.predicted_duration_ms)
+            ));
+        }
+        if facts.after.is_some() || facts.took.is_some() {
+            ui.strong(format!(
+                "Measured output {}  ·  Encode time {}",
+                opt_bytes(facts.after),
+                facts.took.map_or_else(|| MISSING.to_owned(), duration)
             ));
         }
     });
     if let Some(path) = native_source_path(entry) {
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(actions.can_use_files(), egui::Button::new("Open source"))
-                .clicked()
+            if secondary(
+                ui,
+                actions.can_use_files(),
+                "Open source",
+                "Open the current file at the recorded source path.",
+            )
+            .clicked()
             {
                 actions.open_path(ui.ctx(), View::History, path.to_path_buf(), open_path);
             }
-            if ui
-                .add_enabled(
-                    actions.can_use_files(),
-                    egui::Button::new("Show source folder"),
-                )
-                .clicked()
+            if secondary(
+                ui,
+                actions.can_use_files(),
+                "Show source folder",
+                "Reveal the recorded source in the file manager.",
+            )
+            .clicked()
             {
                 actions.open_path(ui.ctx(), View::History, path.to_path_buf(), reveal_path);
             }
@@ -517,7 +597,23 @@ impl TableDelegate for Rows<'_> {
         let observation = &entry.observation;
         match cell.key {
             "name" => cell.label(ui, file_name(entry)),
-            "status" => cell.label(ui, outcome_label(HistoryOutcome::of(observation))),
+            "status" => {
+                let colors = palette(ui);
+                let outcome = HistoryOutcome::of(observation);
+                let color = match outcome {
+                    HistoryOutcome::Failed => colors.danger,
+                    HistoryOutcome::Stopped | HistoryOutcome::Incomplete => colors.warning,
+                    HistoryOutcome::Converted | HistoryOutcome::Remuxed => colors.success,
+                    HistoryOutcome::Analyzed => colors.active,
+                    HistoryOutcome::NotWorthwhile => colors.muted,
+                };
+                cell.label(
+                    ui,
+                    egui::RichText::new(outcome_label(outcome))
+                        .color(color)
+                        .strong(),
+                )
+            }
             "date" => cell.label(
                 ui,
                 observation

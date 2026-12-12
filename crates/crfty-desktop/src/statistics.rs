@@ -1,11 +1,12 @@
 use crfty_core::StatisticsPayload;
 use eframe::egui;
-use egui_plot::{Bar, BarChart, Line, Plot};
+use egui_plot::{Bar, BarChart, HoverPosition, Line, Plot};
 
 use crate::{
     app::{Actions, Completion, View},
-    display::{bytes, codec, duration, signed_bytes},
+    display::{MISSING, bytes, codec, duration, signed_bytes},
     runtime::Model,
+    ui::{palette, secondary},
 };
 
 pub(crate) struct Statistics {
@@ -23,25 +24,40 @@ impl StatisticsView {
         if actions.can_control() && self.requested_revision != Some(model.history_revision) {
             self.request(ui, model, actions);
         }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    actions.can_control(),
-                    egui::Button::new("Refresh statistics"),
-                )
-                .clicked()
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Statistics");
+            if secondary(
+                ui,
+                actions.can_control(),
+                "Refresh statistics",
+                "Recalculate totals from History.",
+            )
+            .clicked()
             {
                 self.request(ui, model, actions);
             }
         });
-
         let Some(statistics) = &model.statistics else {
-            ui.label("Statistics appear after History contains reportable results.");
+            ui.label("Waiting for results from History…");
             return;
         };
         egui::ScrollArea::vertical()
             .id_salt("statistics")
             .show(ui, |ui| {
+                if statistics.imported.is_none()
+                    && statistics.native.runs == crfty_core::RunTotals::default()
+                    && statistics.native.converted_files == 0
+                    && statistics.native.remuxed_files == 0
+                    && statistics.native.not_worthwhile_files == 0
+                {
+                    crate::ui::empty(
+                        ui,
+                        fastframe_ui::Icon::Inbox,
+                        "No conversions yet",
+                        "Run a conversion to compare file sizes and see trends over time.",
+                    );
+                    return;
+                }
                 ui.heading("Native conversion results");
                 ui.push_id("native", |ui| show_results(ui, &statistics.native, false));
                 if let Some(imported) = &statistics.imported {
@@ -71,10 +87,48 @@ impl StatisticsView {
 }
 
 fn show_results(ui: &mut egui::Ui, statistics: &StatisticsPayload, imported: bool) {
+    let runs = &statistics.runs;
+    if statistics.converted_files > 0 {
+        summary(ui, statistics);
+        if statistics.sized_converted_files > 0 {
+            charts(ui, statistics);
+        }
+    }
+    if !imported {
+        ui.separator();
+        ui.strong("Recorded runs · Native");
+        ui.horizontal_wrapped(|ui| {
+            for (name, count) in [
+                ("Analyzed", runs.analyzed),
+                ("Converted", runs.converted),
+                ("Remuxed", runs.remuxed),
+                ("Not worthwhile", runs.not_worthwhile),
+                ("Skipped", runs.skipped),
+                ("Stopped", runs.stopped),
+                ("Interrupted", runs.incomplete),
+                ("Failed", runs.failed),
+            ] {
+                ui.label(
+                    egui::RichText::new(format!("{name}  {count}")).color(if count == 0 {
+                        palette(ui).muted
+                    } else {
+                        palette(ui).text
+                    }),
+                );
+            }
+        });
+        if statistics.converted_files == 0
+            && statistics.remuxed_files == 0
+            && statistics.not_worthwhile_files == 0
+        {
+            return;
+        }
+    }
+    ui.separator();
+    ui.heading("File totals");
     egui::Grid::new("statistics-totals")
         .striped(true)
         .show(ui, |ui| {
-            metric(ui, "Converted", statistics.converted_files);
             if imported {
                 metric(ui, "Analyzed", statistics.imported_analyzed);
             } else {
@@ -86,13 +140,6 @@ fn show_results(ui: &mut egui::Ui, statistics: &StatisticsPayload, imported: boo
                 );
             }
             metric(ui, "Not worthwhile", statistics.not_worthwhile_files);
-            metric(ui, "Converted input", bytes(statistics.total_input_bytes));
-            metric(ui, "Converted output", bytes(statistics.total_output_bytes));
-            metric(
-                ui,
-                "Conversion size reduction",
-                signed_bytes(statistics.total_reduction_bytes),
-            );
             metric(ui, "Processing time", duration(statistics.total_time_ms));
             if let Some(rate) = statistics.gigabytes_per_hour {
                 metric(ui, "Throughput", format!("{rate:.2} GB/h"));
@@ -121,7 +168,9 @@ fn show_results(ui: &mut egui::Ui, statistics: &StatisticsPayload, imported: boo
                 let spread = &quality.spread;
                 metric(
                     ui,
-                    format!("{:?}", quality.metric),
+                    match quality.metric {
+                        crfty_core::QualityMetric::Vmaf => "VMAF",
+                    },
                     format!(
                         "{:.2} average · {:.2} to {:.2}",
                         spread.average, spread.minimum, spread.maximum
@@ -129,20 +178,84 @@ fn show_results(ui: &mut egui::Ui, statistics: &StatisticsPayload, imported: boo
                 );
             }
         });
-    ui.separator();
-    if !imported {
-        let runs = &statistics.runs;
-        ui.label(format!("Recorded runs · {} analyzed · {} converted · {} remuxed · {} not worthwhile · {} skipped · {} stopped · {} interrupted · {} failed", runs.analyzed, runs.converted, runs.remuxed, runs.not_worthwhile, runs.skipped, runs.stopped, runs.incomplete, runs.failed));
-    }
-    if statistics.sized_converted_files > 0 {
-        charts(ui, statistics);
-    }
     if !statistics.codecs.is_empty() {
+        ui.separator();
         ui.heading("Source codecs");
-        for entry in &statistics.codecs {
-            ui.label(format!("{} · {}", codec(&entry.codec), entry.count));
-        }
+        ui.horizontal_wrapped(|ui| {
+            for entry in &statistics.codecs {
+                ui.label(format!("{}  {}", codec(&entry.codec), entry.count));
+            }
+        });
     }
+}
+
+fn summary(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
+    let colors = palette(ui);
+    let reduction_color = match statistics.total_reduction_bytes.cmp(&0) {
+        std::cmp::Ordering::Less => colors.warning,
+        std::cmp::Ordering::Greater => colors.success,
+        std::cmp::Ordering::Equal => colors.text,
+    };
+    let measured = statistics.sized_converted_files > 0;
+    let metrics = [
+        (
+            "Converted files",
+            statistics.converted_files.to_string(),
+            colors.text,
+        ),
+        (
+            "Input size",
+            if measured {
+                bytes(statistics.total_input_bytes)
+            } else {
+                MISSING.to_owned()
+            },
+            colors.text,
+        ),
+        (
+            "Output size",
+            if measured {
+                bytes(statistics.total_output_bytes)
+            } else {
+                MISSING.to_owned()
+            },
+            colors.text,
+        ),
+        (
+            "Size reduction",
+            if measured {
+                signed_bytes(statistics.total_reduction_bytes)
+            } else {
+                MISSING.to_owned()
+            },
+            reduction_color,
+        ),
+    ];
+    egui::Frame::group(ui.style())
+        .fill(colors.surface)
+        .inner_margin(ui.spacing().window_margin)
+        .show(ui, |ui| {
+            let columns = if ui.available_width() < ui.spacing().interact_size.y * 20.0 {
+                2
+            } else {
+                4
+            };
+            for row in metrics.chunks(columns) {
+                ui.columns(columns, |cells| {
+                    for (cell, (title, value, color)) in cells.iter_mut().zip(row) {
+                        cell.colored_label(colors.muted, *title);
+                        cell.label(egui::RichText::new(value).heading().color(*color));
+                    }
+                });
+            }
+            ui.colored_label(
+                colors.muted,
+                format!(
+                    "Size totals include {} of {} conversions with both sizes recorded.",
+                    statistics.sized_converted_files, statistics.converted_files
+                ),
+            );
+        });
 }
 
 fn metric(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, value: impl std::fmt::Display) {
@@ -152,45 +265,115 @@ fn metric(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, value: impl std
 }
 
 fn charts(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
-    let orange = egui::Color32::from_rgb(229, 117, 57);
-    if !statistics.cumulative_reduction.is_empty() {
-        ui.heading("Cumulative size reduction");
-        let points: Vec<_> = statistics
-            .cumulative_reduction
-            .iter()
-            .map(|point| {
-                [
-                    point.epoch_day as f64,
-                    point.cumulative_reduction_bytes as f64 / 1e9,
-                ]
-            })
-            .collect();
-        Plot::new("cumulative-size")
-            .height(200.0)
-            .y_axis_label("GB")
-            .x_axis_formatter(|mark, _| {
-                let days = mark.value.round() as i64;
-                days.checked_mul(86_400)
-                    .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
-                    .map_or_else(String::new, |time| {
-                        time.to_zoned_datetime(jiff::tz::TimeZone::UTC)
-                            .date()
-                            .to_string()
-                    })
-            })
-            .show(ui, |plot| {
-                plot.line(
-                    Line::new("Cumulative reduction", points)
-                        .color(orange)
-                        .fill(0.0),
-                )
-            });
+    if ui.available_width() >= ui.spacing().interact_size.y * 30.0
+        && statistics.cumulative_reduction.len() > 1
+    {
+        ui.columns(2, |cells| {
+            if let [left, right] = cells {
+                cumulative(left, statistics);
+                distribution(right, statistics);
+            }
+        });
+    } else {
+        cumulative(ui, statistics);
+        distribution(ui, statistics);
     }
-    ui.heading("Output size reduction distribution");
-    ui.label(format!(
-        "{} conversions produced larger files.",
-        statistics.grew_count
-    ));
+}
+
+fn day_label(days: i64) -> String {
+    days.checked_mul(86_400)
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+        .map_or_else(String::new, |time| {
+            time.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .date()
+                .to_string()
+        })
+}
+
+fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
+    let accent = palette(ui).accent;
+    match statistics.cumulative_reduction.as_slice() {
+        [] => {}
+        [day] => {
+            ui.label(format!(
+                "{}  ·  {} cumulative size reduction",
+                day_label(day.epoch_day),
+                signed_bytes(day.cumulative_reduction_bytes)
+            ));
+        }
+        series => {
+            ui.strong("Cumulative size reduction");
+            ui.colored_label(
+                palette(ui).muted,
+                format!("{} days with recorded conversions", series.len()),
+            );
+            let points: Vec<_> = series
+                .iter()
+                .map(|point| {
+                    [
+                        point.epoch_day as f64,
+                        point.cumulative_reduction_bytes as f64 / 1e9,
+                    ]
+                })
+                .collect();
+            Plot::new("cumulative-size")
+                .height(ui.spacing().interact_size.y * 6.0)
+                .allow_scroll(false)
+                .include_y(0.0)
+                .y_axis_label("GB")
+                .x_axis_formatter(|mark, _| {
+                    if mark.value.fract() == 0.0 {
+                        day_label(mark.value as i64)
+                    } else {
+                        String::new()
+                    }
+                })
+                .label_formatter(|point| match point {
+                    HoverPosition::NearDataPoint { position, .. } => Some(format!(
+                        "{} · {:.2} GB",
+                        day_label(position.x as i64),
+                        position.y
+                    )),
+                    HoverPosition::Elsewhere { .. } => None,
+                })
+                .show(ui, |plot| {
+                    plot.line(
+                        Line::new("Cumulative reduction", points)
+                            .color(accent)
+                            .fill(0.0),
+                    )
+                });
+            ui.collapsing("Read cumulative values", |ui| {
+                let line = ui.text_style_height(&egui::TextStyle::Body);
+                egui::ScrollArea::vertical()
+                    .id_salt("cumulative-values")
+                    .max_height(line * 8.0)
+                    .show_rows(ui, line, series.len(), |ui, rows| {
+                        if let Some(days) = series.get(rows) {
+                            for day in days {
+                                ui.label(format!(
+                                    "{}  ·  {}",
+                                    day_label(day.epoch_day),
+                                    signed_bytes(day.cumulative_reduction_bytes)
+                                ));
+                            }
+                        }
+                    });
+            });
+        }
+    }
+}
+
+fn distribution(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
+    let accent = palette(ui).accent;
+    ui.strong("Output size reduction distribution");
+    ui.colored_label(
+        palette(ui).muted,
+        format!(
+            "{} conversions produced larger files.",
+            statistics.grew_count
+        ),
+    );
     let bars: Vec<_> = statistics
         .reduction_bins
         .iter()
@@ -198,16 +381,29 @@ fn charts(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
         .map(|(index, count)| Bar::new(index as f64 * 10.0 + 5.0, f64::from(*count)).width(9.0))
         .collect();
     Plot::new("size-distribution")
-        .height(150.0)
+        .height(ui.spacing().interact_size.y * 6.0)
+        .allow_scroll(false)
         .x_axis_label("Reduction (%)")
         .y_axis_label("Conversions")
         .include_y(0.0)
         .show(ui, |plot| {
-            plot.bar_chart(BarChart::new("Conversions", bars).color(orange))
+            plot.bar_chart(BarChart::new("Conversions", bars).color(accent))
         });
     ui.collapsing("Read distribution values", |ui| {
         for (index, count) in statistics.reduction_bins.iter().enumerate() {
             ui.label(format!("{}–{}% · {count}", index * 10, (index + 1) * 10));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chart_dates_use_calendar_days_without_an_extra_offset() {
+        assert_eq!(day_label(0), "1970-01-01");
+        assert_eq!(day_label(-1), "1969-12-31");
+        assert!(day_label(i64::MAX).is_empty());
+    }
 }

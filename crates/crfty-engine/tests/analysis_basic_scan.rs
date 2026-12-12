@@ -9,8 +9,8 @@ use std::{
 
 use crfty_core::{
     AnalysisActivity, AnalysisDelta, AnalysisFileScan, AnalysisProfile, AnalysisRowEntry,
-    AnalysisSnapshot, EphemeralDelta, ExecutionSettings, LocatedTool, LocatedTools, ToolRevisions,
-    ToolSource, fold_analysis,
+    AnalysisSelection, AnalysisSnapshot, EphemeralDelta, ExecutionSettings, LocatedTool,
+    LocatedTools, ToolRevisions, ToolSource, fold_analysis,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
@@ -52,7 +52,7 @@ fn basic_scan_streams_results_with_a_bounded_parallel_probe_pool() {
 
     engine
         .commands
-        .begin_analysis_basic_scan(generation)
+        .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)
         .expect("begin Basic Scan");
     let mut scanned_batches = 0_usize;
     let deadline = Instant::now() + EVENT_TIMEOUT;
@@ -116,6 +116,72 @@ fn basic_scan_streams_results_with_a_bounded_parallel_probe_pool() {
 }
 
 #[test]
+#[expect(clippy::expect_used, reason = "test fixture and assertions")]
+fn selected_scan_rejects_invalid_ids_and_only_probes_the_requested_files() {
+    let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
+    let fixture = tempfile::tempdir().expect("fixture directory");
+    let media = fixture.path().join("media");
+    fs::create_dir(&media).expect("media directory");
+    for name in ["one.mkv", "two.mkv"] {
+        fs::write(media.join(name), vec![1_u8; 8192]).expect("media fixture");
+    }
+    let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
+    let ffmpeg = copy_as_tool(fixture.path(), "ffmpeg");
+    let engine = EngineRuntime::start(config(fixture.path(), ffmpeg, ffprobe)).expect("engine");
+    let generation = engine
+        .commands
+        .begin_analysis_discovery(vec![media])
+        .expect("begin discovery");
+    let mut snapshot = AnalysisSnapshot::default();
+    wait_for_activity(
+        &engine,
+        &mut snapshot,
+        generation,
+        AnalysisActivity::Discovered,
+    );
+    let file_id = |name: &str| {
+        snapshot
+            .current
+            .as_ref()
+            .expect("generation")
+            .rows
+            .values()
+            .find(|row| row.display_name.text == name)
+            .expect("file row")
+            .id
+    };
+    let selected = file_id("one.mkv");
+    let untouched = file_id("two.mkv");
+    let scan = |row_ids| {
+        engine
+            .commands
+            .begin_analysis_basic_scan(generation, AnalysisSelection::Selected { row_ids })
+    };
+    for invalid in [vec![], vec![selected, crfty_core::AnalysisRowId(u64::MAX)]] {
+        assert!(matches!(
+            scan(invalid),
+            Err(crfty_engine::analysis::AnalysisError::Rejected(_))
+        ));
+    }
+    scan(vec![selected, selected]).expect("begin selected scan");
+    wait_for_activity(&engine, &mut snapshot, generation, AnalysisActivity::Ready);
+    let rows = &snapshot.current.as_ref().expect("generation").rows;
+    assert!(matches!(
+        rows.get(&selected).expect("selected row").entry,
+        AnalysisRowEntry::File {
+            scan: AnalysisFileScan::Scanned { .. }
+        }
+    ));
+    assert!(matches!(
+        rows.get(&untouched).expect("other row").entry,
+        AnalysisRowEntry::File {
+            scan: AnalysisFileScan::Discovered
+        }
+    ));
+    engine.shutdown().expect("engine shutdown");
+}
+
+#[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn cancelling_basic_scan_drops_queued_work_and_joins_running_probes() {
     let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
@@ -145,7 +211,7 @@ fn cancelling_basic_scan_drops_queued_work_and_joins_running_probes() {
     );
     engine
         .commands
-        .begin_analysis_basic_scan(generation)
+        .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)
         .expect("begin Basic Scan");
     wait_for_probe_marker(&media_root);
     engine
@@ -212,7 +278,7 @@ fn one_probe_failure_is_typed_scrubbed_and_does_not_abort_other_files() {
     );
     engine
         .commands
-        .begin_analysis_basic_scan(generation)
+        .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)
         .expect("begin Basic Scan");
     wait_for_activity(&engine, &mut snapshot, generation, AnalysisActivity::Ready);
     let current = snapshot.current.as_ref().expect("Analysis generation");
