@@ -8,7 +8,7 @@ The synchronous driver is the only writer. It uses rusqlite to commit an operati
 
 The [History logical model](../HISTORY.md#logical-model) requires a reportable terminal, observation, optional path row, recording sequence, and revision to become durable together. The database transaction also persists the operational reducer batch. Only successful durable commit permits publication. Startup terminals and recovered output use the same validated transition and observation construction as live completion.
 
-History must survive released-version upgrades from 3.0.0. Relational tables give its immutable facts a physical format that can migrate independently of operational Rust payloads. An operational row log preserves the current reducer and replay model while avoiding a full relational rewrite of queue, run, and output state. The storage workload covers relational queries and imports. Representative operational replay and installed-package measurements remain open.
+History must survive released-version upgrades from 3.0.0. Relational tables give its immutable facts a physical format that can migrate independently of operational Rust payloads. An operational row log preserves the current reducer and replay model while avoiding a full relational rewrite of queue, run, and output state. The storage workload covers relational queries, imports, and startup replay before and after compaction.
 
 | Alternative | Consequence |
 | --- | --- |
@@ -23,7 +23,7 @@ The release requirement favours a separate relational History format; it does no
 
 A terminal transaction writes the operational batch, observation and ordered child evidence, optional path row, sequence, and revision. The writer allocates gap-free sequences within that transaction. Aborted recording consumes nothing; duplicate-only import changes neither sequence nor revision. Failed durable writes retain the driver's stop-and-recover behaviour and publish no durable event.
 
-Runtime IDs must never be reused. Their high-water mark must survive independently of serialized operational snapshots and advance atomically with a reservation. It cannot be rebuilt from History alone: reservation-only runs have assigned IDs but no observation. Operational log sequence, History recording sequence, and runtime IDs are distinct values.
+Runtime IDs must never be reused. Their high-water mark must survive independently of serialized operational snapshots and advance atomically with a reservation. Reservation-only runs allocate IDs without producing History observations. Each operational batch also records the next operational sequence in SQL metadata. At startup, replay must match both values. The sequence catches a missing suffix of otherwise valid operations even when that suffix contains no new runtime allocation. History recording sequence is independent of both operation sequence and runtime IDs.
 
 Imports validate the entire input before planning. Duplicate and conflict decisions use the writer's current store view in the serialized committing operation, with any earlier plan revalidated. They compare immutable translated facts rather than optional paths. Re-import after scrub restores no path. One import batch is one transaction, and translated identity makes an uncertain commit safe to retry.
 
@@ -41,19 +41,21 @@ One read transaction supplies page rows, total match count, continuation, and re
 
 ## Versions and degraded reads
 
-The SQL schema version and serialized operational payload version are separate. From 3.0.0 onward, retained History migrations preserve identities, immutable facts, recording sequences, revision, and scrubbed-path absence. Schema version 4 records whether the application deliberately throttled each native run. It requires a fresh data directory for earlier pre-release schemas. Migration rehearsals do not require retaining pre-release decoders.
+The SQL schema version and serialized operational payload version are separate. From 3.0.0 onward, retained History migrations preserve identities, immutable facts, recording sequences, revision, and scrubbed-path absence. Schema version 5 records the next operational sequence independently of the operational payload. Earlier pre-release schemas require a fresh data directory. The engine checks the schema before configuring write-ahead logging and initializes version zero only when the database has an empty schema.
 
-When a row is malformed or its operational payload version is unsupported, the engine reports degraded startup and suspends operational writes. A read-only connection can still query History while the driver holds the data-directory lock. The desktop History view uses that reader on a worker thread. Full release migration of queue state, saved analyses, and pending output transactions remains open. Any future repair must preserve assigned runtime IDs and settle pending output safely before writes resume.
+The engine reports degraded startup when operational rows are malformed, their payload version is unsupported, or replay disagrees with the runtime or sequence metadata. The driver suspends mutations and output recovery. The desktop History view uses a read-only connection on a worker thread while the driver holds the data-directory lock. If the database, SQL schema, or required operational metadata cannot be read, startup returns an error. Full release migration of queue state, saved analyses, and pending output transactions remains open. Any future repair must preserve assigned runtime IDs and settle pending output safely before writes resume.
 
 ## Persistence and recovery
 
-Operational compaction stores a snapshot and deletes its covered log rows in one transaction at the existing quiescent writer barrier (ADR-009). History and its revisions are outside the snapshot. The encoded-byte triggers in ADR-009 are provisional until representative SQLite replay and snapshot measurements are available.
+Operational compaction stores a snapshot and deletes its covered log rows in one transaction at the existing quiescent writer barrier (ADR-009). History, its revision, and the two operational metadata values are outside the snapshot. Compaction frees pages to reuse within SQLite. The encoded-byte triggers in ADR-009 remain provisional for production data near those thresholds.
 
-When operational replay fails, the app preserves the database and leaves pending output untouched. If SQLite cannot open the database or read its schema, startup fails with an error. Repair and salvage from database-level damage remain open. A directory from the file-journal preview requires pending work to be settled in that build before this preview can start in a separate directory.
+When operational replay fails, the app leaves the stored rows and pending output untouched. The write-ahead log, `history.db-wal`, can hold committed pages that have yet to reach `history.db` through a checkpoint. Both files belong to the evidence. Replay validation checks structure, sequence, runtime allocation, and fold invariants. It cannot detect every logically valid alteration to payload and metadata together. Database repair and salvage remain open. A directory from the file-journal preview requires pending work to be settled in that build before this preview can start in a separate directory.
 
-The dedicated data-directory lock is acquired before settings or database reads and held for the engine lifetime (ADR-008). Database locking does not replace it. Installed Windows and Linux builds must prove contention and release after process death.
+The dedicated data-directory lock is acquired before settings or database reads and held for the engine lifetime (ADR-008). The lock covers engine work outside SQLite transactions, including settings and output recovery.
 
-Durability settings must support publication after durable commit. Process aborts before and after COMMIT prove application atomicity and restart; they do not prove survival after loss of the operating system cache. The comparison records the pinned engine's durability guarantees, configuration, and checkpoint behaviour separately. Physical erasure remains outside the [logical scrub promise](../HISTORY.md#scrub-is-a-logical-transform-not-erasure).
+The writer verifies write-ahead logging, `synchronous=FULL`, and `foreign_keys=ON` when it opens SQLite. With these settings, SQLite synchronizes the log on every commit through the platform's storage interface. Durability under power loss relies on the OS, filesystem, and device honouring those syncs. SQLite automatically checkpoints at its default threshold and on normal close of the last connection. A concurrent reader can delay completion of a checkpoint. [SQLite synchronous settings](https://www.sqlite.org/pragma.html#pragma_synchronous), [SQLite checkpointing](https://www.sqlite.org/wal.html).
+
+Process aborts before and after COMMIT exercise application atomicity and restart with the OS cache intact. Physical erasure remains outside the [logical scrub promise](../HISTORY.md#scrub-is-a-logical-transform-not-erasure).
 
 ## Engine evidence and open choices
 
@@ -63,11 +65,29 @@ The production engine uses the [SQLite store](../../crates/crfty-engine/src/hist
 
 The SQLite transaction writes core-encoded operational batches and their terminal observations together, and returns a durability token after COMMIT. The same pure checked batch fold serves live reduction, replay, and SQLite writes. It captures observations and separate path rows at each reportable terminal in delta order, using the run's frozen prepared media facts. The writer applies path recording to those rows and allocates sequences inside the transaction. Immutable failed observations retain only a typed failure kind, so deleting path rows leaves no free-form diagnostic to scrub. Runtime-ID reservations have separate exact metadata. The SQLite writer retains its validated replay at startup and advances that view only after commit. A storage failure invalidates the retained replay. Operational compaction replaces the snapshot and removes the covered rows in one transaction. Each operational SQL row holds one complete record of the required kind, and each log key agrees with its payload sequence; concatenating rows cannot repair malformed boundaries. A malformed row or unsupported operational payload leaves History queries available and refuses operational writes.
 
-The [scenario runner](../../crates/crfty-engine/tests/history_storage.rs) executes every committed History scenario on SQLite. Focused tests cover physical row checks, exact numbers and continuation across signed integer limits, sequence exhaustion, sparse evidence, and platform-native paths. The [process fixture](../../crates/crfty-engine/tests/history_storage_crash.rs) aborts before and after terminal, import, and compaction commits and verifies reopened state, import retry, and lock release. These tests run in the workspace's all-features gate; they establish process-crash behaviour, while power-loss guarantees and installed-package behaviour remain separate evidence.
+The [scenario runner](../../crates/crfty-engine/tests/history_storage.rs) executes every committed History scenario on SQLite. Focused tests cover physical row checks, exact numbers and continuation across signed integer limits, sequence exhaustion, sparse evidence, and platform-native paths. A deferred foreign-key violation rejects COMMIT and rolls back the terminal, History row, recording sequence, and revision. Replay tests remove a committed tail row or a compacted snapshot and verify that writes stop while the surviving SQL evidence remains readable.
 
-The [driver tests](../../crates/crfty-engine/src/driver.rs) abort the production driver on either side of a terminal commit and reopen both the operational state and the History observation. [Recovery tests](../../crates/crfty-engine/tests/durability.rs) track output settlement and degraded startup with the same store. A [real-media contract](../../crates/crfty-engine/tests/ab_av1_real_media.rs) verifies the retained conversion and observation after an engine restart. Installed Windows and Linux builds still need to demonstrate the selected engine's lock, packaging, and durability behaviour.
+The [process fixture](../../crates/crfty-engine/tests/history_storage_crash.rs) aborts before and after terminal, import, and compaction commits and verifies reopened state, import retry, and lock release. The compaction cuts preserve equal operational state and ordered History facts, including a runtime allocation that produced no observation. The [driver tests](../../crates/crfty-engine/src/driver.rs) also exercise publication after successful commit and settings rollback. [Recovery tests](../../crates/crfty-engine/tests/durability.rs) cover output settlement, degraded startup, and allocation of the next runtime pair after compaction. These tests run in the all-features gate. A [real-media contract](../../crates/crfty-engine/tests/ab_av1_real_media.rs) verifies the retained conversion and observation after an engine restart.
 
 Released History migrations remain a separate required proof. The store initializes its pre-release schema and rejects unsupported SQL schema versions. Migration rehearsals must preserve existing queries, identifiers, sequences, revisions, and scrubbed paths. An interrupted migration must leave either the complete old schema or the complete new schema.
+
+## Production measurements
+
+The release [storage workload](history-storage-workload.md) ran on Debian 13 with four available CPUs on a Ryzen 5 5600X and an ext4 temporary directory. The writer reported bundled SQLite 3.54.1, SQL schema 5, write-ahead logging, `synchronous=FULL`, `foreign_keys=ON`, 4,096-byte pages, and automatic checkpointing at 1,000 pages. The closed 50,000-observation store occupied 79,052,800 bytes. It had no log or shared-memory sidecars after close.
+
+The operational workload appends 199 batches to a copy of that store. It adds and removes synthetic queue entries in groups of 500, leaving the last group queued. The 9,144,971-byte log replays to the same state and sequence as the compacted 88,752-byte snapshot. Compaction at the quiescent barrier took 33.5 ms in one trial. While open, the write-ahead log occupied 4,214,792 bytes before compaction and 115,392 bytes after it. The closed database grew from 88,461,312 to 88,547,328 bytes. SQLite retains the freed pages for reuse.
+
+| Operation | Linux median / p95 |
+| --- | ---: |
+| Reopen and get first page of identifiers | 11.0 / 11.1 ms |
+| Read 50 rows with details | 19.5 / 20.5 ms |
+| Read page 400 from its cursor | 13.5 / 13.7 ms |
+| Search about 1 percent of rows | 31.7 / 32.3 ms |
+| Read all prediction-pair identifiers | 7.9 / 8.1 ms |
+| Reopen and replay operational log | 86.7 / 90.4 ms |
+| Reopen and replay operational snapshot | 1.7 / 2.0 ms |
+
+Each operation used 21 trials on the same machine with the operating system file cache intact. This replay workload uses queue churn below the automatic compaction threshold. It gives no basis to tune the thresholds yet. The Desktop artifacts workflow runs the storage workload on Windows and Linux, with results for each reader order, imports, database sizes, and the active SQLite settings in the job logs.
 
 ## Desktop first paint
 

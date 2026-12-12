@@ -17,6 +17,30 @@ pub const TRANSLATED: u64 = 15_000;
 pub const BROWSE_MATCHES: u64 = 44_750;
 const EPOCH: u64 = 1_758_153_600_000;
 
+pub fn report_durability_settings(store: &super::HistoryStore) -> super::Result<()> {
+    println!("SQLite {}", rusqlite::version());
+    for pragma in [
+        "user_version",
+        "journal_mode",
+        "synchronous",
+        "foreign_keys",
+        "page_size",
+        "wal_autocheckpoint",
+    ] {
+        let rows = store.database.query(&format!("PRAGMA {pragma}"), &[])?;
+        match rows.first().and_then(|row| row.first()) {
+            Some(super::database::Value::Integer(value)) => println!("{pragma}={value}"),
+            Some(super::database::Value::Text(value)) => println!("{pragma}={value}"),
+            _ => {
+                return Err(super::StoreError(format!(
+                    "missing SQLite setting {pragma}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct Corpus {
     native: [NativeObservation; 7],
     translated: [TranslatedObservation; 3],

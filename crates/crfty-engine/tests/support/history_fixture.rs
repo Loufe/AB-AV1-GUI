@@ -5,7 +5,9 @@ use std::{
     process,
 };
 
-use crfty_core::{ImportCandidate, SessionState, UnixMillis};
+use crfty_core::{
+    ClaimId, DurableDelta, ImportCandidate, QueueItemId, RunId, SessionState, UnixMillis,
+};
 use crfty_engine::history_store::HistoryStore;
 
 mod history_facts;
@@ -73,6 +75,19 @@ fn run() -> Result<(), Box<dyn Error>> {
         "compact" => {
             store.append_operations(&history_facts::prepared(), true)?;
             store.append_operations(&[history_facts::stopped()], true)?;
+            let (item_id, claim_id, run_id) = (QueueItemId(2), ClaimId(3), RunId(4));
+            let mut deltas = history_facts::prepared_for(item_id, claim_id, run_id);
+            deltas.push(history_facts::stopped_for(item_id, claim_id, run_id));
+            store.append_operations(&deltas, true)?;
+            let (item_id, claim_id, run_id) = (QueueItemId(3), ClaimId(5), RunId(6));
+            let mut deltas = history_facts::prepared_for(item_id, claim_id, run_id);
+            deltas.pop();
+            deltas.push(DurableDelta::ReservationReleased {
+                item_id,
+                claim_id,
+                run_id,
+            });
+            store.append_operations(&deltas, true)?;
             store.compact_operations_with_commit_hook(
                 SessionState::Idle,
                 UnixMillis(200),
