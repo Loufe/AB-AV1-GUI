@@ -10,43 +10,19 @@ use std::{
     collections::VecDeque,
     io::Read,
     process::{Command, ExitStatus, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     thread,
     time::{Duration, Instant},
 };
 
-use crate::process::ContainedChild;
+use crate::{
+    job::{Cancellation, CancellationSource},
+    process::ContainedChild,
+};
 
 mod redact;
 
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const READ_BUFFER_BYTES: usize = 8 * 1024;
-
-/// A cooperative cancellation signal shared between a caller and a running
-/// supervisor.
-#[derive(Clone, Debug, Default)]
-pub struct ProcessCancellation {
-    cancelled: Arc<AtomicBool>,
-}
-
-impl ProcessCancellation {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-    }
-
-    #[must_use]
-    pub(crate) fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-    }
-}
 
 /// Resource limits applied while supervising one process invocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +146,7 @@ pub struct ProcessReport {
 #[must_use]
 pub fn run(
     command: &mut Command,
-    cancellation: &ProcessCancellation,
+    cancellation: &Cancellation,
     limits: ProcessLimits,
 ) -> ProcessReport {
     run_streaming(command, cancellation, limits, Vec::new(), |_| Ok(()))
@@ -180,7 +156,7 @@ pub fn run(
 /// A rejected chunk cancels the process before both readers are joined.
 pub(crate) fn run_streaming<F>(
     command: &mut Command,
-    cancellation: &ProcessCancellation,
+    cancellation: &Cancellation,
     limits: ProcessLimits,
     redactions: Vec<(Vec<u8>, Vec<u8>)>,
     observer: F,
@@ -230,7 +206,8 @@ where
 
     // Reader failures stop this invocation only; the caller's token may be
     // shared by later work in the same run and must reflect user intent alone.
-    let reader_stop = ProcessCancellation::new();
+    let reader_stop = CancellationSource::new();
+    let reader_cancelled = reader_stop.token();
     let stdout_stop = reader_stop.clone();
     let stdout_reader = thread::Builder::new()
         .name("crfty-process-stdout".to_owned())
@@ -255,25 +232,14 @@ where
     let stderr_reader = match stderr_reader {
         Ok(reader) => reader,
         Err(error) => {
-            let cleanup = child.terminate_group_and_wait().err().map(|terminate| {
-                failure(
-                    ProcessFailureStage::Terminate,
-                    format!(
-                        "failed to start stderr reader ({error}); process cleanup also failed: {terminate}"
-                    ),
-                )
-            });
+            let intended = ProcessTerminal::SupervisionFailed(failure(
+                ProcessFailureStage::CaptureSetup,
+                format!("failed to start stderr reader: {error}"),
+            ));
+            let terminal = cleanup_terminal(intended, child.terminate_group_and_wait());
             let stdout = join_reader(stdout_reader, ProcessFailureStage::JoinStdout);
             return ProcessReport {
-                terminal: cleanup.map_or_else(
-                    || {
-                        ProcessTerminal::SupervisionFailed(ProcessFailure {
-                            stage: ProcessFailureStage::CaptureSetup,
-                            message: format!("failed to start stderr reader: {error}"),
-                        })
-                    },
-                    ProcessTerminal::CleanupFailed,
-                ),
+                terminal: with_reader_failures(terminal, stdout.failure),
                 stdout: stdout.output,
                 stderr_tail: BoundedOutput::default(),
             };
@@ -285,7 +251,7 @@ where
     loop {
         // A reader stop always records its failure, which `finish` reports in
         // place of this placeholder terminal.
-        if cancellation.is_cancelled() || reader_stop.is_cancelled() {
+        if cancellation.is_cancelled() || reader_cancelled.is_cancelled() {
             return terminate_and_finish(
                 &mut child,
                 ProcessTerminal::Cancelled,
@@ -348,13 +314,8 @@ fn terminate_without_readers(
     stage: ProcessFailureStage,
     message: String,
 ) -> ProcessReport {
-    let terminal = match child.terminate_group_and_wait() {
-        Ok(_status) => ProcessTerminal::SupervisionFailed(ProcessFailure { stage, message }),
-        Err(error) => ProcessTerminal::CleanupFailed(ProcessFailure {
-            stage: ProcessFailureStage::Terminate,
-            message: format!("{message}; process cleanup also failed: {error}"),
-        }),
-    };
+    let intended = ProcessTerminal::SupervisionFailed(ProcessFailure { stage, message });
+    let terminal = cleanup_terminal(intended, child.terminate_group_and_wait());
     report(terminal)
 }
 
@@ -364,13 +325,30 @@ fn terminate_and_finish(
     stdout_reader: thread::JoinHandle<ReaderResult>,
     stderr_reader: thread::JoinHandle<ReaderResult>,
 ) -> ProcessReport {
-    let terminal = match child.terminate_group_and_wait() {
-        Ok(_status) => intended,
-        Err(error) => {
-            ProcessTerminal::CleanupFailed(failure(ProcessFailureStage::Terminate, error))
-        }
-    };
+    let terminal = cleanup_terminal(intended, child.terminate_group_and_wait());
     finish(terminal, stdout_reader, stderr_reader)
+}
+
+fn cleanup_terminal(
+    intended: ProcessTerminal,
+    cleanup: std::io::Result<ExitStatus>,
+) -> ProcessTerminal {
+    match cleanup {
+        Ok(_) => intended,
+        Err(error) => {
+            tracing::error!(%error, "failed to settle supervised process");
+            let message = match intended {
+                ProcessTerminal::SupervisionFailed(primary) => {
+                    format!("{}; process cleanup failed: {error}", primary.message)
+                }
+                ProcessTerminal::ToolFailed(status) => format!("after tool exit {status}: {error}"),
+                ProcessTerminal::Cancelled => format!("after cancellation: {error}"),
+                ProcessTerminal::TimedOut => format!("after reaching the deadline: {error}"),
+                _ => error.to_string(),
+            };
+            ProcessTerminal::CleanupFailed(failure(ProcessFailureStage::Terminate, message))
+        }
+    }
 }
 
 fn finish(
@@ -380,18 +358,34 @@ fn finish(
 ) -> ProcessReport {
     let stdout = join_reader(stdout_reader, ProcessFailureStage::JoinStdout);
     let stderr = join_reader(stderr_reader, ProcessFailureStage::JoinStderr);
-    let terminal = if matches!(terminal, ProcessTerminal::CleanupFailed(_)) {
-        terminal
-    } else if let Some(failure) = stdout.failure.or(stderr.failure) {
-        ProcessTerminal::SupervisionFailed(failure)
-    } else {
-        terminal
-    };
+    let terminal = with_reader_failures(terminal, stdout.failure.into_iter().chain(stderr.failure));
     ProcessReport {
         terminal,
         stdout: stdout.output,
         stderr_tail: stderr.output,
     }
+}
+
+fn with_reader_failures(
+    mut terminal: ProcessTerminal,
+    failures: impl IntoIterator<Item = ProcessFailure>,
+) -> ProcessTerminal {
+    use std::fmt::Write as _;
+
+    for failure in failures {
+        match &mut terminal {
+            ProcessTerminal::CleanupFailed(primary)
+            | ProcessTerminal::SupervisionFailed(primary) => {
+                let _written = write!(
+                    primary.message,
+                    "; {:?}: {}",
+                    failure.stage, failure.message
+                );
+            }
+            _ => terminal = ProcessTerminal::SupervisionFailed(failure),
+        }
+    }
+    terminal
 }
 
 struct JoinedReader {
@@ -427,7 +421,7 @@ fn read_head(
     mut reader: impl Read,
     limit: usize,
     mut observer: impl FnMut(&[u8]) -> Result<(), String>,
-    stop: ProcessCancellation,
+    stop: CancellationSource,
 ) -> ReaderResult {
     let mut output = Vec::with_capacity(limit.min(READ_BUFFER_BYTES));
     let mut total_bytes = 0_usize;
@@ -490,14 +484,14 @@ pub(crate) fn redact_all(bytes: &[u8], patterns: Vec<(Vec<u8>, Vec<u8>)>) -> Vec
 
 #[cfg(test)]
 fn read_tail(reader: impl Read, limit: usize) -> ReaderResult {
-    read_tail_redacted(reader, limit, Vec::new(), ProcessCancellation::new())
+    read_tail_redacted(reader, limit, Vec::new(), CancellationSource::new())
 }
 
 fn read_tail_redacted(
     mut reader: impl Read,
     limit: usize,
     redactions: Vec<(Vec<u8>, Vec<u8>)>,
-    stop: ProcessCancellation,
+    stop: CancellationSource,
 ) -> ReaderResult {
     let mut redactor = redact::Redactor::new(redactions);
     let mut output = BoundedTail::new(limit);
@@ -561,7 +555,7 @@ mod tests {
             Cursor::new(b"abcdefghij"),
             4,
             |_| Ok(()),
-            super::ProcessCancellation::new(),
+            super::CancellationSource::new(),
         );
         assert_eq!(result.output.as_bytes(), b"abcd");
         assert_eq!(result.output.total_bytes(), 10);
@@ -584,7 +578,7 @@ mod tests {
             Cursor::new(b"stdout"),
             0,
             |_| Ok(()),
-            super::ProcessCancellation::new(),
+            super::CancellationSource::new(),
         );
         let tail = read_tail(Cursor::new(b"stderr"), 0);
         assert!(head.output.as_bytes().is_empty());
@@ -595,14 +589,14 @@ mod tests {
 
     #[test]
     fn read_failure_preserves_retained_bytes_and_identifies_the_pipe() {
-        let cancellation = super::ProcessCancellation::new();
+        let cancellation = super::CancellationSource::new();
         let result = read_head(
             FailingReader::default(),
             8,
             |_| Ok(()),
             cancellation.clone(),
         );
-        assert!(cancellation.is_cancelled());
+        assert!(cancellation.token().is_cancelled());
         assert_eq!(result.output.as_bytes(), b"abc");
         assert_eq!(result.output.total_bytes(), 3);
         assert!(matches!(
@@ -613,16 +607,39 @@ mod tests {
 
     #[test]
     fn stderr_read_failure_requests_supervision_stop() {
-        let cancellation = super::ProcessCancellation::new();
+        let cancellation = super::CancellationSource::new();
         let result = super::read_tail_redacted(
             FailingReader::default(),
             8,
             Vec::new(),
             cancellation.clone(),
         );
-        assert!(cancellation.is_cancelled());
+        assert!(cancellation.token().is_cancelled());
         assert!(
             matches!(result.failure, Some(failure) if failure.stage == ProcessFailureStage::ReadStderr)
+        );
+    }
+
+    #[test]
+    fn cleanup_failure_overrides_cancel_and_keeps_both_pipe_failures() {
+        let terminal = super::cleanup_terminal(
+            super::ProcessTerminal::Cancelled,
+            Err(io::Error::other("terminate failed")),
+        );
+        let terminal = super::with_reader_failures(
+            terminal,
+            [
+                super::failure(ProcessFailureStage::ReadStdout, "stdout failed"),
+                super::failure(ProcessFailureStage::ReadStderr, "stderr failed"),
+            ],
+        );
+        assert!(
+            matches!(terminal, super::ProcessTerminal::CleanupFailed(failure)
+                if failure.stage == ProcessFailureStage::Terminate
+                    && failure.message.contains("after cancellation: terminate failed")
+                    && failure.message.contains("stdout failed")
+                    && failure.message.contains("stderr failed")
+            )
         );
     }
 

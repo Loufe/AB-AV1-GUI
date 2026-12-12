@@ -25,7 +25,7 @@ The delivery target is the runnable alpha defined in [the alpha delivery scope](
 - No first-party unsafe Rust: ADR-005; engine-owned data-dir lock: ADR-008
 - Durable facts keyed by sampled content identity: ADR-019
 - Output promotion owned as a journaled transaction: ADR-020
-- One supervision kit for job cancellation and completion, not yet implemented: ADR-018
+- Shared job cancellation, completion, and worker ownership: ADR-018 and the [supervision contract](SUPERVISION.md)
 - Each media operation owned through the process supervisor, with the official CLI in its own process: ADR-021
 - Every V2 statistic survives as a V3 consumer, with richer evidence where collection allows; the consumer matrix and field dispositions are frozen (`docs/design/history-consumer-matrix.md`)
 - Collection budgets are development-time acceptance thresholds, never runtime mechanisms. A collector ships only when it measures under 5 percent of the search it informs on the benchmark corpus. Collection is event-driven, with no periodic resource sampling and no media or network I/O of its own; scan and startup collection add no process and no file read, and the compatibility probe waits for first claim (`docs/design/history-collection-budgets.md`)

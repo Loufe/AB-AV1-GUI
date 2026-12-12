@@ -1,25 +1,22 @@
 use std::{
-    marker::PhantomData,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender, TrySendError},
+        mpsc::{self, Sender},
     },
     thread,
-    time::Duration,
 };
 
 use super::{
     operation,
     types::{
-        CancelMode, EncodeRequest, JobReport, JobTerminal, RuntimeStartError, SearchOutcome,
-        SearchRequest, ShutdownError, StartJobError, Telemetry, WaitError,
+        EncodeRequest, JobTerminal, RuntimeStartError, SearchOutcome, SearchRequest, ShutdownError,
+        StartJobError, Telemetry,
     },
 };
-use crate::tools::MediaTools;
-
-const RUNTIME_COMMAND_CAPACITY: usize = 1;
-const RUNTIME_READY_CAPACITY: usize = 0;
+use crate::{
+    job::{Cancellation, CancellationSource, JobHandle, JobTask, Progress},
+    tools::MediaTools,
+};
 
 #[cfg(feature = "contract-test-fixture")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,138 +26,43 @@ pub enum FaultInjection {
     PanicAfterFirstProgress,
 }
 
-/// State of the single cancellation slot, scoped to one job's acquisition window.
-///
-/// A job acquires by setting `CancellationState::active` and only then installs
-/// its `CancellationHandle`. A shutdown racing into that window would otherwise
-/// snapshot an empty slot and silently lose the cancel. `CancelPending` records
-/// that intent so the handle is cancelled the instant it is installed. The
-/// active flag and slot share one mutex, so `finish_job` resets both atomically
-/// and a pending cancel cannot leak into a later, unrelated job.
-enum CancellationSlot {
-    Idle,
-    Installed(CancellationHandle),
-    CancelPending,
-}
+type JobSlot = Arc<Mutex<Option<CancellationSource>>>;
 
-struct RuntimeState {
-    accepting: AtomicBool,
-    cancellation: Mutex<CancellationState>,
-}
+struct OccupiedSlot(JobSlot);
 
-struct CancellationState {
-    active: bool,
-    slot: CancellationSlot,
-}
-
-impl RuntimeState {
-    fn new() -> Self {
-        Self {
-            accepting: AtomicBool::new(true),
-            cancellation: Mutex::new(CancellationState {
-                active: false,
-                slot: CancellationSlot::Idle,
-            }),
-        }
+impl Drop for OccupiedSlot {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
-
-    fn lock_cancellation(&self) -> std::sync::MutexGuard<'_, CancellationState> {
-        match self.cancellation.lock() {
-            Ok(state) => state,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-
-    fn try_acquire(&self) -> bool {
-        let mut state = self.lock_cancellation();
-        if state.active {
-            false
-        } else {
-            state.active = true;
-            true
-        }
-    }
-
-    fn finish_job(&self) {
-        let mut state = self.lock_cancellation();
-        state.active = false;
-        state.slot = CancellationSlot::Idle;
-    }
-
-    /// Install the acquiring job's handle. If a cancel raced in ahead of the
-    /// install (`CancelPending`), the freshly installed handle is cancelled at
-    /// once so the intent is not lost.
-    fn install_cancellation(&self, cancellation: &CancellationHandle) {
-        let mut state = self.lock_cancellation();
-        if matches!(&state.slot, CancellationSlot::CancelPending) {
-            cancellation.cancel(CancelMode::Force);
-        }
-        state.slot = CancellationSlot::Installed(cancellation.clone());
-    }
-
-    fn cancel_active(&self) {
-        let mut state = self.lock_cancellation();
-        match &state.slot {
-            CancellationSlot::Installed(cancellation) => cancellation.cancel(CancelMode::Force),
-            // No handle installed yet: only record the intent while a job is
-            // genuinely occupying its acquisition window (`active` is set
-            // before the handle is installed and cleared atomically with the
-            // slot in `finish_job`).
-            // Without an active job there is nothing to cancel, and arming here
-            // could otherwise cancel the next job that installs its handle.
-            CancellationSlot::Idle if state.active => {
-                state.slot = CancellationSlot::CancelPending;
-            }
-            CancellationSlot::Idle | CancellationSlot::CancelPending => {}
-        }
-    }
-}
-
-enum RuntimeCommand {
-    Search {
-        tools: MediaTools,
-        request: SearchRequest,
-        cancellation: crate::process_supervisor::ProcessCancellation,
-        telemetry: Arc<Mutex<Option<Telemetry>>>,
-        result: mpsc::Sender<JobReport<SearchOutcome>>,
-    },
-    Encode {
-        tools: MediaTools,
-        request: EncodeRequest,
-        cancellation: crate::process_supervisor::ProcessCancellation,
-        telemetry: Arc<Mutex<Option<Telemetry>>>,
-        result: mpsc::Sender<JobReport<()>>,
-        #[cfg(feature = "contract-test-fixture")]
-        fault: FaultInjection,
-    },
-    Shutdown,
 }
 
 pub struct AbAv1Runtime {
-    sender: SyncSender<RuntimeCommand>,
-    state: Arc<RuntimeState>,
+    sender: Option<Sender<JobTask>>,
+    active: JobSlot,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl AbAv1Runtime {
     pub fn start() -> Result<Self, RuntimeStartError> {
-        let (sender, receiver) = mpsc::sync_channel(RUNTIME_COMMAND_CAPACITY);
-        let (ready_tx, ready_rx) = mpsc::sync_channel(RUNTIME_READY_CAPACITY);
-        let state = Arc::new(RuntimeState::new());
-        let worker_state = Arc::clone(&state);
+        let (sender, receiver) = mpsc::channel::<JobTask>();
         let worker = thread::Builder::new()
             .name("crfty-ab-av1-runtime".into())
-            .spawn(move || runtime_thread(receiver, worker_state, ready_tx))
+            .spawn(move || {
+                while let Ok(task) = receiver.recv() {
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)).is_err() {
+                        tracing::error!("encoder job panicked before publishing its report");
+                    }
+                }
+            })
             .map_err(|error| {
                 RuntimeStartError(format!("failed to start ab-av1 runtime: {error}"))
             })?;
-
-        ready_rx.recv().map_err(|error| {
-            RuntimeStartError(format!("ab-av1 runtime did not initialize: {error}"))
-        })??;
         Ok(Self {
-            sender,
-            state,
+            sender: Some(sender),
+            active: JobSlot::default(),
             worker: Some(worker),
         })
     }
@@ -169,26 +71,18 @@ impl AbAv1Runtime {
         &self,
         tools: MediaTools,
         request: SearchRequest,
-    ) -> Result<JobHandle<SearchOutcome>, StartJobError> {
+    ) -> Result<JobHandle<JobTerminal<SearchOutcome>, Telemetry>, StartJobError> {
         validate_search_request(&request)?;
-        self.validate_and_acquire(&tools)?;
-        let (handle, cancellation, telemetry, result) = JobHandle::channels();
-        self.state.install_cancellation(&handle.cancellation);
-        self.send_job(RuntimeCommand::Search {
-            tools,
-            request,
-            cancellation,
-            telemetry,
-            result,
-        })?;
-        Ok(handle)
+        self.start_job(tools, move |tools, token, progress| {
+            operation::run_search(tools, request, token, progress)
+        })
     }
 
     pub fn start_encode(
         &self,
         tools: MediaTools,
         request: EncodeRequest,
-    ) -> Result<JobHandle<()>, StartJobError> {
+    ) -> Result<JobHandle<JobTerminal<()>, Telemetry>, StartJobError> {
         self.start_encode_inner(
             tools,
             request,
@@ -203,7 +97,7 @@ impl AbAv1Runtime {
         tools: MediaTools,
         request: EncodeRequest,
         fault: FaultInjection,
-    ) -> Result<JobHandle<()>, StartJobError> {
+    ) -> Result<JobHandle<JobTerminal<()>, Telemetry>, StartJobError> {
         self.start_encode_inner(tools, request, fault)
     }
 
@@ -212,20 +106,48 @@ impl AbAv1Runtime {
         tools: MediaTools,
         request: EncodeRequest,
         #[cfg(feature = "contract-test-fixture")] fault: FaultInjection,
-    ) -> Result<JobHandle<()>, StartJobError> {
+    ) -> Result<JobHandle<JobTerminal<()>, Telemetry>, StartJobError> {
         validate_encode_request(&request)?;
-        self.validate_and_acquire(&tools)?;
-        let (handle, cancellation, telemetry, result) = JobHandle::channels();
-        self.state.install_cancellation(&handle.cancellation);
-        self.send_job(RuntimeCommand::Encode {
-            tools,
-            request,
-            cancellation,
-            telemetry,
-            result,
-            #[cfg(feature = "contract-test-fixture")]
-            fault,
-        })?;
+        self.start_job(tools, move |tools, token, progress| {
+            operation::run_encode(
+                tools,
+                request,
+                token,
+                progress,
+                #[cfg(feature = "contract-test-fixture")]
+                fault,
+            )
+        })
+    }
+
+    fn start_job<T: Send + 'static>(
+        &self,
+        tools: MediaTools,
+        operation: impl FnOnce(MediaTools, Cancellation, Progress<Telemetry>) -> JobTerminal<T>
+        + Send
+        + 'static,
+    ) -> Result<JobHandle<JobTerminal<T>, Telemetry>, StartJobError> {
+        let sender = self.sender.as_ref().ok_or(StartJobError::ShuttingDown)?;
+        validate_tool("ab-av1", &tools.ab_av1)?;
+        validate_tool("ffmpeg", &tools.ffmpeg)?;
+        validate_tool("ffprobe", &tools.ffprobe)?;
+        let cancellation = CancellationSource::new();
+        {
+            let mut active = self
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if active.is_some() {
+                return Err(StartJobError::Busy);
+            }
+            *active = Some(cancellation.clone());
+        }
+        let slot = OccupiedSlot(Arc::clone(&self.active));
+        let (handle, task) = JobHandle::prepare(cancellation, move |token, progress| {
+            let _slot = slot;
+            operation(tools, token, progress)
+        });
+        sender.send(task).map_err(|_| StartJobError::ShuttingDown)?;
         Ok(handle)
     }
 
@@ -233,38 +155,16 @@ impl AbAv1Runtime {
         self.stop_and_join()
     }
 
-    fn validate_and_acquire(&self, tools: &MediaTools) -> Result<(), StartJobError> {
-        if !self.state.accepting.load(Ordering::Acquire) {
-            return Err(StartJobError::ShuttingDown);
-        }
-        validate_tool("ab-av1", &tools.ab_av1)?;
-        validate_tool("ffmpeg", &tools.ffmpeg)?;
-        validate_tool("ffprobe", &tools.ffprobe)?;
-        if self.state.try_acquire() {
-            Ok(())
-        } else {
-            Err(StartJobError::Busy)
-        }
-    }
-
-    fn send_job(&self, command: RuntimeCommand) -> Result<(), StartJobError> {
-        match self.sender.try_send(command) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => {
-                self.state.finish_job();
-                Err(StartJobError::Busy)
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                self.state.finish_job();
-                Err(StartJobError::ShuttingDown)
-            }
-        }
-    }
-
     fn stop_and_join(&mut self) -> Result<(), ShutdownError> {
-        self.state.accepting.store(false, Ordering::Release);
-        self.state.cancel_active();
-        let _result = self.sender.send(RuntimeCommand::Shutdown);
+        if let Some(cancellation) = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            cancellation.cancel();
+        }
+        self.sender.take();
         if let Some(worker) = self.worker.take() {
             worker
                 .join()
@@ -276,194 +176,10 @@ impl AbAv1Runtime {
 
 impl Drop for AbAv1Runtime {
     fn drop(&mut self) {
-        let _result = self.stop_and_join();
-    }
-}
-
-pub struct JobHandle<T> {
-    cancellation: CancellationHandle,
-    result: Receiver<JobReport<T>>,
-    telemetry: Arc<Mutex<Option<Telemetry>>>,
-    cancel_on_drop: bool,
-    marker: PhantomData<T>,
-}
-
-type JobChannels<T> = (
-    JobHandle<T>,
-    crate::process_supervisor::ProcessCancellation,
-    Arc<Mutex<Option<Telemetry>>>,
-    mpsc::Sender<JobReport<T>>,
-);
-
-impl<T> JobHandle<T> {
-    fn channels() -> JobChannels<T> {
-        let cancellation = crate::process_supervisor::ProcessCancellation::new();
-        let (result_tx, result_rx) = mpsc::channel();
-        let telemetry = Arc::new(Mutex::new(None));
-        (
-            Self {
-                cancellation: CancellationHandle {
-                    signal: cancellation.clone(),
-                },
-                result: result_rx,
-                telemetry: Arc::clone(&telemetry),
-                cancel_on_drop: true,
-                marker: PhantomData,
-            },
-            cancellation,
-            telemetry,
-            result_tx,
-        )
-    }
-
-    #[must_use]
-    pub fn latest_telemetry(&self) -> Option<Telemetry> {
-        match self.telemetry.lock() {
-            Ok(telemetry) => telemetry.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
+        if let Err(error) = self.stop_and_join() {
+            tracing::error!(%error, "encoder runtime shutdown failed");
         }
     }
-
-    pub fn cancellation_handle(&self) -> CancellationHandle {
-        self.cancellation.clone()
-    }
-
-    pub fn cancel(&self, mode: CancelMode) {
-        self.cancellation.cancel(mode);
-    }
-
-    pub fn wait(mut self) -> Result<JobReport<T>, WaitError> {
-        let report = self
-            .result
-            .recv()
-            .map_err(|error| WaitError(format!("ab-av1 runtime dropped the result: {error}")))?;
-        self.cancel_on_drop = false;
-        Ok(report)
-    }
-
-    /// Blocks up to `timeout` for the report; `Ok(None)` means the job is
-    /// still running when the timeout elapses.
-    pub(crate) fn recv_report(
-        &mut self,
-        timeout: Duration,
-    ) -> Result<Option<JobReport<T>>, WaitError> {
-        match self.result.recv_timeout(timeout) {
-            Ok(report) => {
-                self.cancel_on_drop = false;
-                Ok(Some(report))
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(WaitError(
-                "ab-av1 runtime dropped the result channel".to_owned(),
-            )),
-        }
-    }
-}
-
-impl<T> Drop for JobHandle<T> {
-    fn drop(&mut self) {
-        if self.cancel_on_drop {
-            self.cancellation.cancel(CancelMode::Force);
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct CancellationHandle {
-    signal: crate::process_supervisor::ProcessCancellation,
-}
-
-impl CancellationHandle {
-    pub fn cancel(&self, _mode: CancelMode) {
-        self.signal.cancel();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fixture() -> (Self, crate::process_supervisor::ProcessCancellation) {
-        let signal = crate::process_supervisor::ProcessCancellation::new();
-        (
-            Self {
-                signal: signal.clone(),
-            },
-            signal,
-        )
-    }
-}
-
-fn runtime_thread(
-    receiver: Receiver<RuntimeCommand>,
-    state: Arc<RuntimeState>,
-    ready: SyncSender<Result<(), RuntimeStartError>>,
-) {
-    if ready.send(Ok(())).is_err() {
-        return;
-    }
-
-    while let Ok(command) = receiver.recv() {
-        match command {
-            RuntimeCommand::Search {
-                tools,
-                request,
-                cancellation,
-                telemetry,
-                result,
-            } => {
-                let terminal = run_catching_panic(|| {
-                    operation::run_search(tools, request, cancellation, Arc::clone(&telemetry))
-                });
-                send_report(&state, result, telemetry, terminal);
-            }
-            RuntimeCommand::Encode {
-                tools,
-                request,
-                cancellation,
-                telemetry,
-                result,
-                #[cfg(feature = "contract-test-fixture")]
-                fault,
-            } => {
-                let terminal = run_catching_panic(|| {
-                    operation::run_encode(
-                        tools,
-                        request,
-                        cancellation,
-                        Arc::clone(&telemetry),
-                        #[cfg(feature = "contract-test-fixture")]
-                        fault,
-                    )
-                });
-                send_report(&state, result, telemetry, terminal);
-            }
-            RuntimeCommand::Shutdown => break,
-        }
-    }
-    state.accepting.store(false, Ordering::Release);
-}
-
-fn run_catching_panic<T>(job: impl FnOnce() -> JobTerminal<T>) -> JobTerminal<T> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
-        Ok(terminal) => terminal,
-        Err(_) => JobTerminal::Panicked {
-            cleanup_failure: None,
-        },
-    }
-}
-
-fn send_report<T>(
-    state: &RuntimeState,
-    result: mpsc::Sender<JobReport<T>>,
-    telemetry: Arc<Mutex<Option<Telemetry>>>,
-    terminal: JobTerminal<T>,
-) {
-    let final_telemetry = match telemetry.lock() {
-        Ok(telemetry) => telemetry.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    };
-    state.finish_job();
-    let _result = result.send(JobReport {
-        terminal,
-        final_telemetry,
-    });
 }
 
 fn validate_tool(name: &'static str, path: &std::path::Path) -> Result<(), StartJobError> {
@@ -519,69 +235,24 @@ mod tests {
 
     use crfty_core::DecodeMode;
 
-    use super::{
-        CancellationHandle, RuntimeState, validate_encode_request, validate_search_request,
-    };
+    use super::{validate_encode_request, validate_search_request};
     use crate::ab_av1::{EncodeRequest, SearchRequest};
 
     #[test]
-    fn cancel_during_acquisition_window_cancels_the_installed_handle() {
-        let state = RuntimeState::new();
-        // Acquisition flips `active` before the handle is installed.
-        assert!(state.try_acquire());
-        // Shutdown races into the window: no handle to snapshot yet.
-        state.cancel_active();
-        let (handle, receiver) = CancellationHandle::fixture();
-        assert!(!receiver.is_cancelled());
-        // Installing the handle observes the pending cancel and fires it at once.
-        state.install_cancellation(&handle);
-        assert!(receiver.is_cancelled());
-    }
-
-    #[test]
-    fn install_then_cancel_cancels_the_active_handle() {
-        let state = RuntimeState::new();
-        assert!(state.try_acquire());
-        let (handle, receiver) = CancellationHandle::fixture();
-        state.install_cancellation(&handle);
-        assert!(!receiver.is_cancelled());
-        state.cancel_active();
-        assert!(receiver.is_cancelled());
-    }
-
-    #[test]
-    fn cancel_with_no_active_job_does_not_arm_a_pending_cancel() {
-        let state = RuntimeState::new();
-        // No job has acquired, so there is nothing to cancel.
-        state.cancel_active();
-        let (handle, receiver) = CancellationHandle::fixture();
-        state.install_cancellation(&handle);
-        assert!(!receiver.is_cancelled());
-    }
-
-    #[test]
-    fn acquisition_is_exclusive_until_the_job_finishes() {
-        let state = RuntimeState::new();
-        assert!(state.try_acquire());
-        assert!(!state.try_acquire());
-
-        state.finish_job();
-
-        assert!(state.try_acquire());
-    }
-
-    #[test]
-    fn finish_job_clears_pending_cancel_so_it_cannot_leak() {
-        let state = RuntimeState::new();
-        assert!(state.try_acquire());
-        state.cancel_active();
-        // The job boundary must discard the pending cancel.
-        state.finish_job();
-        // A later acquisition installs its handle and must survive.
-        assert!(state.try_acquire());
-        let (handle, receiver) = CancellationHandle::fixture();
-        state.install_cancellation(&handle);
-        assert!(!receiver.is_cancelled());
+    fn closing_runtime_rejects_new_jobs() -> Result<(), Box<dyn std::error::Error>> {
+        let mut runtime = super::AbAv1Runtime::start()?;
+        runtime.stop_and_join()?;
+        let executable = std::env::current_exe()?;
+        let tools = crate::tools::MediaTools {
+            ab_av1: executable.clone(),
+            ffmpeg: executable.clone(),
+            ffprobe: executable,
+        };
+        assert!(matches!(
+            runtime.start_job(tools, |_, _, _| super::JobTerminal::Completed(())),
+            Err(super::StartJobError::ShuttingDown)
+        ));
+        Ok(())
     }
 
     #[test]

@@ -7,9 +7,9 @@ use super::{
 use super::{JobFailureKind, ProcessFailureKind};
 use crate::{
     failure::scrub_tail,
-    process_supervisor::{
-        self, ProcessCancellation, ProcessLimits, ProcessReport, ProcessTerminal,
-    },
+    ffmpeg_progress::{self, ProgressLines},
+    job::{Cancellation, Progress},
+    process_supervisor::{self, ProcessLimits, ProcessReport, ProcessTerminal},
     tools::MediaTools,
 };
 use crfty_core::DecodeMode;
@@ -20,15 +20,14 @@ use std::{
 };
 
 const STDERR_BYTES: usize = 64 * 1024;
-const PROGRESS_LINE_BYTES: usize = 4096;
 const KEYFRAME_INTERVAL: &str = "240";
 const PIXEL_FORMAT: &str = "yuv420p10le";
 
 pub(crate) fn run_search(
     tools: MediaTools,
     request: SearchRequest,
-    cancellation: ProcessCancellation,
-    telemetry: Arc<Mutex<Option<Telemetry>>>,
+    cancellation: Cancellation,
+    telemetry: Progress<Telemetry>,
 ) -> JobTerminal<SearchOutcome> {
     run_search_limited(tools, request, cancellation, telemetry, None, None)
 }
@@ -36,11 +35,14 @@ pub(crate) fn run_search(
 pub(crate) fn run_search_limited(
     tools: MediaTools,
     request: SearchRequest,
-    cancellation: ProcessCancellation,
-    telemetry: Arc<Mutex<Option<Telemetry>>>,
+    cancellation: Cancellation,
+    telemetry: Progress<Telemetry>,
     timeout: Option<Duration>,
     fixed_crf: Option<f32>,
 ) -> JobTerminal<SearchOutcome> {
+    if cancellation.is_cancelled() {
+        return JobTerminal::Cancelled;
+    }
     let temporary = match tempfile::Builder::new().prefix("crfty-search-").tempdir() {
         Ok(directory) => directory,
         Err(error) => {
@@ -51,7 +53,7 @@ pub(crate) fn run_search_limited(
     };
     let mut command = search_command(&tools, &request, temporary.path());
     if let Err(error) = tool_path::configure(&mut command, &tools, temporary.path()) {
-        return JobTerminal::Failed(JobFailure::new(error));
+        return close_search_workspace(temporary, JobTerminal::Failed(JobFailure::new(error)));
     }
     if let Some(crf) = fixed_crf {
         command
@@ -75,7 +77,7 @@ pub(crate) fn run_search_limited(
             let mut protocol = lock(&reader_protocol);
             protocol.push(bytes)?;
             if let Some(last) = &protocol.last {
-                *lock(&telemetry) = Some(Telemetry::Search(SearchTelemetry {
+                telemetry.publish(Telemetry::Search(SearchTelemetry {
                     completed_trials: protocol.trials,
                     last: last.clone(),
                 }));
@@ -106,6 +108,13 @@ pub(crate) fn run_search_limited(
         _ => process_failure(&report),
     };
     let terminal = diagnostic(terminal, &report, &labels);
+    close_search_workspace(temporary, terminal)
+}
+
+fn close_search_workspace(
+    temporary: tempfile::TempDir,
+    terminal: JobTerminal<SearchOutcome>,
+) -> JobTerminal<SearchOutcome> {
     match temporary.close() {
         Ok(()) => terminal,
         Err(error) => append_cleanup(
@@ -167,8 +176,8 @@ fn search_command(
 pub(crate) fn run_encode(
     tools: MediaTools,
     request: EncodeRequest,
-    cancellation: ProcessCancellation,
-    telemetry: Arc<Mutex<Option<Telemetry>>>,
+    cancellation: Cancellation,
+    telemetry: Progress<Telemetry>,
     #[cfg(feature = "contract-test-fixture")] fault: FaultInjection,
 ) -> JobTerminal<()> {
     // The coordinator pre-creates and owns its staging file; only an output
@@ -189,7 +198,7 @@ pub(crate) fn run_encode(
         move |bytes| {
             let mut state = lock(&reader_state);
             state.push(bytes)?;
-            *lock(&telemetry) = Some(Telemetry::Encode(state.update.clone()));
+            telemetry.publish(Telemetry::Encode(state.update.clone()));
             #[cfg(feature = "contract-test-fixture")]
             if fault == FaultInjection::PanicAfterFirstProgress && state.update.frame > 0 {
                 panic!("injected encode telemetry panic");
@@ -283,59 +292,37 @@ fn container_finishing(output: &std::path::Path) -> &'static [&'static str] {
 
 #[derive(Default)]
 struct EncodeProgress {
-    pending: Vec<u8>,
+    lines: ProgressLines,
     update: EncodeTelemetry,
-    saw_end: bool,
 }
 impl EncodeProgress {
     fn finish(&self) -> Result<(), String> {
-        if self.saw_end && self.pending.is_empty() {
-            Ok(())
-        } else {
-            Err("FFmpeg progress stream is incomplete".into())
-        }
+        self.lines.finish()
     }
+
     fn push(&mut self, bytes: &[u8]) -> Result<(), String> {
-        for &byte in bytes {
-            if self.saw_end {
-                return Err("FFmpeg wrote data after progress=end".into());
-            }
-            if byte != b'\n' {
-                if self.pending.len() >= PROGRESS_LINE_BYTES {
-                    return Err("FFmpeg progress line is too long".into());
+        self.lines.push(bytes, |key, value| {
+            match key {
+                "frame" => {
+                    self.update.frame = value
+                        .trim()
+                        .parse()
+                        .map_err(|_| "invalid FFmpeg frame count")?;
                 }
-                self.pending.push(byte);
-                continue;
-            }
-            let line =
-                std::str::from_utf8(&self.pending).map_err(|_| "invalid FFmpeg progress text")?;
-            if let Some((key, value)) = line.trim_end_matches('\r').split_once('=') {
-                match key {
-                    "frame" => {
-                        self.update.frame = value
-                            .trim()
-                            .parse()
-                            .map_err(|_| "invalid FFmpeg frame count")?
+                "fps" if value != "N/A" => {
+                    let fps: f32 = value.parse().map_err(|_| "invalid FFmpeg fps")?;
+                    if !fps.is_finite() || fps < 0.0 {
+                        return Err("invalid FFmpeg fps".into());
                     }
-                    "fps" if value != "N/A" => {
-                        let fps: f32 = value.parse().map_err(|_| "invalid FFmpeg fps")?;
-                        if !fps.is_finite() || fps < 0.0 {
-                            return Err("invalid FFmpeg fps".into());
-                        }
-                        self.update.fps = fps;
-                    }
-                    "out_time_us" if value != "N/A" => {
-                        let value: i64 = value.parse().map_err(|_| "invalid FFmpeg output time")?;
-                        self.update.position =
-                            Duration::from_micros(u64::try_from(value).unwrap_or_default());
-                    }
-                    "progress" if value == "end" => self.saw_end = true,
-                    _ => {}
+                    self.update.fps = fps;
                 }
+                "out_time_us" if value != "N/A" => {
+                    self.update.position = ffmpeg_progress::position(value)?;
+                }
+                _ => {}
             }
-            self.pending.clear();
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 fn process_failure<T>(report: &ProcessReport) -> JobTerminal<T> {
@@ -419,6 +406,7 @@ fn native_bytes(value: &std::ffi::OsStr) -> Vec<u8> {
 /// Any cleanup failure becomes the terminal kind so no caller retries over
 /// residue; the primary failure survives in the message and diagnostic.
 fn append_cleanup<T>(terminal: JobTerminal<T>, cleanup: String) -> JobTerminal<T> {
+    tracing::error!(%cleanup, "media operation cleanup failed");
     match terminal {
         JobTerminal::Failed(mut failure) => {
             failure.message = format!("{}; {cleanup}", failure.message);

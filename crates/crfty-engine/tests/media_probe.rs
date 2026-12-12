@@ -20,8 +20,8 @@ use crfty_core::{
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
     driver::DriverEvent,
+    job::CancellationSource,
     media::{MediaError, MediaInspector},
-    process_supervisor::ProcessCancellation,
 };
 
 const EVENT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -42,7 +42,7 @@ fn hung_probe_ends_at_the_deadline_with_its_descendants_dead() {
 
     let started = Instant::now();
     let error = inspector
-        .observe(&input, &ProcessCancellation::new())
+        .observe(&input, &CancellationSource::new().token())
         .expect_err("a hung probe must not observe");
     assert!(
         started.elapsed() < EVENT_TIMEOUT,
@@ -64,7 +64,7 @@ fn cancellation_interrupts_a_hung_probe_before_its_deadline() {
     fs::write(&input, vec![1_u8; 8192]).expect("input fixture");
     let heartbeat = input.with_extension("heartbeat");
     let inspector = MediaInspector::new(ffprobe);
-    let cancellation = ProcessCancellation::new();
+    let cancellation = CancellationSource::new();
     let canceller = {
         let cancellation = cancellation.clone();
         let heartbeat = heartbeat.clone();
@@ -76,7 +76,7 @@ fn cancellation_interrupts_a_hung_probe_before_its_deadline() {
 
     let started = Instant::now();
     let error = inspector
-        .observe(&input, &cancellation)
+        .observe(&input, &cancellation.token())
         .expect_err("a cancelled probe must not observe");
     assert!(matches!(error, MediaError::Cancelled), "{error}");
     assert!(
@@ -93,19 +93,19 @@ fn verification_returns_the_identity_or_a_typed_verdict() {
     let fixture = tempfile::tempdir().expect("fixture directory");
     let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
     let inspector = MediaInspector::new(ffprobe);
-    let cancellation = ProcessCancellation::new();
+    let cancellation = CancellationSource::new();
 
     let av1 = fixture.path().join("already-av1.mp4");
     fs::write(&av1, vec![1_u8; 8192]).expect("av1 fixture");
     let identity = inspector
-        .verify_av1(&av1, MINIMUM_OUTPUT_BYTES, &cancellation)
+        .verify_av1(&av1, MINIMUM_OUTPUT_BYTES, &cancellation.token())
         .expect("an AV1 output verifies");
     assert_eq!(identity.destructive.size, 8192);
 
     let h264 = fixture.path().join("plain.mkv");
     fs::write(&h264, vec![2_u8; 8192]).expect("h264 fixture");
     let error = inspector
-        .verify_av1(&h264, MINIMUM_OUTPUT_BYTES, &cancellation)
+        .verify_av1(&h264, MINIMUM_OUTPUT_BYTES, &cancellation.token())
         .expect_err("a non-AV1 output must not verify");
     assert!(
         matches!(
@@ -120,7 +120,7 @@ fn verification_returns_the_identity_or_a_typed_verdict() {
     let tiny = fixture.path().join("tiny-already-av1.mp4");
     fs::write(&tiny, vec![3_u8; 16]).expect("tiny fixture");
     let error = inspector
-        .verify_av1(&tiny, MINIMUM_OUTPUT_BYTES, &cancellation)
+        .verify_av1(&tiny, MINIMUM_OUTPUT_BYTES, &cancellation.token())
         .expect_err("a truncated output must not verify");
     assert!(
         matches!(
@@ -144,7 +144,7 @@ fn rejected_probe_carries_the_tool_diagnostic() {
     let inspector = MediaInspector::new(ffprobe);
 
     let error = inspector
-        .observe(&input, &ProcessCancellation::new())
+        .observe(&input, &CancellationSource::new().token())
         .expect_err("a rejected probe must not observe");
     let MediaError::Rejected { diagnostic } = &error else {
         panic!("expected a typed rejection: {error}");
@@ -555,7 +555,11 @@ fn output_verification_deadline_settles_descendants_and_returns_a_typed_timeout(
     let inspector = MediaInspector::new(ffprobe).with_probe_timeout(SHORT_PROBE_TIMEOUT);
     let started = Instant::now();
     let error = inspector
-        .verify_av1(&staging, MINIMUM_OUTPUT_BYTES, &ProcessCancellation::new())
+        .verify_av1(
+            &staging,
+            MINIMUM_OUTPUT_BYTES,
+            &CancellationSource::new().token(),
+        )
         .expect_err("deadline");
     assert!(
         matches!(error, MediaError::TimedOut { timeout, .. } if timeout == SHORT_PROBE_TIMEOUT)

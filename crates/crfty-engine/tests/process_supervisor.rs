@@ -4,12 +4,14 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::mpsc,
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use crfty_engine::job::{Cancellation, CancellationSource};
 use crfty_engine::process_supervisor::{
-    ProcessCancellation, ProcessFailureStage, ProcessLimits, ProcessTerminal, run,
+    ProcessFailureStage, ProcessLimits, ProcessReport, ProcessTerminal, run,
 };
 
 const LARGE_STREAM_BYTES: usize = 2 * 1024 * 1024;
@@ -18,14 +20,15 @@ const STDERR_LIMIT: usize = 263;
 
 #[test]
 fn large_streams_are_drained_concurrently_and_retained_deterministically() {
-    let fixture = fixture();
-    let report = run(
-        Command::new(fixture)
-            .arg("emit")
-            .arg(LARGE_STREAM_BYTES.to_string())
-            .arg(LARGE_STREAM_BYTES.to_string())
-            .arg("0"),
-        &ProcessCancellation::new(),
+    let report = supervised(
+        |command| {
+            command
+                .arg("emit")
+                .arg(LARGE_STREAM_BYTES.to_string())
+                .arg(LARGE_STREAM_BYTES.to_string())
+                .arg("0");
+        },
+        &CancellationSource::new().token(),
         limits(Some(Duration::from_secs(10))),
     );
 
@@ -50,14 +53,11 @@ fn large_streams_are_drained_concurrently_and_retained_deterministically() {
 
 #[test]
 fn reports_tool_failure_and_preserves_its_diagnostic_tail() {
-    let fixture = fixture();
-    let report = run(
-        Command::new(fixture)
-            .arg("emit")
-            .arg("8")
-            .arg("1024")
-            .arg("7"),
-        &ProcessCancellation::new(),
+    let report = supervised(
+        |command| {
+            command.arg("emit").arg("8").arg("1024").arg("7");
+        },
+        &CancellationSource::new().token(),
         limits(Some(Duration::from_secs(5))),
     );
 
@@ -77,11 +77,13 @@ fn reports_spawn_failure_without_panicking() {
         std::process::id(),
         unique_suffix()
     ));
-    let report = run(
-        &mut Command::new(missing),
-        &ProcessCancellation::new(),
-        limits(Some(Duration::from_secs(1))),
-    );
+    let report = bounded(move || {
+        run(
+            &mut Command::new(missing),
+            &CancellationSource::new().token(),
+            limits(Some(Duration::from_secs(1))),
+        )
+    });
 
     assert!(matches!(
         report.terminal,
@@ -92,10 +94,11 @@ fn reports_spawn_failure_without_panicking() {
 
 #[test]
 fn timeout_terminates_the_process_group() {
-    let fixture = fixture();
-    let report = run(
-        Command::new(fixture).arg("sleep"),
-        &ProcessCancellation::new(),
+    let report = supervised(
+        |command| {
+            command.arg("sleep");
+        },
+        &CancellationSource::new().token(),
         limits(Some(Duration::from_millis(100))),
     );
 
@@ -105,15 +108,14 @@ fn timeout_terminates_the_process_group() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn natural_leader_exit_cleans_a_descendant_that_kept_its_pipes() {
-    let fixture = fixture();
     let directory = test_directory("orphan-kept-pipes");
     fs::create_dir_all(&directory).expect("create process supervisor test directory");
     let heartbeat = directory.join("heartbeat");
-    let report = run(
-        Command::new(fixture)
-            .arg("orphan-heartbeat")
-            .arg(&heartbeat),
-        &ProcessCancellation::new(),
+    let report = supervised(
+        |command| {
+            command.arg("orphan-heartbeat").arg(&heartbeat);
+        },
+        &CancellationSource::new().token(),
         limits(Some(Duration::from_secs(5))),
     );
 
@@ -134,15 +136,14 @@ fn natural_leader_exit_cleans_a_descendant_that_kept_its_pipes() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn natural_leader_exit_cleans_a_descendant_that_closed_its_pipes() {
-    let fixture = fixture();
     let directory = test_directory("orphan-closed-pipes");
     fs::create_dir_all(&directory).expect("create process supervisor test directory");
     let heartbeat = directory.join("heartbeat");
-    let report = run(
-        Command::new(fixture)
-            .arg("orphan-closed-pipes")
-            .arg(&heartbeat),
-        &ProcessCancellation::new(),
+    let report = supervised(
+        |command| {
+            command.arg("orphan-closed-pipes").arg(&heartbeat);
+        },
+        &CancellationSource::new().token(),
         limits(Some(Duration::from_secs(5))),
     );
 
@@ -163,20 +164,18 @@ fn natural_leader_exit_cleans_a_descendant_that_closed_its_pipes() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn cancellation_terminates_the_native_process_tree_and_joins_readers() {
-    let fixture = fixture();
     let directory = test_directory("cancel-tree");
     fs::create_dir_all(&directory).expect("create process supervisor test directory");
     let heartbeat = directory.join("heartbeat");
-    let cancellation = ProcessCancellation::new();
+    let cancellation = CancellationSource::new();
     let worker_cancellation = cancellation.clone();
-    let worker_fixture = fixture.clone();
     let worker_heartbeat = heartbeat.clone();
     let worker = thread::spawn(move || {
-        run(
-            Command::new(worker_fixture)
-                .arg("spawn-heartbeat")
-                .arg(worker_heartbeat),
-            &worker_cancellation,
+        supervised(
+            |command| {
+                command.arg("spawn-heartbeat").arg(worker_heartbeat);
+            },
+            &worker_cancellation.token(),
             limits(Some(Duration::from_secs(10))),
         )
     });
@@ -199,10 +198,13 @@ fn cancellation_terminates_the_native_process_tree_and_joins_readers() {
 fn application_exit_terminates_its_running_job_tree() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let heartbeat = directory.path().join("exit-heartbeat");
-    let status = Command::new(fixture())
-        .arg("exit-with-running-tree")
-        .arg(&heartbeat)
-        .status()?;
+    let child_marker = heartbeat.clone();
+    let status = bounded(move || {
+        Command::new(fixture())
+            .arg("exit-with-running-tree")
+            .arg(child_marker)
+            .status()
+    })?;
     assert!(status.success());
     // Closing a Job requests termination asynchronously. Allow the request to
     // finish before checking that the descendant's heartbeat remains stopped.
@@ -218,15 +220,15 @@ fn application_exit_terminates_its_running_job_tree() -> Result<(), Box<dyn std:
 fn cancellation_settles_a_nested_job_tree() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let heartbeat = directory.path().join("nested-heartbeat");
-    let cancellation = ProcessCancellation::new();
+    let cancellation = CancellationSource::new();
     let worker_cancellation = cancellation.clone();
     let worker_heartbeat = heartbeat.clone();
     let worker = thread::spawn(move || {
-        run(
-            Command::new(fixture())
-                .arg("nested-job-heartbeat")
-                .arg(worker_heartbeat),
-            &worker_cancellation,
+        supervised(
+            |command| {
+                command.arg("nested-job-heartbeat").arg(worker_heartbeat);
+            },
+            &worker_cancellation.token(),
             limits(Some(Duration::from_secs(10))),
         )
     });
@@ -243,21 +245,133 @@ fn cancellation_settles_a_nested_job_tree() -> Result<(), Box<dyn std::error::Er
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn cancellation_before_spawn_has_no_side_effect() {
-    let fixture = fixture();
     let directory = test_directory("pre-cancel");
     fs::create_dir_all(&directory).expect("create process supervisor test directory");
     let heartbeat = directory.join("heartbeat");
-    let cancellation = ProcessCancellation::new();
+    let cancellation = CancellationSource::new();
     cancellation.cancel();
-    let report = run(
-        Command::new(fixture).arg("spawn-heartbeat").arg(&heartbeat),
-        &cancellation,
+    let report = supervised(
+        |command| {
+            command.arg("spawn-heartbeat").arg(&heartbeat);
+        },
+        &cancellation.token(),
         limits(Some(Duration::from_secs(1))),
     );
 
     assert_eq!(report.terminal, ProcessTerminal::Cancelled);
     assert!(!heartbeat.exists());
     fs::remove_dir_all(directory).expect("remove process supervisor test directory");
+}
+
+#[test]
+fn cancellation_remains_responsive_under_dual_pipe_pressure()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let marker = directory.path().join("drained");
+    let child_marker = marker.clone();
+    let source = CancellationSource::new();
+    let token = source.token();
+    let (finished, settled) = mpsc::sync_channel(1);
+    let worker = thread::spawn(move || {
+        finished.send(run(
+            Command::new(fixture())
+                .arg("flood")
+                .arg(child_marker)
+                .arg(LARGE_STREAM_BYTES.to_string()),
+            &token,
+            limits(Some(Duration::from_secs(10))),
+        ))
+    });
+    wait_for_file(&marker);
+    let started = Instant::now();
+    source.cancel();
+    let report = settled.recv_timeout(Duration::from_secs(3))?;
+    let settled_after = started.elapsed();
+    worker
+        .join()
+        .map_err(|_| "pipe pressure supervisor panicked")??;
+    assert_eq!(report.terminal, ProcessTerminal::Cancelled);
+    assert!(report.stdout.total_bytes() >= LARGE_STREAM_BYTES);
+    assert!(report.stderr_tail.total_bytes() >= LARGE_STREAM_BYTES);
+    assert_eq!(report.stdout.as_bytes().len(), STDOUT_LIMIT);
+    assert_eq!(report.stderr_tail.as_bytes().len(), STDERR_LIMIT);
+    eprintln!(
+        "cancel to settled under pressure: {settled_after:?}, drained stdout={} B stderr={} B",
+        report.stdout.total_bytes(),
+        report.stderr_tail.total_bytes()
+    );
+    assert!(settled_after < Duration::from_secs(1));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn descendant_in_a_new_session_can_hold_pipes_open_after_group_cancellation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let heartbeat = directory.path().join("heartbeat");
+    let release = directory.path().join("release");
+    let child_marker = heartbeat.clone();
+    let child_release = release.clone();
+    let source = CancellationSource::new();
+    let token = source.token();
+    let (finished, settled) = mpsc::sync_channel(1);
+    let worker = thread::spawn(move || {
+        finished.send(run(
+            Command::new(fixture())
+                .arg("spawn-session-escape")
+                .arg(child_marker)
+                .arg(child_release),
+            &token,
+            limits(Some(Duration::from_secs(10))),
+        ))
+    });
+    wait_for_file(&heartbeat);
+    source.cancel();
+    assert!(matches!(
+        settled.recv_timeout(Duration::from_millis(200)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    let before = fs::read(&heartbeat)?;
+    thread::sleep(Duration::from_millis(100));
+    assert_ne!(fs::read(&heartbeat)?, before);
+    fs::write(release, b"done")?;
+    assert_eq!(
+        settled.recv_timeout(Duration::from_secs(3))?.terminal,
+        ProcessTerminal::Cancelled
+    );
+    worker
+        .join()
+        .map_err(|_| "session escape supervisor panicked")??;
+    Ok(())
+}
+
+fn supervised(
+    configure: impl FnOnce(&mut Command),
+    cancellation: &Cancellation,
+    limits: ProcessLimits,
+) -> ProcessReport {
+    let mut command = Command::new(fixture());
+    configure(&mut command);
+    let cancellation = cancellation.clone();
+    bounded(move || run(&mut command, &cancellation, limits))
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "a process fixture must settle inside its outer deadline"
+)]
+fn bounded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (finished, settled) = mpsc::sync_channel(1);
+    let worker = thread::spawn(move || finished.send(work()));
+    let result = settled
+        .recv_timeout(Duration::from_secs(15))
+        .expect("process fixture did not settle");
+    worker
+        .join()
+        .expect("process fixture panicked")
+        .expect("fixture receiver disconnected");
+    result
 }
 
 fn limits(timeout: Option<Duration>) -> ProcessLimits {

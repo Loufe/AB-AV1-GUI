@@ -27,8 +27,7 @@ const CONTRACT_EXPECTED_FINISHED_ITEMS: u8 = 4;
 const CONTRACT_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 const NOISY_STDERR_BYTES: usize = 32 * 1024;
 use crfty_engine::ab_av1::{
-    AbAv1Runtime, EncodeRequest, FaultInjection, JobHandle, JobTerminal, SearchRequest,
-    StartJobError,
+    AbAv1Runtime, EncodeRequest, FaultInjection, JobTerminal, SearchRequest, StartJobError,
 };
 use crfty_engine::coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig};
 use crfty_engine::tools::MediaTools;
@@ -1400,7 +1399,7 @@ fn cancel_search_and_reuse(
     fs::copy(input, &cancel_input)?;
     let job = runtime.start_search(tools.clone(), search_request(&cancel_input))?;
     thread::sleep(Duration::from_millis(150));
-    job.cancel(crfty_engine::ab_av1::CancelMode::Force);
+    job.cancel();
     let report = job.wait()?;
     if report.terminal != JobTerminal::Cancelled {
         return Err(format!(
@@ -1469,7 +1468,7 @@ fn cancel_descendant_and_reuse(
     ) {
         return Err("runtime accepted a concurrent job".into());
     }
-    job.cancel(crfty_engine::ab_av1::CancelMode::Force);
+    job.cancel();
     let report = job.wait()?;
     if report.terminal != JobTerminal::Cancelled {
         return Err(format!("cancel returned the wrong terminal: {:?}", report.terminal).into());
@@ -1584,7 +1583,12 @@ fn encode_request(input: &Path, output: &Path) -> EncodeRequest {
     }
 }
 
-fn wait_for_telemetry<T>(job: &JobHandle<T>) -> Result<(), Box<dyn Error>> {
+fn wait_for_telemetry<T: Send + 'static>(
+    job: &crfty_engine::job::JobHandle<
+        crfty_engine::ab_av1::JobTerminal<T>,
+        crfty_engine::ab_av1::Telemetry,
+    >,
+) -> Result<(), Box<dyn Error>> {
     for _attempt in 0..500 {
         if job.latest_telemetry().is_some() {
             return Ok(());
@@ -1934,7 +1938,7 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
     );
     if blocked {
         wait_for_file(&input.with_extension("heartbeat"))?;
-        job.cancel(crfty_engine::ab_av1::CancelMode::Force);
+        job.cancel();
     }
     let report = job.wait()?;
     let expected = if blocked {

@@ -92,7 +92,7 @@ fn real_search_encode_cancel_panic_and_reuse() {
         );
         thread::sleep(Duration::from_millis(10));
     }
-    job.cancel(crfty_engine::ab_av1::CancelMode::Force);
+    job.cancel();
     assert_eq!(job.expect_report().terminal, JobTerminal::Cancelled);
     let stopped = fs::read(&marker).expect("heartbeat at settlement");
     thread::sleep(Duration::from_millis(150));
@@ -105,7 +105,7 @@ fn real_search_encode_cancel_panic_and_reuse() {
         .start_search(tools.clone(), search_request(&long))
         .expect("start cancellable search");
     thread::sleep(Duration::from_millis(200));
-    cancelled_search.cancel(crfty_engine::ab_av1::CancelMode::Force);
+    cancelled_search.cancel();
     assert_eq!(
         cancelled_search.expect_report().terminal,
         JobTerminal::Cancelled
@@ -139,7 +139,7 @@ fn real_search_encode_cancel_panic_and_reuse() {
         )
         .expect("start cancellable encode");
     wait_for_telemetry(&cancelled);
-    cancelled.cancel(crfty_engine::ab_av1::CancelMode::Force);
+    cancelled.cancel();
     assert_eq!(cancelled.expect_report().terminal, JobTerminal::Cancelled);
     assert!(!cancelled_output.exists());
 
@@ -327,13 +327,21 @@ fn real_coordinator_remuxes_av1_mp4_without_reencoding() {
 }
 
 trait ExpectReport<T> {
-    fn expect_report(self) -> crfty_engine::ab_av1::JobReport<T>;
+    fn expect_report(
+        self,
+    ) -> crfty_engine::job::JobReport<JobTerminal<T>, crfty_engine::ab_av1::Telemetry>;
 }
 
-impl<T> ExpectReport<T> for crfty_engine::ab_av1::JobHandle<T> {
+impl<T: Send + 'static> ExpectReport<T>
+    for crfty_engine::job::JobHandle<JobTerminal<T>, crfty_engine::ab_av1::Telemetry>
+{
     #[expect(clippy::expect_used, reason = "fixture setup")]
-    fn expect_report(self) -> crfty_engine::ab_av1::JobReport<T> {
-        self.wait().expect("receive adapter report")
+    fn expect_report(
+        mut self,
+    ) -> crfty_engine::job::JobReport<JobTerminal<T>, crfty_engine::ab_av1::Telemetry> {
+        self.recv_report(Duration::from_secs(60))
+            .expect("receive adapter report")
+            .expect("adapter report deadline")
     }
 }
 
@@ -530,7 +538,9 @@ fn encode_request(input: &Path, output: &Path, crf: f32, preset: u8) -> EncodeRe
     }
 }
 
-fn wait_for_telemetry<T>(job: &crfty_engine::ab_av1::JobHandle<T>) {
+fn wait_for_telemetry<T: Send + 'static>(
+    job: &crfty_engine::job::JobHandle<JobTerminal<T>, crfty_engine::ab_av1::Telemetry>,
+) {
     for _attempt in 0..6_000 {
         if job.latest_telemetry().is_some() {
             return;

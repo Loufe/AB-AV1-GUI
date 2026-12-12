@@ -102,15 +102,20 @@ impl std::error::Error for EngineStartError {}
 pub struct EngineRuntime {
     pub commands: UserCommandSender,
     pub events: mpsc::Receiver<DriverEvent>,
+    workers: RuntimeWorkers,
+    reconnect: Arc<Mutex<Option<mpsc::SyncSender<DriverEvent>>>>,
+    data_dir: PathBuf,
+    lock: Arc<crate::lock::DataLock>,
+}
+
+#[derive(Default)]
+struct RuntimeWorkers {
     driver: Option<DriverHandle>,
-    supervisor: Option<thread::JoinHandle<()>>,
+    supervisor: Option<thread::JoinHandle<Result<(), String>>>,
     event_forwarder: Option<thread::JoinHandle<()>>,
     analysis: Option<Arc<crate::analysis::AnalysisRuntime>>,
     runtime: Option<Arc<AbAv1Runtime>>,
-    reconnect: Arc<Mutex<Option<mpsc::SyncSender<DriverEvent>>>>,
-    recovery_cancellation: crate::process_supervisor::ProcessCancellation,
-    data_dir: PathBuf,
-    lock: Arc<crate::lock::DataLock>,
+    recovery: crate::job::CancellationSource,
 }
 
 impl EngineRuntime {
@@ -125,12 +130,22 @@ impl EngineRuntime {
         log_directory: Option<&Path>,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, EngineStartError> {
+        RuntimeWorkers::start(|workers| Self::start_inner(config, log_directory, wake, workers))
+    }
+
+    fn start_inner(
+        config: EngineConfig,
+        log_directory: Option<&Path>,
+        wake: impl Fn() + Send + 'static,
+        workers: &mut RuntimeWorkers,
+    ) -> Result<Self, EngineStartError> {
         config.execution.validate_base().map_err(|reason| {
             EngineStartError::Failed(format!("invalid engine execution settings: {reason}"))
         })?;
         let runtime = Arc::new(AbAv1Runtime::start().map_err(|error| {
             EngineStartError::Failed(format!("failed to start encoder: {error}"))
         })?);
+        workers.runtime = Some(Arc::clone(&runtime));
         // Unbounded by design: effects form a cycle — the driver emits them,
         // the supervisor turns them into commands submitted back into the
         // driver's bounded command channel — so a bound here could deadlock
@@ -138,13 +153,14 @@ impl EngineRuntime {
         // reducer, which serializes work through the session state and
         // dedups effects per batch, never by event rate.
         let (effect_tx, effect_rx) = mpsc::channel();
-        let mut driver = DriverHandle::start_with_effects(
+        let driver = DriverHandle::start_with_effects(
             &config.data_dir,
             &config.config_path,
             effect_tx,
             log_directory,
         )
         .map_err(map_driver_start)?;
+        let driver = workers.driver.insert(driver);
         let driver_events = driver.take_events().ok_or_else(|| {
             EngineStartError::Failed("driver event receiver is missing".to_owned())
         })?;
@@ -212,14 +228,13 @@ impl EngineRuntime {
         let degraded = startup_events
             .iter()
             .any(|event| matches!(event, DriverEvent::Degraded(_)));
-        let recovery_cancellation = crate::process_supervisor::ProcessCancellation::new();
         let recovered = if degraded {
             initial.durable
         } else {
             recover_startup(
                 &driver.commands,
                 recovery_probe.clone(),
-                &recovery_cancellation,
+                &workers.recovery.token(),
                 initial.durable,
             )
         };
@@ -277,15 +292,16 @@ impl EngineRuntime {
             .map_err(|error| {
                 EngineStartError::Failed(format!("failed to start event bridge: {error}"))
             })?;
+        workers.event_forwarder = Some(event_forwarder);
         // Replaced whole by the supervisor on every rediscovery; a session
         // snapshots it once at start and a probe result names the tools it
         // was taken on, so a swap mid-session can never mislabel anything.
         let tools_slot = Arc::new(Mutex::new(located));
         let internal_commands = driver.commands.clone();
         let supervisor_commands = internal_commands.clone();
-        let supervisor_runtime = Arc::clone(&runtime);
+        let supervisor_runtime = runtime;
         let supervisor_tools = Arc::clone(&tools_slot);
-        let supervisor_recovery = recovery_cancellation.clone();
+        let supervisor_recovery = workers.recovery.token();
         let lock = Arc::clone(&driver.lock);
         let supervisor_lock = Arc::clone(&lock);
         let data_dir = config.data_dir.clone();
@@ -300,11 +316,12 @@ impl EngineRuntime {
                     config,
                     supervisor_tools,
                     recovery::RecoveryWorker::new(recovery_probe, supervisor_recovery),
-                );
+                )
             })
             .map_err(|error| {
                 EngineStartError::Failed(format!("failed to start coordinator: {error}"))
             })?;
+        workers.supervisor = Some(supervisor);
         let analysis = crate::analysis::AnalysisRuntime::start(
             internal_commands.clone(),
             Arc::clone(&tools_slot),
@@ -312,21 +329,17 @@ impl EngineRuntime {
         .map_err(|error| {
             EngineStartError::Failed(format!("failed to start Analysis discovery: {error}"))
         })?;
+        workers.analysis = Some(Arc::clone(&analysis));
         Ok(Self {
             commands: UserCommandSender {
                 directory: data_dir.clone(),
                 lock: Arc::downgrade(&lock),
                 inner: internal_commands,
-                analysis: Arc::clone(&analysis),
+                analysis,
             },
             events: public_event_rx,
-            driver: Some(driver),
-            supervisor: Some(supervisor),
-            event_forwarder: Some(event_forwarder),
-            analysis: Some(analysis),
-            runtime: Some(runtime),
+            workers: std::mem::take(workers),
             reconnect,
-            recovery_cancellation,
             data_dir,
             lock,
         })
@@ -362,7 +375,24 @@ impl EngineRuntime {
     }
 
     pub fn shutdown(mut self) -> Result<(), EngineStartError> {
-        self.stop_and_join()
+        self.workers.stop_and_join()
+    }
+}
+
+impl RuntimeWorkers {
+    fn start<T>(
+        startup: impl FnOnce(&mut Self) -> Result<T, EngineStartError>,
+    ) -> Result<T, EngineStartError> {
+        let mut workers = Self::default();
+        match startup(&mut workers) {
+            Ok(result) => Ok(result),
+            Err(startup) => match workers.stop_and_join() {
+                Ok(()) => Err(startup),
+                Err(cleanup) => Err(EngineStartError::Failed(format!(
+                    "{startup}; startup cleanup failed: {cleanup}"
+                ))),
+            },
+        }
     }
 
     fn stop_and_join(&mut self) -> Result<(), EngineStartError> {
@@ -373,17 +403,26 @@ impl EngineRuntime {
         }
 
         let mut errors = Vec::new();
-        self.recovery_cancellation.cancel();
-        if let Some(driver) = &self.driver {
-            // The driver can already be gone after a fatal commit failure. Its
-            // disconnected effect channel also shuts the supervisor down.
-            if let Ok(reply) = driver
+        self.recovery.cancel();
+        let stop_driver_first = self.driver.as_ref().is_some_and(|driver| {
+            match driver
                 .commands
                 .submit(Command::System(SystemCommand::BeginShutdown))
-                && !matches!(reply, Reply::Accepted)
             {
-                tracing::error!(?reply, "engine did not accept shutdown");
+                Ok(Reply::Accepted) => false,
+                Ok(reply) => {
+                    errors.push(format!("engine did not accept shutdown: {reply:?}"));
+                    true
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "driver disconnected before engine shutdown");
+                    true
+                }
             }
+        });
+        if stop_driver_first && let Some(driver) = self.driver.take() {
+            // Closing the effect channel is the fallback stop signal for the supervisor.
+            collect(&mut errors, driver.shutdown());
         }
         if let Some(analysis) = self.analysis.take() {
             collect(
@@ -394,7 +433,10 @@ impl EngineRuntime {
         if let Some(supervisor) = self.supervisor.take() {
             collect(
                 &mut errors,
-                supervisor.join().map_err(|_| "job supervisor panicked"),
+                supervisor
+                    .join()
+                    .map_err(|_| "job supervisor panicked".to_owned())
+                    .and_then(std::convert::identity),
             );
         }
         if let Some(driver) = self.driver.take() {
@@ -582,7 +624,7 @@ impl UserCommandSender {
     }
 }
 
-impl Drop for EngineRuntime {
+impl Drop for RuntimeWorkers {
     fn drop(&mut self) {
         if let Err(error) = self.stop_and_join() {
             tracing::error!(%error, "Engine shutdown failed");
@@ -635,6 +677,76 @@ fn require_accepted(
 mod tests {
     use super::*;
 
+    const SETTLEMENT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+
+    fn inject_worker_failures(workers: &mut RuntimeWorkers) -> mpsc::Receiver<()> {
+        workers.supervisor = Some(thread::spawn(|| panic!("injected supervisor panic")));
+        let (ended, exited) = mpsc::sync_channel(1);
+        let stop = workers.recovery.token();
+        workers.event_forwarder = Some(thread::spawn(move || {
+            let deadline = std::time::Instant::now() + SETTLEMENT_DEADLINE;
+            while !stop.is_cancelled() && std::time::Instant::now() < deadline {
+                thread::park_timeout(std::time::Duration::from_millis(1));
+            }
+            if stop.is_cancelled() {
+                let _result = ended.send(());
+            }
+        }));
+        exited
+    }
+
+    #[test]
+    fn failed_startup_joins_remaining_workers_and_retains_both_errors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (ended, exited) = mpsc::sync_channel(1);
+        let result = RuntimeWorkers::start(|workers| {
+            ended
+                .send(inject_worker_failures(workers))
+                .map_err(|error| EngineStartError::Failed(error.to_string()))?;
+            Err::<(), _>(EngineStartError::Failed("injected spawn failure".into()))
+        });
+        assert!(matches!(result, Err(error)
+            if error.to_string().contains("injected spawn failure")
+                && error.to_string().contains("job supervisor panicked")));
+        exited.try_recv()?.try_recv()?;
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_joins_remaining_workers_after_one_join_fails()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut workers = RuntimeWorkers::default();
+        let exited = inject_worker_failures(&mut workers);
+        assert!(
+            matches!(workers.stop_and_join(), Err(error) if error.to_string().contains("job supervisor panicked"))
+        );
+        exited.try_recv()?;
+        assert!(workers.event_forwarder.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn drop_joins_remaining_workers_and_logs_join_failure() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::io::{Read, Seek};
+
+        let file = tempfile::tempfile()?;
+        let mut captured = file.try_clone()?;
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(Mutex::new(file))
+            .finish();
+        let mut workers = RuntimeWorkers::default();
+        let exited = inject_worker_failures(&mut workers);
+        tracing::subscriber::with_default(subscriber, || drop(workers));
+        exited.try_recv()?;
+        let mut messages = String::new();
+        captured.rewind()?;
+        captured.read_to_string(&mut messages)?;
+        assert!(messages.contains("Engine shutdown failed"));
+        assert!(messages.contains("job supervisor panicked"));
+        Ok(())
+    }
+
     #[test]
     fn runtime_retains_the_lock_after_the_driver_exits() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -645,7 +757,12 @@ mod tests {
             execution: ExecutionSettings::default(),
         };
         let mut engine = EngineRuntime::start(config.clone())?;
-        engine.driver.take().ok_or("missing driver")?.shutdown()?;
+        engine
+            .workers
+            .driver
+            .take()
+            .ok_or("missing driver")?
+            .shutdown()?;
         assert!(matches!(
             DriverHandle::start(&config.data_dir, &config.config_path),
             Err(DriverStartError::AlreadyRunning { .. })

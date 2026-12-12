@@ -1,7 +1,5 @@
 # Queue contract
 
-Status: shipped queue behaviour; History storage and job supervision replacements remain pending
-
 ## Ownership
 
 The synchronous driver owns application state. The pure reducer decides queue membership, order, job preparation, and terminal validity; the durable fold applies those decisions. The engine coordinator owns the session worker, media inspection, adapter calls, output settlement, and cancellation. The shell submits commands and forwards events. Queue selection, folder grouping, drag feedback, and focus belong to the frontend.
@@ -89,11 +87,11 @@ Stop After File changes `Running` to `StopAfterCurrent`. It sends no cancellatio
 
 Force Stop is accepted from `Running` or `StopAfterCurrent`. It sets `ForceStopping` and sends cancellation to the active run, or to session work when no run exists. The supervisor latches that intent: a probe, run scope, or adapter registered afterward observes it on registration. The worker awaits a report and output settlement rather than treating the request itself as completion. Both stopping states remain non-idle until `Finished` confirms there is no active item.
 
-The current cancellation registry connects three mechanisms: `ProcessCancellation` for supervised probes, the ab-av1 watch-channel handle for search and encode, and the remux cancellation handle. Supervised processes and remux use `ContainedChild`; Unix uses a process group and Windows a Job Object with hidden process creation. Cleanup terminates the containment unit and waits for the direct child, and supervised process readers are joined. This does not imply that a Unix parent reaps arbitrary grandchildren.
+Search, encode, remux, and direct probes observe the same kind of sticky cancellation signal. Search, encode, and remux each get a fresh source. The [supervision contract](SUPERVISION.md) defines terminal report precedence and who joins each worker.
 
 CRFty supervises quality search as an official ab-av1 CLI operation and encoding as a direct FFmpeg operation. Direct media and capability probes have deadlines and bounded captures; individual upstream internal probes remain opaque. The [probe boundary](AB_AV1_PROBES.md) and [containment contract](PROCESS_CONTAINMENT.md) record the guarantees and platform limits.
 
-A clean user cancellation records `Stopped` only with absent or safely abandoned output. A cleanup failure remains `Failed`; cancellation after promotion cannot authorize deletion of an identity-mismatched artifact. A completed and settled run can retain success even if Force Stop arrives during its final settlement. Shutdown force-cancels registered work and joins the session worker. [ADR-018, unify job cancellation and completion](adr/018-unify-job-cancellation-and-completion.md) selects the pending shared supervision implementation; [ADR-021, drive ab-av1 through an owned operation](adr/021-own-media-operation-processes.md) selects the pending dependency boundary.
+A clean user cancellation records `Stopped` only with absent or safely abandoned output. A cleanup failure remains `Failed`; cancellation after promotion cannot authorize deletion of an identity-mismatched artifact. A completed and settled run can retain success even if Force Stop arrives during its final settlement. Shutdown cancels registered work and joins the session worker before closing the driver.
 
 ## Restart and interrupted work
 

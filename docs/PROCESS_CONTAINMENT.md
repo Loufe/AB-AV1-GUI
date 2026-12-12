@@ -4,7 +4,7 @@ CRFty's direct processes and the ab-av1 adapter use the maintained [`process-wra
 
 ## Platform boundary
 
-On Unix, each contained leader starts a fresh process group. Termination signals the group and reaps the direct child. This does not let the application reap arbitrary grandchildren or contain a descendant that deliberately leaves the group.
+On Unix, each contained leader starts a fresh process group. Termination signals the group and reaps the direct child. A descendant that calls `setsid()` can escape that group. An escaped descendant holding an inherited pipe can delay the reader join until it closes the pipe. The [supervision contract](SUPERVISION.md#verification) describes the fixture that exercises this boundary.
 
 On Windows, process creation retains `CREATE_NO_WINDOW`. The dependency creates the child suspended, assigns it to an owned Job Object, and resumes it only after assignment. Its Tokio `KillOnDrop` marker enables the Job's kill-on-close limit, so Windows terminates its members if the application exits without running Rust destructors. Direct processes use the wrapper's custom-spawner API to retain a standard-library child and blocking pipes. A current-thread runtime owned on the blocking supervisor or remux thread drives the wrapper's asynchronous Job wait; it outlives the child.
 

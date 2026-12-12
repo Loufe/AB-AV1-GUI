@@ -10,10 +10,9 @@ use std::{
 use crfty_core::{Command, Effect, LocatedTools, Reply, RunId, SystemCommand, WorkerCommand};
 
 use crate::{
-    ab_av1::{AbAv1Runtime, CancelMode, CancellationHandle},
+    ab_av1::AbAv1Runtime,
     driver::CommandSender,
-    process_supervisor::ProcessCancellation,
-    remux::RemuxCancellationHandle,
+    job::{Cancellation, CancellationSource},
     tools::discovery,
 };
 
@@ -33,13 +32,13 @@ pub(super) struct ActiveCancellation {
 pub(super) struct CancellationState {
     force_stopping: bool,
     active: Option<ActiveRun>,
-    probe: Option<ProcessCancellation>,
+    probe: Option<CancellationSource>,
 }
 
 struct ActiveRun {
     run_id: RunId,
-    probes: ProcessCancellation,
-    adapter: Option<ActiveJobCancellation>,
+    probes: CancellationSource,
+    adapter: Option<CancellationSource>,
 }
 
 impl ActiveRun {
@@ -47,21 +46,6 @@ impl ActiveRun {
         self.probes.cancel();
         if let Some(adapter) = &self.adapter {
             adapter.cancel();
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(super) enum ActiveJobCancellation {
-    AbAv1(CancellationHandle),
-    Remux(RemuxCancellationHandle),
-}
-
-impl ActiveJobCancellation {
-    fn cancel(&self) {
-        match self {
-            Self::AbAv1(handle) => handle.cancel(CancelMode::Force),
-            Self::Remux(handle) => handle.cancel(),
         }
     }
 }
@@ -81,7 +65,7 @@ impl ActiveCancellation {
     /// its terminal outcome. The returned scope hands out the probe
     /// cancellation; there is no other way to obtain one inside a session.
     pub(super) fn begin_run(&self, run_id: RunId) -> RunScope<'_> {
-        let probes = ProcessCancellation::new();
+        let probes = CancellationSource::new();
         let mut state = self.lock();
         if state.force_stopping {
             probes.cancel();
@@ -94,7 +78,7 @@ impl ActiveCancellation {
         RunScope {
             cancellation: self,
             run_id,
-            probes,
+            probes: probes.token(),
         }
     }
 
@@ -109,15 +93,16 @@ impl ActiveCancellation {
         }
     }
 
-    fn set_adapter(&self, run_id: RunId, handle: Option<ActiveJobCancellation>) {
+    fn set_adapter(&self, run_id: RunId, handle: Option<CancellationSource>) {
         let mut state = self.lock();
-        let force_stopping = state.force_stopping;
         if let Some(run) = state.active.as_mut()
             && run.run_id == run_id
         {
             run.adapter = handle;
-            if force_stopping {
-                run.cancel();
+            if run.probes.token().is_cancelled()
+                && let Some(adapter) = &run.adapter
+            {
+                adapter.cancel();
             }
         }
     }
@@ -126,7 +111,7 @@ impl ActiveCancellation {
     /// it; the returned guard unregisters on drop.
     pub(super) fn register_probe(
         &self,
-        cancellation: &ProcessCancellation,
+        cancellation: &CancellationSource,
     ) -> ProbeRegistration<'_> {
         let mut state = self.lock();
         state.probe = Some(cancellation.clone());
@@ -173,21 +158,18 @@ impl ActiveCancellation {
 pub(super) struct RunScope<'a> {
     cancellation: &'a ActiveCancellation,
     run_id: RunId,
-    probes: ProcessCancellation,
+    probes: Cancellation,
 }
 
 impl RunScope<'_> {
     /// The cancellation every supervised probe in this run must be given.
-    pub(super) fn probes(&self) -> &ProcessCancellation {
+    pub(super) fn probes(&self) -> &Cancellation {
         &self.probes
     }
 
     /// Registers the in-flight adapter job; the registration lasts until
     /// the returned guard drops.
-    pub(super) fn register_adapter(
-        &self,
-        handle: ActiveJobCancellation,
-    ) -> AdapterRegistration<'_> {
+    pub(super) fn register_adapter(&self, handle: CancellationSource) -> AdapterRegistration<'_> {
         self.cancellation.set_adapter(self.run_id, Some(handle));
         AdapterRegistration {
             cancellation: self.cancellation,
@@ -223,6 +205,31 @@ impl Drop for ProbeRegistration<'_> {
     }
 }
 
+struct SessionWorker {
+    cancellation: ActiveCancellation,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl SessionWorker {
+    fn stop_and_join(&mut self) -> Result<(), &'static str> {
+        self.cancellation.force(None);
+        if let Some(worker) = self.worker.take() {
+            worker
+                .join()
+                .map_err(|_| "session worker panicked during join")?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SessionWorker {
+    fn drop(&mut self) {
+        if let Err(error) = self.stop_and_join() {
+            tracing::error!(%error, "session worker shutdown failed");
+        }
+    }
+}
+
 pub(super) fn supervise(
     effects: mpsc::Receiver<Effect>,
     commands: CommandSender,
@@ -230,31 +237,24 @@ pub(super) fn supervise(
     config: EngineConfig,
     tools_slot: Arc<Mutex<Option<LocatedTools>>>,
     mut recovery: RecoveryWorker,
-) {
-    let cancellation = ActiveCancellation::new();
-    let mut worker: Option<thread::JoinHandle<()>> = None;
+) -> Result<(), String> {
+    let mut session = SessionWorker {
+        cancellation: ActiveCancellation::new(),
+        worker: None,
+    };
     while let Ok(effect) = effects.recv() {
         match effect {
             Effect::StartWorker => {
-                if let Some(previous) = worker.take() {
-                    // A previous worker that is still winding down (e.g. the
-                    // session was force-stopped and restarted immediately)
-                    // would otherwise block this join for as long as its
-                    // current job keeps running. Force-cancel it first, the
-                    // same way StopDriver does; reset() below clears the
-                    // latch before the new worker starts.
-                    cancellation.force(None);
-                    if previous.join().is_err() {
-                        report_worker_crash(&commands, "previous session worker panicked");
-                        break;
-                    }
+                if let Err(error) = session.stop_and_join() {
+                    report_worker_crash(&commands, error);
+                    return Err(error.to_owned());
                 }
-                cancellation.reset();
+                session.cancellation.reset();
                 let worker_commands = commands.clone();
                 let worker_runtime = Arc::clone(&runtime);
                 let worker_config = config.clone();
                 let worker_tools = Arc::clone(&tools_slot);
-                let worker_cancellation = cancellation.clone();
+                let worker_cancellation = session.cancellation.clone();
                 let spawned = thread::Builder::new()
                     .name("crfty-session-worker".to_owned())
                     .spawn(move || {
@@ -282,17 +282,15 @@ pub(super) fn supervise(
                         }
                     });
                 match spawned {
-                    Ok(handle) => worker = Some(handle),
+                    Ok(handle) => session.worker = Some(handle),
                     Err(error) => {
-                        report_worker_crash(
-                            &commands,
-                            &format!("failed to spawn session worker: {error}"),
-                        );
-                        break;
+                        let error = format!("failed to spawn session worker: {error}");
+                        report_worker_crash(&commands, &error);
+                        return Err(error);
                     }
                 }
             }
-            Effect::KillActiveRun { run_id } => cancellation.force(run_id),
+            Effect::KillActiveRun { run_id } => session.cancellation.force(run_id),
             // Discovery is a handful of file-type checks, so it runs inline.
             // The slot is replaced before the reducer hears of the result, so
             // a session starting on the new report finds the new tools.
@@ -319,24 +317,17 @@ pub(super) fn supervise(
                 }
             }
             Effect::WriteSettings { .. } => {
-                report_worker_crash(
-                    &commands,
-                    "driver leaked a settings effect to the supervisor",
-                );
-                break;
+                let error = "driver leaked a settings effect to the supervisor";
+                report_worker_crash(&commands, error);
+                return Err(error.to_owned());
             }
             Effect::StopWorkers | Effect::StopDriver => break,
         }
     }
-    // Reached on StopDriver (already force-flagged) or when the driver died
-    // and the effect channel disconnected. Force-flag the worker again so
-    // the join below is a winding-down wait, never an hours-long encode.
-    cancellation.force(None);
-    if let Some(worker) = worker
-        && worker.join().is_err()
-    {
-        report_worker_crash(&commands, "session worker panicked during shutdown");
-    }
+    session.stop_and_join().map_err(|error| {
+        report_worker_crash(&commands, error);
+        error.to_owned()
+    })
 }
 
 fn report_worker_crash(commands: &CommandSender, message: &str) {
@@ -354,25 +345,24 @@ fn report_worker_crash(commands: &CommandSender, message: &str) {
 mod tests {
     use crfty_core::RunId;
 
-    use super::{ActiveCancellation, ActiveJobCancellation};
-    use crate::{ab_av1::CancellationHandle, process_supervisor::ProcessCancellation};
+    use super::{ActiveCancellation, CancellationSource};
 
     #[test]
     fn session_probe_registration_observes_latched_cancellation() {
         let cancellation = ActiveCancellation::new();
-        let probe = ProcessCancellation::new();
+        let probe = CancellationSource::new();
         let registration = cancellation.register_probe(&probe);
         cancellation.force(None);
-        assert!(probe.is_cancelled());
+        assert!(probe.token().is_cancelled());
         drop(registration);
-        let late = ProcessCancellation::new();
+        let late = CancellationSource::new();
         let late_registration = cancellation.register_probe(&late);
-        assert!(late.is_cancelled());
+        assert!(late.token().is_cancelled());
         drop(late_registration);
         cancellation.reset();
-        let fresh = ProcessCancellation::new();
+        let fresh = CancellationSource::new();
         let _fresh_registration = cancellation.register_probe(&fresh);
-        assert!(!fresh.is_cancelled());
+        assert!(!fresh.token().is_cancelled());
     }
 
     #[test]
@@ -381,8 +371,9 @@ mod tests {
         cancellation.force(None);
         let run = cancellation.begin_run(RunId(7));
         assert!(run.probes().is_cancelled());
-        let (handle, receiver) = CancellationHandle::fixture();
-        let _registration = run.register_adapter(ActiveJobCancellation::AbAv1(handle));
+        let handle = CancellationSource::new();
+        let receiver = handle.token();
+        let _registration = run.register_adapter(handle);
         assert!(receiver.is_cancelled());
     }
 
@@ -390,8 +381,9 @@ mod tests {
     fn force_reaches_the_active_run_probes_and_adapter_and_every_later_scope() {
         let cancellation = ActiveCancellation::new();
         let run = cancellation.begin_run(RunId(3));
-        let (handle, receiver) = CancellationHandle::fixture();
-        let registration = run.register_adapter(ActiveJobCancellation::AbAv1(handle));
+        let handle = CancellationSource::new();
+        let receiver = handle.token();
+        let registration = run.register_adapter(handle);
         assert!(!run.probes().is_cancelled());
 
         cancellation.force(Some(RunId(3)));
@@ -411,7 +403,10 @@ mod tests {
         let cancellation = ActiveCancellation::new();
         let run = cancellation.begin_run(RunId(3));
         cancellation.force(Some(RunId(9)));
+        let source = CancellationSource::new();
+        let _registration = run.register_adapter(source.clone());
         assert!(!run.probes().is_cancelled());
+        assert!(!source.token().is_cancelled());
     }
 
     #[test]

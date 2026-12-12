@@ -11,13 +11,14 @@ use crfty_core::{
 
 use crate::{
     ab_av1::{
-        AbAv1Runtime, EncodeRequest, JobFailureKind, JobHandle, JobReport, JobTerminal,
-        ProcessFailureKind, SearchRequest, Telemetry as AdapterTelemetry,
+        AbAv1Runtime, EncodeRequest, JobFailureKind, JobTerminal, ProcessFailureKind,
+        SearchRequest, Telemetry as AdapterTelemetry,
     },
     driver::CommandSender,
     failure::scrub_tail,
+    job::{JobHandle, JobReport},
     rate::{RateSample, RateTracker},
-    remux::{self, RemuxHandle, RemuxReport, RemuxRequest, RemuxTerminal},
+    remux::{self, RemuxRequest, RemuxTerminal},
     tools::MediaTools,
 };
 
@@ -26,7 +27,7 @@ use super::output_flow::{
 };
 use super::session::{JobServices, PhaseTracker, map_progress, publish_phase};
 use super::source::{SearchBoundary, assess_source, search_source_failure, source_failure};
-use super::supervision::{ActiveJobCancellation, RunScope};
+use super::supervision::RunScope;
 use super::telemetry::{
     crf_to_f32, encode_progress, encode_rate_sample, measurement, output_position, remux_progress,
     search_trial,
@@ -345,16 +346,30 @@ pub(super) fn run_remux(
             return Ok(());
         }
     };
-    let report = wait_for_remux_report(
+    tracker.enter(JobPhase::Remuxing);
+    let report = monitor(
         services.commands,
         job.spec.run_id,
         handle,
         services.run,
         tracker,
-        services.input_duration_ms.map(|duration| duration as f64),
+        (
+            JobPhase::Remuxing,
+            services.input_duration_ms.map(|duration| duration as f64),
+        ),
+        |update| {
+            Some((
+                remux_progress(*update),
+                Some(RateSample {
+                    frames: None,
+                    fps_gauge: None,
+                    work_done: update.position_ms as f64,
+                }),
+            ))
+        },
     );
     match report {
-        Ok(RemuxReport {
+        Ok(JobReport {
             terminal: RemuxTerminal::Completed(_),
             final_telemetry,
         }) => finish_successful_output(
@@ -366,7 +381,7 @@ pub(super) fn run_remux(
             final_telemetry.map(remux_progress),
             tracker,
         )?,
-        Ok(RemuxReport {
+        Ok(JobReport {
             terminal: RemuxTerminal::Cancelled,
             final_telemetry,
         }) => abandon_output(
@@ -383,7 +398,7 @@ pub(super) fn run_remux(
             ),
             tracker,
         )?,
-        Ok(RemuxReport {
+        Ok(JobReport {
             terminal: RemuxTerminal::Failed(failure),
             final_telemetry,
         }) => {
@@ -638,141 +653,95 @@ enum AdapterWork {
     Encode(Option<u64>),
 }
 
-fn wait_for_report<T>(
+fn wait_for_report<T: Send + 'static>(
     commands: &CommandSender,
     run_id: RunId,
-    mut handle: JobHandle<T>,
+    handle: JobHandle<JobTerminal<T>, AdapterTelemetry>,
     run: &RunScope<'_>,
     tracker: &mut PhaseTracker,
     work: AdapterWork,
-) -> Result<JobReport<T>, String> {
-    let (phase, total_work) = match work {
+) -> Result<JobReport<JobTerminal<T>, AdapterTelemetry>, String> {
+    let settings = match work {
         AdapterWork::Search { .. } => (JobPhase::Analyzing, None),
         AdapterWork::Encode(duration) => (JobPhase::Encoding, duration.map(|ms| ms as f64)),
     };
-    let _registration =
-        run.register_adapter(ActiveJobCancellation::AbAv1(handle.cancellation_handle()));
-    let started = Instant::now();
-    let mut rates = RateTracker::new(total_work);
-    let mut last_update = None;
-    let mut last_published = None;
-    loop {
-        match handle
-            .recv_report(ADAPTER_REPORT_POLL_INTERVAL)
-            .map_err(|error| error.to_string())?
-        {
-            Some(report) => {
-                return Ok(report);
+    monitor(
+        commands,
+        run_id,
+        handle,
+        run,
+        tracker,
+        settings,
+        |update| match (update, work) {
+            (AdapterTelemetry::Search(trial), AdapterWork::Search { target, started_at }) => {
+                Some((
+                    JobProgress::Search {
+                        target,
+                        started_at,
+                        last_trial: Some(search_trial(trial)),
+                    },
+                    None,
+                ))
             }
-            None => {
-                // Only a changed adapter value becomes a rate sample: the
-                // poll re-reads the latest value every interval, and feeding
-                // repeats would drag the window's slope down between the
-                // adapter's real updates.
-                if let Some(update) = handle.latest_telemetry()
-                    && last_update.as_ref() != Some(&update)
-                {
-                    let published = match (&update, work) {
-                        (
-                            AdapterTelemetry::Search(trial),
-                            AdapterWork::Search { target, started_at },
-                        ) => (
-                            JobProgress::Search {
-                                target,
-                                started_at,
-                                last_trial: Some(search_trial(trial)),
-                            },
-                            None,
-                            None,
-                        ),
-                        (AdapterTelemetry::Encode(encode), AdapterWork::Encode(_)) => {
-                            let elapsed = started.elapsed();
-                            rates.record(elapsed, &encode_rate_sample(encode));
-                            (
-                                output_position(encode),
-                                rates.fps_centi(),
-                                rates.eta_ms(elapsed),
-                            )
-                        }
-                        _ => {
-                            tracing::warn!("adapter reported progress for a different operation");
-                            last_update = Some(update);
-                            continue;
-                        }
-                    };
-                    last_update = Some(update);
-                    if last_published.as_ref() != Some(&published) {
-                        commands.publish_telemetry(Telemetry {
-                            run_id,
-                            sequence: tracker.next_sequence(),
-                            phase,
-                            progress: published.0.clone(),
-                            fps_centi: published.1,
-                            eta_ms: published.2,
-                        });
-                        last_published = Some(published);
-                    }
-                }
+            (AdapterTelemetry::Encode(encode), AdapterWork::Encode(_)) => {
+                Some((output_position(encode), Some(encode_rate_sample(encode))))
             }
-        }
-    }
+            _ => {
+                tracing::warn!("adapter reported progress for a different operation");
+                None
+            }
+        },
+    )
 }
 
-fn wait_for_remux_report(
+fn monitor<T: Send + 'static, P: Clone + PartialEq + Send + 'static>(
     commands: &CommandSender,
     run_id: RunId,
-    mut handle: RemuxHandle,
+    mut handle: JobHandle<T, P>,
     run: &RunScope<'_>,
     tracker: &mut PhaseTracker,
-    total_work: Option<f64>,
-) -> Result<RemuxReport, String> {
-    tracker.enter(JobPhase::Remuxing);
-    let _registration =
-        run.register_adapter(ActiveJobCancellation::Remux(handle.cancellation_handle()));
+    (phase, total_work): (JobPhase, Option<f64>),
+    map: impl Fn(&P) -> Option<(JobProgress, Option<RateSample>)>,
+) -> Result<JobReport<T, P>, String> {
+    let _registration = run.register_adapter(handle.cancellation_source());
     let started = Instant::now();
     let mut rates = RateTracker::new(total_work);
     let mut last_update = None;
     let mut last_published = None;
     loop {
-        match handle
+        if let Some(report) = handle
             .recv_report(ADAPTER_REPORT_POLL_INTERVAL)
             .map_err(|error| error.to_string())?
         {
-            Some(report) => return Ok(report),
-            None => {
-                if let Some(update) = handle.latest_telemetry()
-                    && last_update != Some(update)
-                {
-                    let elapsed = started.elapsed();
-                    // A remux reports no frame rate; only the position feeds
-                    // the window, so fps stays absent and the ETA works.
-                    rates.record(
-                        elapsed,
-                        &RateSample {
-                            frames: None,
-                            fps_gauge: None,
-                            work_done: update.position_ms as f64,
-                        },
-                    );
-                    last_update = Some(update);
-                    let published = (
-                        remux_progress(update),
-                        rates.fps_centi(),
-                        rates.eta_ms(elapsed),
-                    );
-                    if last_published.as_ref() != Some(&published) {
-                        commands.publish_telemetry(Telemetry {
-                            run_id,
-                            sequence: tracker.next_sequence(),
-                            phase: JobPhase::Remuxing,
-                            progress: published.0.clone(),
-                            fps_centi: published.1,
-                            eta_ms: published.2,
-                        });
-                        last_published = Some(published);
-                    }
-                }
-            }
+            return Ok(report);
+        }
+        let Some(update) = handle.latest_telemetry() else {
+            continue;
+        };
+        if last_update.as_ref() == Some(&update) {
+            continue;
+        }
+        let mapped = map(&update);
+        // Re-reading the same snapshot would flatten the measured rate between real updates.
+        last_update = Some(update);
+        let Some((progress, sample)) = mapped else {
+            continue;
+        };
+        let elapsed = started.elapsed();
+        if let Some(sample) = sample {
+            rates.record(elapsed, &sample);
+        }
+        let published = (progress, rates.fps_centi(), rates.eta_ms(elapsed));
+        if last_published.as_ref() != Some(&published) {
+            commands.publish_telemetry(Telemetry {
+                run_id,
+                sequence: tracker.next_sequence(),
+                phase,
+                progress: published.0.clone(),
+                fps_centi: published.1,
+                eta_ms: published.2,
+            });
+            last_published = Some(published);
         }
     }
 }

@@ -2,7 +2,7 @@
 //! Scan row, and output verification runs, plus the sampled content key.
 //!
 //! Every ffprobe invocation here is supervised: bounded by a deadline,
-//! reachable by a [`ProcessCancellation`], and settled (complete process
+//! reachable by a [`Cancellation`], and settled (complete process
 //! group, both pipes drained) before the call returns. There is no
 //! unsupervised probe path.
 
@@ -27,9 +27,8 @@ use crfty_core::{
 };
 use serde::Deserialize;
 
-use crate::process_supervisor::{
-    self, BoundedOutput, ProcessCancellation, ProcessLimits, ProcessTerminal,
-};
+use crate::job::Cancellation;
+use crate::process_supervisor::{self, BoundedOutput, ProcessLimits, ProcessTerminal};
 
 const CONTENT_KEY_SCHEMA: &[u8] = b"ck1";
 const CONTENT_KEY_TEXT_PREFIX: &str = "ck1:";
@@ -199,7 +198,7 @@ impl MediaInspector {
     pub fn observe(
         &self,
         path: &Path,
-        cancellation: &ProcessCancellation,
+        cancellation: &Cancellation,
     ) -> Result<MediaObservation, MediaError> {
         let path_hash = path_hash(path)?;
         let (metadata, identity, changed_ns) = self.inspect(path, cancellation)?;
@@ -217,7 +216,7 @@ impl MediaInspector {
     pub fn inspect_artifact(
         &self,
         path: &Path,
-        cancellation: &ProcessCancellation,
+        cancellation: &Cancellation,
     ) -> Result<ArtifactIdentity, MediaError> {
         self.inspect(path, cancellation)
             .map(|(_, identity, _)| identity)
@@ -227,7 +226,7 @@ impl MediaInspector {
         &self,
         path: &Path,
         minimum_size: u64,
-        cancellation: &ProcessCancellation,
+        cancellation: &Cancellation,
     ) -> Result<ArtifactIdentity, MediaError> {
         let size_bytes = std::fs::metadata(path)?.len();
         if size_bytes < minimum_size {
@@ -246,7 +245,7 @@ impl MediaInspector {
     fn inspect(
         &self,
         path: &Path,
-        cancellation: &ProcessCancellation,
+        cancellation: &Cancellation,
     ) -> Result<(VideoMeta, ArtifactIdentity, Option<FileTimeNs>), MediaError> {
         let before_probe = source_observation(path)?;
         let metadata = self.probe(path, before_probe.destructive.size, cancellation)?;
@@ -266,7 +265,7 @@ impl MediaInspector {
         &self,
         path: &Path,
         size_bytes: u64,
-        cancellation: &ProcessCancellation,
+        cancellation: &Cancellation,
     ) -> Result<VideoMeta, MediaError> {
         let mut command = Command::new(&self.ffprobe);
         command
@@ -475,7 +474,7 @@ pub(crate) fn timestamp_reliability(
 fn sampled_identity(
     path: &Path,
     header: &VideoMeta,
-    cancellation: &ProcessCancellation,
+    cancellation: &Cancellation,
 ) -> Result<(ArtifactIdentity, SourceObservation), MediaError> {
     if cancellation.is_cancelled() {
         return Err(MediaError::Cancelled);
@@ -607,7 +606,7 @@ fn hash_region(
     file: &mut std::fs::File,
     offset: u64,
     length: usize,
-    cancellation: &ProcessCancellation,
+    cancellation: &Cancellation,
 ) -> Result<(), MediaError> {
     file.seek(SeekFrom::Start(offset))?;
     let mut remaining = length;
@@ -790,7 +789,7 @@ mod tests {
     #[cfg(unix)]
     use super::path_hash;
     use super::{hash_native_path, sampled_identity, timestamp_reliability};
-    use crate::process_supervisor::ProcessCancellation;
+    use crate::job::CancellationSource;
 
     static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -900,7 +899,7 @@ mod tests {
                 audio: Vec::new(),
                 subtitle_count: 0,
             },
-            &ProcessCancellation::new(),
+            &CancellationSource::new().token(),
         )
         .expect("small content key");
         assert_eq!(
@@ -926,7 +925,7 @@ mod tests {
                 audio: Vec::new(),
                 subtitle_count: 0,
             },
-            &ProcessCancellation::new(),
+            &CancellationSource::new().token(),
         )
         .expect("large content key");
         assert_eq!(

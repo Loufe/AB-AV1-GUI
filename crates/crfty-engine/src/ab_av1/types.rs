@@ -93,23 +93,12 @@ impl JobFailure {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CancelMode {
-    Force,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum JobTerminal<T> {
     Completed(T),
     Failed(JobFailure),
     Cancelled,
     Panicked { cleanup_failure: Option<String> },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct JobReport<T> {
-    pub terminal: JobTerminal<T>,
-    pub final_telemetry: Option<Telemetry>,
 }
 
 macro_rules! message_error {
@@ -129,7 +118,6 @@ macro_rules! message_error {
 
 message_error!(RuntimeStartError);
 message_error!(ShutdownError);
-message_error!(WaitError);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartJobError {

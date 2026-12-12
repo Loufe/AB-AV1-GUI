@@ -10,8 +10,8 @@ use crfty_core::{
 
 use crate::{
     driver::CommandSender,
+    job::Cancellation,
     output::{MediaArtifactInspector, OutputManager},
-    process_supervisor::ProcessCancellation,
 };
 
 use super::{require_accepted, source::source_failure};
@@ -19,11 +19,11 @@ use crate::clock::now_millis;
 
 pub(super) struct RecoveryWorker {
     pub(super) ffprobe: Option<PathBuf>,
-    cancellation: ProcessCancellation,
+    cancellation: Cancellation,
 }
 
 impl RecoveryWorker {
-    pub(super) fn new(ffprobe: Option<PathBuf>, cancellation: ProcessCancellation) -> Self {
+    pub(super) fn new(ffprobe: Option<PathBuf>, cancellation: Cancellation) -> Self {
         Self {
             ffprobe,
             cancellation,
@@ -47,7 +47,7 @@ impl RecoveryWorker {
 pub(super) fn recover_startup(
     commands: &CommandSender,
     ffprobe: Option<PathBuf>,
-    cancellation: &ProcessCancellation,
+    cancellation: &Cancellation,
     mut state: DurableState,
 ) -> DurableState {
     let can_probe = ffprobe.is_some();

@@ -14,10 +14,9 @@ use serde::Deserialize;
 
 use super::MediaTools;
 use crate::{
+    job::{Cancellation, Progress},
     media::decoder_name,
-    process_supervisor::{
-        self, BoundedOutput, ProcessCancellation, ProcessLimits, ProcessTerminal,
-    },
+    process_supervisor::{self, BoundedOutput, ProcessLimits, ProcessTerminal},
 };
 
 /// Generous for a one-frame synthetic encode; anything slower is a binary
@@ -52,10 +51,7 @@ enum DecoderQuery {
     Cancelled,
 }
 
-pub(crate) fn probe_capabilities(
-    tools: &MediaTools,
-    cancellation: &ProcessCancellation,
-) -> ProbeOutcome {
+pub(crate) fn probe_capabilities(tools: &MediaTools, cancellation: &Cancellation) -> ProbeOutcome {
     let version = match run_step(
         version_command(tools),
         ToolCapability::FfprobeVersion,
@@ -114,9 +110,8 @@ pub(crate) fn probe_capabilities(
     }
 }
 
-fn verify_ab_av1(tools: &MediaTools, cancellation: &ProcessCancellation) -> StepResult {
+fn verify_ab_av1(tools: &MediaTools, cancellation: &Cancellation) -> StepResult {
     use crate::ab_av1::{JobTerminal, SearchRequest, operation::run_search_limited};
-    use std::sync::{Arc, Mutex};
     let capability = ToolCapability::AbAv1Json;
     let directory = match tempfile::tempdir() {
         Ok(directory) => directory,
@@ -153,7 +148,7 @@ fn verify_ab_av1(tools: &MediaTools, cancellation: &ProcessCancellation) -> Step
         tools.clone(),
         request,
         cancellation.clone(),
-        Arc::new(Mutex::new(None)),
+        Progress::new(),
         Some(STEP_TIMEOUT),
         Some(30.0),
     ) {
@@ -190,7 +185,7 @@ fn verify_ab_av1(tools: &MediaTools, cancellation: &ProcessCancellation) -> Step
 fn query_decoder(
     tools: &MediaTools,
     decoder: HardwareDecoder,
-    cancellation: &ProcessCancellation,
+    cancellation: &Cancellation,
 ) -> DecoderQuery {
     let mut command = Command::new(&tools.ffmpeg);
     command
@@ -285,7 +280,7 @@ fn ffmpeg_command(tools: &MediaTools) -> Command {
 fn run_step(
     mut command: Command,
     capability: ToolCapability,
-    cancellation: &ProcessCancellation,
+    cancellation: &Cancellation,
 ) -> StepResult {
     let report = process_supervisor::run(
         &mut command,

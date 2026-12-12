@@ -7,7 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-contract-test-fixture = ["process-wrap/std"]
+contract-test-fixture = ["process-wrap/std", "process-wrap/process-session"]
 
 [[bin]]
 name = "crfty-contract-fixture"

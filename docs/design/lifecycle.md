@@ -1,10 +1,8 @@
 # App lifecycle
 
-Status: design note; the cancellation section is pending the supervision unification recorded in ADR-018
-
 ## Purpose and boundary
 
-Startup, shutdown, cancellation, and the always-on guards. Related decisions: ADR-005 (no first-party unsafe), ADR-008 (data-directory lock), ADR-018 (unified job cancellation and completion, proposed).
+Startup, shutdown, cancellation, and the always-on guards. Related decisions: ADR-005 (no first-party unsafe), ADR-008 (data-directory lock), ADR-018 (unified job cancellation and completion).
 
 ## Startup order
 
@@ -24,7 +22,7 @@ Closing during active work prompts rather than hiding to a tray; there is no sys
 
 ## Cancellation
 
-The [Queue contract](../QUEUE.md#stopping-and-containment) owns shipped Stop After File, Force Stop, worker completion, and process-containment behaviour, including current cancellation limits. [ADR-018, unify job cancellation and completion](../adr/018-unify-job-cancellation-and-completion.md) selects the pending supervision replacement.
+Force Stop requests sticky cancellation for the active work and applies it to a child that registers after the request. Workers report completion after their process and operation cleanup. Shutdown waits for the owned workers, and partial startup follows the same cleanup order. The [supervision contract](../SUPERVISION.md) defines report precedence and join ownership. The [queue contract](../QUEUE.md#stopping-and-containment) defines Stop After File and Force Stop at the reducer boundary.
 
 ## Interrupted work
 
@@ -34,7 +32,7 @@ A definitive preparation rejection records its reason as an internal failure bef
 
 ## Containment and guards
 
-- The ab-av1 adapter runs inside `catch_unwind` because upstream contains production unwrap sites; panic recovery cancels children, reconciles staging, and reports worker failure. A driver panic stays fatal and relies on write-ahead recovery.
+- Job workers distinguish a missing report from ordinary cancellation. The session worker reports infrastructure failure and settles staging through the output transaction. A driver panic stays fatal and relies on write-ahead recovery.
 - Logging initializes before replay. A failing log sink reports once to stderr and the app keeps running: logging must never abort work.
 - During a session, Linux holds a logind idle inhibitor and Windows uses `keepawake`. The display may still turn off.
 - **View releases on GitHub** in Settings opens the releases page in the system browser.

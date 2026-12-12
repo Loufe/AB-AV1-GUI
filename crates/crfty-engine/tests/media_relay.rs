@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg(feature = "contract-test-fixture")]
-use crfty_engine::process_supervisor::{ProcessCancellation, ProcessLimits, ProcessTerminal, run};
+use crfty_engine::job::CancellationSource;
+use crfty_engine::process_supervisor::{ProcessLimits, ProcessTerminal, run};
 use std::{fs, process::Command, time::Duration};
 
 #[test]
@@ -17,7 +18,7 @@ fn relay_preserves_tool_output_and_exit_status() -> Result<(), Box<dyn std::erro
             "CRFTY_RELAY_FFMPEG",
             env!("CARGO_BIN_EXE_crfty-contract-fixture"),
         ),
-        &ProcessCancellation::new(),
+        &CancellationSource::new().token(),
         ProcessLimits::new(Some(Duration::from_secs(10)), 1024, 1024),
     );
     assert!(
