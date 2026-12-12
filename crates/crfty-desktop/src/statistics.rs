@@ -22,14 +22,7 @@ pub(crate) struct StatisticsView {
 
 impl StatisticsView {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
-        let area = ui.available_rect_before_wrap();
-        let width = area
-            .width()
-            .min(104. * ui.text_style_height(&egui::TextStyle::Body));
-        let bounds = egui::Rect::from_center_size(area.center(), egui::vec2(width, area.height()));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
-            self.contents(ui, model, actions)
-        });
+        ui.scope(|ui| self.contents(ui, model, actions));
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
@@ -104,10 +97,14 @@ impl StatisticsView {
                 return;
             }
         };
+        let bottom = ui.available_rect_before_wrap().bottom();
+        crate::ui::report_style(ui);
         egui::ScrollArea::vertical()
             .id_salt(("statistics", is_imported))
             .show(ui, |ui| {
-                ui.push_id(is_imported, |ui| show_results(ui, data, is_imported));
+                ui.push_id(is_imported, |ui| {
+                    show_results(ui, data, is_imported, bottom)
+                });
             });
     }
 
@@ -129,42 +126,101 @@ impl StatisticsView {
     }
 }
 
-fn show_results(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool) {
+struct Dashboard {
+    paired: bool,
+    trend: f32,
+    histogram: f32,
+    table_gap: f32,
+}
+
+impl Dashboard {
+    fn fit(size: egui::Vec2, line: f32, control: f32, gap: f32) -> Self {
+        let paired = size.y < line * 29.;
+        let overhead = control * 3.25;
+        let chart = if paired {
+            size.y - line * 9. - overhead
+        } else {
+            (size.y - gap) / 2. - overhead
+        };
+        let histogram = chart.min(size.x * 0.25).min(line * 23.).max(control * 3.5);
+        let trend = if paired {
+            histogram
+        } else {
+            (size.y - histogram - overhead * 2. - gap)
+                .min(size.x * 0.42)
+                .max(control * 3.5)
+        };
+        let table_gap = if paired {
+            (size.y - histogram - overhead - line * 7.8) / 5.
+        } else {
+            (histogram + overhead - line * 14.) / 9.
+        };
+        Self {
+            paired,
+            trend,
+            histogram,
+            table_gap: table_gap.clamp(gap, line * 2.),
+        }
+    }
+}
+
+fn show_results(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool, bottom: f32) {
     let p = palette(ui);
+    let other_files =
+        data.imported_analyzed > 0 || data.remuxed_files > 0 || data.not_worthwhile_files > 0;
+    let recorded = !imported && data.runs != crfty_core::RunTotals::default();
     if data.converted_files > 0 {
         summary(ui, data, imported);
+        let footer = (u8::from(other_files) + u8::from(recorded)) as f32
+            * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y);
+        let layout = Dashboard::fit(
+            egui::vec2(
+                ui.available_width(),
+                bottom - ui.next_widget_position().y - footer,
+            ),
+            ui.text_style_height(&egui::TextStyle::Body),
+            ui.spacing().interact_size.y,
+            ui.spacing().item_spacing.y,
+        );
         let measured = data.reduction_percent.is_some();
-        let tall =
-            ui.ctx().content_rect().height() >= ui.text_style_height(&egui::TextStyle::Body) * 40.;
-        let trend = !data.cumulative_reduction.is_empty();
-        let pair_charts = !tall && measured && data.cumulative_reduction.len() > 1;
-        if trend && !pair_charts {
-            panel(ui, |ui| cumulative(ui, data, true));
-        }
-        if pair_charts {
+        let paired = layout.paired && measured && data.cumulative_reduction.len() > 1;
+        if paired {
             ui.columns(2, |cells| {
                 if let [left, right] = cells {
-                    panel(left, |ui| cumulative(ui, data, false));
-                    panel(right, |ui| distribution(ui, data));
+                    panel(left, |ui| cumulative(ui, data, layout.trend));
+                    panel(right, |ui| distribution(ui, data, layout.histogram));
                 }
             });
+        } else if !data.cumulative_reduction.is_empty() {
+            panel(ui, |ui| cumulative(ui, data, layout.trend));
         }
+        let quality = |ui: &mut egui::Ui| {
+            ui.spacing_mut().item_spacing.y = layout.table_gap;
+            quality_table(ui, data);
+        };
+        let sources = |ui: &mut egui::Ui| {
+            ui.spacing_mut().item_spacing.y = layout.table_gap;
+            codecs(ui, data);
+        };
         ui.columns(2, |cells| {
             if let [left, right] = cells {
-                if measured && !pair_charts {
-                    panel(left, |ui| distribution(ui, data));
-                    panel(right, |ui| quality_table(ui, data));
-                    panel(right, |ui| codecs(ui, data));
+                if measured && !paired {
+                    panel(right, quality);
+                    align_panels(
+                        left,
+                        right,
+                        |ui| distribution(ui, data, layout.histogram),
+                        sources,
+                    );
+                } else if measured || data.crf.is_some() || !data.quality.is_empty() {
+                    align_panels(left, right, quality, sources);
                 } else {
-                    if measured || data.crf.is_some() || !data.quality.is_empty() {
-                        panel(left, |ui| quality_table(ui, data));
-                    }
-                    panel(right, |ui| codecs(ui, data));
+                    panel(left, sources);
                 }
             }
         });
     }
-    if data.imported_analyzed > 0 || data.remuxed_files > 0 || data.not_worthwhile_files > 0 {
+    if other_files {
         ui.horizontal_wrapped(|ui| {
             ui.strong("Other files");
             if data.imported_analyzed > 0 {
@@ -186,7 +242,7 @@ fn show_results(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool) {
             }
         });
     }
-    if !imported && data.runs != crfty_core::RunTotals::default() {
+    if recorded {
         let runs = &data.runs;
         ui.horizontal_wrapped(|ui| {
             ui.strong("Recorded runs");
@@ -219,9 +275,13 @@ fn codecs(ui: &mut egui::Ui, data: &StatisticsPayload) {
     let mut row = |name: String, count: u32| {
         let fraction = f64::from(count) / f64::from(data.converted_files);
         ui.horizontal(|ui| {
-            ui.add_sized(
-                [em * 5., em],
-                egui::Label::new(name).truncate().halign(egui::Align::LEFT),
+            ui.allocate_ui_with_layout(
+                egui::vec2(em * 5., em),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(em * 5.);
+                    ui.add(egui::Label::new(name).truncate());
+                },
             );
             let width = (ui.available_width() - em * 10.).max(em);
             let (rect, _) =
@@ -328,14 +388,41 @@ fn quality_table(ui: &mut egui::Ui, data: &StatisticsPayload) {
     }
 }
 
-fn panel(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+fn panel_frame(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::group(ui.style())
         .fill(palette(ui).surface)
         .inner_margin(ui.spacing().window_margin)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            contents(ui);
-        });
+}
+
+fn panel(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    panel_frame(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        contents(ui);
+    });
+}
+
+// The two columns can have different starting positions and variable row counts.
+fn align_panels(
+    left: &mut egui::Ui,
+    right: &mut egui::Ui,
+    first: impl FnOnce(&mut egui::Ui),
+    second: impl FnOnce(&mut egui::Ui),
+) {
+    let mut a = panel_frame(left).begin(left);
+    let mut b = panel_frame(right).begin(right);
+    first(&mut a.content_ui);
+    second(&mut b.content_ui);
+    let bottom = a
+        .content_ui
+        .min_rect()
+        .bottom()
+        .max(b.content_ui.min_rect().bottom());
+    for ui in [&mut a.content_ui, &mut b.content_ui] {
+        ui.set_width(ui.available_width());
+        ui.expand_to_include_y(bottom);
+    }
+    a.end(left);
+    b.end(right);
 }
 
 fn overall_reduction(input: u64, saved: i64) -> Option<f64> {
@@ -419,17 +506,12 @@ fn summary(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool) {
         ),
     ];
     panel(ui, |ui| {
-        let narrow = ui.available_width() < ui.text_style_height(&egui::TextStyle::Heading) * 43.;
+        let size = crate::ui::metric_size(ui, metrics.len());
         ui.columns(metrics.len(), |cells| {
             for (cell, (title, value, color, tip)) in cells.iter_mut().zip(metrics) {
                 cell.colored_label(p.muted, title).on_hover_text(tip);
                 let number = egui::RichText::new(value).color(color);
-                cell.label(if narrow {
-                    number.strong()
-                } else {
-                    number.heading()
-                })
-                .on_hover_text(tip);
+                cell.label(number.size(size)).on_hover_text(tip);
             }
         });
         if data.sized_converted_files < data.converted_files {
@@ -456,25 +538,9 @@ fn grid_step(minimum: f64) -> f64 {
         .unwrap_or(minimum)
 }
 
-fn chart_height(viewport: f32, width: f32, control: f32, full_width: bool) -> f32 {
-    let base = viewport * 0.20;
-    let desired = if full_width {
-        base + (viewport - control * 28.).max(0.) * 0.35
-    } else {
-        base
-    };
-    desired.min(width * 0.34).max(control * 3.5)
-}
-
-fn plot(ui: &egui::Ui, id: &'static str, full_width: bool) -> Plot<'static> {
-    let height = chart_height(
-        ui.ctx().content_rect().height(),
-        ui.available_width(),
-        ui.spacing().interact_size.y,
-        full_width,
-    );
-    let intervals =
-        f64::from((height / ui.text_style_height(&egui::TextStyle::Body) - 1.5) / 1.8).max(2.);
+fn plot(ui: &egui::Ui, id: &'static str, height: f32) -> Plot<'static> {
+    let intervals = f64::from((height / ui.text_style_height(&egui::TextStyle::Body) - 1.5) / 1.8)
+        .clamp(2., 8.);
     Plot::new(id)
         .height(height)
         .allow_scroll(false)
@@ -498,7 +564,7 @@ fn day_label(days: i64) -> String {
     calendar_day(days).map_or_else(String::new, |date| date.to_string())
 }
 
-fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload, full_width: bool) {
+fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload, height: f32) {
     let accent = if statistics.total_reduction_bytes < 0 {
         palette(ui).warning
     } else {
@@ -537,7 +603,7 @@ fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload, full_width: boo
                 .first()
                 .zip(series.last())
                 .map(|(start, end)| start.epoch_day..=end.epoch_day);
-            plot(ui, "cumulative-size", full_width)
+            plot(ui, "cumulative-size", height)
                 .y_axis_label("GB")
                 .x_grid_spacer(egui_plot::uniform_grid_spacer(move |axis| {
                     let days = ((axis.bounds.1 - axis.bounds.0) / dates).ceil().max(1.);
@@ -606,7 +672,7 @@ fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload, full_width: boo
     }
 }
 
-fn distribution(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
+fn distribution(ui: &mut egui::Ui, statistics: &StatisticsPayload, height: f32) {
     let p = palette(ui);
     ui.horizontal_wrapped(|ui| {
         ui.strong("Files by size reduction");
@@ -638,7 +704,7 @@ fn distribution(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
     };
     let show_counts =
         peak.to_string().len() as f32 * em * 0.52 < (ui.available_width() - em * 4.) / 10.;
-    plot(ui, "size-distribution", false)
+    plot(ui, "size-distribution", height)
         .include_y(f64::from(peak.max(1)) * 1.3)
         .include_x(0.)
         .include_x(100.)
@@ -746,11 +812,16 @@ mod tests {
     }
 
     #[test]
-    fn chart_height_tracks_available_space_and_limits_tall_narrow_plots() {
-        assert_eq!(chart_height(520., 340., 28., false), 104.);
-        assert!(chart_height(1080., 1600., 28., true) > chart_height(1080., 800., 28., false));
-        assert!(chart_height(2160., 1600., 28., true) > chart_height(1080., 1600., 28., true));
-        assert!(chart_height(2160., 780., 28., true) < 270.);
+    fn dashboard_keeps_charts_legible_across_window_sizes() {
+        let fit = |w, h| Dashboard::fit(egui::vec2(w, h), 16., 28., 4.);
+        let small = fit(756., 330.);
+        assert!(small.paired);
+        assert_eq!(small.trend, small.histogram);
+        let desktop = fit(1896., 880.);
+        assert!(!desktop.paired);
+        assert!(desktop.histogram > small.histogram);
+        assert!(fit(780., 1900.).trend < 340.);
+        assert!(fit(3816., 1950.).trend > desktop.trend);
     }
 
     #[test]

@@ -67,6 +67,32 @@ pub(crate) enum Density {
     Compact,
 }
 
+fn report_scale(size: egui::Vec2) -> f32 {
+    // Logical points already include system DPI. Grow more slowly than the window
+    // so manual zoom and Compact density still affect the report.
+    (size.x / 1440.).min(size.y / 800.).sqrt().clamp(1., 1.75)
+}
+
+pub(crate) fn report_style(ui: &mut egui::Ui) {
+    let scale = report_scale(ui.available_size());
+    if scale <= 1. {
+        return;
+    }
+    let style = ui.style_mut();
+    for font in style.text_styles.values_mut() {
+        font.size = (font.size * scale).round();
+    }
+    style.spacing.item_spacing *= scale;
+    style.spacing.interact_size.y *= scale;
+    style.spacing.window_margin *= scale;
+    style.spacing.icon_width *= scale;
+}
+
+pub(crate) fn metric_size(ui: &egui::Ui, count: usize) -> f32 {
+    let body = TextStyle::Body.resolve(ui.style()).size;
+    (ui.available_width() / count as f32 / 7.).clamp(body, body * 2.)
+}
+
 impl Density {
     pub(super) fn row_height(self) -> f32 {
         match self {
@@ -176,6 +202,15 @@ mod tests {
         let [r, g, b, _] = egui::Rgba::from(c).to_array();
         0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
     }
+    #[test]
+    fn report_typography_respects_logical_size() {
+        assert_eq!(report_scale(egui::vec2(780., 520.)), 1.);
+        assert_eq!(report_scale(egui::vec2(3440., 720.)), 1.);
+        let hd = report_scale(egui::vec2(1920., 1080.));
+        let uhd = report_scale(egui::vec2(3840., 2160.));
+        assert!(1. < hd && hd < uhd && uhd < hd * 2.);
+    }
+
     #[test]
     fn text_contrast() {
         for p in [DARK, LIGHT] {
