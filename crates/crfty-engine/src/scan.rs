@@ -50,7 +50,7 @@ pub(crate) fn expand_inputs(
             Ok(metadata) if metadata.is_dir() => expand_folder(input, extensions, &mut files),
             Ok(_) => files.push(scanned(input.clone(), None)),
             Err(error) => {
-                tracing::warn!("skipping unreadable input {}: {error}", input.display());
+                tracing::warn!(path = ?input, %error, "skipping unreadable input");
             }
         }
     }
@@ -64,22 +64,16 @@ fn expand_folder(root: &Path, extensions: &BTreeSet<VideoExtension>, files: &mut
             Ok(Some(contents)) => contents,
             Ok(None) => break,
             Err(DirectoryReadError::Unreadable(error)) => {
-                tracing::warn!(
-                    "skipping unreadable directory {}: {error}",
-                    directory.display()
-                );
+                tracing::warn!(?directory, %error, "skipping unreadable directory");
                 continue;
             }
             Err(DirectoryReadError::TraversalRefused) => {
-                tracing::warn!("skipping linked directory {}", directory.display());
+                tracing::warn!(?directory, "skipping linked directory");
                 continue;
             }
         };
         if let Some((error, count)) = contents.errors {
-            tracing::warn!(
-                "skipping {count} unreadable entries in {}: {error}",
-                directory.display()
-            );
+            tracing::warn!(?directory, %error, "skipping {count} unreadable entries");
         }
         for entry in contents.entries {
             if entry.is_directory {
@@ -197,14 +191,14 @@ fn scanned(path: PathBuf, source_root: Option<PathBuf>) -> ScannedFile {
     let path_hash = match media::path_hash(&path) {
         Ok(hash) => Some(hash),
         Err(error) => {
-            tracing::warn!("failed to hash path {}: {error}", path.display());
+            tracing::warn!(?path, %error, "failed to hash path");
             None
         }
     };
     let identity = match media::destructive_identity(&path) {
         Ok(identity) => Some(identity),
         Err(error) => {
-            tracing::warn!("failed to identify file {}: {error}", path.display());
+            tracing::warn!(?path, %error, "failed to identify file");
             None
         }
     };

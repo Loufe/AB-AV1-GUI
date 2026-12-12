@@ -53,14 +53,13 @@ pub(crate) fn rotation_plan(directory: &Path, base_name: &str) -> RotationPlan {
     }
 }
 
-/// Given the log directory's `crfty_*.log` file names, returns the ones to
+/// Given file names in the log directory, returns the ones to
 /// delete: every file whose launch (the name up to the first `.`) is older
 /// than the newest [`LAUNCH_KEEP`] launches. Rolled files follow their base.
 pub(crate) fn prune_selection(file_names: &[String]) -> Vec<String> {
     let mut launches: Vec<&str> = file_names
         .iter()
-        .filter(|name| name.starts_with(LOG_FILE_PREFIX) && name.ends_with(LOG_FILE_SUFFIX))
-        .map(|name| launch_key(name))
+        .filter_map(|name| launch_key(name))
         .collect();
     launches.sort_unstable();
     launches.dedup();
@@ -71,17 +70,34 @@ pub(crate) fn prune_selection(file_names: &[String]) -> Vec<String> {
     let expired: Vec<&str> = launches.drain(..cutoff).collect();
     file_names
         .iter()
-        .filter(|name| name.starts_with(LOG_FILE_PREFIX) && name.ends_with(LOG_FILE_SUFFIX))
-        .filter(|name| expired.contains(&launch_key(name)))
+        .filter(|name| launch_key(name).is_some_and(|key| expired.contains(&key)))
         .cloned()
         .collect()
 }
 
 /// `crfty_<ts>.log` and `crfty_<ts>.N.log` share the key `crfty_<ts>`.
-fn launch_key(file_name: &str) -> &str {
-    file_name
-        .split_once('.')
-        .map_or(file_name, |(key, _rest)| key)
+pub(super) fn launch_key(file_name: &str) -> Option<&str> {
+    let stem = file_name.strip_suffix(LOG_FILE_SUFFIX)?;
+    let key = if let Some((key, roll)) = stem.split_once('.') {
+        let index: u32 = roll.parse().ok()?;
+        if roll.len() != 1 || !(1..=ROLLED_KEEP).contains(&index) {
+            return None;
+        }
+        key
+    } else {
+        stem
+    };
+    let timestamp = key.strip_prefix(LOG_FILE_PREFIX)?;
+    let layout = b"0000-00-00_00-00-00";
+    (timestamp.len() == layout.len()
+        && timestamp.bytes().zip(layout).all(|(byte, &token)| {
+            if token == b'0' {
+                byte.is_ascii_digit()
+            } else {
+                byte == token
+            }
+        }))
+    .then_some(key)
 }
 
 /// Civil UTC date/time from a Unix timestamp (Howard Hinnant's
@@ -114,7 +130,9 @@ fn civil_from_unix(unix_seconds: u64) -> (u64, u64, u64, u64, u64, u64) {
 mod tests {
     use std::path::Path;
 
-    use super::{LAUNCH_KEEP, launch_file_name, prune_selection, rolled_file_name, rotation_plan};
+    use super::{
+        LAUNCH_KEEP, launch_file_name, launch_key, prune_selection, rolled_file_name, rotation_plan,
+    };
 
     /// Vectors from `datetime.datetime.fromtimestamp(ts, timezone.utc)`.
     #[test]
@@ -203,11 +221,29 @@ mod tests {
     }
 
     #[test]
+    fn only_generated_base_and_rolled_names_are_recognized() {
+        let base = launch_file_name(0);
+        let rolled = rolled_file_name(&base, 5);
+        assert_eq!(launch_key(&base), Some("crfty_1970-01-01_00-00-00"));
+        assert_eq!(launch_key(&rolled), launch_key(&base));
+        for unrelated in [
+            "notes.log",
+            "crfty_archive.log",
+            "crfty_1970-01-01_00-00-00.0.log",
+            "crfty_1970-01-01_00-00-00.6.log",
+            "crfty_1970-01-01_00-00-00.01.log",
+        ] {
+            assert_eq!(launch_key(unrelated), None);
+        }
+    }
+
+    #[test]
     fn pruning_keeps_the_newest_launches_and_their_rolled_files() {
         let mut names: Vec<String> = (0..LAUNCH_KEEP as u64 + 2)
             .map(|day| format!("crfty_2025-07-{:02}_00-00-00.log", day + 1))
             .collect();
         names.push("crfty_2025-07-01_00-00-00.1.log".to_owned());
+        names.push("crfty_0000_archive.log".to_owned());
         names.push("unrelated.txt".to_owned());
         let deletions = prune_selection(&names);
         assert_eq!(

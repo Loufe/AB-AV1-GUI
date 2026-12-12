@@ -59,7 +59,7 @@ fn checked(path: &Path) -> Result<(), OsActionError> {
 }
 
 fn failed(action: &str, path: &Path, error: &impl fmt::Display) -> OsActionError {
-    tracing::warn!("failed to {action} {}: {error}", path.display());
+    tracing::warn!(?path, %error, "failed to {action}");
     OsActionError::Failed {
         message: format!("failed to {action} {}: {error}", path.display()),
     }

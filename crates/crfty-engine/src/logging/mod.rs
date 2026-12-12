@@ -33,7 +33,7 @@ use tracing_subscriber::{
 };
 
 use privacy::PathScrubber;
-use rolling::{FILE_CAP_BYTES, launch_file_name, prune_selection, rotation_plan};
+use rolling::{FILE_CAP_BYTES, launch_file_name, launch_key, prune_selection, rotation_plan};
 
 static CONTROL: OnceLock<Arc<LogControl>> = OnceLock::new();
 
@@ -284,7 +284,7 @@ pub(crate) fn init(default_log_dir: &Path, settings: &Settings) {
     }
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
-        directory = %active_dir.display(),
+        directory = ?active_dir,
         "logging started"
     );
     prune_old_launches(&active_dir);
@@ -332,7 +332,7 @@ pub(crate) fn reconfigure(settings: &Settings) {
     drop(state);
     match message {
         Ok(previous) => {
-            tracing::info!(previous = %previous.display(), "log folder switched");
+            tracing::info!(previous = ?previous, "log folder switched");
         }
         Err(error) => {
             tracing::error!("failed to switch log folder; keeping the current one: {error}");
@@ -340,12 +340,9 @@ pub(crate) fn reconfigure(settings: &Settings) {
     }
 }
 
-/// Retroactively anonymizes every `*.log` file in the active log folder,
-/// regardless of the live anonymization toggle (parity with V2's Scrub Logs
-/// button). Rewrites are atomic (temp file + rename), which V2's in-place
-/// rewrite was not; the active file is closed around its own rewrite and
-/// reopened after, all under the sink lock so no line is written unscrubbed
-/// in between.
+/// Masks recognized paths in CRFty logs in the active log folder, regardless
+/// of the live toggle. The sink lock pauses writes until the atomic rewrites
+/// finish and the active file reopens.
 pub fn scrub_log_files() -> Result<ScrubOutcome, String> {
     let Some(control) = CONTROL.get() else {
         return Err("logging is not initialized".to_owned());
@@ -372,7 +369,8 @@ fn scrub_logs(control: &LogControl) -> Result<ScrubOutcome, String> {
             Ok(false) => {}
             Err(error) => {
                 outcome.failed += 1;
-                first_failure.get_or_insert((path, error));
+                first_failure
+                    .get_or_insert((path.file_name().map(std::ffi::OsStr::to_owned), error));
             }
         }
     }
@@ -386,8 +384,8 @@ fn scrub_logs(control: &LogControl) -> Result<ScrubOutcome, String> {
         Err(error) => Err(format!("Could not reopen the active log: {error}")),
     };
     drop(state);
-    if let Some((path, error)) = first_failure {
-        tracing::warn!(failed = outcome.failed, first_file = %path.display(), %error, "Could not scrub log files");
+    if let Some((name, error)) = first_failure {
+        tracing::warn!(failed = outcome.failed, first_file = ?name, %error, "Could not scrub log files");
     }
     tracing::info!(
         total = outcome.total,
@@ -401,8 +399,7 @@ fn scrub_logs(control: &LogControl) -> Result<ScrubOutcome, String> {
 /// Scrubs one file; `Ok(true)` when the content changed and was atomically
 /// replaced.
 fn scrub_one_file(path: &Path, scrubber: &PathScrubber) -> Result<bool, io::Error> {
-    let bytes = fs::read(path)?;
-    let text = String::from_utf8_lossy(&bytes);
+    let text = fs::read_to_string(path)?;
     let scrubbed = scrub_text(&text, scrubber);
     if scrubbed == text {
         return Ok(false);
@@ -460,11 +457,10 @@ fn open_append(path: &Path) -> Result<(fs::File, u64), io::Error> {
 fn log_files_in(directory: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|extension| extension == "log")
-            && path.metadata()?.is_file()
+        let entry = entry?;
+        if entry.file_name().to_str().and_then(launch_key).is_some() && entry.file_type()?.is_file()
         {
-            paths.push(path);
+            paths.push(entry.path());
         }
     }
     paths.sort();
@@ -507,17 +503,18 @@ fn unix_now_seconds() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{fs, path::Path, sync::Arc};
 
     use tempfile::tempdir;
 
     use super::{
-        LogControl, ScrubOutcome, SinkState, open_append, privacy::PathScrubber, scrub_logs,
-        scrub_one_file, scrub_text,
+        LogControl, ScrubOutcome, SinkMakeWriter, SinkState, SinkTarget, launch_file_name,
+        open_append, privacy::PathScrubber, rolling::rolled_file_name, scrub_logs, scrub_one_file,
+        scrub_text,
     };
 
     fn log_control(directory: &Path) -> std::io::Result<LogControl> {
-        let base_name = "crfty_test.log".to_owned();
+        let base_name = launch_file_name(0);
         let (file, written) = open_append(&directory.join(&base_name))?;
         Ok(LogControl {
             state: std::sync::Mutex::new(SinkState {
@@ -532,6 +529,88 @@ mod tests {
                 write_error_reported: false,
             }),
         })
+    }
+
+    #[test]
+    fn formatted_path_is_masked_in_live_writes_and_existing_log_scrubs() -> std::io::Result<()> {
+        let directory = tempdir()?;
+        let control = Arc::new(log_control(directory.path())?);
+        let active = directory.path().join(&control.lock().base_name);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(SinkMakeWriter {
+                control: Arc::clone(&control),
+                target: SinkTarget::File,
+            })
+            .finish();
+        let dispatch = tracing::Dispatch::new(subscriber);
+        let path = Path::new("/synthetic-root/Example Folder/my film 2024.mkv");
+        let emit = || {
+            tracing::dispatcher::with_default(&dispatch, || {
+                tracing::warn!(?path, "synthetic path warning");
+            });
+        };
+
+        control.lock().scrub_enabled = false;
+        emit();
+        assert!(fs::read_to_string(&active)?.contains("Example Folder/my film 2024.mkv"));
+        assert_eq!(
+            scrub_logs(&control)
+                .map_err(std::io::Error::other)?
+                .modified,
+            1
+        );
+        control.lock().scrub_enabled = true;
+        emit();
+
+        let scrubbed = fs::read_to_string(active)?;
+        assert_eq!(scrubbed.matches("synthetic path warning").count(), 2);
+        assert_eq!(scrubbed.matches("file_61e6dc28cb20.mkv").count(), 2);
+        for private_fragment in ["synthetic-root", "Example Folder", "my film 2024"] {
+            assert!(!scrubbed.contains(private_fragment));
+        }
+        assert_eq!(
+            scrub_logs(&control)
+                .map_err(std::io::Error::other)?
+                .modified,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scrub_limits_rewrites_to_crfty_logs_and_reports_partial_failure() -> std::io::Result<()> {
+        let directory = tempdir()?;
+        let control = log_control(directory.path())?;
+        let base_name = control.lock().base_name.clone();
+        let rolled = directory.path().join(rolled_file_name(&base_name, 1));
+        let damaged = directory.path().join(rolled_file_name(&base_name, 2));
+        let unrelated = directory.path().join("crfty_notes.log");
+        let line = "queued /mnt/media/sample.mkv\n";
+        fs::write(&rolled, line)?;
+        fs::write(&damaged, b"invalid UTF-8: \xff")?;
+        fs::write(&unrelated, line)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            &unrelated,
+            directory.path().join(rolled_file_name(&base_name, 3)),
+        )?;
+
+        assert_eq!(
+            scrub_logs(&control).map_err(std::io::Error::other)?,
+            ScrubOutcome {
+                total: 3,
+                modified: 1,
+                failed: 1
+            },
+        );
+        assert_eq!(
+            fs::read_to_string(rolled)?,
+            "queued folder_d5127c96b35c/file_8d5a8c8c9e18.mkv\n"
+        );
+        assert_eq!(fs::read(damaged)?, b"invalid UTF-8: \xff");
+        assert_eq!(fs::read_to_string(unrelated)?, line);
+        Ok(())
     }
 
     #[test]
@@ -550,7 +629,7 @@ mod tests {
     fn scrub_reports_a_failed_reopen_after_successful_file_rewrites() -> std::io::Result<()> {
         let root = tempdir()?;
         let control = log_control(root.path())?;
-        let log = root.path().join("fixture.log");
+        let log = root.path().join(launch_file_name(1));
         std::fs::write(&log, "queued /mnt/media/sample.mkv\n")?;
         control.lock().base_name = "missing/crfty_test.log".to_owned();
 
@@ -597,16 +676,5 @@ mod tests {
         );
         // Second pass: idempotent, no rewrite.
         assert!(!scrub_one_file(&path, &scrubber).expect("second scrub"));
-    }
-
-    #[test]
-    fn scrub_outcome_counts_are_plain_data() {
-        let outcome = ScrubOutcome {
-            total: 3,
-            modified: 1,
-            failed: 0,
-        };
-        assert_eq!(outcome.total, 3);
-        assert_eq!(outcome.modified, 1);
     }
 }
