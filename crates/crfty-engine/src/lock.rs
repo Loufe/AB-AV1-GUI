@@ -23,7 +23,7 @@ pub(crate) const LOCK_FILE_NAME: &str = "crfty.lock";
 /// this value drops (or the process dies), so ownership tracks lifetime.
 #[derive(Debug)]
 pub(crate) struct DataLock {
-    _file: File,
+    file: File,
 }
 
 #[derive(Debug)]
@@ -58,6 +58,15 @@ impl std::error::Error for DataLockError {
     }
 }
 
+impl Drop for DataLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the file description alive until exec.
+        if let Err(error) = self.file.unlock() {
+            tracing::warn!(%error, "failed to unlock data directory");
+        }
+    }
+}
+
 impl DataLock {
     pub(crate) fn acquire(directory: &Path) -> Result<Self, DataLockError> {
         std::fs::create_dir_all(directory).map_err(|source| DataLockError::Io {
@@ -75,7 +84,7 @@ impl DataLock {
                 source,
             })?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
+            Ok(()) => Ok(Self { file }),
             Err(TryLockError::WouldBlock) => Err(DataLockError::AlreadyHeld { path }),
             Err(TryLockError::Error(source)) => Err(DataLockError::Io {
                 context: "failed to lock data directory",
@@ -98,6 +107,9 @@ mod tests {
             DataLock::acquire(directory.path()),
             Err(DataLockError::AlreadyHeld { .. })
         ));
+        // Model a concurrent fork retaining the open file description until exec.
+        #[cfg(unix)]
+        let _inherited = held.file.try_clone().expect("duplicate lock descriptor");
         drop(held);
         let _reacquired = DataLock::acquire(directory.path()).expect("reacquisition after drop");
         assert!(directory.path().join(super::LOCK_FILE_NAME).is_file());
