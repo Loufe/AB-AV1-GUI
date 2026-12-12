@@ -13,12 +13,14 @@ use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableRows, TableStat
 use crate::{
     app::{Actions, Completion, View, file_dialog},
     display::{
-        basename, duration, intent_menu, operation, operation_menu, output, phase, skip_reason,
-        status,
+        basename, duration, intent_menu, operation, operation_menu, output, phase,
+        show_native_run_evidence, skip_reason, status,
     },
     runtime::{Model, accepted},
 };
 
+#[cfg(test)]
+mod inspect_tests;
 mod toolbar;
 use crate::ui::{palette, secondary, table};
 use toolbar::QueueCommandConfirmation;
@@ -223,6 +225,21 @@ impl QueueView {
         item: &QueueItem,
     ) {
         ui.strong(item.input.display().to_string());
+        let state = &model.snapshot.durable;
+        let run = state
+            .conversion_runs
+            .values()
+            .rev()
+            .find(|run| run.spec.item_id == item.id);
+        if matches!(
+            item.state,
+            QueueItemState::Finished(
+                ItemOutcome::Analyzed | ItemOutcome::Converted(_) | ItemOutcome::Remuxed(_)
+            )
+        ) && let Some(observation) = run.and_then(|run| state.observe_run(run.spec.run_id))
+        {
+            show_native_run_evidence(ui, &observation.outcome);
+        }
         if item.operation == Operation::Convert {
             ui.label(format!(
                 "Output · {}",
@@ -240,14 +257,7 @@ impl QueueView {
         if let QueueItemState::Finished(ItemOutcome::Skipped { reason }) = &item.state {
             ui.label(skip_reason(reason));
         }
-        let output = model
-            .snapshot
-            .durable
-            .conversion_runs
-            .values()
-            .rev()
-            .find(|run| run.spec.item_id == item.id)
-            .and_then(|run| model.snapshot.durable.outputs.get(&run.spec.run_id));
+        let output = run.and_then(|run| state.outputs.get(&run.spec.run_id));
         let retained = output.and_then(crfty_core::OutputTransaction::retained_path);
         if let Some(path) = retained {
             ui.label(format!("Retained output · {}", path.display()));

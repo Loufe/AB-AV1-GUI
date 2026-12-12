@@ -268,6 +268,11 @@ fn desktop_applies_sort_and_outcome_controls_and_searches_literal_file_names()
 
     let mut harness = harness(start_engine(directory.path())?, None);
     wait_for_rows(&mut harness, &[3, 2, 1])?;
+    harness
+        .get_by_role_and_label(egui::Role::Row, "alpha.mkv, Remuxed")
+        .click();
+    harness.run();
+    harness.get_by_label("Measured output 60 B");
 
     harness
         .get_by_role_and_label(egui::Role::ComboBox, "Sort")

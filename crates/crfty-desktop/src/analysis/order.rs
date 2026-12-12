@@ -1,4 +1,4 @@
-use super::{metadata, output_bytes, reduction};
+use super::{input_bytes, output_bytes, reduction};
 use crfty_core::{AnalysisGeneration, AnalysisRow, AnalysisRowEntry, AnalysisRowId};
 use eframe::egui;
 use fastframe_ui::{ColumnSort, TableSort};
@@ -68,7 +68,7 @@ pub(super) fn visible_rows(
     if let Some(sort) = sort {
         let value = |row: &AnalysisRow| -> Option<f64> {
             match sort.column.as_str() {
-                "input" => metadata(row).map(|media| media.size_bytes as f64),
+                "input" => input_bytes(row).map(|size| size as f64),
                 "output" => output_bytes(row).map(|size| size as f64),
                 "reduction" => reduction(row),
                 _ => None,

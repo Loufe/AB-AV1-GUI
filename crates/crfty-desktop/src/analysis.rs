@@ -13,7 +13,7 @@ use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
 
 use crate::{
     app::Actions,
-    display::{MISSING, bytes, codec, duration, opt_bytes, skip_reason, status},
+    display::{MISSING, bytes, codec, duration, opt_bytes, show_prediction, skip_reason, status},
     runtime::Model,
     ui::{palette, section, table},
 };
@@ -343,16 +343,19 @@ fn output_bytes(row: &AnalysisRow) -> Option<u64> {
     }
 }
 
-fn reduction(row: &AnalysisRow) -> Option<f64> {
-    let input = match &standing(row)?.applicable {
-        ApplicableLevel::Analyzed { .. } => metadata(row)?.size_bytes,
-        ApplicableLevel::Converted {
+fn input_bytes(row: &AnalysisRow) -> Option<u64> {
+    match standing(row).map(|status| &status.applicable) {
+        Some(ApplicableLevel::Converted {
             summary:
                 ConversionSummary::Encoded { input_size, .. }
                 | ConversionSummary::Remuxed { input_size, .. },
-        } => (*input_size)?,
-        _ => return None,
-    };
+        }) => *input_size,
+        _ => metadata(row).map(|media| media.size_bytes),
+    }
+}
+
+fn reduction(row: &AnalysisRow) -> Option<f64> {
+    let input = input_bytes(row)?;
     let output = output_bytes(row)?;
     (input > 0).then(|| 100.0 * (1.0 - output as f64 / input as f64))
 }
@@ -435,13 +438,7 @@ fn show_details(ui: &mut egui::Ui, row: &AnalysisRow) {
     }
     if let Some(standing) = standing(row) {
         if let ApplicableLevel::Analyzed { prediction } = &standing.applicable {
-            ui.label(format!(
-                "Search prediction · {} · {} · CRF {:.2} · VMAF {:.2}",
-                bytes(prediction.predicted_size),
-                duration(prediction.predicted_duration_ms),
-                f64::from(prediction.crf.0) / 1_000.0,
-                f64::from(prediction.score.0) / 100.0
-            ));
+            show_prediction(ui, prediction);
         }
         ui.horizontal_wrapped(|ui| {
             if standing.analyze == standing.convert {
@@ -571,7 +568,7 @@ impl TableDelegate for Rows<'_> {
                 metadata(row).map_or_else(|| MISSING.to_owned(), |media| codec(&media.codec)),
             ),
             "input" => {
-                let value = opt_bytes(metadata(row).map(|media| media.size_bytes));
+                let value = opt_bytes(input_bytes(row));
                 if metadata(row).is_some() && file_failure(row).is_some() {
                     cell.label(
                         ui,
@@ -643,6 +640,8 @@ mod tests {
     fn reductions_use_source_measurements_and_leave_sparse_facts_last() {
         let small = converted(2, Some(400), Some(100));
         let larger = converted(3, Some(200), Some(300));
+        assert_eq!(input_bytes(&small), Some(400));
+        assert_eq!(input_bytes(&larger), Some(200));
         assert_eq!(reduction(&small), Some(75.0));
         assert_eq!(reduction(&larger), Some(-50.0));
         assert_eq!(reduction(&converted(1, None, Some(20))), None);
@@ -656,18 +655,20 @@ mod tests {
                 .map(|row| (row.id, row))
                 .collect(),
         };
-        for (direction, expected) in [
-            (fastframe_ui::ColumnSort::Ascending, [3, 2, 1]),
-            (fastframe_ui::ColumnSort::Descending, [2, 3, 1]),
-        ] {
-            let sort = fastframe_ui::TableSort {
-                column: "reduction".to_owned(),
-                sort: direction,
-            };
-            assert_eq!(
-                visible_rows(&generation, "", Some(&sort)),
-                expected.map(AnalysisRowId)
-            );
+        for column in ["input", "reduction"] {
+            for (direction, expected) in [
+                (fastframe_ui::ColumnSort::Ascending, [3, 2, 1]),
+                (fastframe_ui::ColumnSort::Descending, [2, 3, 1]),
+            ] {
+                let sort = fastframe_ui::TableSort {
+                    column: column.to_owned(),
+                    sort: direction,
+                };
+                assert_eq!(
+                    visible_rows(&generation, "", Some(&sort)),
+                    expected.map(AnalysisRowId)
+                );
+            }
         }
     }
 
