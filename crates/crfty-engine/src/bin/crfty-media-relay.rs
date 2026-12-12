@@ -37,7 +37,8 @@ fn relay() -> Result<ExitStatus, Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW.0);
     }
     command.status().map_err(Into::into)
 }

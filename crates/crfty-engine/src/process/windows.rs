@@ -24,16 +24,11 @@ impl WindowsChild {
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         let placeholder = Command::new(command.get_program());
         let owned_command = TokioCommand::from(std::mem::replace(command, placeholder));
-        let mut wrapped = CommandWrap::from(owned_command);
-        wrapped
-            .wrap(KillOnDrop)
-            .wrap(CreationFlags(
-                ::windows::Win32::System::Threading::CREATE_NO_WINDOW,
-            ))
-            .wrap(JobObject);
+        let mut wrapped = command_wrap(owned_command);
+        wrapped.wrap(JobObject);
         let mut stdout = None;
         let mut stderr = None;
-        let cleanup = CleanupNotes(Arc::new(Mutex::new(Some(Vec::new()))));
+        let cleanup = CleanupNotes::default();
         // Retain native blocking pipes for the supervisor's reader threads.
         // Tokio's Job wrapper only needs the child's process capability.
         let result = wrapped.spawn_with_child(|command| {
@@ -43,15 +38,7 @@ impl WindowsChild {
             Ok(Box::new(NativeChild::new(child, cleanup.clone())))
         });
         *command = wrapped.into_command().into_std();
-        let notes = cleanup.finish();
-        let result = result.map_err(|primary| {
-            if notes.is_empty() {
-                primary
-            } else {
-                io::Error::new(primary.kind(), SpawnFailure { primary, notes })
-            }
-        });
-        result.map(|child| Self {
+        cleanup.finish(result).map(|child| Self {
             child,
             runtime,
             stdout,
@@ -80,6 +67,14 @@ impl WindowsChild {
     }
 }
 
+fn command_wrap(command: TokioCommand) -> CommandWrap {
+    let mut wrapped = CommandWrap::from(command);
+    wrapped.wrap(KillOnDrop).wrap(CreationFlags(
+        ::windows::Win32::System::Threading::CREATE_NO_WINDOW,
+    ));
+    wrapped
+}
+
 /// Native child ownership exists before Job setup can fail. The pipes stay with
 /// the synchronous supervisor, and no asynchronous pipe methods are exposed.
 #[derive(Debug)]
@@ -89,6 +84,8 @@ struct NativeChild {
     stdin: Option<tokio::process::ChildStdin>,
     stdout: Option<tokio::process::ChildStdout>,
     stderr: Option<tokio::process::ChildStderr>,
+    #[cfg(test)]
+    job_handle: Option<std::os::windows::io::OwnedHandle>,
 }
 
 impl NativeChild {
@@ -99,6 +96,8 @@ impl NativeChild {
             stdin: None,
             stdout: None,
             stderr: None,
+            #[cfg(test)]
+            job_handle: None,
         }
     }
 }
@@ -117,6 +116,10 @@ impl ChildWrapper for NativeChild {
     }
 
     fn process_handle(&self) -> Option<BorrowedHandle<'_>> {
+        #[cfg(test)]
+        if let Some(handle) = &self.job_handle {
+            return Some(handle.as_handle());
+        }
         Some(self.child.as_handle())
     }
 
@@ -180,6 +183,12 @@ impl Drop for NativeChild {
 #[derive(Clone, Debug)]
 struct CleanupNotes(Arc<Mutex<Option<Vec<String>>>>);
 
+impl Default for CleanupNotes {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(Some(Vec::new()))))
+    }
+}
+
 impl CleanupNotes {
     fn record(&self, step: &str, error: &io::Error) {
         tracing::error!("Windows child cleanup failed at {step}: {error}");
@@ -192,12 +201,19 @@ impl CleanupNotes {
         }
     }
 
-    fn finish(&self) -> Vec<String> {
+    fn finish<T>(&self, result: io::Result<T>) -> io::Result<T> {
         let mut notes = self.0.lock().unwrap_or_else(|error| {
             tracing::error!("Windows spawn cleanup notes were poisoned: {error}");
             error.into_inner()
         });
-        notes.take().unwrap_or_default()
+        let notes = notes.take().unwrap_or_default();
+        result.map_err(|primary| {
+            if notes.is_empty() {
+                primary
+            } else {
+                io::Error::new(primary.kind(), SpawnFailure { primary, notes })
+            }
+        })
     }
 }
 
