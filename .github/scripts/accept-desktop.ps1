@@ -192,6 +192,9 @@ try {
     Write-Host "Missing-tools launch and exclusive writer check passed"
 
     $tools = & (Join-Path $PSScriptRoot "install-media-tools.ps1") (Join-Path $Root "media tools été 動画")
+    if ($IsLinux) {
+        bash (Join-Path $PSScriptRoot "accept-headless.sh") $appPath $fixture (Join-Path $Root "headless data") $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
+    }
     & $fixture installed-desktop seed $data $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
     # A heartbeat proves the search and its descendant are both running.
     $app = Open-App -BlockSearch

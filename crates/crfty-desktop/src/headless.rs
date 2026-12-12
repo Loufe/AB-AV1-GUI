@@ -1,0 +1,168 @@
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::RecvTimeoutError,
+    },
+    time::Duration,
+};
+
+use crfty_core::{
+    EphemeralDelta, QueueItemState, SessionAggregates, SessionCommand, SessionState,
+    ToolAvailability, ToolVerification,
+};
+use crfty_engine::{
+    coordinator::{EngineConnection, SleepPolicy},
+    driver::DriverEvent,
+};
+
+use crate::{runtime::accepted, startup};
+
+const SIGNAL_POLL: Duration = Duration::from_millis(100);
+
+pub(crate) fn run() -> Result<(), String> {
+    let stop = startup::shutdown_flag()?;
+    let (owner, mut engine) = startup::start_engine(SleepPolicy::Allow, || {})?.into_parts();
+    let result = run_queue(&mut engine, &stop);
+    // BeginShutdown latches Force Stop before joining the process supervisor.
+    if let Err(error) = owner.shutdown() {
+        if let Err(reason) = result {
+            return Err(format!("{reason}. Engine shutdown failed: {error}"));
+        }
+        return Err(format!("Engine shutdown failed: {error}"));
+    }
+    result
+}
+
+fn run_queue(engine: &mut EngineConnection, stop: &AtomicBool) -> Result<(), String> {
+    // Startup publishes the recovered queue and any degraded state before returning.
+    let mut pending = None;
+    for event in engine.events.try_iter() {
+        match event {
+            DriverEvent::Snapshot(snapshot) => {
+                if snapshot.durable.has_active_item() {
+                    return Err("An interrupted job still requires recovery".to_owned());
+                }
+                pending = Some(
+                    snapshot
+                        .durable
+                        .queue
+                        .iter()
+                        .any(|item| matches!(item.state, QueueItemState::Queued)),
+                );
+            }
+            DriverEvent::Degraded(_) | DriverEvent::Fatal { .. } => {
+                return Err("Engine unavailable at startup".to_owned());
+            }
+            _ => {}
+        }
+    }
+    if !pending.ok_or("Engine startup snapshot unavailable")? {
+        return Ok(());
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err("Session interrupted".to_owned());
+    }
+    accepted(engine.commands.submit_session(SessionCommand::Start))?;
+    let mut totals = SessionAggregates::default();
+    while !stop.load(Ordering::Relaxed) {
+        let event = match engine.events.recv_timeout(SIGNAL_POLL) {
+            Ok(event) => event,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                if !engine
+                    .reconnect_events()
+                    .map_err(|error| format!("Engine disconnected: {error}"))?
+                {
+                    std::thread::sleep(SIGNAL_POLL);
+                }
+                continue;
+            }
+        };
+        match event {
+            DriverEvent::ViewSnapshot(snapshot) => {
+                if snapshot.degraded.is_some() {
+                    return Err("Engine unavailable after reconnection".to_owned());
+                }
+                check_tools(&snapshot.tools)?;
+                totals = snapshot.aggregates;
+                if snapshot.session == SessionState::Idle {
+                    return outcome(totals);
+                }
+            }
+            DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(tools)) => check_tools(&tools)?,
+            DriverEvent::Ephemeral(EphemeralDelta::SessionAggregates(aggregate)) => {
+                totals = aggregate
+            }
+            DriverEvent::Ephemeral(EphemeralDelta::SessionChanged(SessionState::Idle)) => {
+                return outcome(totals);
+            }
+            DriverEvent::Ephemeral(EphemeralDelta::WorkerCrashed { .. })
+            | DriverEvent::Degraded(_)
+            | DriverEvent::Fatal { .. } => {
+                return Err("Engine failed while processing the queue".to_owned());
+            }
+            _ => {}
+        }
+    }
+    Err("Session interrupted".to_owned())
+}
+
+fn check_tools(tools: &ToolAvailability) -> Result<(), String> {
+    if let ToolAvailability::Located {
+        verification: ToolVerification::Failed(failure),
+        ..
+    } = tools
+    {
+        return Err(format!(
+            "Media tool verification failed: {}",
+            failure.summary()
+        ));
+    }
+    Ok(())
+}
+
+fn outcome(totals: SessionAggregates) -> Result<(), String> {
+    if totals.failed != 0 || totals.incomplete != 0 || totals.stopped != 0 {
+        return Err(format!(
+            "Queue finished with {} failed, {} incomplete and {} stopped",
+            totals.failed, totals.incomplete, totals.stopped
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skipped_and_not_worthwhile_are_successful_but_interrupted_jobs_are_not() {
+        let success = SessionAggregates {
+            skipped: 1,
+            not_worthwhile: 1,
+            ..Default::default()
+        };
+        assert!(outcome(success).is_ok());
+        assert!(
+            outcome(SessionAggregates {
+                failed: 1,
+                ..success
+            })
+            .is_err()
+        );
+        assert!(
+            outcome(SessionAggregates {
+                stopped: 1,
+                ..success
+            })
+            .is_err()
+        );
+        assert!(
+            outcome(SessionAggregates {
+                incomplete: 1,
+                ..success
+            })
+            .is_err()
+        );
+    }
+}

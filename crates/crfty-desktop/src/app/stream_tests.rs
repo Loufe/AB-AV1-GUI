@@ -23,15 +23,11 @@ fn config(directory: &Path) -> EngineConfig {
     }
 }
 
-fn desktop(engine: EngineRuntime) -> Desktop {
-    Desktop {
-        actions: Actions {
-            commands: Some(engine.commands.clone()),
-            ..Actions::default()
-        },
-        engine: Some(engine),
-        ..Desktop::default()
-    }
+pub(super) fn desktop(engine: EngineRuntime) -> Desktop {
+    let (owner, connection) = engine.into_parts();
+    let mut desktop = Desktop::default();
+    desktop.attach(connection, Some(owner));
+    desktop
 }
 
 fn wait_until(mut step: impl FnMut() -> bool) -> Result<(), &'static str> {
@@ -69,10 +65,14 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let (wake, wakes) = mpsc::channel();
-    let engine =
-        EngineRuntime::start_with_event_waker(config(directory.path()), None, move || {
+    let engine = EngineRuntime::start_with_options(
+        config(directory.path()),
+        None,
+        crfty_engine::coordinator::SleepPolicy::Allow,
+        move || {
             let _ = wake.send(());
-        })?;
+        },
+    )?;
     let commands = engine.commands.clone();
     let mut desktop = desktop(engine);
     let context = egui::Context::default();
@@ -438,7 +438,7 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
             .statistics_command(&context, revision, move |_| { Err(failure.to_owned()) })
     );
     ready.recv_timeout(TIMEOUT)?;
-    desktop.engine.as_mut().ok_or("missing engine")?.events = mpsc::channel().1;
+    desktop.connection.as_mut().ok_or("missing engine")?.events = mpsc::channel().1;
     desktop.poll(&context);
     assert!(desktop.actions.control.is_some());
     assert!(desktop.model.statistics.is_some());
@@ -551,7 +551,7 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
     let revision = harness.state().model.queue_revision;
     harness
         .state_mut()
-        .engine
+        .connection
         .as_mut()
         .ok_or("missing engine")?
         .events = mpsc::channel().1;
@@ -667,5 +667,54 @@ fn disconnected_command_and_event_channels_disable_submissions()
     assert!(matches!(desktop.model.health, Health::Fatal(_)));
     assert!(!desktop.actions.can_control());
     assert!(!desktop.actions.can_use_files());
+    Ok(())
+}
+
+#[test]
+fn attached_window_closes_without_stopping_the_host() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let config = config(directory.path());
+    let (owner, connection) = EngineRuntime::start(config.clone())?.into_parts();
+    let host = connection.commands.clone();
+    let context = egui::Context::default();
+    let mut window = Desktop::default();
+    window.attach(connection, None);
+    wait_until(|| window.poll_engine_events(&context) && window.model.writable())?;
+    let media = file(directory.path(), "before.mkv")?;
+    host.queue_add_paths(
+        vec![media],
+        Operation::Convert,
+        AnalysisIntent::ReuseIfFresh,
+    )?;
+    wait_until(|| window.poll_engine_events(&context) && order(&window) == [QueueItemId(1)])?;
+    window.model.session = SessionState::Running;
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let output = context.run_logic(&input, |ctx| window.poll_close(ctx, true));
+    assert!(
+        !output
+            .viewport_commands
+            .values()
+            .any(|commands| commands.contains(&egui::ViewportCommand::CancelClose))
+    );
+    drop(window);
+    let media = file(directory.path(), "after.mkv")?;
+    let added = host.queue_add_paths(
+        vec![media],
+        Operation::Convert,
+        AnalysisIntent::ReuseIfFresh,
+    )?;
+    assert_eq!(added.added, 1);
+    owner.shutdown()?;
+    let mut reopened = desktop(EngineRuntime::start(config)?);
+    wait_until(|| {
+        reopened.poll_engine_events(&context)
+            && order(&reopened) == [QueueItemId(1), QueueItemId(2)]
+    })?;
     Ok(())
 }

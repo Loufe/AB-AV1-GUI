@@ -5,7 +5,7 @@ use crfty_core::{
     ObservedOutcome, QualityMetric, SourceAssessment, TranslatedOutcome,
 };
 use crfty_engine::{
-    coordinator::EngineRuntime,
+    coordinator::UserCommandSender,
     history_store::{BrowsePage, Cursor, Direction, Entry, Order, PageRequest},
     os_actions::{open_path, reveal_path},
 };
@@ -57,7 +57,7 @@ impl HistoryView {
     pub(crate) fn poll(
         &mut self,
         context: &egui::Context,
-        engine: Option<&EngineRuntime>,
+        commands: Option<&UserCommandSender>,
         changed: bool,
         active: bool,
     ) {
@@ -78,28 +78,23 @@ impl HistoryView {
         if active
             && !self.requested
             && self.task.is_none()
-            && let Some(engine) = engine
+            && let Some(commands) = commands
         {
             self.requested = true;
-            let reader = engine.history_reader();
+            let commands = commands.clone();
             let search = self.search.clone();
             let outcomes = self.outcome.map(|outcome| BTreeSet::from([outcome]));
             let (order, direction) = self.sort.order();
             let after = self.page_starts.last().cloned();
             match Task::spawn(context, "read History", move || {
-                reader
-                    .browse(PageRequest {
-                        order,
-                        direction,
-                        outcomes,
-                        search: Some(search),
-                        after: after.as_ref(),
-                        limit: PAGE_SIZE,
-                    })
-                    .map_err(|error| {
-                        tracing::warn!(%error, "Could not read History page");
-                        format!("Could not read History. {error}")
-                    })
+                commands.read_history(PageRequest {
+                    order,
+                    direction,
+                    outcomes,
+                    search: Some(search),
+                    after: after.as_ref(),
+                    limit: PAGE_SIZE,
+                })
             }) {
                 Ok(task) => self.task = Some(task),
                 Err(error) => {

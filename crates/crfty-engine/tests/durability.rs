@@ -1529,7 +1529,7 @@ fn a_stalled_desktop_resubscribes_after_its_wake_callback_panics() {
     let directory = TestDirectory::new("desktop-resubscribe");
     let (wake, wakes) = std::sync::mpsc::channel();
     let first_wake = Cell::new(true);
-    let mut engine = EngineRuntime::start_with_event_waker(
+    let (owner, mut engine) = EngineRuntime::start_with_options(
         EngineConfig {
             data_dir: directory.path().to_path_buf(),
             config_path: directory.path().join("config.json"),
@@ -1537,12 +1537,14 @@ fn a_stalled_desktop_resubscribes_after_its_wake_callback_panics() {
             execution: ExecutionSettings::default(),
         },
         None,
+        crfty_engine::coordinator::SleepPolicy::Allow,
         move || {
             let _ = wake.send(());
             assert!(!first_wake.replace(false), "synthetic first wake failure");
         },
     )
-    .expect("engine startup");
+    .expect("engine startup")
+    .into_parts();
 
     let flood = PUBLIC_EVENT_CHANNEL_CAPACITY as u64 + 2;
     for id in 1..=flood {
@@ -1590,7 +1592,7 @@ fn a_stalled_desktop_resubscribes_after_its_wake_callback_panics() {
         engine.events.recv_timeout(Duration::from_secs(5)),
         Ok(DriverEvent::Durable(DurableDelta::QueueAdded { .. }))
     ));
-    engine.shutdown().expect("shutdown");
+    owner.shutdown().expect("shutdown");
 }
 
 fn overflow_request(id: u64) -> QueueAddRequest {

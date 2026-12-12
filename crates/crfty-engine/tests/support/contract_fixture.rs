@@ -503,7 +503,7 @@ fn run_coordinator_contract(
     if !expected.exists() {
         return Err(format!("coordinator did not promote {}", expected.display()).into());
     }
-    wait_for_idle(&engine)?;
+    wait_for_idle(&engine.events)?;
     // Re-converting content that already carries a Converted verdict needs
     // the Refresh escape hatch — ReuseIfFresh would skip it as a duplicate.
     accepted_reply(engine.commands.submit_queue(add_one(
@@ -730,9 +730,11 @@ fn run_ladder_contract(
     Ok(())
 }
 
-fn wait_for_idle(engine: &EngineRuntime) -> Result<(), Box<dyn Error>> {
+fn wait_for_idle(
+    events: &std::sync::mpsc::Receiver<crfty_engine::driver::DriverEvent>,
+) -> Result<(), Box<dyn Error>> {
     loop {
-        match engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)? {
+        match events.recv_timeout(CONTRACT_EVENT_TIMEOUT)? {
             crfty_engine::driver::DriverEvent::Ephemeral(
                 crfty_core::EphemeralDelta::SessionChanged(crfty_core::SessionState::Idle),
             ) => return Ok(()),
@@ -825,7 +827,7 @@ fn run_source_continuity_contract(
         ),
         execution: ExecutionSettings::production(AnalysisProfile::production(), false),
     };
-    let mut engine = EngineRuntime::start(config.clone())?;
+    let (owner, mut engine) = EngineRuntime::start(config.clone())?.into_parts();
     let mut retained_runs = Vec::new();
     let mut interrupted_search = None;
     let cases = [
@@ -1019,9 +1021,9 @@ fn run_source_continuity_contract(
         if let Some(location) = retained_location {
             retained_runs.push((run_id, expected_analyses > 0, location, changed_size));
         }
-        wait_for_idle(&engine)?;
+        wait_for_idle(&engine.events)?;
     }
-    engine.shutdown()?;
+    owner.shutdown()?;
 
     let restarted = EngineRuntime::start(config)?;
     let DriverEvent::Snapshot(snapshot) = restarted.events.recv()? else {
@@ -1063,7 +1065,7 @@ fn run_source_continuity_contract(
 }
 
 fn wait_for_search_progress(
-    engine: &EngineRuntime,
+    engine: &crfty_engine::coordinator::EngineConnection,
     expected_target: crfty_core::QualityTarget,
     trial_completed: bool,
 ) -> Result<(std::time::Instant, Option<crfty_core::SearchTrial>), Box<dyn Error>> {

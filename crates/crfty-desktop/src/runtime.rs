@@ -1,21 +1,18 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
     sync::mpsc,
     thread,
     time::Duration,
 };
 
 use crfty_core::{
-    AnalysisProfile, AnalysisSnapshot, AppSnapshot, DurableDelta, EphemeralDelta,
-    ExecutionSettings, Reply, RunId, SessionAggregates, SessionState, Telemetry, ToolAvailability,
-    fold, fold_analysis, fold_config,
+    AnalysisSnapshot, AppSnapshot, DurableDelta, EphemeralDelta, Reply, RunId, SessionAggregates,
+    SessionState, Telemetry, ToolAvailability, fold, fold_analysis, fold_config,
 };
 use crfty_engine::{
-    coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
+    coordinator::{EngineRuntime, SleepPolicy},
     driver::{DriverEvent, SubmitError},
-    tools::discovery::DiscoveryEnvironment,
 };
 use eframe::egui;
 
@@ -102,30 +99,7 @@ impl<T> Drop for Task<T> {
 pub(crate) fn start_engine(context: &egui::Context) -> Result<Task<EngineRuntime>, String> {
     let repaint = context.clone();
     Task::spawn(context, "startup", move || {
-        let data_dir = match std::env::var_os("CRFTY_DATA_DIR") {
-            Some(path) => PathBuf::from(path),
-            None => directories::BaseDirs::new()
-                .ok_or("No application data directory")?
-                .data_dir()
-                .join(crate::APP_ID),
-        };
-        if !data_dir.is_absolute() {
-            return Err("The CRFTY_DATA_DIR override must be an absolute path".to_owned());
-        }
-        std::fs::create_dir_all(&data_dir)
-            .map_err(|error| format!("Could not create application data directory: {error}"))?;
-        let config_path = data_dir.join("config.json");
-        EngineRuntime::start_with_event_waker(
-            EngineConfig {
-                data_dir: data_dir.clone(),
-                config_path,
-                tools: ToolsConfig::Discover(DiscoveryEnvironment::from_process()),
-                execution: ExecutionSettings::production(AnalysisProfile::production(), false),
-            },
-            Some(&data_dir.join("logs")),
-            move || repaint.request_repaint(),
-        )
-        .map_err(|error| error.to_string())
+        crate::startup::start_engine(SleepPolicy::Inhibit, move || repaint.request_repaint())
     })
 }
 
@@ -329,9 +303,14 @@ pub(crate) fn accepted(reply: Result<Reply, SubmitError>) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
-    use crfty_core::{AnalysisIntent, Operation, SessionCommand};
+    use crfty_core::{
+        AnalysisIntent, AnalysisProfile, ExecutionSettings, Operation, SessionCommand,
+    };
+    use crfty_engine::{
+        coordinator::{EngineConfig, ToolsConfig},
+        tools::discovery::DiscoveryEnvironment,
+    };
+    use std::{path::PathBuf, time::Instant};
 
     use super::*;
 
@@ -374,13 +353,23 @@ mod tests {
         };
         let context = egui::Context::default();
         let (notify, wake) = mpsc::channel();
-        let engine = EngineRuntime::start_with_event_waker(config.clone(), None, move || {
-            let _ = notify.send(());
-        })
+        let engine = EngineRuntime::start_with_options(
+            config.clone(),
+            None,
+            SleepPolicy::Allow,
+            move || {
+                let _ = notify.send(());
+            },
+        )
         .map_err(|error| error.to_string())?;
         let second_log_dir = directory.path().join("second-instance-logs");
         assert!(matches!(
-            EngineRuntime::start_with_event_waker(config.clone(), Some(&second_log_dir), || {}),
+            EngineRuntime::start_with_options(
+                config.clone(),
+                Some(&second_log_dir),
+                SleepPolicy::Allow,
+                || {}
+            ),
             Err(crfty_engine::coordinator::EngineStartError::AlreadyRunning { .. })
         ));
         assert!(!second_log_dir.exists());

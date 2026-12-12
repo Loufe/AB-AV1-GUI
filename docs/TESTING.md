@@ -18,6 +18,10 @@ vale --glob='!{**/AGENTS.md,**/CLAUDE.md,docs/templates/*.md}' --minAlertLevel=e
 
 Rust tests use the production lint policy. Keep reusable JSON fixtures for domain decisions and process protocols. Run fixture tools against synthetic or anonymized inputs.
 
+## Linux headless acceptance
+
+The [headless harness](../.github/scripts/accept-headless.sh) runs the extracted desktop binary with an empty environment except for an isolated data directory, an empty search path and a controlled search override for the first run. It sends SIGTERM during a blocked search, verifies that its descendant stops, then reopens the queue and converts the remaining synthetic input with real media tools. A final empty run checks repeat startup. The fixture inspects the output, queue and History after shutdown.
+
 ## Continuous integration
 
 - [Rust](../.github/workflows/rust.yml) checks format, lints, and tests on Windows and Linux. Its dependency job checks bans, licenses and sources across the full graph. It checks advisories separately for each shipped target with all features enabled. Combining the targets would incorrectly include Linux dependencies of Windows-only crates.

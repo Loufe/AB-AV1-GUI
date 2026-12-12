@@ -37,7 +37,7 @@ pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
         execution: ExecutionSettings::production(AnalysisProfile::production(), false),
     };
     match mode.to_str() {
-        Some("seed") => {
+        Some("seed" | "seed-headless") => {
             let ab_av1 = next_path(&mut arguments)?;
             let ffmpeg = next_path(&mut arguments)?;
             let ffprobe = next_path(&mut arguments)?;
@@ -49,6 +49,7 @@ pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
                     ffmpeg: Some(ffmpeg),
                     ffprobe: Some(ffprobe),
                 },
+                mode == "seed-headless",
             )
         }
         Some("locked") => match EngineRuntime::start(config) {
@@ -62,8 +63,8 @@ pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
                 Err("a second engine acquired the desktop's data directory".into())
             }
         },
-        Some("verify") => verify(config, &data),
-        _ => Err("expected seed, locked, or verify".into()),
+        Some("verify" | "verify-headless") => verify(config, &data, mode == "verify-headless"),
+        _ => Err("unknown installed fixture mode".into()),
     }
 }
 
@@ -75,14 +76,14 @@ fn next_path(arguments: &mut impl Iterator<Item = OsString>) -> Result<PathBuf, 
     Ok(path)
 }
 
-fn seed(config: EngineConfig, data: &Path, tools: ToolPathSettings) -> Result<(), Box<dyn Error>> {
+fn seed(
+    config: EngineConfig,
+    data: &Path,
+    tools: ToolPathSettings,
+    headless: bool,
+) -> Result<(), Box<dyn Error>> {
     let input = data.join(INPUT);
     generate_fixture(tools.ffmpeg.as_deref().ok_or("missing FFmpeg")?, &input)?;
-    let media = data.join("scan");
-    fs::create_dir(&media)?;
-    let broken = media.join("reject-broken.mkv");
-    fs::write(&broken, b"invalid media")?;
-    fs::copy(&input, media.join("prediction.mkv"))?;
 
     let engine = EngineRuntime::start(config)?;
     let mut settings = Settings {
@@ -109,8 +110,19 @@ fn seed(config: EngineConfig, data: &Path, tools: ToolPathSettings) -> Result<()
     // The search fixture blocks on these two inputs so the installed app can
     // stop one run explicitly and lose the other during an abrupt exit.
     let stopped = data.join("cancel-search-stop.mkv");
-    let interrupted = data.join("cancel-search-interrupt.mkv");
     fs::copy(&input, &stopped)?;
+    if headless {
+        enqueue(&engine, vec![stopped], Operation::Analyze)?;
+        enqueue(&engine, vec![input], Operation::Convert)?;
+        engine.shutdown()?;
+        return Ok(());
+    }
+    let media = data.join("scan");
+    fs::create_dir(&media)?;
+    let broken = media.join("reject-broken.mkv");
+    fs::write(&broken, b"invalid media")?;
+    fs::copy(&input, media.join("prediction.mkv"))?;
+    let interrupted = data.join("cancel-search-interrupt.mkv");
     fs::copy(&input, &interrupted)?;
     enqueue(
         &engine,
@@ -169,20 +181,17 @@ fn enqueue(
     Ok(())
 }
 
-fn verify(config: EngineConfig, data: &Path) -> Result<(), Box<dyn Error>> {
+fn verify(config: EngineConfig, data: &Path, headless: bool) -> Result<(), Box<dyn Error>> {
     let engine = EngineRuntime::start(config)?;
     let DriverEvent::Snapshot(snapshot) = engine.events.recv_timeout(SNAPSHOT_TIMEOUT)? else {
         return Err("no persisted queue snapshot".into());
     };
     let queue = &snapshot.durable.queue;
-    let [stopped, interrupted, failed, analyzed, converted] = queue.as_slice() else {
-        return Err("expected five restored queue items".into());
+    let [stopped, middle @ .., converted] = queue.as_slice() else {
+        return Err("missing restored queue items".into());
     };
     use QueueItemState::Finished;
     if !matches!(stopped.state, Finished(ItemOutcome::Stopped))
-        || !matches!(interrupted.state, Finished(ItemOutcome::Incomplete))
-        || !matches!(&failed.state, Finished(ItemOutcome::Failed(facts)) if !facts.message.is_empty())
-        || !matches!(analyzed.state, Finished(ItemOutcome::Analyzed))
         || !matches!(
             converted.state,
             Finished(ItemOutcome::Converted(
@@ -192,6 +201,23 @@ fn verify(config: EngineConfig, data: &Path) -> Result<(), Box<dyn Error>> {
     {
         return Err(format!("unexpected restored queue: {queue:?}").into());
     }
+    let expected: &[HistoryOutcome] = match (headless, middle) {
+        (true, []) => &[HistoryOutcome::Stopped, HistoryOutcome::Converted],
+        (false, [interrupted, failed, analyzed])
+            if matches!(interrupted.state, Finished(ItemOutcome::Incomplete))
+                && matches!(&failed.state, Finished(ItemOutcome::Failed(facts)) if !facts.message.is_empty())
+                && matches!(analyzed.state, Finished(ItemOutcome::Analyzed)) =>
+        {
+            &[
+                HistoryOutcome::Stopped,
+                HistoryOutcome::Incomplete,
+                HistoryOutcome::Failed,
+                HistoryOutcome::Analyzed,
+                HistoryOutcome::Converted,
+            ]
+        }
+        _ => return Err(format!("unexpected restored queue: {queue:?}").into()),
+    };
     let ffprobe = snapshot
         .settings
         .tools
@@ -202,17 +228,10 @@ fn verify(config: EngineConfig, data: &Path) -> Result<(), Box<dyn Error>> {
     if probe_codec(ffprobe, &output)? != "av1" {
         return Err("installed output is not AV1".into());
     }
-    let expected = [
-        HistoryOutcome::Stopped,
-        HistoryOutcome::Incomplete,
-        HistoryOutcome::Failed,
-        HistoryOutcome::Analyzed,
-        HistoryOutcome::Converted,
-    ];
     let history = engine.history_reader().browse(PageRequest {
         order: Order::Recorded,
         direction: Direction::Ascending,
-        outcomes: Some(expected.into_iter().collect()),
+        outcomes: Some(expected.iter().copied().collect()),
         search: None,
         after: None,
         limit: expected.len() + 1,
@@ -223,7 +242,13 @@ fn verify(config: EngineConfig, data: &Path) -> Result<(), Box<dyn Error>> {
         .map(|entry| HistoryOutcome::of(&entry.observation))
         .collect();
     if outcomes != expected || history.entries.iter().any(|entry| entry.paths.is_some()) {
-        return Err(format!("expected five pathless History outcomes, got {outcomes:?}").into());
+        return Err(
+            format!("expected pathless History outcomes {expected:?}, got {outcomes:?}").into(),
+        );
+    }
+    if headless {
+        engine.shutdown()?;
+        return Ok(());
     }
     let [.., analysis, conversion] = history.entries.as_slice() else {
         return Err("missing History results".into());

@@ -236,6 +236,7 @@ pub(super) fn supervise(
     runtime: Arc<AbAv1Runtime>,
     config: EngineConfig,
     tools_slot: Arc<Mutex<Option<LocatedTools>>>,
+    sleep: super::SleepPolicy,
     mut recovery: RecoveryWorker,
 ) -> Result<(), String> {
     let mut session = SessionWorker {
@@ -261,7 +262,10 @@ pub(super) fn supervise(
                         // Held for the whole session and released on every
                         // exit path, including caught panics: the guard sits
                         // outside catch_unwind on this thread's stack.
-                        let _sleep = crate::power::inhibit_sleep();
+                        let _sleep = match sleep {
+                            super::SleepPolicy::Allow => None,
+                            super::SleepPolicy::Inhibit => crate::power::inhibit_sleep(),
+                        };
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             run_session(
                                 &worker_commands,

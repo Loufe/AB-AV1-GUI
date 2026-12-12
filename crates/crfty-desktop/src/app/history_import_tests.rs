@@ -40,15 +40,8 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
         tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
         execution: ExecutionSettings::default(),
     })?;
-    let desktop = Desktop {
-        view: View::Statistics,
-        actions: Actions {
-            commands: Some(engine.commands.clone()),
-            ..Actions::default()
-        },
-        engine: Some(engine),
-        ..Desktop::default()
-    };
+    let mut desktop = super::stream_tests::desktop(engine);
+    desktop.view = View::Statistics;
     let mut harness = Harness::builder()
         .with_size(egui::vec2(780.0, 520.0))
         .build_ui_state(

@@ -21,6 +21,12 @@ This preview stores the queue and terminal History in `history.db`. The operatio
 
 To bring over V2 records, follow the [History import guide](docs/HISTORY_IMPORT.md). Both archives include the Python converter and guide.
 
+## Run a saved queue on Linux
+
+Queue files in the desktop, close the window and run `./crfty --headless` with the same data directory. It processes the pending queue once and exits. This uses the same executable and media tools, without opening a window or a network listener. The system D-Bus library is still required.
+
+An empty queue exits successfully. A failed, incomplete or stopped job returns a nonzero exit status. Ctrl+C or SIGTERM stops the active job and leaves pending items for the next launch. Review stopped items in Queue before retrying them.
+
 ## Media tools
 
 Install [ab-av1 0.11.7](https://github.com/alexheretic/ab-av1/releases/tag/v0.11.7), which provides the required JSON search output. Install [FFmpeg and ffprobe](https://ffmpeg.org/download.html) from a build with `libsvtav1` and `libvmaf`. BtbN publishes [Linux and Windows FFmpeg builds](https://github.com/BtbN/FFmpeg-Builds/releases) with those capabilities in the GPL variants.

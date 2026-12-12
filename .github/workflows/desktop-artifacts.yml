@@ -13,6 +13,7 @@ on:
       - "tools/export_history_v3.py"
       - "docs/HISTORY_IMPORT.md"
       - ".github/scripts/accept-desktop.ps1"
+      - ".github/scripts/accept-headless.sh"
       - ".github/scripts/install-media-tools.ps1"
       - ".github/workflows/desktop-artifacts.yml"
   pull_request:
@@ -26,6 +27,7 @@ on:
       - "tools/export_history_v3.py"
       - "docs/HISTORY_IMPORT.md"
       - ".github/scripts/accept-desktop.ps1"
+      - ".github/scripts/accept-headless.sh"
       - ".github/scripts/install-media-tools.ps1"
       - ".github/workflows/desktop-artifacts.yml"
 
@@ -113,6 +115,7 @@ jobs:
           $harness = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "desktop-harness")
           $binary = if ($IsWindows) { "crfty-contract-fixture.exe" } else { "crfty-contract-fixture" }
           Copy-Item "target/release/$binary", ".github/scripts/accept-desktop.ps1", ".github/scripts/install-media-tools.ps1" -Destination $harness.FullName
+          if ($IsLinux) { Copy-Item ".github/scripts/accept-headless.sh" -Destination $harness.FullName }
       - name: Upload the test harness separately
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

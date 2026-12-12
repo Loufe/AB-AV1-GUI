@@ -9,7 +9,7 @@ use crfty_core::{
     RunId, ToolRevisions, UnixMillis,
 };
 use crfty_engine::{
-    coordinator::{EngineConfig, ToolsConfig},
+    coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
     driver::DriverEvent,
     history_store::HistoryStore,
     tools::discovery::DiscoveryEnvironment,
@@ -46,7 +46,7 @@ fn harness(engine: EngineRuntime, outcome: Option<HistoryOutcome>) -> Harness<'s
             |ui, fixture: &mut Fixture| {
                 fixture.view.poll(
                     ui.ctx(),
-                    fixture.engine.as_ref(),
+                    fixture.engine.as_ref().map(|engine| &engine.commands),
                     std::mem::take(&mut fixture.changed),
                     true,
                 );
@@ -153,6 +153,36 @@ fn record_pages(directory: &Path, pathless_last: bool) -> Result<u64, Box<dyn st
         )?;
     }
     Ok(last)
+}
+
+#[test]
+fn detached_history_query_cannot_cross_an_engine_restart() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let last = record_pages(directory.path(), false)?;
+    let engine = start_engine(directory.path())?;
+    let client = engine.commands.clone();
+    let page = |sender: &UserCommandSender| {
+        sender.read_history(PageRequest {
+            order: Order::Date,
+            direction: Direction::Descending,
+            outcomes: Some(BTreeSet::from([HistoryOutcome::Stopped])),
+            search: None,
+            after: None,
+            limit: 1,
+        })
+    };
+    let first = page(&client)?;
+    assert_eq!(first.matched, last);
+    assert_eq!(first.entries.len(), 1);
+    assert!(first.next.is_some());
+    engine.shutdown()?;
+
+    let replacement = start_engine(directory.path())?;
+    assert!(page(&client).is_err());
+    assert_eq!(page(&replacement.commands)?.matched, last);
+    replacement.shutdown()?;
+    Ok(())
 }
 
 #[test]
@@ -399,8 +429,7 @@ fn desktop_drops_a_pending_page_from_before_scrub_commit() -> Result<(), Box<dyn
     let (release, wait) = mpsc::channel::<()>();
     let state = harness.state_mut();
     let engine = state.engine.as_ref().ok_or("missing engine")?;
-    let reader = engine.history_reader();
-    let old_page = reader.browse(PageRequest {
+    let old_page = engine.commands.read_history(PageRequest {
         order: Order::Date,
         direction: Direction::Descending,
         outcomes: Some(BTreeSet::from([HistoryOutcome::Stopped])),
@@ -474,12 +503,13 @@ fn desktop_discards_a_pending_page_when_search_changes_and_refreshes_after_error
     let old_path = directory.path().join("movie-002.mkv");
     harness.get_by_label(old_path.to_string_lossy().as_ref());
 
-    let reader = harness
+    let commands = harness
         .state()
         .engine
         .as_ref()
         .ok_or("missing engine")?
-        .history_reader();
+        .commands
+        .clone();
     let context = harness.ctx.clone();
     let (loaded, loaded_page) = mpsc::channel();
     let (release, wait) = mpsc::channel::<()>();
@@ -490,16 +520,14 @@ fn desktop_discards_a_pending_page_when_search_changes_and_refreshes_after_error
         &context,
         "read stale History page",
         move || {
-            let page = reader
-                .browse(PageRequest {
-                    order: Order::Date,
-                    direction: Direction::Descending,
-                    outcomes: Some(BTreeSet::from([HistoryOutcome::Stopped])),
-                    search: Some("movie-002".to_owned()),
-                    after: None,
-                    limit: PAGE_SIZE,
-                })
-                .map_err(|error| error.to_string())?;
+            let page = commands.read_history(PageRequest {
+                order: Order::Date,
+                direction: Direction::Descending,
+                outcomes: Some(BTreeSet::from([HistoryOutcome::Stopped])),
+                search: Some("movie-002".to_owned()),
+                after: None,
+                limit: PAGE_SIZE,
+            })?;
             loaded
                 .send(page.matched)
                 .map_err(|error| error.to_string())?;

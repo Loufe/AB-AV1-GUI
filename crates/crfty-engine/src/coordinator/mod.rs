@@ -32,7 +32,7 @@ use crfty_core::{
 use crate::{
     ab_av1::AbAv1Runtime,
     driver::{CommandSender, DriverEvent, DriverHandle, DriverStartError},
-    history_store::{HistoryReader, ScrubReport},
+    history_store::{BrowsePage, HistoryReader, PageRequest, ScrubReport},
     tools::discovery::{self, DiscoveryEnvironment},
 };
 
@@ -99,13 +99,17 @@ impl fmt::Display for EngineStartError {
 
 impl std::error::Error for EngineStartError {}
 
+#[derive(Clone, Copy)]
+pub enum SleepPolicy {
+    Allow,
+    Inhibit,
+}
+
 pub struct EngineRuntime {
     pub commands: UserCommandSender,
     pub events: mpsc::Receiver<DriverEvent>,
-    workers: RuntimeWorkers,
+    owner: EngineOwner,
     reconnect: Arc<Mutex<Option<mpsc::SyncSender<DriverEvent>>>>,
-    data_dir: PathBuf,
-    lock: Arc<crate::lock::DataLock>,
 }
 
 #[derive(Default)]
@@ -120,22 +124,26 @@ struct RuntimeWorkers {
 
 impl EngineRuntime {
     pub fn start(config: EngineConfig) -> Result<Self, EngineStartError> {
-        Self::start_with_event_waker(config, None, || {})
+        Self::start_with_options(config, None, SleepPolicy::Allow, || {})
     }
 
     /// Wake a consumer after live event delivery or disconnection.
     /// The callback runs on the event forwarder and must return promptly.
-    pub fn start_with_event_waker(
+    pub fn start_with_options(
         config: EngineConfig,
         log_directory: Option<&Path>,
+        sleep: SleepPolicy,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, EngineStartError> {
-        RuntimeWorkers::start(|workers| Self::start_inner(config, log_directory, wake, workers))
+        RuntimeWorkers::start(|workers| {
+            Self::start_inner(config, log_directory, sleep, wake, workers)
+        })
     }
 
     fn start_inner(
         config: EngineConfig,
         log_directory: Option<&Path>,
+        sleep: SleepPolicy,
         wake: impl Fn() + Send + 'static,
         workers: &mut RuntimeWorkers,
     ) -> Result<Self, EngineStartError> {
@@ -315,6 +323,7 @@ impl EngineRuntime {
                     supervisor_runtime,
                     config,
                     supervisor_tools,
+                    sleep,
                     recovery::RecoveryWorker::new(recovery_probe, supervisor_recovery),
                 )
             })
@@ -332,24 +341,54 @@ impl EngineRuntime {
         workers.analysis = Some(Arc::clone(&analysis));
         Ok(Self {
             commands: UserCommandSender {
-                directory: data_dir.clone(),
+                directory: data_dir,
                 lock: Arc::downgrade(&lock),
                 inner: internal_commands,
                 analysis,
             },
             events: public_event_rx,
-            workers: std::mem::take(workers),
+            owner: EngineOwner {
+                workers: std::mem::take(workers),
+                lock,
+            },
             reconnect,
-            data_dir,
-            lock,
         })
     }
 
     /// Allow a worker to browse History, including in degraded mode.
     pub fn history_reader(&self) -> HistoryReader {
-        HistoryReader::new(&self.data_dir, Arc::clone(&self.lock))
+        HistoryReader::new(&self.commands.directory, Arc::clone(&self.owner.lock))
     }
 
+    pub fn into_parts(self) -> (EngineOwner, EngineConnection) {
+        (
+            self.owner,
+            EngineConnection {
+                commands: self.commands,
+                events: self.events,
+                reconnect: self.reconnect,
+            },
+        )
+    }
+
+    pub fn shutdown(self) -> Result<(), EngineStartError> {
+        self.owner.shutdown()
+    }
+}
+
+/// The host retains this guard when a controller can disconnect independently.
+pub struct EngineOwner {
+    workers: RuntimeWorkers,
+    lock: Arc<crate::lock::DataLock>,
+}
+
+pub struct EngineConnection {
+    pub commands: UserCommandSender,
+    pub events: mpsc::Receiver<DriverEvent>,
+    reconnect: Arc<Mutex<Option<mpsc::SyncSender<DriverEvent>>>>,
+}
+
+impl EngineConnection {
     /// Replace a disconnected UI stream at a committed driver boundary.
     /// An occupied command queue leaves the caller free to retry on a later frame.
     pub fn reconnect_events(&mut self) -> Result<bool, crate::driver::SubmitError> {
@@ -373,7 +412,9 @@ impl EngineRuntime {
             }
         }
     }
+}
 
+impl EngineOwner {
     pub fn shutdown(mut self) -> Result<(), EngineStartError> {
         self.workers.stop_and_join()
     }
@@ -610,12 +651,23 @@ impl UserCommandSender {
         self.inner.scrub_history()
     }
 
+    fn history_reader(&self) -> Result<HistoryReader, String> {
+        let lock = self.lock.upgrade().ok_or("The engine has stopped.")?;
+        Ok(HistoryReader::new(&self.directory, lock))
+    }
+
+    pub fn read_history(&self, request: PageRequest<'_>) -> Result<BrowsePage, String> {
+        self.history_reader()?.browse(request).map_err(|error| {
+            tracing::warn!(%error, "Could not read History page");
+            format!("Could not read History. {error}")
+        })
+    }
+
     pub fn read_imported_statistics(
         &self,
         offset: i32,
     ) -> Result<Option<Box<crfty_core::StatisticsPayload>>, String> {
-        let lock = self.lock.upgrade().ok_or("The engine has stopped.")?;
-        HistoryReader::new(&self.directory, lock)
+        self.history_reader()?
             .imported_statistics(offset)
             .map_err(|error| {
                 tracing::warn!(%error,"Could not read imported statistics");
@@ -758,6 +810,7 @@ mod tests {
         };
         let mut engine = EngineRuntime::start(config.clone())?;
         engine
+            .owner
             .workers
             .driver
             .take()

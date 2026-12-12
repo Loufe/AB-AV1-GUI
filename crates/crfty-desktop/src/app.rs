@@ -6,7 +6,7 @@ use std::{
 
 use crfty_core::{AnalysisGenerationId, SessionState, ToolsCommand};
 use crfty_engine::{
-    coordinator::{EngineRuntime, UserCommandSender},
+    coordinator::{EngineConnection, EngineOwner, EngineRuntime, UserCommandSender},
     os_actions::OsActionError,
 };
 use eframe::egui;
@@ -363,11 +363,18 @@ pub(crate) struct Desktop {
     help_open: bool,
     #[cfg(debug_assertions)]
     gallery_open: bool,
-    // Drop the engine after its workers have settled.
-    engine: Option<EngineRuntime>,
+    connection: Option<EngineConnection>,
+    // Join desktop tasks before dropping the local host.
+    owner: Option<EngineOwner>,
 }
 
 impl Desktop {
+    fn attach(&mut self, connection: EngineConnection, owner: Option<EngineOwner>) {
+        self.actions.commands = Some(connection.commands.clone());
+        self.connection = Some(connection);
+        self.owner = owner;
+    }
+
     pub(crate) fn new(context: &egui::Context) -> Self {
         let (startup, model) = match start_engine(context) {
             Ok(startup) => (Some(startup), Model::default()),
@@ -393,8 +400,8 @@ impl Desktop {
         {
             match result {
                 Ok(engine) => {
-                    self.actions.commands = Some(engine.commands.clone());
-                    self.engine = Some(engine);
+                    let (owner, connection) = engine.into_parts();
+                    self.attach(connection, Some(owner));
                 }
                 Err(error) => self.model.health = Health::Fatal(error),
             }
@@ -408,7 +415,7 @@ impl Desktop {
         self.settings.submit_tool_edit(context, &mut self.actions);
         self.history.poll(
             context,
-            self.engine.as_ref(),
+            self.connection.as_ref().map(|engine| &engine.commands),
             std::mem::take(&mut self.model.history_browse_changed) || scrubbing,
             self.view == View::History
                 && !self.actions.history_scrub_pending()
@@ -419,7 +426,7 @@ impl Desktop {
     }
 
     fn poll_engine_events(&mut self, context: &egui::Context) -> bool {
-        let Some(engine) = &mut self.engine else {
+        let Some(engine) = &mut self.connection else {
             return true;
         };
         let drained = self.model.drain_events(&engine.events, context);
@@ -462,7 +469,8 @@ impl Desktop {
         let working = self.actions.control.is_some()
             || self.actions.files.is_some()
             || self.history.reading();
-        let session_running = self.model.session != SessionState::Idle
+        let session_running = self.owner.is_some()
+            && self.model.session != SessionState::Idle
             && !matches!(self.model.health, Health::Fatal(_));
         if requested {
             if session_running {
@@ -661,7 +669,7 @@ impl Desktop {
             match self.view {
                 View::Queue => self.queue.show(ui, &self.model, &mut self.actions),
                 View::Analysis => self.analysis.show(ui, &self.model, &mut self.actions),
-                View::History if self.engine.is_some() => self.history.show(
+                View::History if self.connection.is_some() => self.history.show(
                     ui,
                     &mut self.actions,
                     self.model.writable() && self.model.session == SessionState::Idle,
@@ -876,14 +884,7 @@ mod tests {
             AnalysisIntent::ReuseIfFresh,
         )?;
         assert_eq!(added.added, 1);
-        let desktop = Desktop {
-            actions: Actions {
-                commands: Some(engine.commands.clone()),
-                ..Actions::default()
-            },
-            engine: Some(engine),
-            ..Desktop::default()
-        };
+        let desktop = super::stream_tests::desktop(engine);
         let mut harness = Harness::builder()
             .with_size(egui::vec2(900.0, 520.0))
             .build_ui_state(
@@ -1096,14 +1097,7 @@ mod tests {
             execution: ExecutionSettings::default(),
         };
         let engine = EngineRuntime::start(config.clone())?;
-        let desktop = Desktop {
-            actions: Actions {
-                commands: Some(engine.commands.clone()),
-                ..Actions::default()
-            },
-            engine: Some(engine),
-            ..Desktop::default()
-        };
+        let desktop = super::stream_tests::desktop(engine);
         let mut harness = Harness::builder()
             .with_size(egui::vec2(900.0, 520.0))
             .build_ui_state(
