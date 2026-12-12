@@ -22,6 +22,8 @@ Rust tests use the production lint policy. Keep reusable JSON fixtures for domai
 
 The [headless harness](../.github/scripts/accept-headless.sh) runs the extracted desktop binary with an empty environment except for an isolated data directory, an empty search path and a controlled search override for the first run. It sends SIGTERM during a blocked search, verifies that its descendant stops, then reopens the queue and converts the remaining synthetic input with real media tools. A final empty run checks repeat startup. The fixture inspects the output, queue and History after shutdown.
 
+For a live service check, launch the blocked fixture under a transient user unit with `systemd-run --user -p KillMode=mixed -p SuccessExitStatus=143`. Stop the unit with `systemctl --user stop` after the search heartbeat appears. Check that the stop succeeds, the heartbeat stops and the data lock is released. Run the remaining conversion under the same service settings. Status 143 marks an orderly SIGTERM shutdown. Leave status 1 classified as a failure.
+
 ## Continuous integration
 
 - [Rust](../.github/workflows/rust.yml) checks format, lints, and tests on Windows and Linux. Its dependency job checks bans, licenses and sources across the full graph. It checks advisories separately for each shipped target with all features enabled. Combining the targets would incorrectly include Linux dependencies of Windows-only crates.

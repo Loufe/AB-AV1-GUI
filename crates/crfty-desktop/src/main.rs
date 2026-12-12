@@ -63,13 +63,15 @@ fn launch_mode(
 
 fn main() -> std::process::ExitCode {
     let result = match launch_mode(std::env::args_os().skip(1)) {
-        Ok(LaunchMode::Desktop) => desktop().map_err(|error| error.to_string()),
+        Ok(LaunchMode::Desktop) => desktop()
+            .map(|()| std::process::ExitCode::SUCCESS)
+            .map_err(|error| error.to_string()),
         #[cfg(target_os = "linux")]
         Ok(LaunchMode::Headless) => headless::run(),
         Err(usage) => Err(usage.to_owned()),
     };
     match result {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(status) => status,
         Err(error) => {
             eprintln!("CRFty: {error}");
             std::process::ExitCode::FAILURE

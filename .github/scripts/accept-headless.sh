@@ -19,7 +19,7 @@ timeout 20 tail --pid="$pid" --sleep-interval=0.1 -f /dev/null
 status=0
 wait "$pid" || status=$?
 trap - EXIT
-if [[ $status != 1 || -e $sentinel ]]; then
+if [[ $status != 143 || -e $sentinel ]]; then
     echo "Unexpected headless shutdown after SIGTERM (exit $status)" >&2
     exit 1
 fi

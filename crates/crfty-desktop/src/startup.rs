@@ -38,13 +38,13 @@ pub(crate) fn start_engine(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn shutdown_flag() -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, String> {
+pub(crate) fn shutdown_flag() -> Result<std::sync::Arc<std::sync::atomic::AtomicUsize>, String> {
     use signal_hook::consts::{SIGINT, SIGTERM};
-    use std::sync::{Arc, atomic::AtomicBool};
+    use std::sync::{Arc, atomic::AtomicUsize};
 
-    let flag = Arc::new(AtomicBool::new(false));
-    for signal in [SIGINT, SIGTERM] {
-        signal_hook::flag::register(signal, Arc::clone(&flag))
+    let flag = Arc::new(AtomicUsize::new(0));
+    for (signal, status) in [(SIGINT, 130), (SIGTERM, 143)] {
+        signal_hook::flag::register_usize(signal, Arc::clone(&flag), status)
             .map_err(|error| format!("Could not register shutdown signal: {error}"))?;
     }
     Ok(flag)

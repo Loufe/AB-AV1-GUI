@@ -25,7 +25,7 @@ To bring over V2 records, follow the [History import guide](docs/HISTORY_IMPORT.
 
 Queue files in the desktop, close the window and run `./crfty --headless` with the same data directory. It processes the pending queue once and exits. This uses the same executable and media tools, without opening a window or a network listener. The system D-Bus library is still required.
 
-An empty queue exits successfully. A failed, incomplete or stopped job returns a nonzero exit status. Ctrl+C or SIGTERM stops the active job and leaves pending items for the next launch. Review stopped items in Queue before retrying them.
+An empty queue exits successfully. A failed, incomplete or stopped job returns a nonzero exit status. Ctrl+C (exit 130) or SIGTERM (exit 143) stops the active job and leaves pending items for the next launch. A shutdown error returns 1. Review stopped items in Queue before retrying them.
 
 ## Media tools
 

@@ -1,6 +1,7 @@
 use std::{
+    process::ExitCode,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
         mpsc::RecvTimeoutError,
     },
     time::Duration,
@@ -19,7 +20,7 @@ use crate::{runtime::accepted, startup};
 
 const SIGNAL_POLL: Duration = Duration::from_millis(100);
 
-pub(crate) fn run() -> Result<(), String> {
+pub(crate) fn run() -> Result<ExitCode, String> {
     let stop = startup::shutdown_flag()?;
     let (owner, mut engine) = startup::start_engine(SleepPolicy::Allow, || {})?.into_parts();
     let result = run_queue(&mut engine, &stop);
@@ -33,7 +34,7 @@ pub(crate) fn run() -> Result<(), String> {
     result
 }
 
-fn run_queue(engine: &mut EngineConnection, stop: &AtomicBool) -> Result<(), String> {
+fn run_queue(engine: &mut EngineConnection, stop: &AtomicUsize) -> Result<ExitCode, String> {
     // Startup publishes the recovered queue and any degraded state before returning.
     let mut pending = None;
     for event in engine.events.try_iter() {
@@ -57,14 +58,19 @@ fn run_queue(engine: &mut EngineConnection, stop: &AtomicBool) -> Result<(), Str
         }
     }
     if !pending.ok_or("Engine startup snapshot unavailable")? {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
-    if stop.load(Ordering::Relaxed) {
-        return Err("Session interrupted".to_owned());
+    if stop.load(Ordering::Relaxed) == 0 {
+        accepted(engine.commands.submit_session(SessionCommand::Start))?;
     }
-    accepted(engine.commands.submit_session(SessionCommand::Start))?;
     let mut totals = SessionAggregates::default();
-    while !stop.load(Ordering::Relaxed) {
+    loop {
+        let status = stop.load(Ordering::Relaxed);
+        if status != 0 {
+            return Ok(ExitCode::from(
+                u8::try_from(status).map_err(|_| "Invalid signal exit status")?,
+            ));
+        }
         let event = match engine.events.recv_timeout(SIGNAL_POLL) {
             Ok(event) => event,
             Err(RecvTimeoutError::Timeout) => continue,
@@ -104,7 +110,6 @@ fn run_queue(engine: &mut EngineConnection, stop: &AtomicBool) -> Result<(), Str
             _ => {}
         }
     }
-    Err("Session interrupted".to_owned())
 }
 
 fn check_tools(tools: &ToolAvailability) -> Result<(), String> {
@@ -121,14 +126,14 @@ fn check_tools(tools: &ToolAvailability) -> Result<(), String> {
     Ok(())
 }
 
-fn outcome(totals: SessionAggregates) -> Result<(), String> {
+fn outcome(totals: SessionAggregates) -> Result<ExitCode, String> {
     if totals.failed != 0 || totals.incomplete != 0 || totals.stopped != 0 {
         return Err(format!(
             "Queue finished with {} failed, {} incomplete and {} stopped",
             totals.failed, totals.incomplete, totals.stopped
         ));
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
