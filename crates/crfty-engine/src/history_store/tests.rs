@@ -87,7 +87,7 @@ fn media(rotation: i16) -> crfty_core::MediaObservation {
                     inode: 1,
                 },
                 size: 1000,
-                modified_ns: None,
+                modified_ns: Some(crfty_core::FileTimeNs(1_000_000_000)),
             },
             content_key: crfty_core::ContentKey("synthetic-content-key".to_owned()),
         },
