@@ -352,9 +352,18 @@ fn selection_actions(
         ("Move up", keys::UP, "Move pending items up"),
         ("Move down", keys::DOWN, "Move pending items down"),
     ] {
-        if secondary(ui, movable, label, &keys::hint(ui, key, tip)).clicked()
-            || (movable && focused && keys::pressed(ui, key))
-        {
+        let symbol = if key == keys::UP {
+            fastframe_ui::Icon::ArrowUp
+        } else {
+            fastframe_ui::Icon::ArrowDown
+        };
+        let hint = keys::hint(ui, key, tip);
+        let button = if table_id.is_some() {
+            crate::ui::tool(ui, symbol, label, &hint, movable, false)
+        } else {
+            secondary(ui, movable, label, &hint)
+        };
+        if button.clicked() || (movable && focused && keys::pressed(ui, key)) {
             let selected: BTreeSet<_> = rows.iter().map(|item| item.id).collect();
             let order = pending_order(queue);
             let anchor = if key == keys::DOWN {

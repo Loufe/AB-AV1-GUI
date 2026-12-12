@@ -41,22 +41,20 @@ impl QueueView {
 
         if !queue.is_empty() || !idle {
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    let mut summary = format!("{pending_count} pending · {} total", queue.len());
-                    let errors = queue
-                        .iter()
-                        .filter(|item| {
-                            matches!(
-                                item.state,
-                                super::QueueItemState::Finished(super::ItemOutcome::Failed(_))
-                            )
-                        })
-                        .count();
-                    if errors > 0 {
-                        summary.push_str(&format!(" · {errors} failed"));
-                    }
-                    section(ui, "Queue", &summary);
-                });
+                let mut summary = format!("{pending_count} pending · {} total", queue.len());
+                let errors = queue
+                    .iter()
+                    .filter(|item| {
+                        matches!(
+                            item.state,
+                            super::QueueItemState::Finished(super::ItemOutcome::Failed(_))
+                        )
+                    })
+                    .count();
+                if errors > 0 {
+                    summary.push_str(&format!(" · {errors} failed"));
+                }
+                section(ui, "Queue", &summary);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if idle {
                         let enabled =
@@ -81,7 +79,15 @@ impl QueueView {
                     } else {
                         self.stop_controls(ui, actions, model, control);
                     }
-                    ui.menu_button(("More", crate::ui::chevron()), |ui| {
+                    let more = crate::ui::tool(
+                        ui,
+                        fastframe_ui::Icon::Ellipsis,
+                        "More",
+                        "Queue cleanup",
+                        true,
+                        false,
+                    );
+                    egui::Popup::menu(&more).show(|ui| {
                         if secondary(
                             ui,
                             control && queue.iter().any(clearable),
@@ -105,9 +111,7 @@ impl QueueView {
                                 Some(QueueCommandConfirmation::Clear(model.queue_revision));
                             ui.close();
                         }
-                    })
-                    .response
-                    .on_hover_text("Queue cleanup");
+                    });
                 });
             });
         }

@@ -14,7 +14,14 @@ pub(super) fn choose(ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
     let enabled = model.writable() && actions.can_use_files();
     let tip = "Discover videos in one or more folders. Choosing new folders replaces this list.";
     let button = if model.analysis.current.is_some() {
-        secondary(ui, enabled, "Choose folders…", tip)
+        crate::ui::tool(
+            ui,
+            fastframe_ui::Icon::Folder,
+            "Choose folders…",
+            "Choose folders · Replace the current list",
+            enabled,
+            false,
+        )
     } else {
         primary(ui, enabled, "Choose folders…", tip)
     };
@@ -114,78 +121,75 @@ pub(super) fn commands(
         AnalysisActivity::Discovering | AnalysisActivity::BasicScanning
     );
     let colors = palette(ui);
-    ui.horizontal_wrapped(|ui| {
-        choose(ui, model, actions);
-        if busy {
-            if secondary(
-                ui,
-                actions.can_control(),
-                "Cancel scan",
-                "Stop discovery or scanning. Choose folders again to start a new scan.",
-            )
-            .clicked()
-            {
-                actions.analysis_command(ui.ctx(), generation, "cancel scan", move |sender| {
-                    sender
-                        .cancel_analysis(generation)
-                        .map_err(|error| error.to_string())?;
-                    Ok(Completion::Done)
-                });
-            }
-            ui.spinner();
-        } else if current.activity.is_live() {
-            let blocking = model.tools.blocking_summary();
-            if let Some(selection) = scope.action(
-                ui,
-                "Scan",
-                matches!(current.activity, AnalysisActivity::Discovered),
-                can_control && blocking.is_none(),
-                blocking.as_deref().unwrap_or(
-                    "Read media metadata without encoding. Reuse applicable results when possible.",
-                ),
-            ) {
-                actions.analysis_command(ui.ctx(), generation, "basic scan", move |sender| {
-                    sender
-                        .begin_analysis_basic_scan(generation, selection)
-                        .map_err(|error| error.to_string())?;
-                    Ok(Completion::Done)
-                });
-            }
+    choose(ui, model, actions);
+    if busy {
+        if secondary(
+            ui,
+            actions.can_control(),
+            "Cancel scan",
+            "Stop discovery or scanning. Choose folders again to start a new scan.",
+        )
+        .clicked()
+        {
+            actions.analysis_command(ui.ctx(), generation, "cancel scan", move |sender| {
+                sender
+                    .cancel_analysis(generation)
+                    .map_err(|error| error.to_string())?;
+                Ok(Completion::Done)
+            });
         }
-        ui.separator();
-        ui.colored_label(colors.muted, "Add to queue");
-        for (operation, label, tip) in [
-            (
-                Operation::Analyze,
-                "Analyze",
-                "Queue a quality search to predict output size. No video is written.",
+        ui.spinner();
+    } else if current.activity.is_live() {
+        let blocking = model.tools.blocking_summary();
+        if let Some(selection) = scope.action(
+            ui,
+            "Scan",
+            matches!(current.activity, AnalysisActivity::Discovered),
+            can_control && blocking.is_none(),
+            blocking.as_deref().unwrap_or(
+                "Read media metadata without encoding. Reuse applicable results when possible.",
             ),
-            (
-                Operation::Convert,
-                "Convert",
-                "Queue AV1 encoding. Start the queue to run pending work.",
-            ),
-        ] {
-            if let Some(selection) = scope.action(
-                ui,
-                label,
-                operation == Operation::Convert
-                    && matches!(current.activity, AnalysisActivity::Ready),
-                can_control && current.activity.is_live(),
-                tip,
-            ) {
-                enqueue(
-                    ui,
-                    actions,
-                    AnalysisQueueRequest {
-                        generation,
-                        selection,
-                        operation,
-                    },
-                );
-            }
+        ) {
+            actions.analysis_command(ui.ctx(), generation, "basic scan", move |sender| {
+                sender
+                    .begin_analysis_basic_scan(generation, selection)
+                    .map_err(|error| error.to_string())?;
+                Ok(Completion::Done)
+            });
         }
-    });
+    }
+    ui.separator();
+    ui.colored_label(colors.muted, "Add to queue");
+    for (operation, label, tip) in [
+        (
+            Operation::Analyze,
+            "Analyze",
+            "Queue a quality search to predict output size. No video is written.",
+        ),
+        (
+            Operation::Convert,
+            "Convert",
+            "Queue AV1 encoding. Start the queue to run pending work.",
+        ),
+    ] {
+        if let Some(selection) = scope.action(
+            ui,
+            label,
+            operation == Operation::Convert && matches!(current.activity, AnalysisActivity::Ready),
+            can_control && current.activity.is_live(),
+            tip,
+        ) {
+            enqueue(
+                ui,
+                actions,
+                AnalysisQueueRequest {
+                    generation,
+                    selection,
+                    operation,
+                },
+            );
+        }
+    }
 }
 
 fn enqueue(ui: &egui::Ui, actions: &mut Actions, request: AnalysisQueueRequest) {

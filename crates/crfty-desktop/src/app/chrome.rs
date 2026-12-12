@@ -38,14 +38,10 @@ impl Desktop {
             .fill(p.surface)
             .inner_margin(egui::Margin::symmetric(
                 Density::current(ui.ctx()).margin(),
-                6,
+                4,
             ));
         egui::Panel::top("navigation").frame(frame).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                if ui.available_width() < 860. {
-                    ui.spacing_mut().button_padding.x = 6.;
-                    ui.spacing_mut().item_spacing.x = 4.;
-                }
                 ui.set_height(ui.spacing().interact_size.y);
                 let (logo, _) =
                     ui.allocate_exact_size(egui::Vec2::splat(24.), egui::Sense::hover());
@@ -79,7 +75,7 @@ impl Desktop {
                     if selected {
                         ui.painter().hline(
                             button.rect.x_range(),
-                            button.rect.bottom() + 4.,
+                            button.rect.bottom() + 2.,
                             (2., p.accent),
                         );
                     }
@@ -88,29 +84,49 @@ impl Desktop {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .button((crate::ui::icon(Icon::Info), "Help"))
-                        .on_hover_text(keys::hint(ui, keys::HELP, "Shortcuts and workflows"))
+                    let help = keys::hint(ui, keys::HELP, "Help and shortcuts");
+                    if crate::ui::tool(ui, Icon::Info, "Help", &help, true, self.help_open)
                         .clicked()
                     {
                         self.help_open = !self.help_open;
                     }
-                    ui.menu_button((crate::ui::icon(Icon::Palette), "Theme"), appearance)
-                        .response
-                        .on_hover_text("Colour scheme and table density");
-                    let notices = format!("Notices ({})", self.model.notices.len());
-                    if ui
-                        .selectable_label(self.notices_open, (crate::ui::icon(Icon::Bell), notices))
-                        .on_hover_text("Recent messages and warnings")
-                        .clicked()
-                    {
+                    let theme = crate::ui::tool(
+                        ui,
+                        Icon::Palette,
+                        "Theme",
+                        "Theme and density",
+                        true,
+                        false,
+                    );
+                    egui::Popup::menu(&theme).show(appearance);
+                    let count = self.model.notices.len();
+                    let notices = format!("Notices ({count})");
+                    let bell = crate::ui::tool(
+                        ui,
+                        Icon::Bell,
+                        &notices,
+                        "Recent notices and warnings",
+                        true,
+                        self.notices_open,
+                    );
+                    if count > 0 {
+                        ui.painter().circle_filled(
+                            bell.rect.right_top() + egui::vec2(-5., 5.),
+                            3.,
+                            p.accent,
+                        );
+                    }
+                    if bell.clicked() {
                         self.notices_open = !self.notices_open;
                     }
                 });
             });
         });
         egui::Panel::bottom("session")
-            .frame(frame.inner_margin(egui::Margin::symmetric(14, 3)))
+            .frame(frame.inner_margin(egui::Margin::symmetric(
+                Density::current(ui.ctx()).margin(),
+                1,
+            )))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let pending = self
@@ -274,6 +290,11 @@ mod tests {
                 let notices = harness.get_by_label("Notices (0)").rect();
                 assert!(edge <= notices.left(), "{edge} vs {notices:?}");
                 assert!(harness.get_by_label("Help").rect().right() <= 780.);
+                harness.get_by_label("Theme").click();
+                harness.run_steps(3);
+                harness.get_by_label("Compact").click();
+                harness.run_steps(3);
+                assert!(Density::current(&harness.ctx) == Density::Compact);
                 harness.key_press(Key::F1);
                 harness.run_steps(2);
                 assert!(harness.state().help_open);

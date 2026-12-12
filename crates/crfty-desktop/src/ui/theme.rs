@@ -70,28 +70,28 @@ pub(crate) enum Density {
 impl Density {
     pub(super) fn row_height(self) -> f32 {
         match self {
-            Self::Standard => 30.,
+            Self::Standard => 28.,
             Self::Compact => 24.,
         }
     }
 
     pub(crate) fn margin(self) -> i8 {
         match self {
-            Self::Standard => 16,
-            Self::Compact => 12,
+            Self::Standard => 12,
+            Self::Compact => 8,
         }
     }
 
     pub(crate) fn apply(self, ctx: &egui::Context) {
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique("density"), self));
         let (body, gap, height) = match self {
-            Self::Standard => (14., 8., 32.),
-            Self::Compact => (13., 6., 28.),
+            Self::Standard => (14., 6., 28.),
+            Self::Compact => (13., 4., 24.),
         };
         table_theme(ctx, body);
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(gap, gap - 2.);
-            style.spacing.button_padding = egui::vec2(gap + 2., 4.);
+            style.spacing.button_padding = egui::vec2(gap + 1., 3.);
             style.spacing.interact_size.y = height;
             style.spacing.window_margin = egui::Margin::same(self.margin());
             for (kind, size) in [

@@ -478,7 +478,7 @@ fn path_field(
                 ],
                 egui::Label::new(field.label()).halign(egui::Align::LEFT),
             );
-            let width = (ui.available_width() - ui.spacing().interact_size.y * 4.0)
+            let width = (ui.available_width() - ui.spacing().interact_size.y * 2.0)
                 .max(ui.spacing().text_edit_width / 2.0);
             let response = ui
                 .add(egui::TextEdit::singleline(&mut text).desired_width(width))
@@ -486,13 +486,15 @@ fn path_field(
             if response.changed() {
                 *value = (!text.trim().is_empty()).then(|| PathBuf::from(text));
             }
-            if secondary(
+            let browse = format!("Browse for {}…", field.label());
+            if crate::ui::tool(
                 ui,
+                fastframe_ui::Icon::Folder,
+                &browse,
+                &browse,
                 actions.can_use_files(),
-                "Browse…",
-                &format!("Browse for {}…", field.label()),
+                false,
             )
-            .labelled_by(label.id)
             .clicked()
             {
                 let start = value.as_ref().and_then(|path| {

@@ -6,7 +6,7 @@ use crate::{
     app::{Actions, Completion, View},
     display::{MISSING, bytes, codec, duration, signed_bytes},
     runtime::Model,
-    ui::{palette, secondary},
+    ui::{palette, tool},
 };
 
 pub(crate) struct Statistics {
@@ -26,11 +26,13 @@ impl StatisticsView {
         }
         ui.horizontal_wrapped(|ui| {
             ui.heading("Statistics");
-            if secondary(
+            if tool(
                 ui,
-                actions.can_control(),
+                fastframe_ui::Icon::RefreshCw,
                 "Refresh statistics",
-                "Recalculate totals from History.",
+                "Refresh statistics from History",
+                actions.can_control(),
+                false,
             )
             .clicked()
             {
