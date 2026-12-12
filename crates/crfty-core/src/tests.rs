@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+mod source_continuity;
+
 use proptest::prelude::*;
 
 use crate::journal::{
