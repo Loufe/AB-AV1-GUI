@@ -208,7 +208,16 @@ impl SettingsView {
                         let draft = &mut self.draft;
                         path_field(ui, actions, PathField::Logs, &mut draft.log_folder);
                         setting(ui, "New logs", |ui, _| {
-                            ui.checkbox(&mut draft.privacy.anonymize_logs, "Anonymize file paths");
+                            ui.vertical(|ui| {
+                                ui.checkbox(
+                                    &mut draft.privacy.anonymize_logs,
+                                    "Mask recognized file paths",
+                                );
+                                ui.colored_label(
+                                    palette(ui).muted,
+                                    "Applies after saving. Unrecognized paths can remain in logs.",
+                                );
+                            });
                         });
                         setting(ui, "History", |ui, _| {
                             ui.vertical(|ui| {
@@ -235,8 +244,8 @@ impl SettingsView {
                                 self.confirm_scrub = Some(ScrubTarget::Logs);
                             }
                             ui.colored_label(
-                                palette(ui).warning,
-                                "Permanently replaces paths in application logs.",
+                                palette(ui).muted,
+                                "Applies to CRFty logs in the active log folder.",
                             );
                         });
                         setting(ui, "Existing History", |ui, _| {
@@ -269,13 +278,13 @@ impl SettingsView {
         if let Some(target) = self.confirm_scrub {
             let (title, detail, action) = match target {
                 ScrubTarget::Logs => (
-                    "Anonymize paths in existing logs?",
-                    "This rewrites the application log files in place. You cannot undo it.",
+                    "Mask recognized paths in existing logs?",
+                    "This rewrites CRFty logs in the active log folder. Unrecognized paths can remain. You cannot undo the rewrite.",
                     "Scrub logs",
                 ),
                 ScrubTarget::History => (
                     "Remove paths from existing History?",
-                    "This permanently removes source and output paths from History records. History keeps the conversion and analysis results.",
+                    "This removes source and output paths from History records and keeps the results. Paths can remain in queue data and backups.",
                     "Scrub History",
                 ),
             };
@@ -301,7 +310,7 @@ impl SettingsView {
                                     actions.files(ui.ctx(), View::Settings, "scrub logs", |_| {
                                         let result = crfty_engine::logging::scrub_log_files()?;
                                         Ok(Completion::Message(format!(
-                                            "{} examined · {} anonymized · {} failed",
+                                            "{} examined · {} rewritten · {} failed",
                                             result.total, result.modified, result.failed
                                         )))
                                     });

@@ -78,11 +78,17 @@ static PATTERNS: LazyLock<Vec<(Regex, bool)>> = LazyLock::new(|| {
         .collect()
 });
 
+/// Structured path fields use `Path`'s quoted Debug representation. Match
+/// the complete field before looking for path-shaped fragments in free text.
+static QUOTED_PATH: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?P<field>\b(?:path|directory|previous)=)?"(?P<path>(?:\\.|[^"\\])*)""#).ok()
+});
+
 /// Matches output this module already produced, so scrubbing is idempotent:
 /// a second pass over an anonymized line changes nothing.
 static ANONYMIZED_TOKEN: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
-        r"^(?:(?:\[input_folder\]|\[output_folder\]|\[unknown\]|folder_[0-9a-f]{12})/)?(?:file_[0-9a-f]{12}(?:\.[^./\\]*)?|folder_[0-9a-f]{12})$",
+        r"^(?:(?:\[input_folder\]|\[output_folder\]|\[unknown\]|folder_[0-9a-f]{12})(?:/file_[0-9a-f]{12}(?:\.[^./\\]*)?)?|file_[0-9a-f]{12}(?:\.[^./\\]*)?)$",
     )
     .ok()
 });
@@ -145,7 +151,16 @@ impl PathScrubber {
     /// Applies every detection pattern over one line (no trailing newline)
     /// and replaces matches with hashed equivalents.
     pub(crate) fn scrub_line(&self, line: &str) -> String {
-        let mut scrubbed = line.to_owned();
+        let mut scrubbed = QUOTED_PATH.as_ref().map_or_else(
+            || line.to_owned(),
+            |pattern| {
+                pattern
+                    .replace_all(line, |captures: &regex::Captures<'_>| {
+                        self.scrub_quoted(captures)
+                    })
+                    .into_owned()
+            },
+        );
         for (pattern, delimited) in PATTERNS.iter() {
             scrubbed = pattern
                 .replace_all(&scrubbed, |captures: &regex::Captures<'_>| {
@@ -161,6 +176,29 @@ impl PathScrubber {
                 .into_owned();
         }
         scrubbed
+    }
+
+    fn scrub_quoted(&self, captures: &regex::Captures<'_>) -> String {
+        let path = captures.name("path").map_or("", |value| value.as_str());
+        let field = captures.name("field").map_or("", |value| value.as_str());
+        if field.is_empty() && !looks_like_path(path) {
+            return captures
+                .get(0)
+                .map_or("", |value| value.as_str())
+                .to_owned();
+        }
+        let decoded;
+        let path = if self.fold_case && !field.is_empty() {
+            decoded = path.replace(r"\\", r"\");
+            decoded.as_str()
+        } else {
+            path
+        };
+        let masked = match field {
+            "directory=" | "previous=" if !is_masked(path) => self.anonymize_folder(path),
+            _ => self.anonymize_match(path),
+        };
+        format!("{field}\"{masked}\"")
     }
 
     /// Textual normalization for hashing: forward slashes, case-folded on
@@ -181,10 +219,7 @@ impl PathScrubber {
     /// Port of V2's `_anonymize_path_match`: extension → file or path,
     /// otherwise folder.
     fn anonymize_match(&self, matched: &str) -> String {
-        if ANONYMIZED_TOKEN
-            .as_ref()
-            .is_some_and(|token| token.is_match(matched))
-        {
+        if is_masked(matched) {
             return matched.to_owned();
         }
         let has_directory = matched.contains('/') || matched.contains('\\');
@@ -247,6 +282,18 @@ impl PathScrubber {
     }
 }
 
+fn is_masked(text: &str) -> bool {
+    ANONYMIZED_TOKEN
+        .as_ref()
+        .is_some_and(|token| token.is_match(text))
+}
+
+fn looks_like_path(text: &str) -> bool {
+    text.starts_with(['/', '\\'])
+        || ["./", "../"].iter().any(|prefix| text.starts_with(prefix))
+        || matches!(text.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+}
+
 /// Last path segment, accepting both separators (matched text may still
 /// carry backslashes).
 fn basename(path: &str) -> &str {
@@ -267,7 +314,9 @@ fn file_extension(name: &str) -> Option<&str> {
 mod tests {
     use std::path::Path;
 
-    use super::{ANONYMIZED_TOKEN, PATTERN_SOURCES, PATTERNS, PathScrubber, compute_hash};
+    use super::{
+        ANONYMIZED_TOKEN, PATTERN_SOURCES, PATTERNS, PathScrubber, QUOTED_PATH, compute_hash,
+    };
 
     /// Vectors generated from the V2 oracle:
     /// `hashlib.blake2b(value, digest_size=16).hexdigest()[:12]`.
@@ -284,6 +333,7 @@ mod tests {
     fn every_pattern_compiles() {
         assert_eq!(PATTERNS.len(), PATTERN_SOURCES.len());
         assert!(ANONYMIZED_TOKEN.is_some());
+        assert!(QUOTED_PATH.is_some());
     }
 
     #[test]
@@ -349,6 +399,25 @@ mod tests {
             scrubber.scrub_line(r"queued C:\Videos\In\movie.mp4"),
             "queued [input_folder]/file_2b3bd5fa4119.mp4"
         );
+    }
+
+    #[test]
+    fn complete_quoted_fields_precede_free_text_patterns() {
+        let mut scrubber = PathScrubber::new(true);
+        scrubber.set_configured_folders(Some(Path::new(r"C:\Synthetic Folder.tmp")), None);
+        for (line, expected) in [
+            (
+                r#"opening path="C:\\Synthetic Folder.tmp\\my film 2024.mkv" retry=false"#,
+                r#"opening path="[input_folder]/file_61e6dc28cb20.mkv" retry=false"#,
+            ),
+            (
+                r#"opening directory="C:\\Synthetic Folder.tmp" retry=false"#,
+                r#"opening directory="[input_folder]" retry=false"#,
+            ),
+        ] {
+            assert_eq!(scrubber.scrub_line(line), expected);
+            assert_eq!(scrubber.scrub_line(expected), expected);
+        }
     }
 
     #[test]
