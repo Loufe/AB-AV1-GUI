@@ -48,7 +48,9 @@ fn failed_setup_reaps_children_and_releases_handles() -> Result<(), Box<dyn std:
 #[test]
 #[ignore = "subprocess helper isolates the handle count from other tests"]
 fn failed_spawn_fixture() -> Result<(), Box<dyn std::error::Error>> {
-    handle_count()?;
+    // Initialize process-wide state (including the temporary directory RNG)
+    // before measuring per-spawn resources.
+    failed_setup(false)?;
     let baseline = handle_count()?;
     for _ in 0..3 {
         failed_setup(false)?;
@@ -179,8 +181,8 @@ fn wait_for_file(path: &Path) -> io::Result<()> {
 
 fn assert_process_exited(pid: u32) -> io::Result<()> {
     powershell(&format!(
-        "$child = Get-Process -Id {pid} -ErrorAction SilentlyContinue; \
-         if ($child -and -not $child.WaitForExit(5000)) {{ throw 'Child survived failed setup' }}"
+        "$child = Get-Process | Where-Object Id -eq {pid}; \
+         if ($child -and -not $child.WaitForExit(5000)) {{ throw 'Child survived failed setup' }}; exit 0"
     ))?;
     Ok(())
 }
@@ -197,12 +199,13 @@ fn handle_count() -> Result<u32, Box<dyn std::error::Error>> {
 fn powershell(script: &str) -> io::Result<String> {
     let output = Command::new("powershell.exe")
         .creation_flags(::windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!("$ErrorActionPreference = 'Stop'; {script}"))
         .output()?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
-        Err(io::Error::other(String::from_utf8_lossy(&output.stderr)))
+        Err(io::Error::other(format!("{script}: {output:?}")))
     }
 }
 
