@@ -83,7 +83,8 @@ jobs:
             export CRFTY_FFMPEG="$RUNNER_TEMP/absent-ffmpeg"
             export CRFTY_FFPROBE="$RUNNER_TEMP/absent-ffprobe"
             export LIBGL_ALWAYS_SOFTWARE=1
-            timeout 60s xvfb-run -a bash -e -c '
+            # Keep X11 available when the last client exits between launches.
+            timeout 60s xvfb-run -a --server-args="-screen 0 1280x1024x24 -nolisten tcp -noreset" bash -e -c '
               for pass in 1 2; do
                 ./crfty &
                 app=$!
@@ -137,7 +138,12 @@ jobs:
             $app = Start-Process (Join-Path $smoke "crfty.exe") -WorkingDirectory $smoke -RedirectStandardError $stderr -PassThru
             try {
               $timer = [System.Diagnostics.Stopwatch]::StartNew()
-              while ($app.MainWindowHandle -eq 0 -or !(Test-Path $sentinel) -or !(Test-Path $database)) {
+              # Window creation and the database marker can precede the first
+              # interactive frame. Target the app window once it processes input.
+              if (!$app.WaitForInputIdle(30000)) {
+                throw "CRFty did not start processing window messages on run $pass"
+              }
+              while ($app.MainWindowHandle -eq 0 -or $app.MainWindowTitle -ne "CRFty" -or !(Test-Path $sentinel) -or !(Test-Path $database)) {
                 $app.Refresh()
                 if ($app.HasExited) {
                   Get-Content $stderr -Tail 20
