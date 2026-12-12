@@ -148,8 +148,15 @@ jobs:
                 }
                 Start-Sleep -Milliseconds 100
               }
-              if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000) -or $app.ExitCode -ne 0) {
-                throw "CRFty did not exit cleanly on run $pass"
+              if (!$app.CloseMainWindow()) {
+                throw "Windows rejected the close request on run $pass"
+              }
+              if (!$app.WaitForExit(10000)) {
+                $app.Refresh()
+                throw "Close timed out on run $pass (window=$($app.MainWindowHandle), responding=$($app.Responding), sentinel=$(Test-Path $sentinel))"
+              }
+              if ($app.ExitCode -ne 0) {
+                throw "CRFty exited with code $($app.ExitCode) on run $pass"
               }
               if (!(Test-Path $database) -or (Test-Path $sentinel)) {
                 throw "CRFty did not close the database cleanly on run $pass"

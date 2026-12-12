@@ -280,6 +280,50 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
 }
 
 #[test]
+fn close_during_startup_joins_the_unpublished_engine() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path();
+    let context = egui::Context::default();
+    let config = config(path);
+    let starting = config.clone();
+    let (opened, ready) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let task = Task::spawn(&context, "startup", move || {
+        let engine = EngineRuntime::start(starting).map_err(|error| error.to_string())?;
+        opened.send(()).map_err(|error| error.to_string())?;
+        wait.recv_timeout(TIMEOUT)
+            .map_err(|error| error.to_string())?;
+        Ok(engine)
+    })?;
+    let mut desktop = Desktop {
+        startup: Some(task),
+        ..Desktop::default()
+    };
+    ready.recv_timeout(TIMEOUT)?;
+    let sentinel = path.join("crfty.sentinel");
+    assert!(sentinel.exists());
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let output = context.run_logic(&input, |ctx| desktop.poll(ctx));
+    assert!(
+        !output
+            .viewport_commands
+            .values()
+            .any(|commands| commands.contains(&egui::ViewportCommand::CancelClose))
+    );
+    release.send(())?;
+    drop(desktop);
+    assert!(!sentinel.exists());
+    EngineRuntime::start(config)?.shutdown()?;
+    Ok(())
+}
+
+#[test]
 fn close_waits_for_recovery_or_fatal_state_without_using_the_stale_session() {
     let context = egui::Context::default();
     let mut desktop = Desktop {
