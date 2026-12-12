@@ -6,6 +6,7 @@
         "observation": {
           "run_id": 1,
           "operation": "Convert",
+          "throttled": false,
           "source": {
             "content_key": "blake2b:dddd000000000001",
             "codec": "H264",
@@ -82,6 +83,7 @@
         "observation": {
           "run_id": 2,
           "operation": "Convert",
+          "throttled": false,
           "source": {
             "content_key": "blake2b:dddd000000000002",
             "codec": "H264",

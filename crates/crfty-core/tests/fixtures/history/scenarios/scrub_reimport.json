@@ -6,6 +6,7 @@
         "observation": {
           "run_id": 1,
           "operation": "Convert",
+          "throttled": false,
           "source": {
             "content_key": "blake2b:1111000000000001",
             "codec": "H264",

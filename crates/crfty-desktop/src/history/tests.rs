@@ -105,6 +105,7 @@ fn record(
         Observation::Native(Box::new(NativeObservation {
             run_id: RunId(run),
             operation: Operation::Convert,
+            throttled: false,
             source: None,
             revisions: ToolRevisions {
                 ab_av1: "fixture".to_owned(),

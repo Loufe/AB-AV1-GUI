@@ -2,6 +2,7 @@
   "observation": {
     "run_id": 34,
     "operation": "Convert",
+    "throttled": false,
     "source": null,
     "revisions": { "ab_av1": "ab-av1 0.10.0", "ffmpeg": "ffmpeg 7.1", "encoder": "SVT-AV1 3.0.0" },
     "outcome": {

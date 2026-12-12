@@ -41,7 +41,7 @@ One read transaction supplies page rows, total match count, continuation, and re
 
 ## Versions and degraded reads
 
-The SQL schema version and serialized operational payload version are separate. From 3.0.0 onward, retained History migrations preserve identities, immutable facts, recording sequences, revision, and scrubbed-path absence. Pre-release data may require a fresh directory; migration rehearsals do not create an obligation to retain pre-release decoders.
+The SQL schema version and serialized operational payload version are separate. From 3.0.0 onward, retained History migrations preserve identities, immutable facts, recording sequences, revision, and scrubbed-path absence. Schema version 4 records whether the application deliberately throttled each native run. It requires a fresh data directory for earlier pre-release schemas. Migration rehearsals do not require retaining pre-release decoders.
 
 When a row is malformed or its operational payload version is unsupported, the engine reports degraded startup and suspends operational writes. A read-only connection can still query History while the driver holds the data-directory lock. The desktop History view uses that reader on a worker thread. Full release migration of queue state, saved analyses, and pending output transactions remains open. Any future repair must preserve assigned runtime IDs and settle pending output safely before writes resume.
 

@@ -189,6 +189,7 @@
         "observation": {
           "run_id": 1,
           "operation": "Convert",
+          "throttled": false,
           "source": null,
           "revisions": {
             "ab_av1": "ab-av1 0.10.0",
