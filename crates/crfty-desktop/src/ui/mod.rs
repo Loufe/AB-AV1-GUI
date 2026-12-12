@@ -24,6 +24,44 @@ pub(crate) fn secondary(
         .on_disabled_hover_text(tip)
 }
 
+pub(crate) fn filter_field(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &mut String,
+    name: &str,
+    hint: &str,
+) -> bool {
+    let find = keys::pressed(ui, keys::FIND);
+    let response = ui
+        .add(
+            egui::TextEdit::singleline(text)
+                .id(id)
+                .desired_width(ui.spacing().interact_size.y * 8.5)
+                .hint_text(keys::hint(ui, keys::FIND, hint)),
+        )
+        .accessible_name(name)
+        .on_hover_text(keys::hint(ui, keys::FIND, hint));
+    if find {
+        response.request_focus();
+    }
+    if !text.is_empty()
+        && tool(
+            ui,
+            fastframe_ui::Icon::X,
+            "Clear filter",
+            "Show all names",
+            true,
+            false,
+        )
+        .clicked()
+    {
+        text.clear();
+        response.request_focus();
+        return true;
+    }
+    response.changed()
+}
+
 pub(crate) fn section(ui: &mut Ui, title: &str, subtitle: &str) {
     ui.heading(title);
     ui.colored_label(palette(ui).muted, subtitle);

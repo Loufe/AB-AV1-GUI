@@ -1,4 +1,3 @@
-use crate::ui::keys;
 mod order;
 mod toolbar;
 use order::{sort_menu, visible_rows};
@@ -101,22 +100,17 @@ impl AnalysisView {
                 );
             }
         }
-        let focus_filter = keys::pressed(ui, keys::FIND);
         ui.horizontal_wrapped(|ui| {
             section(ui, "Analysis", &self.subtitle);
-            let filter = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .id(filter_id)
-                        .desired_width(214.)
-                        .hint_text(keys::hint(ui, keys::FIND, "Filter files or folders")),
-                )
-                .accessible_name("Filter");
-            if focus_filter {
-                filter.request_focus();
-            }
+            let filter_changed = crate::ui::filter_field(
+                ui,
+                filter_id,
+                &mut self.filter,
+                "Filter",
+                "Filter files or folders",
+            );
             let sort_changed = sort_menu(ui, &mut self.table.sort);
-            if changed || filter.changed() || sort_changed {
+            if changed || filter_changed || sort_changed {
                 self.revision = Some(model.analysis_revision);
                 self.visible = visible_rows(current, &self.filter, self.table.sort.as_ref());
             }
@@ -236,7 +230,7 @@ impl AnalysisView {
         {
             egui::Panel::bottom("analysis-details")
                 .frame(crate::ui::inspector(ui))
-                .default_size(112.0)
+                .default_size(ui.spacing().interact_size.y * 3.5)
                 .size_range(52.0..=ui.available_height().max(104.0) * 0.5)
                 .resizable(true)
                 .show(ui, |ui| {
@@ -399,7 +393,7 @@ fn directory_failure_description(failure: &AnalysisDirectoryFailure) -> &str {
 }
 
 fn show_details(ui: &mut egui::Ui, row: &AnalysisRow) {
-    ui.label(&row.display_path.text);
+    ui.strong(&row.display_path.text);
     if row.display_path.lossy {
         ui.colored_label(
             palette(ui).warning,
@@ -450,8 +444,16 @@ fn show_details(ui: &mut egui::Ui, row: &AnalysisRow) {
             ));
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Analyze · {}", eligibility(&standing.analyze)));
-            ui.label(format!("Convert · {}", eligibility(&standing.convert)));
+            if standing.analyze == standing.convert {
+                ui.label(format!(
+                    "Analyze and convert · {}",
+                    eligibility(&standing.analyze)
+                ));
+            } else {
+                ui.label(format!("Analyze · {}", eligibility(&standing.analyze)));
+                ui.separator();
+                ui.label(format!("Convert · {}", eligibility(&standing.convert)));
+            }
         });
     }
 }
@@ -806,6 +808,10 @@ mod tests {
                 .next()
                 .is_some()
         );
+        harness.get_by_label("Clear filter").click();
+        harness.run_steps(3);
+        assert!(harness.state().0.filter.is_empty());
+        assert_eq!(harness.state().0.visible.len(), 3);
         let table_id = harness
             .state()
             .0

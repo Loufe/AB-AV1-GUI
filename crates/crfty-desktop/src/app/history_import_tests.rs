@@ -90,8 +90,7 @@ fn history_import_updates_browse_and_statistics_through_the_file_lane()
             Ok(import_file(&sender, &export))
         });
     wait_for(&mut harness, |harness| {
-        harness.state().actions.files.is_none()
-            && harness.query_by_label("1–2 of 2 records").is_some()
+        harness.state().actions.files.is_none() && harness.query_by_label("2 records").is_some()
     })?;
     assert!(harness.state().model.history_revision > revision_before);
     let notices = &harness.state().model.notices;
@@ -125,14 +124,9 @@ fn history_import_updates_browse_and_statistics_through_the_file_lane()
     wait_for(&mut harness, |harness| {
         harness.query_by_label("Imported V2 History").is_some()
     })?;
-    harness.get_by_label("Native conversion results");
     harness.get_by_label("Analyzed");
-    assert_eq!(
-        harness
-            .query_all_by_label_contains("Recorded runs ·")
-            .count(),
-        1,
-    );
+    harness.get_by_label("Sizes available for 0 of 1 conversions");
+    assert!(harness.query_by_label("Recorded runs").is_none());
     Ok(())
 }
 

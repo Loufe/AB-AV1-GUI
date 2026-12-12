@@ -41,7 +41,10 @@ impl QueueView {
 
         if !queue.is_empty() || !idle {
             ui.horizontal(|ui| {
-                let mut summary = format!("{pending_count} pending · {} total", queue.len());
+                let mut summary = format!("{pending_count} pending");
+                if pending_count != queue.len() {
+                    summary.push_str(&format!(" · {} total", queue.len()));
+                }
                 let errors = queue
                     .iter()
                     .filter(|item| {

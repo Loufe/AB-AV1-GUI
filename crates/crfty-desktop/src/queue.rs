@@ -109,7 +109,7 @@ impl QueueView {
         {
             egui::Panel::bottom("queue-inspector")
                 .resizable(true)
-                .default_size(140.0)
+                .default_size(ui.spacing().interact_size.y * 4.)
                 .min_size(76.0)
                 .max_size((ui.available_height() - MIN_TABLE_HEIGHT).max(76.0))
                 .frame(crate::ui::inspector(ui))
@@ -222,8 +222,7 @@ impl QueueView {
         model: &Model,
         item: &QueueItem,
     ) {
-        ui.strong(basename(&item.input));
-        ui.colored_label(palette(ui).muted, item.input.display().to_string());
+        ui.strong(item.input.display().to_string());
         if item.operation == Operation::Convert {
             ui.label(format!(
                 "Output · {}",
