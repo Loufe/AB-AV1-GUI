@@ -46,6 +46,23 @@ impl StatisticsView {
                     ui.colored_label(palette(ui).muted, "Imported V2 History");
                 }
             }
+            let current = if self.imported || !native {
+                imported
+            } else {
+                model.statistics.as_ref().map(|stats| stats.native.as_ref())
+            };
+            if let Some(data) = current
+                && let (Some(first), Some(last)) = (data.first_epoch_day, data.last_epoch_day)
+            {
+                let range = if first == last {
+                    day_label(first)
+                } else {
+                    format!("{} – {}", day_label(first), day_label(last))
+                };
+                ui.separator();
+                ui.colored_label(palette(ui).muted, range)
+                    .on_hover_text("First and last dated conversions in this history.");
+            }
             if tool(
                 ui,
                 fastframe_ui::Icon::RefreshCw,
@@ -104,10 +121,59 @@ impl StatisticsView {
 fn show_results(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool) {
     let p = palette(ui);
     if data.converted_files > 0 {
-        summary(ui, data);
-        if data.sized_converted_files > 0 {
-            charts(ui, data);
+        summary(ui, data, imported);
+        let measured = data.reduction_percent.is_some();
+        let tall =
+            ui.ctx().content_rect().height() >= ui.text_style_height(&egui::TextStyle::Body) * 40.;
+        let trend = !data.cumulative_reduction.is_empty();
+        let pair_charts = !tall && measured && data.cumulative_reduction.len() > 1;
+        if trend && !pair_charts {
+            panel(ui, |ui| cumulative(ui, data));
         }
+        if pair_charts {
+            ui.columns(2, |cells| {
+                if let [left, right] = cells {
+                    panel(left, |ui| cumulative(ui, data));
+                    panel(right, |ui| distribution(ui, data));
+                }
+            });
+        }
+        ui.columns(2, |cells| {
+            if let [left, right] = cells {
+                if measured && !pair_charts {
+                    panel(left, |ui| distribution(ui, data));
+                    panel(right, |ui| quality_table(ui, data));
+                    panel(right, |ui| codecs(ui, data));
+                } else {
+                    if measured || data.crf.is_some() || !data.quality.is_empty() {
+                        panel(left, |ui| quality_table(ui, data));
+                    }
+                    panel(right, |ui| codecs(ui, data));
+                }
+            }
+        });
+    }
+    if data.imported_analyzed > 0 || data.remuxed_files > 0 || data.not_worthwhile_files > 0 {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Other files");
+            if data.imported_analyzed > 0 {
+                ui.separator();
+                ui.label("Analyzed");
+                ui.strong(data.imported_analyzed.to_string());
+            }
+            if data.remuxed_files > 0 {
+                ui.separator();
+                ui.label(format!(
+                    "Remuxed  {} · {} saved",
+                    data.remuxed_files,
+                    signed_bytes(data.remux_reduction_bytes)
+                ));
+            }
+            if data.not_worthwhile_files > 0 {
+                ui.separator();
+                ui.label(format!("Not worthwhile  {}", data.not_worthwhile_files));
+            }
+        });
     }
     if !imported && data.runs != crfty_core::RunTotals::default() {
         let runs = &data.runs;
@@ -130,60 +196,56 @@ fn show_results(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool) {
             }
         });
     }
-    if data.converted_files > 0
-        || data.remuxed_files > 0
-        || data.not_worthwhile_files > 0
-        || imported
-    {
-        ui.columns(2, |cells| {
-            if let [left, right] = cells {
-                panel(left, |ui| {
-                    file_counts(ui, data, imported);
-                });
-                if data.reduction_percent.is_some()
-                    || data.crf.is_some()
-                    || !data.quality.is_empty()
-                {
-                    panel(right, |ui| {
-                        quality_table(ui, data);
-                    });
-                }
-            }
-        });
-    }
 }
 
-fn file_counts(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool) {
-    ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
-    ui.strong("Files");
+fn codecs(ui: &mut egui::Ui, data: &StatisticsPayload) {
+    let p = palette(ui);
+    let em = ui.text_style_height(&egui::TextStyle::Body);
+    ui.spacing_mut().interact_size.y = em;
+    ui.strong("Source codecs");
     ui.separator();
-    if imported {
-        metric(ui, "Analyzed", data.imported_analyzed);
-    } else {
-        metric(ui, "Remuxed", data.remuxed_files);
-        if data.remuxed_files > 0 {
-            metric(
-                ui,
-                "Remux size reduction",
-                signed_bytes(data.remux_reduction_bytes),
+    let mut known = 0_u32;
+    let mut row = |name: String, count: u32| {
+        let fraction = f64::from(count) / f64::from(data.converted_files);
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [em * 5., em],
+                egui::Label::new(name).truncate().halign(egui::Align::LEFT),
             );
-        }
-    }
-    metric(ui, "Not worthwhile", data.not_worthwhile_files);
-    if !data.codecs.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Source codecs");
-            for entry in &data.codecs {
-                ui.separator();
-                ui.label(format!("{}  {}", codec(&entry.codec), entry.count));
-            }
+            let width = (ui.available_width() - em * 10.).max(em);
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(width, em * 0.45), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 2., p.line);
+            let mut fill = rect;
+            fill.set_width(rect.width() * fraction as f32);
+            ui.painter().rect_filled(fill, 2., p.active);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let share = if fraction < 0.001 {
+                    "<0.1%".into()
+                } else {
+                    format!("{:.1}%", 100. * fraction)
+                };
+                ui.add_sized(
+                    [em * 4., em],
+                    egui::Label::new(egui::RichText::new(share).color(p.muted))
+                        .halign(egui::Align::RIGHT),
+                );
+                ui.label(count.to_string());
+            });
         });
+    };
+    for entry in &data.codecs {
+        row(codec(&entry.codec), entry.count);
+        known = known.saturating_add(entry.count);
+    }
+    if known < data.converted_files {
+        row("Unknown".into(), data.converted_files - known);
     }
 }
 
 fn quality_table(ui: &mut egui::Ui, data: &StatisticsPayload) {
     let p = palette(ui);
-    let row = |ui: &mut egui::Ui, values: [String; 4], header: bool| {
+    let row = |ui: &mut egui::Ui, values: [String; 4], tip: Option<&str>| {
         ui.columns(4, |cells| {
             for (i, (cell, value)) in cells.iter_mut().zip(values).enumerate() {
                 let align = if i == 0 {
@@ -192,18 +254,22 @@ fn quality_table(ui: &mut egui::Ui, data: &StatisticsPayload) {
                     egui::Align::RIGHT
                 };
                 cell.with_layout(egui::Layout::top_down(align), |ui| {
-                    ui.colored_label(if header { p.muted } else { p.text }, value);
+                    let label =
+                        ui.colored_label(if tip.is_none() { p.muted } else { p.text }, value);
+                    if let Some(tip) = tip {
+                        label.on_hover_text(tip);
+                    }
                 });
             }
         });
     };
     row(
         ui,
-        ["Metric", "Average", "Min", "Max"].map(String::from),
-        true,
+        ["Per file", "Average", "Min", "Max"].map(String::from),
+        None,
     );
     ui.separator();
-    let mut spread = |name: &str, avg: f64, min: f64, max: f64, unit: &str| {
+    let mut spread = |name: &str, avg: f64, min: f64, max: f64, unit: &str, tip: &str| {
         row(
             ui,
             [
@@ -212,21 +278,42 @@ fn quality_table(ui: &mut egui::Ui, data: &StatisticsPayload) {
                 format!("{min:.2}{unit}"),
                 format!("{max:.2}{unit}"),
             ],
-            false,
+            Some(tip),
         );
     };
     if let Some(s) = &data.reduction_percent {
-        spread("Reduction", s.average, s.minimum, s.maximum, "%");
+        spread(
+            "Reduction",
+            s.average,
+            s.minimum,
+            s.maximum,
+            "%",
+            "Each file has equal weight here. Overall savings give larger files more weight.",
+        );
     }
     if let Some(s) = &data.crf {
-        spread("CRF", s.average, s.minimum, s.maximum, "");
+        spread(
+            "CRF",
+            s.average,
+            s.minimum,
+            s.maximum,
+            "",
+            "Constant rate factor. Lower values generally preserve more detail at the cost of larger files.",
+        );
     }
     for quality in &data.quality {
         let s = &quality.spread;
         let name = match quality.metric {
             crfty_core::QualityMetric::Vmaf => "VMAF",
         };
-        spread(name, s.average, s.minimum, s.maximum, "");
+        spread(
+            name,
+            s.average,
+            s.minimum,
+            s.maximum,
+            "",
+            "Perceptual quality score from the quality search. Higher scores indicate a closer match to the source.",
+        );
     }
 }
 
@@ -240,16 +327,11 @@ fn panel(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-fn metric(ui: &mut egui::Ui, name: &str, value: impl ToString) {
-    ui.horizontal(|ui| {
-        ui.colored_label(palette(ui).muted, name);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.strong(value.to_string());
-        });
-    });
+fn overall_reduction(input: u64, saved: i64) -> Option<f64> {
+    (input > 0).then(|| 100. * saved as f64 / input as f64)
 }
 
-fn summary(ui: &mut egui::Ui, data: &StatisticsPayload) {
+fn summary(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool) {
     let p = palette(ui);
     let color = match data.total_reduction_bytes.cmp(&0) {
         std::cmp::Ordering::Less => p.warning,
@@ -264,42 +346,81 @@ fn summary(ui: &mut egui::Ui, data: &StatisticsPayload) {
         }
     };
     let metrics = [
-        ("Converted", data.converted_files.to_string(), p.text),
-        ("Input", measured(bytes(data.total_input_bytes)), p.text),
-        ("Output", measured(bytes(data.total_output_bytes)), p.text),
         (
-            "Reduction",
+            "Net savings",
             measured(signed_bytes(data.total_reduction_bytes)),
             color,
+            "Total input minus output. Larger outputs reduce the savings.",
         ),
-        ("Processing time", duration(data.total_time_ms), p.text),
+        (
+            "Overall saved",
+            overall_reduction(data.total_input_bytes, data.total_reduction_bytes)
+                .map_or_else(|| MISSING.to_owned(), |pct| format!("{pct:.1}%")),
+            color,
+            "Net savings divided by total input size. Larger files carry more weight.",
+        ),
+        (
+            "Converted",
+            data.converted_files.to_string(),
+            p.text,
+            "Converted files, including those without recorded sizes.",
+        ),
+        (
+            "Input",
+            measured(bytes(data.total_input_bytes)),
+            p.text,
+            "Original size of conversions with both sizes recorded.",
+        ),
+        (
+            "Output",
+            measured(bytes(data.total_output_bytes)),
+            p.text,
+            "Resulting size for the same conversions as Input.",
+        ),
+        (
+            if imported {
+                "Encode time"
+            } else {
+                "Processing"
+            },
+            if data.total_time_ms > 0 {
+                duration(data.total_time_ms)
+            } else {
+                MISSING.to_owned()
+            },
+            p.text,
+            if imported {
+                "Recorded encoding time. V2 exports omit quality search time."
+            } else {
+                "Recorded quality search and encoding time for converted files."
+            },
+        ),
         (
             "Throughput",
             data.gigabytes_per_hour
                 .map_or_else(|| MISSING.to_owned(), |rate| format!("{rate:.2} GB/h")),
             p.text,
+            if imported {
+                "Input GB per encoding hour for conversions with sizes and encoding time."
+            } else {
+                "Input GB per processing hour for conversions with sizes and encoding time."
+            },
         ),
     ];
     panel(ui, |ui| {
-        let narrow = ui.available_width() < ui.text_style_height(&egui::TextStyle::Heading) * 38.;
-        let columns = if ui.available_width() < ui.text_style_height(&egui::TextStyle::Body) * 42. {
-            3
-        } else {
-            6
-        };
-        for row in metrics.chunks(columns) {
-            ui.columns(columns, |cells| {
-                for (cell, (title, value, color)) in cells.iter_mut().zip(row) {
-                    cell.colored_label(p.muted, *title);
-                    let number = egui::RichText::new(value).color(*color);
-                    cell.label(if narrow {
-                        number.strong()
-                    } else {
-                        number.heading()
-                    });
-                }
-            });
-        }
+        let narrow = ui.available_width() < ui.text_style_height(&egui::TextStyle::Heading) * 43.;
+        ui.columns(metrics.len(), |cells| {
+            for (cell, (title, value, color, tip)) in cells.iter_mut().zip(metrics) {
+                cell.colored_label(p.muted, title).on_hover_text(tip);
+                let number = egui::RichText::new(value).color(color);
+                cell.label(if narrow {
+                    number.strong()
+                } else {
+                    number.heading()
+                })
+                .on_hover_text(tip);
+            }
+        });
         if data.sized_converted_files < data.converted_files {
             ui.colored_label(
                 p.muted,
@@ -312,47 +433,54 @@ fn summary(ui: &mut egui::Ui, data: &StatisticsPayload) {
     });
 }
 
-fn charts(ui: &mut egui::Ui, data: &StatisticsPayload) {
-    if data.cumulative_reduction.len() > 1 {
-        ui.columns(2, |cells| {
-            if let [left, right] = cells {
-                panel(left, |ui| cumulative(ui, data));
-                panel(right, |ui| distribution(ui, data));
-            }
-        });
-    } else {
-        panel(ui, |ui| {
-            cumulative(ui, data);
-            distribution(ui, data);
-        });
+fn grid_step(minimum: f64) -> f64 {
+    if !minimum.is_finite() || minimum <= 0. {
+        return 1.;
     }
+    let scale = 10_f64.powf(minimum.log10().floor());
+    [1., 2., 2.5, 5., 10.]
+        .into_iter()
+        .map(|factor| factor * scale)
+        .find(|step| *step >= minimum)
+        .unwrap_or(minimum)
 }
 
 fn plot(ui: &egui::Ui, id: &'static str) -> Plot<'static> {
+    let height = (ui.ctx().content_rect().height() * 0.20).clamp(
+        ui.spacing().interact_size.y * 3.5,
+        ui.spacing().interact_size.y * 7.,
+    );
+    let intervals =
+        f64::from((height / ui.text_style_height(&egui::TextStyle::Body) - 1.5) / 1.8).max(2.);
     Plot::new(id)
-        .height((ui.ctx().content_rect().height() * 0.21).clamp(
-            ui.spacing().interact_size.y * 3.5,
-            ui.spacing().interact_size.y * 7.,
-        ))
+        .height(height)
         .allow_scroll(false)
+        .y_grid_spacer(egui_plot::uniform_grid_spacer(move |axis| {
+            let step = grid_step((axis.bounds.1 - axis.bounds.0) / intervals);
+            [step, step * 2., step * 4.]
+        }))
         .show_background(false)
         .show_grid([false, true])
         .grid_color(palette(ui).line)
         .include_y(0.)
 }
 
-fn day_label(days: i64) -> String {
+fn calendar_day(days: i64) -> Option<jiff::civil::Date> {
     days.checked_mul(86_400)
         .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
-        .map_or_else(String::new, |time| {
-            time.to_zoned_datetime(jiff::tz::TimeZone::UTC)
-                .date()
-                .to_string()
-        })
+        .map(|time| time.to_zoned_datetime(jiff::tz::TimeZone::UTC).date())
+}
+
+fn day_label(days: i64) -> String {
+    calendar_day(days).map_or_else(String::new, |date| date.to_string())
 }
 
 fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
-    let accent = palette(ui).accent;
+    let accent = if statistics.total_reduction_bytes < 0 {
+        palette(ui).warning
+    } else {
+        palette(ui).success
+    };
     match statistics.cumulative_reduction.as_slice() {
         [] => {}
         [day] => {
@@ -364,7 +492,7 @@ fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
         }
         series => {
             ui.horizontal_wrapped(|ui| {
-                ui.strong("Cumulative reduction");
+                ui.strong("Cumulative savings");
                 ui.colored_label(palette(ui).muted, format!("{} active days", series.len()));
             });
             let points: Vec<_> = series
@@ -376,14 +504,32 @@ fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
                     ]
                 })
                 .collect();
+            let plot_width = ui.available_width();
+            let dates = f64::from(
+                (plot_width / ui.text_style_height(&egui::TextStyle::Body) / 7.)
+                    .floor()
+                    .max(2.),
+            );
             plot(ui, "cumulative-size")
                 .y_axis_label("GB")
-                .x_axis_formatter(|mark, _| {
-                    if mark.value.fract() == 0.0 {
-                        day_label(mark.value as i64)
-                    } else {
-                        String::new()
+                .x_grid_spacer(egui_plot::uniform_grid_spacer(move |axis| {
+                    let days = ((axis.bounds.1 - axis.bounds.0) / dates).ceil().max(1.);
+                    [days, days * 2., days * 4.]
+                }))
+                .x_axis_formatter(move |mark, range| {
+                    let span = range.end() - range.start();
+                    let short = span < 365.;
+                    let inset = span * (if short { 24. } else { 42. }) / f64::from(plot_width);
+                    if mark.value < range.start() + inset || mark.value > range.end() - inset {
+                        return String::new();
                     }
+                    calendar_day(mark.value as i64).map_or_else(String::new, |date| {
+                        if short {
+                            date.strftime("%b %d").to_string()
+                        } else {
+                            date.to_string()
+                        }
+                    })
                 })
                 .label_formatter(|point| match point {
                     HoverPosition::NearDataPoint { position, .. } => Some(format!(
@@ -394,6 +540,13 @@ fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
                     HoverPosition::Elsewhere { .. } => None,
                 })
                 .show(ui, |plot| {
+                    if points.len() as f32 * 8. <= plot_width {
+                        plot.points(
+                            egui_plot::Points::new("Daily balance", points.clone())
+                                .radius(2.5)
+                                .color(accent),
+                        );
+                    }
                     plot.line(
                         Line::new("Cumulative reduction", points)
                             .color(accent)
@@ -422,13 +575,13 @@ fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
 }
 
 fn distribution(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
-    let accent = palette(ui).active;
+    let p = palette(ui);
     ui.horizontal_wrapped(|ui| {
-        ui.strong("Reduction per file");
+        ui.strong("Files by size reduction");
         if statistics.grew_count > 0 {
             ui.colored_label(
                 palette(ui).warning,
-                format!("{} larger", statistics.grew_count),
+                format!("{} grew", statistics.grew_count),
             );
         }
     });
@@ -436,15 +589,32 @@ fn distribution(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
         .reduction_bins
         .iter()
         .enumerate()
-        .map(|(index, count)| Bar::new(index as f64 * 10.0 + 5.0, f64::from(*count)).width(9.0))
+        .map(|(index, count)| {
+            let color = p.active.lerp_to_gamma(p.success, index as f32 / 9.);
+            Bar::new(index as f64 * 10.0 + 5.0, f64::from(*count))
+                .width(9.0)
+                .fill(color.gamma_multiply(0.62))
+                .stroke(egui::Stroke::new(1., color))
+        })
         .collect();
     let em = ui.text_style_height(&egui::TextStyle::Body);
+    let peak = statistics.reduction_bins.iter().copied().max().unwrap_or(0);
+    let step = if ui.available_width() > em * 30. {
+        10
+    } else {
+        20
+    };
+    let show_counts =
+        peak.to_string().len() as f32 * em * 0.52 < (ui.available_width() - em * 4.) / 10.;
     plot(ui, "size-distribution")
-        .x_grid_spacer(|_| {
-            (0..=5)
+        .include_y(f64::from(peak.max(1)) * 1.3)
+        .include_x(0.)
+        .include_x(100.)
+        .x_grid_spacer(move |_| {
+            (0..=100 / step)
                 .map(|i| egui_plot::GridMark {
-                    value: f64::from(i * 20),
-                    step_size: 20.,
+                    value: f64::from(i * step),
+                    step_size: f64::from(step),
                 })
                 .collect()
         })
@@ -462,7 +632,19 @@ fn distribution(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
         })
         .y_axis_label("Files")
         .show(ui, |plot| {
-            plot.bar_chart(BarChart::new("Conversions", bars).color(accent))
+            plot.bar_chart(BarChart::new("Conversions", bars));
+            if show_counts {
+                for (i, count) in statistics.reduction_bins.iter().enumerate() {
+                    if *count > 0 {
+                        let pos = egui_plot::PlotPoint::new(i as f64 * 10. + 5., f64::from(*count));
+                        plot.text(
+                            egui_plot::Text::new("Files", pos, count.to_string())
+                                .color(p.text)
+                                .anchor(egui::Align2::CENTER_BOTTOM),
+                        );
+                    }
+                }
+            }
         });
     ui.collapsing("File counts by range", |ui| {
         for (index, count) in statistics.reduction_bins.iter().enumerate() {
@@ -522,12 +704,28 @@ mod tests {
         harness.get_by_label("Converted  3");
         harness.get_by_label("Imported V2 History").click();
         harness.run_steps(3);
-        harness.get_by_label("Analyzed");
+        harness.get_by_label("Imported V2 History");
+        assert!(harness.query_by_label("Other files").is_none());
         assert!(harness.query_by_label("Recorded runs").is_none());
         harness.get_by_label("Native").click();
         harness.run_steps(3);
         harness.get_by_label("Converted  3");
         Ok(())
+    }
+
+    #[test]
+    fn grid_steps_round_up_across_scales() {
+        assert_eq!(grid_step(0.), 1.);
+        assert_eq!(grid_step(0.18), 0.2);
+        assert_eq!(grid_step(210.), 250.);
+        assert_eq!(grid_step(49.), 50.);
+    }
+
+    #[test]
+    fn overall_reduction_uses_total_input_and_preserves_growth() {
+        assert_eq!(overall_reduction(1000, 180), Some(18.));
+        assert_eq!(overall_reduction(1000, -50), Some(-5.));
+        assert_eq!(overall_reduction(0, 0), None);
     }
 
     #[test]
