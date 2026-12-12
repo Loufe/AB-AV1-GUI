@@ -28,3 +28,21 @@ Rust tests use the production lint policy. Keep reusable JSON fixtures for domai
 ## Desktop acceptance
 
 Use a clean data directory. Start without media tools. Verify the missing-tool details and configure user-installed executables through Settings. Discover a representative folder, scan it, select a range, and queue both Analyze and Convert. Exercise keyboard-only navigation, pending block reorder, stop, and force stop. After restart, inspect durable outcomes in History. Check keyboard focus after replacing a folder. The desktop omits native screen reader integration. The native package and GPU path require a real desktop session.
+
+### Inspect retained output after restart
+
+Use the [source continuity fixture](../crates/crfty-engine/tests/ab_av1_process.rs) to populate a disposable directory with synthetic failures. The fixture checks the files after restart and verifies the compacted state. To inspect the same data in the Linux desktop, run these commands from the checkout with the default Cargo target directory.
+
+```bash
+cargo build --locked -p crfty-engine --features contract-test-fixture --bin crfty-contract-fixture
+fixture="$PWD/target/debug/crfty-contract-fixture"
+data=$(mktemp -d)
+mkdir "$data/tools"
+cp "$fixture" "$data/tools/ffmpeg"
+cp "$fixture" "$data/tools/ffprobe"
+XDG_CACHE_HOME="$data/cache" LOCALAPPDATA="$data/cache" \
+  "$fixture" source-continuity "$data" "$data/tools/ffmpeg" "$data/tools/ffprobe"
+CRFTY_DATA_DIR="$data" /path/to/crfty-linux/crfty
+```
+
+Select the failed encode and remux in Queue. Each should explain the source conflict and show **Open retained output** with the path of the corresponding file on disk. The failed search should have no output action. While the first window is open, start another instance with the same data directory and verify that it reports the lock. Close both windows and reopen the first to verify that the files and failure details remain available.

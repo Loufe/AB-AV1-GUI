@@ -1995,6 +1995,25 @@ fn whole_pending_order_rejects_a_submission_made_stale_by_a_queue_edit() {
 }
 
 #[test]
+fn claim_during_reorder_rejects_the_stale_order_and_allows_a_fresh_move() {
+    let mut state = AppState::default();
+    for id in 1..=3 {
+        apply_ok(&mut state, add_command(format!("video-{id}.mkv")));
+    }
+    start_session(&mut state);
+    let drag = reorder_pending_command(&[3, 1, 2]);
+    let claim = reserve_and_prepare(&mut state);
+    assert!(matches!(claim.reply, SuccessReply::Claimed(Some(_))));
+    let claimed = state.durable.queue.clone();
+    apply_rejected(&mut state, drag);
+    assert_eq!(state.durable.queue, claimed);
+
+    apply_ok(&mut state, reorder_pending_command(&[3, 2]));
+    assert_queue_shape(&state, &[1, 3, 2]);
+    assert_eq!(state.durable.queue.first(), claimed.first());
+}
+
+#[test]
 fn reorder_of_the_only_pending_item_above_active_is_a_no_op() {
     let mut state = AppState::default();
     for id in 1..=3 {
