@@ -29,6 +29,7 @@ DEFAULT_OUTPUT_NAME = "crfty_history_import.json"
 
 _STATUSES = ("analyzed", "not_worthwhile", "converted")
 _RECORD_KEY = re.compile(r"[0-9a-f]{16}")
+_CODEC_NAME = re.compile(r"[A-Za-z0-9_-]+")
 _MAX_U64 = 2**64 - 1
 _MAX_U32 = 2**32 - 1
 _MAX_VMAF_HUNDREDTHS = 10_000
@@ -93,7 +94,8 @@ def _record_facts(source: dict, key: str, status: str) -> dict:
     )
     if not output_metadata:
         _set(record, "size", size)
-        _set(record, "video_codec", codec)
+        if codec is not None and _CODEC_NAME.fullmatch(codec):
+            record["video_codec"] = codec
         _set(record, "width", _safe_int(source.get("width"), _MAX_U32))
         _set(record, "height", _safe_int(source.get("height"), _MAX_U32))
         _set(record, "duration_ms", _scaled_int(source.get("duration_sec"), _MS_PER_SECOND))

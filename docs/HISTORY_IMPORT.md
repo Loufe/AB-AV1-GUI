@@ -41,7 +41,7 @@ All numeric fields use unsigned integers. Sizes, durations, and timestamps are 6
 | `status` | `analyzed`, `not_worthwhile`, or `converted`, required | The recorded outcome. |
 | `path` | Nonblank string without null bytes | Source path as recorded by V2. |
 | `size` | Bytes | Reported source size. |
-| `video_codec` | String | `av1`, `h264`, `hevc`, and `vp9` map to their known codecs. Other names are kept as supplied. |
+| `video_codec` | String | `av1`, `h264`, `hevc`, and `vp9` map to their known codecs. Other codec identifiers may contain ASCII letters, digits, underscores, and hyphens. |
 | `width`, `height` | Pixels | Reported source dimensions. |
 | `duration_ms` | Milliseconds | Reported source duration. |
 | `output_size` | Bytes, converted only | Reported output size. |
@@ -52,4 +52,4 @@ All numeric fields use unsigned integers. Sizes, durations, and timestamps are 6
 | `requested_target`, `floor_target` | 0–100, not worthwhile only | The requested VMAF target and fallback floor. The floor cannot exceed the target. |
 | `updated_at_ms` | Unix epoch milliseconds | The V2 record's last update, which may be later than its decision. |
 
-The converter omits source size, codec, dimensions, and duration together when a converted record reports AV1 or equal known source and output sizes. Either can indicate that V2 recorded output metadata during a rescan. Available source metadata remains V2-reported. A missing or unusable update timestamp stays absent. The exchange carries no modification time, first-seen instant, or cached analysis.
+The converter omits source size, codec, dimensions, and duration together when a converted record reports AV1 or equal known source and output sizes. Either can indicate that V2 recorded output metadata during a rescan. Available source metadata remains V2-reported. An invalid codec identifier and a missing or unusable update timestamp stay absent. The exchange carries no modification time, first-seen instant, or cached analysis.

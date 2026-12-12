@@ -15,7 +15,7 @@ use crate::history::import::import_file;
 use super::*;
 
 #[test]
-fn history_import_updates_browse_and_statistics_through_the_file_lane()
+fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_record()
 -> Result<(), Box<dyn std::error::Error>> {
     const SOURCE: &str = "/tmp/imported-source.mkv";
     const REPORT: &str = "History import complete · Added 2 · Duplicates 1 · Conflicts 1";
@@ -50,7 +50,7 @@ fn history_import_updates_browse_and_statistics_through_the_file_lane()
         ..Desktop::default()
     };
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(900.0, 700.0))
+        .with_size(egui::vec2(780.0, 520.0))
         .build_ui_state(
             |ui, desktop| {
                 desktop.poll(ui.ctx());
@@ -120,6 +120,47 @@ fn history_import_updates_browse_and_statistics_through_the_file_lane()
     assert!(harness.query_by_label("Open source").is_none());
     assert!(harness.query_by_label("Show source folder").is_none());
 
+    harness.state_mut().view = View::Settings;
+    harness.step();
+    harness.get_by_label("Privacy & data").click();
+    harness.run();
+    for density in [crate::ui::Density::Standard, crate::ui::Density::Compact] {
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            harness.ctx.set_theme(theme);
+            density.apply(&harness.ctx);
+            harness.run();
+            harness.get_by_label("Scrub existing History…").click();
+            harness.run();
+            harness.get_by_label("Remove paths from existing History?");
+            let action = harness.get_by_label("Scrub History").rect();
+            assert!(action.right() <= 780.0 && action.bottom() <= 520.0);
+            harness.get_by_label("Cancel").click();
+            harness.run();
+        }
+    }
+    harness.state_mut().view = View::History;
+    harness.run();
+    harness.get_by_label(SOURCE);
+
+    harness.state_mut().view = View::Settings;
+    harness.step();
+    harness.get_by_label("Scrub existing History…").click();
+    harness.run();
+    harness.get_by_label("Scrub History").click();
+    wait_for(&mut harness, |harness| {
+        harness
+            .query_by_label("Removed paths from 1 History record.")
+            .is_some()
+    })?;
+    harness.state_mut().view = View::History;
+    wait_for(&mut harness, |harness| {
+        harness.query_by_label("Source path unavailable").is_some()
+    })?;
+    harness.get_by_role_and_label(egui::Role::Row, "Path unavailable, Converted");
+    assert!(harness.query_by_label(SOURCE).is_none());
+    assert!(harness.query_by_label("Open source").is_none());
+    assert!(harness.query_by_label("Show source folder").is_none());
+
     harness.state_mut().view = View::Statistics;
     wait_for(&mut harness, |harness| {
         harness.query_by_label("Imported V2 History").is_some()
@@ -142,5 +183,5 @@ fn wait_for(
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    Err("desktop did not render the expected History import state")
+    Err("desktop did not render the expected History state")
 }

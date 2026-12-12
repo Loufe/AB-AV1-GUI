@@ -15,8 +15,8 @@ use crfty_core::{
 
 use crate::{
     config::ConfigStore,
-    coordinator::ImportFailure,
-    history_store::{DurabilityToken, HistoryStore, OperationalState, StoreError},
+    coordinator::{ImportFailure, ScrubFailure},
+    history_store::{DurabilityToken, HistoryStore, OperationalState, ScrubReport, StoreError},
     lock::{DataLock, DataLockError},
     sentinel::CrashSentinel,
 };
@@ -108,10 +108,7 @@ struct Envelope {
 enum DriverCommand {
     Core(Box<Command>),
     PublishViewSnapshot,
-    Import {
-        records: Vec<crfty_core::ImportCandidate>,
-        result: mpsc::SyncSender<Result<crfty_core::ImportReport, ImportFailure>>,
-    },
+    History(HistoryWrite),
     RecoverySnapshot {
         reply: mpsc::SyncSender<Option<crfty_core::DurableState>>,
     },
@@ -127,6 +124,53 @@ enum DriverCommand {
         request: crfty_core::AnalysisQueueRequest,
         registry: Arc<Mutex<crate::analysis::AnalysisGenerationRegistry>>,
     },
+}
+
+enum HistoryWrite {
+    Import {
+        records: Vec<crfty_core::ImportCandidate>,
+        result: mpsc::SyncSender<Result<crfty_core::ImportReport, ImportFailure>>,
+    },
+    Scrub {
+        result: mpsc::SyncSender<Result<ScrubReport, ScrubFailure>>,
+    },
+}
+
+impl HistoryWrite {
+    fn commit(
+        self,
+        state: &AppState,
+        store: &mut HistoryStore,
+        degraded: bool,
+        events: &mpsc::Sender<DriverEvent>,
+    ) {
+        let requester_disconnected = match self {
+            Self::Import { records, result } => result
+                .send(commit_import(state, store, degraded, events, records))
+                .is_err(),
+            Self::Scrub { result } => {
+                let scrubbed = if degraded || state.closing {
+                    Err(ScrubFailure::Unavailable)
+                } else {
+                    store
+                        .scrub()
+                        .inspect(|report| {
+                            if report.observations_scrubbed > 0 {
+                                notify_history_changed(events);
+                            }
+                        })
+                        .map_err(|error| {
+                            tracing::error!(%error, "Could not confirm History scrub");
+                            ScrubFailure::Uncertain
+                        })
+                };
+                result.send(scrubbed).is_err()
+            }
+        };
+        if requester_disconnected {
+            tracing::warn!("History write requester disconnected");
+        }
+    }
 }
 
 impl From<Command> for DriverCommand {
@@ -146,7 +190,7 @@ impl DriverCommand {
             Self::ReadSettings { .. }
             | Self::RecoverySnapshot { .. }
             | Self::PublishViewSnapshot
-            | Self::Import { .. } => Err("command requires the driver"),
+            | Self::History(_) => Err("command requires the driver"),
             Self::QueuePaths {
                 files,
                 operation,
@@ -241,12 +285,25 @@ impl CommandSender {
         records: Vec<crfty_core::ImportCandidate>,
     ) -> Result<crfty_core::ImportReport, ImportFailure> {
         let (result, receiver) = mpsc::sync_channel(1);
-        self.submit_driver(DriverCommand::Import { records, result })
-            .map_err(|error| match error {
-                SubmitError::Disconnected => ImportFailure::Unavailable,
-                SubmitError::ReplyDisconnected => ImportFailure::Uncertain,
-            })?;
+        self.submit_driver(DriverCommand::History(HistoryWrite::Import {
+            records,
+            result,
+        }))
+        .map_err(|error| match error {
+            SubmitError::Disconnected => ImportFailure::Unavailable,
+            SubmitError::ReplyDisconnected => ImportFailure::Uncertain,
+        })?;
         receiver.recv().map_err(|_| ImportFailure::Uncertain)?
+    }
+
+    pub(crate) fn scrub_history(&self) -> Result<ScrubReport, ScrubFailure> {
+        let (result, receiver) = mpsc::sync_channel(1);
+        self.submit_driver(DriverCommand::History(HistoryWrite::Scrub { result }))
+            .map_err(|error| match error {
+                SubmitError::Disconnected => ScrubFailure::Unavailable,
+                SubmitError::ReplyDisconnected => ScrubFailure::Uncertain,
+            })?;
+        receiver.recv().map_err(|_| ScrubFailure::Uncertain)?
     }
 
     pub(crate) fn recovery_snapshot(
@@ -512,28 +569,22 @@ fn run_driver(
         let mut batch = vec![first];
         batch.extend(receiver.try_iter());
         for mut batch in split_batches(batch) {
-            // Import owns a transaction between operational batches. Preceding
-            // privacy edits have already committed or rolled back.
+            // History writes own a transaction between operational batches.
+            // Preceding privacy edits have already committed or rolled back.
             if matches!(
                 batch.as_slice(),
                 [Envelope {
-                    command: DriverCommand::Import { .. },
+                    command: DriverCommand::History(_),
                     ..
                 }]
             ) && let Some(Envelope {
-                command: DriverCommand::Import { records, result },
+                command: DriverCommand::History(write),
                 reply,
             }) = batch.pop()
             {
-                let imported = commit_import(
-                    &state,
-                    &mut persistence.store,
-                    degraded.is_some(),
-                    &events,
-                    records,
-                );
-                if result.send(imported).is_err() || reply.send(Reply::Accepted).is_err() {
-                    tracing::warn!("History import requester disconnected");
+                write.commit(&state, &mut persistence.store, degraded.is_some(), &events);
+                if reply.send(Reply::Accepted).is_err() {
+                    tracing::warn!("History write reply disconnected");
                 }
                 continue;
             }
@@ -649,8 +700,8 @@ fn commit_import(
     } else {
         match store.import(records, !state.settings.privacy.anonymize_history) {
             Ok(report) => {
-                if report.inserted > 0 && events.send(DriverEvent::HistoryChanged).is_err() {
-                    tracing::warn!("History change subscriber disconnected");
+                if report.inserted > 0 {
+                    notify_history_changed(events);
                 }
                 Ok(report)
             }
@@ -670,14 +721,20 @@ fn commit_import(
     }
 }
 
+fn notify_history_changed(events: &mpsc::Sender<DriverEvent>) {
+    if events.send(DriverEvent::HistoryChanged).is_err() {
+        tracing::warn!("History change subscriber disconnected");
+    }
+}
+
 fn split_batches(batch: Vec<Envelope>) -> Vec<Vec<Envelope>> {
     let mut groups: Vec<Vec<Envelope>> = Vec::new();
     for envelope in batch {
         let settings = envelope.command.is_settings();
-        let append = !matches!(envelope.command, DriverCommand::Import { .. })
+        let append = !matches!(envelope.command, DriverCommand::History(_))
             && groups.last().is_some_and(|group| {
                 group.first().is_some_and(|first| {
-                    !matches!(first.command, DriverCommand::Import { .. })
+                    !matches!(first.command, DriverCommand::History(_))
                         && first.command.is_settings() == settings
                 })
             });
@@ -1130,7 +1187,7 @@ mod tests {
 
     #[test]
     fn terminal_commit_is_atomic_across_process_abort() -> Result<(), Box<dyn std::error::Error>> {
-        use crfty_core::{FailureFacts, FailureKind, ObservationId};
+        use crfty_core::ObservationId;
 
         // The child runs this same test through the production driver.
         if std::env::var_os(TERMINAL_COMMIT_CUT).is_some() {
@@ -1138,56 +1195,7 @@ mod tests {
                 std::env::var_os("CRFTY_TEST_TERMINAL_DIRECTORY").ok_or("missing fixture path")?,
             );
             let driver = super::DriverHandle::start(&directory, directory.join("config.json"))?;
-            let tools = crfty_core::LocatedTools {
-                ab_av1: fixture_tool("ab-av1"),
-                ffmpeg: fixture_tool("ffmpeg"),
-                ffprobe: fixture_tool("ffprobe"),
-            };
-            for command in [
-                add_command("synthetic.mkv"),
-                Command::System(SystemCommand::ToolsDiscovered {
-                    availability: ToolAvailability::Located {
-                        tools,
-                        verification: crfty_core::ToolVerification::Verified {
-                            revisions: ToolRevisions {
-                                ab_av1: "fixture".to_owned(),
-                                ffmpeg: "fixture".to_owned(),
-                                encoder: "fixture".to_owned(),
-                            },
-                            hardware_decoders: Default::default(),
-                        },
-                    },
-                }),
-                Command::Session(SessionCommand::Start),
-                Command::Worker(WorkerCommand::ReserveNext),
-                Command::Worker(WorkerCommand::PrepareReserved {
-                    item_id: QueueItemId(1),
-                    claim_id: ClaimId(1),
-                    run_id: RunId(2),
-                    observation: None,
-                }),
-                Command::Worker(WorkerCommand::Terminal {
-                    item_id: QueueItemId(1),
-                    claim_id: ClaimId(1),
-                    run_id: RunId(2),
-                    outcome: ItemOutcome::Failed(FailureFacts::new(
-                        FailureKind::Internal,
-                        "synthetic failure",
-                    )),
-                    at: UnixMillis(123),
-                    phase_spans: Vec::new(),
-                    final_telemetry: None,
-                }),
-            ] {
-                let reply = driver.commands.submit(command)?;
-                assert!(
-                    !matches!(
-                        reply,
-                        Reply::Rejected { .. } | Reply::DurabilityUnknown { .. }
-                    ),
-                    "{reply:?}"
-                );
-            }
+            record_fixture_failure(&driver)?;
             return Err("child returned from the terminal commit".into());
         }
 
@@ -1234,6 +1242,177 @@ mod tests {
                 assert_eq!(entry.seq, 1);
                 assert!(entry.paths.is_some());
             }
+        }
+        Ok(())
+    }
+
+    fn record_fixture_failure(
+        driver: &super::DriverHandle,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crfty_core::{FailureFacts, FailureKind};
+
+        for command in [
+            add_command("synthetic.mkv"),
+            Command::System(SystemCommand::ToolsDiscovered {
+                availability: ToolAvailability::Located {
+                    tools: crfty_core::LocatedTools {
+                        ab_av1: fixture_tool("ab-av1"),
+                        ffmpeg: fixture_tool("ffmpeg"),
+                        ffprobe: fixture_tool("ffprobe"),
+                    },
+                    verification: crfty_core::ToolVerification::Verified {
+                        revisions: ToolRevisions {
+                            ab_av1: "fixture".to_owned(),
+                            ffmpeg: "fixture".to_owned(),
+                            encoder: "fixture".to_owned(),
+                        },
+                        hardware_decoders: Default::default(),
+                    },
+                },
+            }),
+            Command::Session(SessionCommand::Start),
+            Command::Worker(WorkerCommand::ReserveNext),
+            Command::Worker(WorkerCommand::PrepareReserved {
+                item_id: QueueItemId(1),
+                claim_id: ClaimId(1),
+                run_id: RunId(2),
+                observation: None,
+            }),
+            Command::Worker(WorkerCommand::Terminal {
+                item_id: QueueItemId(1),
+                claim_id: ClaimId(1),
+                run_id: RunId(2),
+                outcome: ItemOutcome::Failed(FailureFacts::new(
+                    FailureKind::Internal,
+                    "could not read synthetic.mkv",
+                )),
+                at: UnixMillis(123),
+                phase_spans: Vec::new(),
+                final_telemetry: None,
+            }),
+        ] {
+            let reply = driver.commands.submit(command)?;
+            assert!(
+                !matches!(
+                    reply,
+                    Reply::Rejected { .. } | Reply::DurabilityUnknown { .. }
+                ),
+                "{reply:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_recording_uses_committed_privacy_after_a_rejected_change_and_restart()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::history_store::{Direction, HistoryReader, Order, OutcomeClass, PageRequest};
+        use crfty_core::{FailureKind, Observation, ObservationId, ObservedOutcome};
+        use std::{collections::BTreeSet, fs, sync::Arc};
+
+        for anonymized in [false, true] {
+            let directory = tempfile::tempdir()?;
+            let config = directory.path().join("config.json");
+            let saved = directory.path().join("saved-config.json");
+            let start = || super::DriverHandle::start(directory.path(), &config);
+            let driver = start()?;
+            let mut settings = Settings::default();
+            settings.privacy.anonymize_history = anonymized;
+            assert_eq!(
+                driver
+                    .commands
+                    .submit(Command::Settings(SettingsCommand::Set {
+                        settings: settings.clone(),
+                    }))?,
+                Reply::Accepted
+            );
+            fs::rename(&config, &saved)?;
+            fs::create_dir(&config)?;
+            settings.privacy.anonymize_history = !anonymized;
+            assert!(matches!(
+                driver
+                    .commands
+                    .submit(Command::Settings(SettingsCommand::Set { settings }))?,
+                Reply::Rejected { .. }
+            ));
+            fs::remove_dir(&config)?;
+            fs::rename(saved, &config)?;
+            assert_eq!(
+                driver
+                    .commands
+                    .committed_settings()?
+                    .privacy
+                    .anonymize_history,
+                anonymized
+            );
+            record_fixture_failure(&driver)?;
+
+            let reader = HistoryReader::new(directory.path(), Arc::clone(&driver.lock));
+            let request = || PageRequest {
+                order: Order::Recorded,
+                direction: Direction::Ascending,
+                outcomes: Some(BTreeSet::from([OutcomeClass::Failed])),
+                search: None,
+                after: None,
+                limit: 10,
+            };
+            let recorded = reader.browse(request())?;
+            let entry = recorded
+                .entries
+                .first()
+                .ok_or("missing live failure record")?;
+            assert_eq!(entry.paths.is_none(), anonymized);
+            assert!(matches!(
+                &entry.observation,
+                Observation::Native(native) if native.outcome == ObservedOutcome::Failed {
+                    kind: FailureKind::Internal,
+                    unqualified_search: None,
+                }
+            ));
+            assert!(!serde_json::to_string(&entry.observation)?.contains("synthetic.mkv"));
+            assert_eq!(
+                driver.commands.scrub_history()?.observations_scrubbed,
+                u64::from(!anonymized)
+            );
+            assert_eq!(driver.commands.scrub_history()?.observations_scrubbed, 0);
+            let scrubbed = reader.browse(request())?;
+            assert_eq!(
+                scrubbed.revision,
+                recorded.revision + u64::from(!anonymized)
+            );
+            drop(reader);
+            driver.shutdown()?;
+
+            let restarted = start()?;
+            assert_eq!(
+                restarted
+                    .commands
+                    .committed_settings()?
+                    .privacy
+                    .anonymize_history,
+                anonymized
+            );
+            restarted.shutdown()?;
+            let mut store = HistoryStore::open(directory.path())?;
+            let reopened = store
+                .detail(&ObservationId::Native(RunId(2)))?
+                .ok_or("missing reopened record")?;
+            assert_eq!(
+                (reopened.seq, reopened.observation),
+                (entry.seq, entry.observation.clone())
+            );
+            assert_eq!(reopened.paths, None);
+            let OperationalState::Ready(operations) = store.operations()? else {
+                return Err("missing operational state".into());
+            };
+            assert_eq!(
+                operations
+                    .state
+                    .queue
+                    .first()
+                    .map(|item| item.input.as_path()),
+                Some(std::path::Path::new("synthetic.mkv"))
+            );
         }
         Ok(())
     }

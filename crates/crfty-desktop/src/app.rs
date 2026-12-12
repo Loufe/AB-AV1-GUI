@@ -58,7 +58,7 @@ enum ActionSuccess {
 
 struct ActionTask {
     view: View,
-    generation: Option<AnalysisGenerationId>,
+    lane: Lane,
     task: Task<Completion>,
 }
 
@@ -67,10 +67,21 @@ struct Feedback {
     result: Result<ActionSuccess, String>,
 }
 
+#[derive(Clone, Copy)]
 enum Lane {
     Control,
     Analysis(AnalysisGenerationId),
     Files,
+    HistoryScrub,
+}
+
+impl Lane {
+    fn generation(self) -> Option<AnalysisGenerationId> {
+        match self {
+            Self::Analysis(generation) => Some(generation),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -105,6 +116,30 @@ impl Actions {
             accepted(sender.submit_tools(ToolsCommand::Rediscover))?;
             Ok(Completion::Done)
         });
+    }
+
+    pub(crate) fn scrub_history(&mut self, context: &egui::Context) {
+        self.submit(
+            Lane::HistoryScrub,
+            context,
+            View::Settings,
+            "scrub History",
+            |sender| {
+                let report = sender.scrub_history().map_err(|error| error.to_string())?;
+                let message = match report.observations_scrubbed {
+                    0 => "History had no stored paths.".to_owned(),
+                    1 => "Removed paths from 1 History record.".to_owned(),
+                    count => format!("Removed paths from {count} History records."),
+                };
+                Ok(Completion::Message(message))
+            },
+        );
+    }
+
+    fn history_scrub_pending(&self) -> bool {
+        self.control
+            .as_ref()
+            .is_some_and(|action| matches!(action.lane, Lane::HistoryScrub))
     }
 
     pub(crate) fn analysis_command(
@@ -148,10 +183,9 @@ impl Actions {
         name: &'static str,
         work: impl FnOnce(UserCommandSender) -> Result<Completion, String> + Send + 'static,
     ) -> bool {
-        let (slot, generation) = match lane {
-            Lane::Control => (&mut self.control, None),
-            Lane::Analysis(generation) => (&mut self.control, Some(generation)),
-            Lane::Files => (&mut self.files, None),
+        let slot = match lane {
+            Lane::Control | Lane::Analysis(_) | Lane::HistoryScrub => &mut self.control,
+            Lane::Files => &mut self.files,
         };
         if slot.is_some() {
             return false;
@@ -162,11 +196,7 @@ impl Actions {
         self.feedback.remove(&view);
         match Task::spawn(ctx, name, move || work(sender)) {
             Ok(task) => {
-                *slot = Some(ActionTask {
-                    view,
-                    generation,
-                    task,
-                });
+                *slot = Some(ActionTask { view, lane, task });
                 true
             }
             Err(error) => {
@@ -174,7 +204,7 @@ impl Actions {
                 self.feedback.insert(
                     view,
                     Feedback {
-                        generation,
+                        generation: lane.generation(),
                         result: Err(format!("Could not start {name}. Try again.")),
                     },
                 );
@@ -197,15 +227,14 @@ impl Actions {
             let Some(action) = slot.as_mut() else {
                 continue;
             };
-            if action.generation.is_some() && !events_current {
+            let generation = action.lane.generation();
+            if generation.is_some() && !events_current {
                 continue;
             }
             let Some(result) = action.task.poll(context) else {
                 continue;
             };
-            let ActionTask {
-                view, generation, ..
-            } = *action;
+            let view = action.view;
             *slot = None;
             if generation.is_some() && generation != current {
                 continue;
@@ -350,14 +379,17 @@ impl Desktop {
             self.startup = None;
         }
         let events_current = self.poll_engine_events(context);
+        // The command can finish before its event reaches the desktop.
+        let scrubbing = self.actions.history_scrub_pending();
         self.actions
             .settle(context, &mut self.settings, &mut self.model, events_current);
         self.settings.submit_tool_edit(context, &mut self.actions);
         self.history.poll(
             context,
             self.engine.as_ref(),
-            std::mem::take(&mut self.model.history_browse_changed),
+            std::mem::take(&mut self.model.history_browse_changed) || scrubbing,
             self.view == View::History
+                && !self.actions.history_scrub_pending()
                 && self.close == Close::Open
                 && !context.input(|input| input.viewport().close_requested()),
         );
@@ -689,7 +721,7 @@ mod tests {
         assert!(matches!(reply, Reply::Rejected { .. }));
         actions.control = Some(ActionTask {
             view: View::Analysis,
-            generation: Some(first),
+            lane: Lane::Analysis(first),
             task: Task::spawn(&context, "cancel scan fixture", move || {
                 accepted(Ok(reply))?;
                 Ok(Completion::Done)
@@ -726,7 +758,7 @@ mod tests {
         let mut actions = Actions {
             control: Some(ActionTask {
                 view: View::Analysis,
-                generation: Some(generation),
+                lane: Lane::Analysis(generation),
                 task: Task::spawn(&context, "basic scan fixture", || Err(REASON.to_owned()))?,
             }),
             ..Actions::default()
@@ -944,7 +976,7 @@ mod tests {
         let (release, wait) = mpsc::channel();
         desktop.actions.files = Some(ActionTask {
             view: View::History,
-            generation: None,
+            lane: Lane::Files,
             task: Task::spawn(&context, "fixture", move || {
                 wait.recv().map_err(|error| error.to_string())?;
                 Ok(Completion::Done)

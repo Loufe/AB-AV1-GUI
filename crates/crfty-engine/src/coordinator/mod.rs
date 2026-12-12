@@ -32,7 +32,7 @@ use crfty_core::{
 use crate::{
     ab_av1::AbAv1Runtime,
     driver::{CommandSender, DriverEvent, DriverHandle, DriverStartError},
-    history_store::HistoryReader,
+    history_store::{HistoryReader, ScrubReport},
     tools::discovery::{self, DiscoveryEnvironment},
 };
 
@@ -430,6 +430,23 @@ pub enum ImportFailure {
     Uncertain,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScrubFailure {
+    Unavailable,
+    Uncertain,
+}
+
+impl std::fmt::Display for ScrubFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Unavailable => "History is read-only or the engine has stopped.",
+            Self::Uncertain => "Could not confirm the History scrub. You can safely retry.",
+        })
+    }
+}
+
+impl std::error::Error for ScrubFailure {}
+
 #[derive(Clone)]
 pub struct UserCommandSender {
     directory: PathBuf,
@@ -545,6 +562,10 @@ impl UserCommandSender {
         let records =
             crate::history_import::load_import_file(path).map_err(ImportFailure::Invalid)?;
         self.inner.import(records)
+    }
+
+    pub fn scrub_history(&self) -> Result<ScrubReport, ScrubFailure> {
+        self.inner.scrub_history()
     }
 
     pub fn read_imported_statistics(

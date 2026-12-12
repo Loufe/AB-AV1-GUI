@@ -149,7 +149,9 @@ fn run(path: &Path) -> Result<()> {
                     (actual, _) => panic!("{at}: unexpected import result {actual:?}"),
                 }
             }
-            Step::Scrub => store.scrub()?,
+            Step::Scrub => {
+                store.scrub()?;
+            }
             Step::Restart => {
                 drop(store);
                 store = HistoryStore::open(directory.path())?;

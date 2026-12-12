@@ -366,6 +366,82 @@ fn desktop_restarts_a_continuation_read_at_a_new_revision() -> Result<(), Box<dy
 }
 
 #[test]
+fn desktop_drops_a_pending_page_from_before_scrub_commit() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let mut store = HistoryStore::open(directory.path())?;
+    let source = directory.path().join("before-scrub.mkv");
+    record(
+        &mut store,
+        1,
+        1,
+        Some(source.clone()),
+        ObservedOutcome::Stopped,
+    )?;
+    drop(store);
+    let mut harness = harness(
+        start_engine(directory.path())?,
+        Some(HistoryOutcome::Stopped),
+    );
+    wait_for_rows(&mut harness, &[1])?;
+    harness
+        .get_by_role_and_label(egui::Role::Row, "before-scrub.mkv, Stopped")
+        .click();
+    harness.run();
+    harness.get_by_label(source.to_string_lossy().as_ref());
+
+    let context = harness.ctx.clone();
+    let (release, wait) = mpsc::channel::<()>();
+    let state = harness.state_mut();
+    let engine = state.engine.as_ref().ok_or("missing engine")?;
+    let reader = engine.history_reader();
+    let old_page = reader.browse(PageRequest {
+        order: Order::Date,
+        direction: Direction::Descending,
+        outcomes: Some(BTreeSet::from([HistoryOutcome::Stopped])),
+        search: None,
+        after: None,
+        limit: PAGE_SIZE,
+    })?;
+    assert!(old_page.entries.iter().any(|entry| entry.paths.is_some()));
+    state.view.task = Some(Task::spawn(
+        &context,
+        "read pre-scrub History page",
+        move || {
+            wait.recv_timeout(TIMEOUT)
+                .map_err(|error| error.to_string())?;
+            Ok(old_page)
+        },
+    )?);
+
+    assert_eq!(engine.commands.scrub_history()?.observations_scrubbed, 1);
+    while !matches!(
+        engine.events.recv_timeout(TIMEOUT)?,
+        DriverEvent::HistoryChanged
+    ) {}
+    state.changed = true;
+    harness.step();
+    assert!(harness.state().view.page.is_none());
+    assert!(
+        harness
+            .query_by_label(source.to_string_lossy().as_ref())
+            .is_none()
+    );
+
+    release.send(())?;
+    wait_for_rows(&mut harness, &[1])?;
+    harness.get_by_label("Source path unavailable");
+    assert!(
+        harness
+            .query_by_label(source.to_string_lossy().as_ref())
+            .is_none()
+    );
+    assert!(harness.query_by_label("Open source").is_none());
+    assert!(harness.query_by_label("Show source folder").is_none());
+    Ok(())
+}
+
+#[test]
 fn desktop_discards_a_pending_page_when_search_changes_and_refreshes_after_error()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;

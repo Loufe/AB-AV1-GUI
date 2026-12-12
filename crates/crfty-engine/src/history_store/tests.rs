@@ -57,7 +57,18 @@ fn browse_reads_committed_observations_and_keeps_their_keys_after_scrub_and_rest
     assert_eq!(recorded.revision, initial.revision + 1);
     assert!(recorded.next.is_none());
 
-    writer.scrub()?;
+    writer.database.batch(
+        "CREATE TEMP TRIGGER reject_revision BEFORE UPDATE OF revision ON history_meta
+         BEGIN SELECT RAISE(ABORT, 'synthetic scrub failure'); END",
+    )?;
+    assert!(writer.scrub().is_err());
+    let rolled_back = reader.browse(request())?;
+    assert_eq!(rolled_back.entries, recorded.entries);
+    assert_eq!(rolled_back.revision, recorded.revision);
+    writer.database.batch("DROP TRIGGER reject_revision")?;
+
+    assert_eq!(writer.scrub()?.observations_scrubbed, 1);
+    assert_eq!(writer.scrub()?.observations_scrubbed, 0);
     let scrubbed = reader.browse(request())?;
     let scrubbed_entry = scrubbed
         .entries

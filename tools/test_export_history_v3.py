@@ -113,6 +113,11 @@ def test_analyzed_av1_keeps_source_metadata():
     assert record["duration_ms"] == 61500
 
 
+def test_export_omits_non_identifier_codec_values():
+    assert export_one(video_codec="mpeg2video")["video_codec"] == "mpeg2video"
+    assert "video_codec" not in export_one(video_codec="/synthetic/movie.mkv")
+
+
 def test_not_worthwhile_uses_only_consistent_fallback_targets():
     record = export_one(
         status="not_worthwhile",
