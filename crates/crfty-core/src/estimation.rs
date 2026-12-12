@@ -208,7 +208,9 @@ impl EstimationModel {
                 (Operation::Analyze, &mut model.analyze),
                 (Operation::Convert, &mut model.convert),
             ] {
-                if let Some(sample) = observation.rate_sample(operation) {
+                if let Some(sample) = observation.rate_sample(operation)
+                    && !sample.throttled
+                {
                     let source = sample.source;
                     let bucket = ResolutionBucket::from_dimensions(source.width, source.height);
                     rates.insert(

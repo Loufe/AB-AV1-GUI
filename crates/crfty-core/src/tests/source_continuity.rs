@@ -7,11 +7,11 @@ use super::{
 use crate::{
     AnalysisAttempt, AppState, ArtifactIdentity, ClaimId, Command, CompletionEvidence,
     DestructiveIdentity, DestructiveObservation, DurableDelta, FailureFacts, FailureKind,
-    FileSystemFacts, FileTimeNs, HistoryBrowseFacts, HistoryStatus, ItemOutcome, MediaContainer,
+    FileSystemFacts, FileTimeNs, HistoryBrowseFacts, HistoryOutcome, ItemOutcome, MediaContainer,
     MediaObservation, Observation, ObservedOutcome, OutputDelta, OutputRecoveryAction, OutputState,
     OutputTarget, OutputTransaction, QueueCommand, QueueItemId, QueueItemState, Replacement,
     RetainedArtifact, RetainedLocation, RunId, SourceAssessment, SuccessReply, UnixMillis,
-    UnqualifiedSearch, VideoCodec, WorkerCommand, history_rows, observations, recover_output,
+    UnqualifiedSearch, VideoCodec, WorkerCommand, observations, recover_output,
 };
 
 const ITEM: QueueItemId = QueueItemId(1);
@@ -450,12 +450,7 @@ fn assert_unmeasured(state: &AppState, observed_size: u64) {
     assert_eq!(observation.decisive_fact(), None);
     assert_eq!(observation.statistics_fact(), None);
     assert_eq!(observation.prediction_pair(), None);
-    let rows = history_rows(&state.durable);
-    let [row] = rows.as_slice() else {
-        panic!("expected one failed History row");
-    };
-    assert!(matches!(row.status, HistoryStatus::Failed { .. }));
-    assert_eq!((row.input_size_bytes, row.output_size_bytes), (None, None));
+    assert_eq!(HistoryOutcome::of(&observation), HistoryOutcome::Failed);
     assert_eq!(
         (
             state.aggregates.completed,

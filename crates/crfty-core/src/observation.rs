@@ -23,9 +23,8 @@
 //! including the facts required per outcome and the eligibility table, is
 //! `docs/HISTORY.md`.
 //!
-//! Today the native observation is a derived view over the run and output
-//! ledgers of [`DurableState`]; the same type becomes the stored unit
-//! when History gains its own storage.
+//! Native observations are captured from the run and output ledgers of
+//! [`DurableState`] at each reportable terminal transition.
 
 use std::path::PathBuf;
 
@@ -70,6 +69,8 @@ pub struct ObservationPaths {
 pub struct NativeObservation {
     pub run_id: RunId,
     pub operation: Operation,
+    /// Whether the application deliberately throttled this run.
+    pub throttled: bool,
     /// `None`: the run ended before its source was identified by content.
     pub source: Option<SourceFacts>,
     /// The toolchain the claimed execution profile named. Every run carries
@@ -284,6 +285,7 @@ pub struct ReductionFact<'a> {
 pub struct RateSample<'a> {
     pub source: &'a SourceFacts,
     pub elapsed: DurationMs,
+    pub throttled: bool,
 }
 
 /// A decisive file count plus independently qualified aggregate evidence.
@@ -594,8 +596,8 @@ impl NativeObservation {
 
     /// Eligible for the time cohort of `operation`: the phase ran in this
     /// run against a source of known positive duration that matched across
-    /// the phase. Analyze samples come from every outcome that searched;
-    /// convert samples come from conversions only.
+    /// the phase. Analyze samples come from analyzed and converted
+    /// outcomes. Encode samples come from conversions.
     #[must_use]
     pub(crate) fn rate_sample(&self, operation: Operation) -> Option<RateSample<'_>> {
         let source = self
@@ -632,7 +634,11 @@ impl NativeObservation {
             return None;
         }
         matched(assessment)?;
-        Some(RateSample { source, elapsed })
+        Some(RateSample {
+            source,
+            elapsed,
+            throttled: self.throttled,
+        })
     }
 
     /// Eligible for prediction backtests: a conversion whose search
@@ -854,6 +860,8 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
     Some(NativeObservation {
         run_id: run.spec.run_id,
         operation: run.spec.operation,
+        // The current engine never deliberately throttles a run.
+        throttled: false,
         source: run.spec.source.as_ref().map(|source| source.facts.clone()),
         revisions: ToolRevisions {
             ab_av1: profile.ab_av1_revision.clone(),

@@ -1149,13 +1149,17 @@ fn assert_retained_source_conflict(
             "source conflict did not preserve the original undecided content record".into(),
         );
     }
-    if crfty_core::history_rows(state)
-        .iter()
-        .find(|row| row.source_run == Some(run_id))
-        .is_none_or(|row| row.input_size_bytes.is_some() || row.output_size_bytes.is_some())
-    {
-        return Err("source conflict sizes entered History".into());
-    }
+    let observation = crfty_core::observations(state)
+        .into_iter()
+        .find(|entry| entry.run_id == run_id)
+        .ok_or("missing source-conflict observation")?;
+    let observation = crfty_core::Observation::Native(Box::new(observation));
+    let facts = crfty_core::HistoryBrowseFacts::of(&observation);
+    assert_eq!(
+        crfty_core::HistoryOutcome::of(&observation),
+        crfty_core::HistoryOutcome::Failed
+    );
+    assert_eq!((facts.before, facts.after), (None, None));
     Ok(())
 }
 

@@ -39,16 +39,16 @@ Read from source: every V2 Statistics aggregate has a wired V3 home in `Statisti
 
 | V2 result (`src/gui/tabs/statistics_tab.py`) | Required evidence | Stage | V3 home |
 | --- | --- | --- | --- |
-| Total files converted | converted verdicts | Terminal | `converted_files` |
-| Average, min, max VMAF | verdict-carried score and its metric | Terminal | `quality` spread per metric |
-| Average, min, max CRF | verdict-carried CRF | Terminal | `crf` spread |
-| Average, min, max size reduction | joined input and output sizes | Terminal | `reduction_percent` spread |
-| Size reduction histogram | joined sizes | Terminal | `reduction_bins` |
-| Total output-size reduction | joined sizes | Terminal | `total_reduction_bytes` |
-| Throughput in gigabytes per hour | input bytes, analyzing and encoding spans | Terminal | `gigabytes_per_hour` |
-| Source codec distribution | observed codec | Scan + Terminal | `codecs` |
-| Cumulative output-size reduction by day | joined sizes, terminal timestamp | Terminal | `cumulative_reduction` |
-| History range | terminal timestamps | Terminal | `first_epoch_day`, `last_epoch_day` |
+| Total files converted | the latest decisive observation per content, counted when converted | Terminal | `converted_files` |
+| Average, min, max VMAF | matched search score and its metric on a converted fact | Terminal | `quality` spread per metric |
+| Average, min, max CRF | matched search CRF on a converted fact | Terminal | `crf` spread |
+| Average, min, max size reduction | measured size pair on a converted fact | Terminal | `reduction_percent` spread |
+| Size reduction histogram | measured size pair on a converted fact | Terminal | `reduction_bins` |
+| Total output-size reduction | measured size pair on a converted fact | Terminal | `total_reduction_bytes` |
+| Throughput in gigabytes per hour | measured size pair and positive qualified encode time on the same converted fact, plus independently qualified search time | Terminal | `gigabytes_per_hour` |
+| Source codec distribution | source codec frozen at preparation on a converted fact | Terminal | `codecs` |
+| Cumulative output-size reduction by day | measured size pair and finish instant on a converted fact | Terminal | `cumulative_reduction` |
+| History range | known finish instants on converted facts | Terminal | `first_epoch_day`, `last_epoch_day` |
 
 V3 exceeds the floor with aggregates V2 never had: remux size reduction, grew count, the not-worthwhile count, and terminal run totals including stopped, skipped, and failed (read from source).
 
@@ -56,21 +56,21 @@ Two semantics differ deliberately. V2 keyed its date axis on `first_seen`, which
 
 ## History browsing parity
 
-Read from source: the V3 history view covers every V2 History tab column and adds container, encode time, and file actions.
+The V3 History view shows one row per observation and includes encode time and file actions in its details. The table maps V2 columns to the evidence V3 History uses today.
 
 | V2 column (`src/gui/tabs/history_tab.py`) | Required evidence | Stage | V3 home |
 | --- | --- | --- | --- |
-| Name | path binding, run input, or import path | Scan | row key joins |
-| Date | terminal timestamp | Terminal | `happened_at` |
-| Status | verdict, run outcome, or import status | Terminal | `status` |
-| Resolution, Codec, Duration, Audio | observed metadata | Scan | `VideoMeta` fields |
-| Bitrate | size, duration, per-stream audio evidence | Scan | derived in views |
-| Input, Output, Reduction | joined sizes | Terminal | size fields |
-| VMAF, CRF | verdict-carried values and their metric | Terminal | `quality`, `crf` |
+| Name | source path from the separate path row | Terminal or import | Source column |
+| Date | native finish instant or translated update instant | Terminal or import | Date column |
+| Status | observation outcome | Terminal or import | Status column |
+| Resolution, Codec, Duration | prepared source facts or translated source metadata | Terminal or import | Codec column and details |
+| Audio, Bitrate | per-stream audio metadata, duration, and size | Scan | `VideoMeta` in operational state |
+| Input, Output, Reduction | observed sizes with measured sizes preferred for display, and both sizes required for a reduction | Terminal or import | Input and Output columns, Change order in the History reader |
+| VMAF, CRF | native search evidence or translated quality values in their recorded metric | Terminal or import | Details |
 
-V2's status filtering survives as a consumer, and failed and stopped rows sit behind default-off filters, excluded from Statistics aggregates (decided). Scrub reporting needs only record counts and imposes no field (read from source).
+Failed, stopped, and incomplete rows are hidden by default. Their counts appear in the operational run summary independently of Statistics file aggregates.
 
-Bitrate is the one V2 column with no V3 field, and it needs none: `VideoMeta` records that bitrate derives in views (read from source). With per-stream audio bitrates present, the video-stream rate is the remainder of container bytes over duration, which is also the E5 size basis (derived).
+With per-stream audio bitrates available, the video-stream rate is the remainder of container bytes over duration. This is the E5 size basis (derived).
 
 ## Rows retained for estimation
 
@@ -78,7 +78,7 @@ Estimation consumers and prediction goals are owned by `docs/design/estimation.m
 
 | Consumer | Required evidence | Stage |
 | --- | --- | --- |
-| Time cohorts | phase spans split by operation; observed codec, dimensions, duration | Terminal, Scan |
+| Time cohorts | matched phase duration and prepared source codec, dimensions, and duration from a native rate sample. Deliberately throttled samples stay out of unthrottled cohorts | Terminal |
 | E5 size basis | settled sizes; per-stream audio bitrate and duration | Terminal, Scan |
 | Evaluation backtest | retained prediction and measurement pairs, never reconciled | Search, Terminal |
 | E4 cold-start prior | translated observations' imported facts, tagged VMAF, in the toolchain-unversioned class | Import |

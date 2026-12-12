@@ -92,9 +92,7 @@ pub use output::{
 pub use policy::{SkipReason, permitted_profiles, verdict_applies};
 pub(crate) use policy::{evaluate_enqueue, select_job_action};
 pub(crate) use projection::statistics;
-pub use projection::{
-    HistoryRow, HistoryStatus, ImportedStatistics, StatisticsPayload, history_rows,
-};
+pub use projection::{ImportedStatistics, StatisticsPayload};
 pub use reducer::{
     Applied, Command, Effect, EphemeralDelta, ProjectionCommand, QueueAddRequest, QueueAddSummary,
     QueueCommand, QueueItemEdit, Rejection, Reply, ReservationDisposition, SessionCommand,

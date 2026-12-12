@@ -96,6 +96,7 @@ static OBSERVATION: LazyLock<Shape> = LazyLock::new(|| {
     variants!(
         "Native": object!(
             "run_id": Shape::Number,
+            "throttled": Shape::Bool,
             "operation": variants!("Analyze": Shape::Unit, "Convert": Shape::Unit),
             "source": optional(object!("content_key": Shape::Text, "codec": codec(), "width": Shape::Number,
                 "height": Shape::Number, "duration_ms": Shape::Number, "size_bytes": Shape::Number)),

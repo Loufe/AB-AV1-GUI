@@ -198,16 +198,37 @@ fn failure_prose_stays_operational_through_history_path_recording_scrub_and_rest
 }
 
 #[test]
-fn history_schema_rejects_the_previous_failure_prose_layout()
+fn history_schema_rejects_the_previous_layout_without_throttling_provenance()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let (directory, store) = history()?;
-    store.database.batch("PRAGMA user_version=1")?;
+    store.database.batch("PRAGMA user_version=3")?;
     drop(store);
     match HistoryStore::open(directory.path()) {
         Ok(_) => return Err("accepted unsupported History schema".into()),
         Err(error) => assert_eq!(error.to_string(), "unsupported History schema"),
     }
 
+    Ok(())
+}
+
+#[test]
+fn native_throttling_provenance_survives_reopening()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let (directory, mut store) = history()?;
+    let mut native: crfty_core::NativeObservation = serde_json::from_str(include_str!(
+        "../../../crfty-core/tests/fixtures/observations/native/valid/converted_live_after_fallback_and_decode_retry.json"
+    ))?;
+    native.throttled = true;
+    let observation = Observation::Native(Box::new(native));
+    let id = observation.id();
+    store.record(observation.clone(), None, false)?;
+    drop(store);
+
+    let mut store = HistoryStore::open(directory.path())?;
+    assert_eq!(
+        store.detail(&id)?.map(|entry| entry.observation),
+        Some(observation)
+    );
     Ok(())
 }
 
@@ -623,6 +644,7 @@ fn row_constraints_reject_missing_and_inactive_fields()
     for statement in [
         "UPDATE observations SET fact_tag=NULL",
         "UPDATE observations SET fact_native_source_present=NULL",
+        "UPDATE observations SET fact_native_throttled=2",
         "UPDATE observations SET fact_native_outcome_tag='Converted'",
         "UPDATE observations SET fact_translated_record_key='0123456789abcdef'",
         "UPDATE observations SET fact_native_run_id=X'ff'",

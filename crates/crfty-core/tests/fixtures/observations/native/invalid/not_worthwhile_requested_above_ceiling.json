@@ -2,6 +2,7 @@
   "observation": {
     "run_id": 45,
     "operation": "Convert",
+    "throttled": false,
     "source": {
       "content_key": "blake2b:2222333344445555",
       "codec": "Hevc",
