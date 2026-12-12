@@ -105,6 +105,8 @@ jobs:
           if-no-files-found: error
       - name: Build the installed acceptance fixture
         run: cargo +stable build --release --locked -p crfty-engine --features contract-test-fixture --bin crfty-contract-fixture
+      - name: Measure SQLite storage, replay and compaction
+        run: cargo +stable test --release --locked -p crfty-engine --features contract-test-fixture --test history_storage_workload -- --ignored --nocapture
       - name: Stage the test harness
         shell: pwsh
         run: |
