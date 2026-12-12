@@ -1,4 +1,3 @@
-use crate::ui::keys;
 use std::{collections::BTreeSet, path::Path};
 
 use crfty_core::{
@@ -141,7 +140,7 @@ impl HistoryView {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: &mut Actions, can_import: bool) {
         let (mut previous, mut next) = (false, false);
-        let find = keys::pressed(ui, keys::FIND);
+        let filter_id = ui.make_persistent_id("history-filter");
         ui.horizontal_wrapped(|ui| {
             ui.heading("History");
             if let Some(page) = &self.page
@@ -170,42 +169,46 @@ impl HistoryView {
                 }
                 ui.colored_label(
                     palette(ui).muted,
-                    format!(
-                        "{}–{} of {} records",
-                        offset + 1,
-                        offset + page.entries.len(),
-                        page.matched
-                    ),
+                    if offset == 0 && page.next.is_none() {
+                        if page.matched == 1 {
+                            "1 record".to_owned()
+                        } else {
+                            format!("{} records", page.matched)
+                        }
+                    } else {
+                        format!(
+                            "{}–{} of {} records",
+                            offset + 1,
+                            offset + page.entries.len(),
+                            page.matched
+                        )
+                    },
                 );
-                ui.separator();
             }
-            if secondary(
-                ui,
-                can_import && actions.can_use_files(),
-                "Import V2 History…",
-                "Choose a V2 History export to add imported records.",
-            )
-            .clicked()
-            {
-                import::pick(ui, actions);
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if secondary(
+                    ui,
+                    can_import && actions.can_use_files(),
+                    "Import V2 History…",
+                    "Choose a V2 History export to add imported records.",
+                )
+                .clicked()
+                {
+                    import::pick(ui, actions);
+                }
+            });
         });
         let previous_outcome = self.outcome;
         let previous_sort = self.sort;
         let mut search_changed = false;
         ui.horizontal_wrapped(|ui| {
-            let search = ui
-                .add(egui::TextEdit::singleline(&mut self.search).hint_text("Filter by name…"))
-                .accessible_name("Search file names")
-                .on_hover_text(keys::hint(
-                    ui,
-                    keys::FIND,
-                    "Find a literal part of the file name",
-                ));
-            if find {
-                search.request_focus();
-            }
-            search_changed = search.changed();
+            search_changed = crate::ui::filter_field(
+                ui,
+                filter_id,
+                &mut self.search,
+                "Search file names",
+                "Filter file names",
+            );
             let label = ui.label("Status");
             egui::ComboBox::from_id_salt("history-status")
                 .selected_text(self.outcome.map_or("Completed work", outcome_label))
@@ -319,8 +322,15 @@ impl HistoryView {
                             entry.seq,
                             outcome_label(HistoryOutcome::of(&entry.observation))
                         ));
-                        if secondary(ui, true, "Close details", "Return to the full table.")
-                            .clicked()
+                        if crate::ui::tool(
+                            ui,
+                            fastframe_ui::Icon::X,
+                            "Close details",
+                            "Return to the full table.",
+                            true,
+                            false,
+                        )
+                        .clicked()
                         {
                             self.table.selection.clear();
                         }
@@ -346,7 +356,7 @@ impl HistoryView {
 
 fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
     match &entry.paths {
-        Some(paths) => ui.label(paths.source.to_string_lossy()),
+        Some(paths) => ui.strong(paths.source.to_string_lossy()),
         None => ui.label("Source path unavailable"),
     };
     let prediction = match &entry.observation {

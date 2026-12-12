@@ -198,40 +198,53 @@ impl SettingsView {
                 }
                 Category::Tools => self.tools(ui, model, actions, writable),
                 Category::Privacy => {
-                    ui.heading("Log files");
                     ui.add_enabled_ui(writable, |ui| {
                         let draft = &mut self.draft;
                         path_field(ui, actions, PathField::Logs, &mut draft.log_folder);
-                        ui.checkbox(&mut draft.privacy.anonymize_logs, "Anonymize paths in logs")
-                            .on_hover_text("Applies to future log messages after saving.");
+                        setting(ui, "New logs", |ui, _| {
+                            ui.checkbox(&mut draft.privacy.anonymize_logs, "Anonymize file paths");
+                        });
+                        setting(ui, "History", |ui, _| {
+                            ui.vertical(|ui| {
+                                ui.checkbox(
+                                    &mut draft.privacy.anonymize_history,
+                                    "Omit file paths from new History entries and imports",
+                                );
+                                ui.colored_label(
+                                    palette(ui).muted,
+                                    "Existing History and operational paths stay unchanged.",
+                                );
+                            });
+                        });
                         ui.separator();
-                        ui.strong("Existing logs");
-                        ui.label(
-                            "Scrubbing permanently replaces paths in existing application logs.",
-                        );
-                        if secondary(
-                            ui,
-                            actions.can_use_files(),
-                            "Scrub existing logs…",
-                            "Review the change before rewriting files.",
-                        )
-                        .clicked()
-                        {
-                            self.confirm_scrub = true;
-                        }
-                        ui.separator();
-                        ui.strong("History");
-                        ui.checkbox(
-                            &mut draft.privacy.anonymize_history,
-                            "Omit file paths from new History entries and imports",
-                        );
-                        ui.label("Existing History and operational paths are unchanged.");
+                        setting(ui, "Existing logs", |ui, _| {
+                            if secondary(
+                                ui,
+                                actions.can_use_files(),
+                                "Scrub existing logs…",
+                                "Review the change before rewriting files.",
+                            )
+                            .clicked()
+                            {
+                                self.confirm_scrub = true;
+                            }
+                            ui.colored_label(
+                                palette(ui).warning,
+                                "Permanently replaces paths in application logs.",
+                            );
+                        });
                     });
                 }
                 Category::About => {
-                    ui.heading(format!("CRFty {}", env!("CARGO_PKG_VERSION")));
-                    ui.label("Quality-targeted AV1 analysis and conversion");
-                    open_link(ui, actions, "View releases on GitHub", RELEASES_URL);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(format!("CRFty {}", env!("CARGO_PKG_VERSION")));
+                        ui.separator();
+                        open_link(ui, actions, "GitHub releases", RELEASES_URL);
+                    });
+                    ui.colored_label(
+                        palette(ui).muted,
+                        "Quality-targeted AV1 analysis and conversion",
+                    );
                 }
             });
 
@@ -271,11 +284,10 @@ impl SettingsView {
 
     fn tools(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions, writable: bool) {
         let settings = &model.snapshot.settings;
-        ui.heading("Executable locations");
-        ui.label(
-            "Tool paths save automatically when you leave a field. Leave it blank to use PATH.",
+        ui.colored_label(
+            palette(ui).muted,
+            "Paths save when you leave each field. Environment overrides take priority.",
         );
-        ui.colored_label(palette(ui).muted, "Environment overrides take precedence.");
         ui.add_enabled_ui(writable, |ui| {
             for (field, tool, saved) in [
                 (PathField::AbAv1, MediaTool::AbAv1, &settings.tools.ab_av1),
@@ -307,9 +319,11 @@ impl SettingsView {
                     self.finish_tool_edit(ui.ctx(), actions);
                 }
             }
+        });
+        setting(ui, "Discovery", |ui, _| {
             if secondary(
                 ui,
-                true,
+                writable,
                 "Recheck tool locations",
                 "Search the configured paths and PATH again.",
             )
@@ -321,9 +335,10 @@ impl SettingsView {
                     actions.recheck_tools(ui.ctx(), View::Settings);
                 }
             }
+            open_link(ui, actions, "Installation guide", TOOL_GUIDE);
         });
+        ui.separator();
         tools_status(ui, &model.tools);
-        open_link(ui, actions, "Media tool installation guide", TOOL_GUIDE);
     }
 }
 
@@ -346,10 +361,8 @@ fn open_link(
 }
 
 fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settings) {
-    ui.heading("Input");
     path_field(ui, actions, PathField::Input, &mut draft.last_input_folder);
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Scan extensions");
+    setting(ui, "Scan extensions", |ui, _| {
         for extension in [
             VideoExtension::Mp4,
             VideoExtension::Mkv,
@@ -370,49 +383,59 @@ fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settin
         }
     });
     ui.separator();
-    ui.heading("Output");
-    egui::ComboBox::new("default-output", "Default output")
-        .selected_text(mode(draft.output.default_mode))
-        .show_ui(ui, |ui| {
-            for value in [
-                DefaultOutputMode::Replace,
-                DefaultOutputMode::Suffix,
-                DefaultOutputMode::SeparateFolder,
-            ] {
-                ui.selectable_value(&mut draft.output.default_mode, value, mode(value));
+    setting(ui, "Default output", |ui, label| {
+        egui::ComboBox::from_id_salt("default-output")
+            .selected_text(mode(draft.output.default_mode))
+            .show_ui(ui, |ui| {
+                for value in [
+                    DefaultOutputMode::Replace,
+                    DefaultOutputMode::Suffix,
+                    DefaultOutputMode::SeparateFolder,
+                ] {
+                    ui.selectable_value(&mut draft.output.default_mode, value, mode(value));
+                }
+            })
+            .response
+            .labelled_by(label);
+        match draft.output.default_mode {
+            DefaultOutputMode::Replace => {
+                ui.colored_label(
+                    palette(ui).warning,
+                    "Successful conversions replace the original file.",
+                );
             }
-        });
-    match draft.output.default_mode {
-        DefaultOutputMode::Replace => {
-            ui.colored_label(
-                palette(ui).warning,
-                "Successful conversions replace the original file.",
-            );
-        }
-        DefaultOutputMode::Suffix => {
-            let label = ui.label("Output suffix");
-            ui.text_edit_singleline(&mut draft.output.suffix)
+            DefaultOutputMode::Suffix => {
+                let label = ui.colored_label(palette(ui).muted, "Suffix");
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.output.suffix)
+                        .desired_width(ui.spacing().text_edit_width / 2.0),
+                )
                 .labelled_by(label.id);
+            }
+            DefaultOutputMode::SeparateFolder => {}
         }
-        DefaultOutputMode::SeparateFolder => {
-            path_field(
-                ui,
-                actions,
-                PathField::Output,
-                &mut draft.output.separate_folder,
-            );
-        }
+    });
+    if draft.output.default_mode == DefaultOutputMode::SeparateFolder {
+        path_field(
+            ui,
+            actions,
+            PathField::Output,
+            &mut draft.output.separate_folder,
+        );
     }
-    ui.checkbox(
-        &mut draft.output.overwrite_existing,
-        "Overwrite existing output files",
-    );
+    setting(ui, "File conflicts", |ui, _| {
+        ui.checkbox(
+            &mut draft.output.overwrite_existing,
+            "Overwrite existing output files",
+        );
+    });
     ui.separator();
-    ui.heading("Decoding");
-    ui.checkbox(
-        &mut draft.hardware_decode,
-        "Use hardware decoding when available",
-    );
+    setting(ui, "Decoding", |ui, _| {
+        ui.checkbox(
+            &mut draft.hardware_decode,
+            "Use hardware decoding when available",
+        );
+    });
 }
 
 fn tools_status(ui: &mut egui::Ui, availability: &ToolAvailability) {
@@ -434,17 +457,26 @@ fn tools_status(ui: &mut egui::Ui, availability: &ToolAvailability) {
                 ("FFmpeg", &tools.ffmpeg.path),
                 ("ffprobe", &tools.ffprobe.path),
             ] {
-                ui.label(format!("{name} · {}", path.display()));
+                setting(ui, name, |ui, _| {
+                    ui.add(egui::Label::new(path.display().to_string()).wrap());
+                });
             }
             match verification {
                 ToolVerification::Pending => {
-                    ui.label("Capabilities are verified when the queue starts.");
+                    setting(ui, "Capabilities", |ui, _| {
+                        ui.colored_label(palette(ui).muted, "Checked when the queue starts.");
+                    });
                 }
                 ToolVerification::Verified { revisions, .. } => {
-                    ui.label(format!(
-                        "Verified · ab-av1 {} · FFmpeg {} · encoder {}",
-                        revisions.ab_av1, revisions.ffmpeg, revisions.encoder
-                    ));
+                    setting(ui, "Verified", |ui, _| {
+                        ui.colored_label(
+                            palette(ui).success,
+                            format!(
+                                "ab-av1 {} · FFmpeg {} · encoder {}",
+                                revisions.ab_av1, revisions.ffmpeg, revisions.encoder
+                            ),
+                        );
+                    });
                 }
                 ToolVerification::Failed(failure) => status(ui, &failure.summary(), true),
             }
@@ -460,6 +492,19 @@ fn mode(mode: DefaultOutputMode) -> &'static str {
     }
 }
 
+fn setting<R>(
+    ui: &mut egui::Ui,
+    name: &str,
+    controls: impl FnOnce(&mut egui::Ui, egui::Id) -> R,
+) -> R {
+    ui.horizontal(|ui| {
+        let label = ui.colored_label(palette(ui).muted, name);
+        ui.add_space((ui.spacing().interact_size.y * 6.0 - label.rect.width()).max(0.));
+        controls(ui, label.id)
+    })
+    .inner
+}
+
 fn path_field(
     ui: &mut egui::Ui,
     actions: &mut Actions,
@@ -467,22 +512,17 @@ fn path_field(
     value: &mut Option<PathBuf>,
 ) -> egui::Response {
     ui.push_id(field, |ui| {
-        ui.horizontal(|ui| {
+        setting(ui, field.label(), |ui, label| {
             let mut text = value
                 .as_ref()
                 .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
-            let label = ui.add_sized(
-                [
-                    ui.spacing().interact_size.y * 5.0,
-                    ui.spacing().interact_size.y,
-                ],
-                egui::Label::new(field.label()).halign(egui::Align::LEFT),
-            );
             let width = (ui.available_width() - ui.spacing().interact_size.y * 2.0)
                 .max(ui.spacing().text_edit_width / 2.0);
-            let response = ui
-                .add(egui::TextEdit::singleline(&mut text).desired_width(width))
-                .labelled_by(label.id);
+            let mut input = egui::TextEdit::singleline(&mut text).desired_width(width);
+            if field.media_tool().is_some() {
+                input = input.hint_text("Search PATH");
+            }
+            let response = ui.add(input).labelled_by(label);
             if response.changed() {
                 *value = (!text.trim().is_empty()).then(|| PathBuf::from(text));
             }
@@ -491,7 +531,7 @@ fn path_field(
                 ui,
                 fastframe_ui::Icon::Folder,
                 &browse,
-                &browse,
+                &format!("Choose {}…", field.label()),
                 actions.can_use_files(),
                 false,
             )
@@ -526,7 +566,6 @@ fn path_field(
             }
             response
         })
-        .inner
     })
     .inner
 }
@@ -536,6 +575,39 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
+
+    #[test]
+    fn file_controls_align_at_minimum_width() {
+        use crate::ui::Density;
+
+        for density in [Density::Standard, Density::Compact] {
+            let mut actions = Actions::default();
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(780., 520.))
+                .build_ui_state(
+                    |ui, draft| input_and_output(ui, &mut actions, draft),
+                    Settings::default(),
+                );
+            density.apply(&harness.ctx);
+            harness.run_steps(3);
+            let input = harness
+                .get_by_role_and_label(egui::Role::TextInput, "Starting folder")
+                .rect();
+            let browse = harness.get_by_label("Browse for Starting folder…").rect();
+            assert!(input.right() < browse.left() && browse.right() <= 780.);
+            for label in [
+                "mp4",
+                "Overwrite existing output files",
+                "Use hardware decoding when available",
+            ] {
+                let check = harness.get_by_label(label).rect();
+                assert!(
+                    (input.left() - check.left()).abs() <= 1.,
+                    "{input:?} vs {check:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn switching_categories_preserves_pending_preferences() {
