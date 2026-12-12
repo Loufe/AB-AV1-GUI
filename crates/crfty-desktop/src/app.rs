@@ -403,8 +403,9 @@ impl Desktop {
             }
             return;
         }
-        let working = self.startup.is_some()
-            || self.actions.control.is_some()
+        // Startup cannot accept user work yet. Let the native close proceed.
+        // Dropping its Task joins the worker and drops any unpublished engine.
+        let working = self.actions.control.is_some()
             || self.actions.files.is_some()
             || self.history.reading();
         let session_running = self.model.session != SessionState::Idle
