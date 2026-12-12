@@ -22,6 +22,17 @@ pub(crate) struct StatisticsView {
 
 impl StatisticsView {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
+        let area = ui.available_rect_before_wrap();
+        let width = area
+            .width()
+            .min(104. * ui.text_style_height(&egui::TextStyle::Body));
+        let bounds = egui::Rect::from_center_size(area.center(), egui::vec2(width, area.height()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
+            self.contents(ui, model, actions)
+        });
+    }
+
+    fn contents(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
         if actions.can_control() && self.requested_revision != Some(model.history_revision) {
             self.request(ui, model, actions);
         }
@@ -128,12 +139,12 @@ fn show_results(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool) {
         let trend = !data.cumulative_reduction.is_empty();
         let pair_charts = !tall && measured && data.cumulative_reduction.len() > 1;
         if trend && !pair_charts {
-            panel(ui, |ui| cumulative(ui, data));
+            panel(ui, |ui| cumulative(ui, data, true));
         }
         if pair_charts {
             ui.columns(2, |cells| {
                 if let [left, right] = cells {
-                    panel(left, |ui| cumulative(ui, data));
+                    panel(left, |ui| cumulative(ui, data, false));
                     panel(right, |ui| distribution(ui, data));
                 }
             });
@@ -445,10 +456,22 @@ fn grid_step(minimum: f64) -> f64 {
         .unwrap_or(minimum)
 }
 
-fn plot(ui: &egui::Ui, id: &'static str) -> Plot<'static> {
-    let height = (ui.ctx().content_rect().height() * 0.20).clamp(
-        ui.spacing().interact_size.y * 3.5,
-        ui.spacing().interact_size.y * 7.,
+fn chart_height(viewport: f32, width: f32, control: f32, full_width: bool) -> f32 {
+    let base = viewport * 0.20;
+    let desired = if full_width {
+        base + (viewport - control * 28.).max(0.) * 0.35
+    } else {
+        base
+    };
+    desired.min(width * 0.34).max(control * 3.5)
+}
+
+fn plot(ui: &egui::Ui, id: &'static str, full_width: bool) -> Plot<'static> {
+    let height = chart_height(
+        ui.ctx().content_rect().height(),
+        ui.available_width(),
+        ui.spacing().interact_size.y,
+        full_width,
     );
     let intervals =
         f64::from((height / ui.text_style_height(&egui::TextStyle::Body) - 1.5) / 1.8).max(2.);
@@ -475,7 +498,7 @@ fn day_label(days: i64) -> String {
     calendar_day(days).map_or_else(String::new, |date| date.to_string())
 }
 
-fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
+fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload, full_width: bool) {
     let accent = if statistics.total_reduction_bytes < 0 {
         palette(ui).warning
     } else {
@@ -508,9 +531,13 @@ fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
             let dates = f64::from(
                 (plot_width / ui.text_style_height(&egui::TextStyle::Body) / 7.)
                     .floor()
-                    .max(2.),
+                    .clamp(2., 12.),
             );
-            plot(ui, "cumulative-size")
+            let day_range = series
+                .first()
+                .zip(series.last())
+                .map(|(start, end)| start.epoch_day..=end.epoch_day);
+            plot(ui, "cumulative-size", full_width)
                 .y_axis_label("GB")
                 .x_grid_spacer(egui_plot::uniform_grid_spacer(move |axis| {
                     let days = ((axis.bounds.1 - axis.bounds.0) / dates).ceil().max(1.);
@@ -520,7 +547,12 @@ fn cumulative(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
                     let span = range.end() - range.start();
                     let short = span < 365.;
                     let inset = span * (if short { 24. } else { 42. }) / f64::from(plot_width);
-                    if mark.value < range.start() + inset || mark.value > range.end() - inset {
+                    if day_range
+                        .as_ref()
+                        .is_none_or(|days| !days.contains(&(mark.value as i64)))
+                        || mark.value < range.start() + inset
+                        || mark.value > range.end() - inset
+                    {
                         return String::new();
                     }
                     calendar_day(mark.value as i64).map_or_else(String::new, |date| {
@@ -606,7 +638,7 @@ fn distribution(ui: &mut egui::Ui, statistics: &StatisticsPayload) {
     };
     let show_counts =
         peak.to_string().len() as f32 * em * 0.52 < (ui.available_width() - em * 4.) / 10.;
-    plot(ui, "size-distribution")
+    plot(ui, "size-distribution", false)
         .include_y(f64::from(peak.max(1)) * 1.3)
         .include_x(0.)
         .include_x(100.)
@@ -711,6 +743,14 @@ mod tests {
         harness.run_steps(3);
         harness.get_by_label("Converted  3");
         Ok(())
+    }
+
+    #[test]
+    fn chart_height_tracks_available_space_and_limits_tall_narrow_plots() {
+        assert_eq!(chart_height(520., 340., 28., false), 104.);
+        assert!(chart_height(1080., 1600., 28., true) > chart_height(1080., 800., 28., false));
+        assert!(chart_height(2160., 1600., 28., true) > chart_height(1080., 1600., 28., true));
+        assert!(chart_height(2160., 780., 28., true) < 270.);
     }
 
     #[test]
