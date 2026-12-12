@@ -3928,7 +3928,7 @@ fn recovery_covers_every_destructive_boundary() {
     let started = transaction(OutputState::Started, Replacement::KeepOriginal);
     let started_facts = FileSystemFacts {
         staging: DestructiveObservation::Present(destructive("empty", 0)),
-        final_path: DestructiveObservation::Absent,
+        final_path: Some(DestructiveObservation::Absent),
         original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: None,
@@ -3990,7 +3990,7 @@ fn recovery_covers_every_destructive_boundary() {
     );
     let before_rename = FileSystemFacts {
         staging: DestructiveObservation::Present(ready_identity.destructive.clone()),
-        final_path: DestructiveObservation::Absent,
+        final_path: Some(DestructiveObservation::Absent),
         original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: Some(ready_identity.clone()),
         final_artifact: None,
@@ -4001,7 +4001,9 @@ fn recovery_covers_every_destructive_boundary() {
     ));
     let after_rename = FileSystemFacts {
         staging: DestructiveObservation::Absent,
-        final_path: DestructiveObservation::Present(ready_identity.destructive.clone()),
+        final_path: Some(DestructiveObservation::Present(
+            ready_identity.destructive.clone(),
+        )),
         original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: Some(ready_identity.clone()),
@@ -7547,7 +7549,7 @@ fn recover_abandon_intent_deletes_staging_or_conflicts() {
     );
     let base = FileSystemFacts {
         staging: DestructiveObservation::Absent,
-        final_path: DestructiveObservation::Absent,
+        final_path: Some(DestructiveObservation::Absent),
         original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: None,
@@ -7587,7 +7589,9 @@ fn recover_committed_branches_on_replacement_and_guards_identity() {
     let final_identity = identity("encoded", 7);
     let committed_facts = FileSystemFacts {
         staging: DestructiveObservation::Absent,
-        final_path: DestructiveObservation::Present(final_identity.destructive.clone()),
+        final_path: Some(DestructiveObservation::Present(
+            final_identity.destructive.clone(),
+        )),
         original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: Some(final_identity.clone()),
@@ -7643,7 +7647,7 @@ fn recover_ready_promotes_commits_or_conflicts_on_mismatch() {
     // Crash before the rename: staging is the recorded artifact, promote it.
     let before_rename = FileSystemFacts {
         staging: DestructiveObservation::Present(ready_identity.destructive.clone()),
-        final_path: DestructiveObservation::Absent,
+        final_path: Some(DestructiveObservation::Absent),
         original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: Some(ready_identity.clone()),
         final_artifact: None,
@@ -7656,7 +7660,9 @@ fn recover_ready_promotes_commits_or_conflicts_on_mismatch() {
     // Crash after the rename: the final file is the artifact, record commit.
     let after_rename = FileSystemFacts {
         staging: DestructiveObservation::Absent,
-        final_path: DestructiveObservation::Present(ready_identity.destructive.clone()),
+        final_path: Some(DestructiveObservation::Present(
+            ready_identity.destructive.clone(),
+        )),
         original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: Some(ready_identity.clone()),
@@ -7670,7 +7676,7 @@ fn recover_ready_promotes_commits_or_conflicts_on_mismatch() {
     // the on-disk world does not match the recorded ready state.
     let neither = FileSystemFacts {
         staging: DestructiveObservation::Present(ready_identity.destructive.clone()),
-        final_path: DestructiveObservation::Absent,
+        final_path: Some(DestructiveObservation::Absent),
         original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: None,
@@ -7692,7 +7698,9 @@ fn recover_retire_intent_deletes_original_or_conflicts() {
     );
     let with_final = FileSystemFacts {
         staging: DestructiveObservation::Absent,
-        final_path: DestructiveObservation::Present(final_identity.destructive.clone()),
+        final_path: Some(DestructiveObservation::Present(
+            final_identity.destructive.clone(),
+        )),
         original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: Some(final_identity.clone()),
@@ -7748,7 +7756,7 @@ fn recover_retire_intent_deletes_original_or_conflicts() {
 fn recover_settled_states_take_no_action() {
     let facts = FileSystemFacts {
         staging: DestructiveObservation::Present(destructive("anything", 1)),
-        final_path: DestructiveObservation::Present(destructive("anything", 1)),
+        final_path: Some(DestructiveObservation::Present(destructive("anything", 1))),
         original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: Some(identity("anything", 1)),
         final_artifact: Some(identity("anything", 1)),
@@ -7777,7 +7785,7 @@ fn recover_started_refuses_to_delete_a_file_without_an_owner() {
     let started = transaction(OutputState::Started, Replacement::KeepOriginal);
     let base = FileSystemFacts {
         staging: DestructiveObservation::Absent,
-        final_path: DestructiveObservation::Absent,
+        final_path: Some(DestructiveObservation::Absent),
         original: Some(DestructiveObservation::Present(destructive("input", 10))),
         staging_artifact: None,
         final_artifact: None,

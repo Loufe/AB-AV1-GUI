@@ -490,7 +490,7 @@ fn recovery_rechecks_the_source_until_settlement() -> Result<(), serde_json::Err
 
         let staged = FileSystemFacts {
             staging: Present(artifact.destructive.clone()),
-            final_path: plan.final_preimage.clone().map_or(Absent, Present),
+            final_path: Some(plan.final_preimage.clone().map_or(Absent, Present)),
             original: Some(Present(plan.input_identity.clone())),
             staging_artifact: Some(artifact.clone()),
             final_artifact: None,
@@ -514,7 +514,7 @@ fn recovery_rechecks_the_source_until_settlement() -> Result<(), serde_json::Err
         };
         let published = FileSystemFacts {
             staging: Absent,
-            final_path: Present(artifact.destructive.clone()),
+            final_path: Some(Present(artifact.destructive.clone())),
             original: Some(Present(if replacement == Replacement::ReplaceInPlace {
                 artifact.destructive.clone()
             } else {
@@ -583,6 +583,21 @@ fn check_recovery(
     let Some(DestructiveObservation::Present(expected)) = facts.original.take() else {
         panic!("fixture must start with a matching original");
     };
+    if plan.replacement == Replacement::ReplaceInPlace && location == RetainedLocation::Destination
+    {
+        let unverified = FileSystemFacts {
+            final_path: None,
+            final_artifact: None,
+            ..facts.clone()
+        };
+        assert!(matches!(
+            recover_output(plan, &unverified),
+            OutputRecoveryAction::Conflict(crate::RecoveryConflict {
+                kind: crate::ConflictKind::InspectionFailed,
+                ..
+            })
+        ));
+    }
     for (original, assessment) in source_cases(&expected) {
         facts.original = original;
         let action = recover_output(plan, &facts);

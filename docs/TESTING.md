@@ -45,4 +45,4 @@ XDG_CACHE_HOME="$data/cache" LOCALAPPDATA="$data/cache" \
 CRFTY_DATA_DIR="$data" /path/to/crfty-linux/crfty
 ```
 
-Select the failed encode and remux in Queue. Each should explain the source conflict and show **Open retained output** with the path of the corresponding file on disk. The failed search should have no output action. While the first window is open, start another instance with the same data directory and verify that it reports the lock. Close both windows and reopen the first to verify that the files and failure details remain available.
+Select the failed encode and remux in Queue. Each should explain the source conflict and show **Open retained output** with the path of the corresponding file on disk. For the conflict after promotion, verify that Queue points to the final MKV and the changed MP4 still exists. The failed search should have no output action. While the first window is open, start another instance with the same data directory and verify that it reports the lock. Close both windows and reopen the first to verify that the files and failure details remain available.

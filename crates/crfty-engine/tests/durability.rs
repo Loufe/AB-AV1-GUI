@@ -29,9 +29,9 @@ use crfty_engine::{
     },
     driver::{DriverEvent, DriverHandle, DriverStartError},
     history_store::{Direction, HistoryStore, OperationalState, Order, OutcomeClass, PageRequest},
-    media::MediaError,
+    media::{MediaError, MediaInspector},
     output::{ArtifactInspector, FixtureByteInspector, OutputError, OutputManager},
-    process_supervisor::BoundedOutput,
+    process_supervisor::{BoundedOutput, ProcessCancellation},
     tools::MediaTools,
 };
 
@@ -1658,35 +1658,43 @@ fn assert_no_staging_leftovers(directory: &Path) {
     assert!(leftovers.is_empty(), "leaked staging files: {leftovers:?}");
 }
 
-struct SettledSuccessFixture {
+struct OutputRecoveryFixture {
     data_dir: PathBuf,
     input: PathBuf,
     final_path: PathBuf,
     staging: PathBuf,
+    ffprobe: PathBuf,
 }
 
-/// Journal a run whose output transaction is fully settled — every output
-/// delta durable, files promoted on disk — but whose `Terminal` record was
-/// lost to a crash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputCrashCut {
+    Ready,
+    Renamed,
+    RetirementIntent,
+    OriginalRemoved,
+    Settled,
+}
+
 #[expect(clippy::expect_used, reason = "fixture setup")]
-fn seed_settled_success(
+fn seed_output_recovery(
     directory: &TestDirectory,
     replacement: Replacement,
-) -> SettledSuccessFixture {
+    cut: OutputCrashCut,
+) -> OutputRecoveryFixture {
     let data_dir = directory.path();
     let input = directory
         .path()
         .join(if replacement == Replacement::ReplaceInPlace {
-            "input.mkv"
+            "input_coordinated.mkv"
         } else {
-            "input.mp4"
+            "input_coordinated.mp4"
         });
     fs::write(&input, b"input bytes").expect("input fixture");
     let (final_path, output_target) = match replacement {
         Replacement::ReplaceInPlace => (input.clone(), OutputTarget::Replace),
-        Replacement::RetireOriginal => (directory.path().join("input.mkv"), OutputTarget::Replace),
+        Replacement::RetireOriginal => (input.with_extension("mkv"), OutputTarget::Replace),
         Replacement::KeepOriginal => (
-            directory.path().join("input.av1.mkv"),
+            directory.path().join("input_coordinated.av1.mkv"),
             OutputTarget::Suffix {
                 suffix: ".av1".to_owned(),
             },
@@ -1699,14 +1707,23 @@ fn seed_settled_success(
     let initial = manager
         .create_staging(&transaction)
         .expect("create staging");
-    fs::write(&transaction.staging, b"encoded output bytes").expect("staging bytes");
-    let staging_identity = FixtureByteInspector
-        .inspect_media(&transaction.staging)
-        .expect("staging identity");
-    fs::rename(&transaction.staging, &final_path).expect("promote staging");
-    if replacement == Replacement::RetireOriginal {
-        fs::remove_file(&input).expect("retire original");
-    }
+    fs::write(&transaction.staging, vec![0_u8; 4096]).expect("staging bytes");
+    let (ffprobe, staging_identity) = if cut == OutputCrashCut::Settled {
+        (
+            std::env::current_exe().expect("test executable"),
+            FixtureByteInspector
+                .inspect_media(&transaction.staging)
+                .expect("staging identity"),
+        )
+    } else {
+        let ffprobe = data_dir.join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(env!("CARGO_BIN_EXE_crfty-contract-fixture"), &ffprobe)
+            .expect("copy probe fixture");
+        let identity = MediaInspector::new(ffprobe.clone())
+            .inspect_artifact(&transaction.staging, &ProcessCancellation::new())
+            .expect("staging identity");
+        (ffprobe, identity)
+    };
 
     let settings = execution();
     let mut state = AppState::default();
@@ -1761,18 +1778,30 @@ fn seed_settled_success(
             run_id: RunId(2),
             staging_identity: staging_identity.clone(),
         })),
-        Command::Worker(WorkerCommand::Output(OutputDelta::OutputCommitted {
-            run_id: RunId(2),
-            final_identity: staging_identity,
-        })),
     ];
-    if replacement == Replacement::RetireOriginal {
+    if cut != OutputCrashCut::Ready {
+        fs::rename(&transaction.staging, &final_path).expect("promote staging");
+    }
+    if !matches!(cut, OutputCrashCut::Ready | OutputCrashCut::Renamed) {
         commands.push(Command::Worker(WorkerCommand::Output(
-            OutputDelta::RetireOriginalIntent { run_id: RunId(2) },
+            OutputDelta::OutputCommitted {
+                run_id: RunId(2),
+                final_identity: staging_identity,
+            },
         )));
-        commands.push(Command::Worker(WorkerCommand::Output(
-            OutputDelta::OriginalRetired { run_id: RunId(2) },
-        )));
+        if replacement == Replacement::RetireOriginal {
+            commands.push(Command::Worker(WorkerCommand::Output(
+                OutputDelta::RetireOriginalIntent { run_id: RunId(2) },
+            )));
+            if cut != OutputCrashCut::RetirementIntent {
+                fs::remove_file(&input).expect("retire original");
+            }
+            if cut == OutputCrashCut::Settled {
+                commands.push(Command::Worker(WorkerCommand::Output(
+                    OutputDelta::OriginalRetired { run_id: RunId(2) },
+                )));
+            }
+        }
     }
     for command in commands {
         let Ok(applied) = apply(&mut state, command) else {
@@ -1780,37 +1809,39 @@ fn seed_settled_success(
         };
         durable.extend(applied.durable);
     }
-    assert!(
+    assert_eq!(
         state
             .durable
             .outputs
             .get(&RunId(2))
-            .expect("settled transaction")
-            .is_settled()
+            .expect("transaction at crash cut")
+            .is_settled(),
+        cut == OutputCrashCut::Settled
     );
     let mut writer = HistoryStore::open(data_dir).expect("operational store");
     writer
         .append_operations(&durable, true)
         .expect("settled fixture batch");
     drop(writer);
-    SettledSuccessFixture {
+    OutputRecoveryFixture {
         data_dir: data_dir.to_path_buf(),
         input,
         final_path,
         staging: transaction.staging,
+        ffprobe,
     }
 }
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
-fn recover_settled_success(directory: &TestDirectory, fixture: &SettledSuccessFixture) {
+fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFixture) {
     let executable = std::env::current_exe().expect("test executable");
     let engine = EngineRuntime::start(EngineConfig {
         data_dir: fixture.data_dir.clone(),
         config_path: directory.path().join("config.json"),
         tools: fixture_tools(MediaTools {
             ab_av1: std::path::PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
-            ffmpeg: executable.clone(),
-            ffprobe: executable,
+            ffmpeg: executable,
+            ffprobe: fixture.ffprobe.clone(),
         }),
         execution: ExecutionSettings::default(),
     })
@@ -1840,7 +1871,10 @@ fn recover_settled_success(directory: &TestDirectory, fixture: &SettledSuccessFi
     ));
     assert_eq!(run.started_at, Some(UnixMillis(1_000)));
     assert!(run.finished_at.is_some());
-    assert!(fixture.final_path.exists());
+    assert_eq!(
+        fs::read(&fixture.final_path).expect("published artifact"),
+        vec![0_u8; 4096]
+    );
     assert!(!fixture.staging.exists());
     while let Ok(event) = engine.events.try_recv() {
         assert!(
@@ -1880,8 +1914,12 @@ fn recover_settled_success(directory: &TestDirectory, fixture: &SettledSuccessFi
 fn startup_recovery_labels_settled_keep_original_success_converted() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("settled-keep-original-recovery");
-    let fixture = seed_settled_success(&directory, Replacement::KeepOriginal);
-    recover_settled_success(&directory, &fixture);
+    let fixture = seed_output_recovery(
+        &directory,
+        Replacement::KeepOriginal,
+        OutputCrashCut::Settled,
+    );
+    recover_output_success(&directory, &fixture);
     assert!(fixture.input.exists());
 }
 
@@ -1890,9 +1928,41 @@ fn startup_recovery_labels_settled_keep_original_success_converted() {
 fn startup_recovery_labels_settled_retired_original_success_converted() {
     let _serial = ENGINE_GUARD.lock().expect("engine guard");
     let directory = TestDirectory::new("settled-retired-original-recovery");
-    let fixture = seed_settled_success(&directory, Replacement::RetireOriginal);
-    recover_settled_success(&directory, &fixture);
+    let fixture = seed_output_recovery(
+        &directory,
+        Replacement::RetireOriginal,
+        OutputCrashCut::Settled,
+    );
+    recover_output_success(&directory, &fixture);
     assert!(!fixture.input.exists());
+}
+
+#[cfg(feature = "contract-test-fixture")]
+#[test]
+#[expect(clippy::expect_used, reason = "test assertion")]
+fn startup_recovery_completes_replacement_from_each_output_crash_cut() {
+    let _serial = ENGINE_GUARD.lock().expect("engine guard");
+    for cut in [
+        OutputCrashCut::Ready,
+        OutputCrashCut::Renamed,
+        OutputCrashCut::RetirementIntent,
+        OutputCrashCut::OriginalRemoved,
+    ] {
+        let directory = TestDirectory::new("retire-original-recovery");
+        let fixture = seed_output_recovery(&directory, Replacement::RetireOriginal, cut);
+        recover_output_success(&directory, &fixture);
+        assert!(
+            !fixture.input.exists(),
+            "original should be absent at {cut:?}"
+        );
+    }
+    let directory = TestDirectory::new("replace-in-place-recovery");
+    let fixture = seed_output_recovery(
+        &directory,
+        Replacement::ReplaceInPlace,
+        OutputCrashCut::Renamed,
+    );
+    recover_output_success(&directory, &fixture);
 }
 
 fn fixture_analysis(settings: &ExecutionSettings) -> AnalysisResult {
@@ -2159,6 +2229,73 @@ fn in_place_replacement_retains_staging_when_the_original_changes() {
         fs::read(input).expect("changed source bytes"),
         b"new source"
     );
+}
+
+#[test]
+fn in_place_replacement_retains_staging_when_the_original_cannot_be_inspected()
+-> Result<(), Box<dyn std::error::Error>> {
+    struct UninspectableOriginal(PathBuf);
+
+    impl ArtifactInspector for UninspectableOriginal {
+        fn inspect_file(&self, path: &Path) -> std::io::Result<DestructiveIdentity> {
+            if path == self.0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
+            FixtureByteInspector.inspect_file(path)
+        }
+
+        fn inspect_media(&self, path: &Path) -> Result<ArtifactIdentity, MediaError> {
+            FixtureByteInspector.inspect_media(path)
+        }
+
+        fn verify_output(&self, path: &Path) -> Result<ArtifactIdentity, MediaError> {
+            FixtureByteInspector.verify_output(path)
+        }
+    }
+
+    let directory = TestDirectory::new("uninspectable-in-place-source");
+    let input = directory.path().join("input.mkv");
+    fs::write(&input, b"original")?;
+    let manager = OutputManager::new(FixtureByteInspector);
+    let mut state = DurableState::default();
+    let run = RunId(8);
+    let staging = stage_output(
+        &manager,
+        &mut state,
+        run,
+        &input,
+        &input,
+        Replacement::ReplaceInPlace,
+        false,
+    )
+    .staging;
+    fs::write(&staging, b"encoded")?;
+    let ready = ready_output(&manager, &current(&state, run))?;
+    fold_output(&mut state, ready);
+
+    let manager = OutputManager::new(UninspectableOriginal(input.clone()));
+    let retained = manager
+        .recover_once(&current(&state, run))?
+        .ok_or("missing retained delta")?;
+    assert!(matches!(
+        &retained,
+        OutputDelta::Retained {
+            artifact: crfty_core::RetainedArtifact {
+                location: crfty_core::RetainedLocation::Staging,
+                assessment: crfty_core::SourceAssessment::Unassessable,
+                ..
+            },
+            ..
+        },
+    ));
+    fold_output(&mut state, retained);
+    assert_eq!(
+        current(&state, run).retained_path(),
+        Some(staging.as_path())
+    );
+    assert_eq!(fs::read(staging)?, b"encoded");
+    assert_eq!(fs::read(input)?, b"original");
+    Ok(())
 }
 
 #[test]
