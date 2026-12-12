@@ -902,24 +902,43 @@ fn run_source_continuity_contract(
             let (fallback_started, _) = wait_for_search_progress(&engine, fallback_target, false)?;
             assert_eq!(fallback_started, started_at);
         }
-        wait_for_file(&input.with_extension("opened"))?;
-        if promoted {
-            assert_eq!(fs::read(input.with_extension("mkv"))?, vec![0_u8; 4096]);
-        }
+        let opened = input.with_extension("opened");
         let previous_size = fs::metadata(&input)?.len();
-        let mut file = fs::OpenOptions::new().append(true).open(&input)?;
-        file.write_all(b"external write")?;
-        drop(file);
-        let changed_size = fs::metadata(&input)?.len();
-        if changed_size <= previous_size {
-            return Err("fixture did not change the source".into());
-        }
-        fs::write(input.with_extension("read"), b"read")?;
-
+        let mut mutation = None;
         let mut analysis_records = 0;
         let mut preparations = 0;
-        let run_id = loop {
-            match engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)? {
+        // Reaching the final probe can require several child launches. Only the
+        // child's open marker authorizes mutation, even on a slow runner.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let (run_id, changed_size) = loop {
+            if mutation.is_none() && opened.try_exists()? {
+                if promoted {
+                    assert_eq!(fs::read(input.with_extension("mkv"))?, vec![0_u8; 4096]);
+                }
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(&input)?
+                    .write_all(b"external write")?;
+                let size = fs::metadata(&input)?.len();
+                if size <= previous_size {
+                    return Err("fixture did not change the source".into());
+                }
+                mutation = Some(size);
+                fs::write(input.with_extension("read"), b"read")?;
+            }
+            let event = if mutation.is_some() {
+                engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)?
+            } else {
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!("child did not open {name} for the mutation").into());
+                }
+                match engine.events.recv_timeout(Duration::from_millis(10)) {
+                    Ok(event) => event,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            match event {
                 DriverEvent::Durable(DurableDelta::ItemPrepared { .. }) => preparations += 1,
                 DriverEvent::Durable(DurableDelta::AnalysisRecorded { .. }) => {
                     analysis_records += 1;
@@ -927,6 +946,9 @@ fn run_source_continuity_contract(
                 DriverEvent::Durable(DurableDelta::ItemFinished {
                     run_id, outcome, ..
                 }) => {
+                    let Some(changed_size) = mutation else {
+                        return Err(format!("{name} finished before mutation: {outcome:?}").into());
+                    };
                     let ItemOutcome::Failed(facts) = outcome else {
                         return Err(format!("unexpected terminal outcome for {name}").into());
                     };
@@ -972,7 +994,7 @@ fn run_source_continuity_contract(
                             return Err("unqualified evidence was assigned to the wrong run".into());
                         }
                     }
-                    break run_id;
+                    break (run_id, changed_size);
                 }
                 DriverEvent::Durable(DurableDelta::Output(_)) if search_case => {
                     return Err(
