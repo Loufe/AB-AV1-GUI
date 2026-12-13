@@ -32,13 +32,9 @@ pub(crate) struct ScannedFile {
     pub source_root: Option<PathBuf>,
 }
 
-/// Expands each input into video files. Ordinary files pass through unfiltered — an
-/// explicit selection outranks the extension filter — while folders are
-/// walked breadth-first with a case-insensitive extension filter. Traversal
-/// never follows symlinks (cycle safety; a symlinked file is another path's
-/// identity) and never aborts: unreadable entries are logged and skipped.
-/// Order is deterministic: inputs in argument order, each folder's files in
-/// breadth-first name order.
+/// Expand inputs in argument order and folders in breadth-first name order.
+/// Explicit files bypass extension filtering. Both forms skip staging names
+/// and links. Unreadable entries are logged and skipped.
 #[must_use]
 pub(crate) fn expand_inputs(
     inputs: &[PathBuf],
