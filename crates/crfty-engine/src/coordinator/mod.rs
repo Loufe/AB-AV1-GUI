@@ -125,7 +125,7 @@ struct RuntimeWorkers {
 
 impl EngineRuntime {
     pub fn start(config: EngineConfig) -> Result<Self, EngineStartError> {
-        Self::start_with_options(config, None, SleepPolicy::Allow, || {})
+        Self::start_with_options(config, None, SleepPolicy::Allow, Default::default(), || {})
     }
 
     /// Wake a consumer after live event delivery or disconnection.
@@ -134,10 +134,11 @@ impl EngineRuntime {
         config: EngineConfig,
         log_directory: Option<&Path>,
         sleep: SleepPolicy,
+        libraries: crate::libraries::Libraries,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, EngineStartError> {
         RuntimeWorkers::start(|workers| {
-            Self::start_inner(config, log_directory, sleep, wake, workers)
+            Self::start_inner(config, log_directory, sleep, libraries, wake, workers)
         })
     }
 
@@ -145,6 +146,7 @@ impl EngineRuntime {
         config: EngineConfig,
         log_directory: Option<&Path>,
         sleep: SleepPolicy,
+        libraries: crate::libraries::Libraries,
         wake: impl Fn() + Send + 'static,
         workers: &mut RuntimeWorkers,
     ) -> Result<Self, EngineStartError> {
@@ -170,6 +172,10 @@ impl EngineRuntime {
         )
         .map_err(map_driver_start)?;
         let driver = workers.driver.insert(driver);
+        libraries
+            .bind(&config.data_dir)
+            .map_err(|error| EngineStartError::Failed(error.to_string()))?;
+        driver.commands.libraries = libraries;
         let driver_events = driver.take_events().ok_or_else(|| {
             EngineStartError::Failed("driver event receiver is missing".to_owned())
         })?;
@@ -592,7 +598,7 @@ impl UserCommandSender {
         let files = crate::scan::expand_inputs(&inputs, &settings.scan_extensions);
         match self
             .inner
-            .enqueue_paths(files, operation, intent)
+            .enqueue_paths(files, None, operation, intent)
             .map_err(|error| error.to_string())?
         {
             Reply::QueueAdded(summary) => Ok(summary),
@@ -605,6 +611,48 @@ impl UserCommandSender {
                 Err("Queue addition returned an unexpected reply".to_owned())
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn browse_library(
+        &self,
+        role: crate::libraries::LibraryRole,
+        directory: Option<&crate::libraries::LibraryEntry>,
+    ) -> std::io::Result<Vec<crate::libraries::LibraryEntry>> {
+        let settings = self
+            .inner
+            .committed_settings()
+            .map_err(std::io::Error::other)?;
+        self.inner
+            .libraries
+            .list(role, directory, &settings.scan_extensions)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn queue_add_selection(
+        &self,
+        source: &crate::libraries::LibraryEntry,
+        destination: &crate::libraries::LibraryEntry,
+    ) -> std::io::Result<Reply> {
+        let settings = self
+            .inner
+            .committed_settings()
+            .map_err(std::io::Error::other)?;
+        let (files, directory) =
+            self.inner
+                .libraries
+                .expand(source, destination, &settings.scan_extensions)?;
+        Ok(self
+            .inner
+            .enqueue_paths(
+                files,
+                Some(directory),
+                crfty_core::Operation::Convert,
+                crfty_core::AnalysisIntent::ReuseIfFresh,
+            )
+            .unwrap_or_else(|error| Reply::DurabilityUnknown {
+                reason: error.to_string(),
+            }))
     }
 
     pub fn submit_session(

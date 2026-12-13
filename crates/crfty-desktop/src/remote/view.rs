@@ -49,13 +49,23 @@ impl Window {
                     }
                 });
             }
-            if let Some(notice) = controller.notice {
+            if let Some(notice) = controller.notice.clone() {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(colors.warning, notice);
                     if ui.small_button("Dismiss").clicked() {
                         controller.notice = None;
                     }
                 });
+            }
+            if let Some(browser) = &mut controller.browser {
+                let busy = controller.task.is_some();
+                if secondary(ui, !busy, "Cancel", "Return to the queue").clicked() {
+                    controller.browser = None;
+                } else if let Some(request) = ui.add_enabled_ui(!busy, |ui| browser.show(ui)).inner
+                {
+                    controller.submit(ui.ctx(), request);
+                }
+                return;
             }
             let view = &controller.page;
             let mut request = None;
@@ -71,6 +81,18 @@ impl Window {
                     "Remote queue",
                     &format!("{status} · {} pending · {} total", view.pending, view.total),
                 );
+                let browser = super::browser::Browser::default();
+                if secondary(
+                    ui,
+                    controller.allows(&browser.browse(0)),
+                    "Add from server…",
+                    "Choose a server file or folder and its output folder",
+                )
+                .clicked()
+                {
+                    request = Some(browser.browse(0));
+                    return;
+                }
                 if view.session == Session::Idle {
                     let enabled = controller.allows(&Request::Start);
                     let hint = keys::hint(ui, keys::START, "Process pending files on the server");
@@ -145,7 +167,7 @@ impl Window {
                     });
             }
             if view.total == 0 {
-                ui.label("Queue files on the server to begin.");
+                ui.label("Choose Add from server to queue a video or folder.");
             } else {
                 if view.total > PAGE_SIZE || view.offset > 0 {
                     ui.horizontal(|ui| {
@@ -187,6 +209,9 @@ impl Window {
                     .show(ui, &mut Rows::Remote(view));
             }
             if let Some(action) = request {
+                if matches!(action, Request::Browse { .. }) {
+                    controller.browser = Some(super::browser::Browser::default());
+                }
                 controller.submit(ui.ctx(), action);
             }
         });

@@ -8,6 +8,7 @@ use crfty_engine::{
 
 pub(crate) fn start_engine(
     sleep: SleepPolicy,
+    libraries: crfty_engine::libraries::Libraries,
     wake: impl Fn() + Send + 'static,
 ) -> Result<EngineRuntime, String> {
     let data_dir = match std::env::var_os("CRFTY_DATA_DIR") {
@@ -32,6 +33,7 @@ pub(crate) fn start_engine(
         },
         Some(&log_dir),
         sleep,
+        libraries,
         wake,
     )
     .map_err(|error| error.to_string())

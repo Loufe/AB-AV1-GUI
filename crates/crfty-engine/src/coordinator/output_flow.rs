@@ -65,23 +65,23 @@ pub(super) fn resolve_output_destination(
             return Ok(None);
         }
     };
-    if let Some(parent) = final_path.parent()
-        && let Err(error) = std::fs::create_dir_all(parent)
-    {
-        terminal(
-            commands,
-            job,
-            tracker,
-            ItemOutcome::Failed(FailureFacts::new(
-                FailureKind::OutputPrepare,
-                format!("failed to create output directory: {error}"),
-            )),
-            None,
-        )?;
-        return Ok(None);
-    }
-    if final_path.exists() && !job.spec.execution.overwrite_existing && final_path != job.spec.input
-    {
+    let exists = match commands.libraries.prepare_output(&final_path) {
+        Ok(exists) => exists,
+        Err(error) => {
+            terminal(
+                commands,
+                job,
+                tracker,
+                ItemOutcome::Failed(FailureFacts::new(
+                    FailureKind::OutputPrepare,
+                    format!("failed to create output directory: {error}"),
+                )),
+                None,
+            )?;
+            return Ok(None);
+        }
+    };
+    if exists && !job.spec.execution.overwrite_existing && final_path != job.spec.input {
         terminal(
             commands,
             job,
@@ -106,11 +106,15 @@ pub(super) fn begin_output(
     tracker: &mut PhaseTracker,
 ) -> Result<Option<PreparedOutput>, String> {
     let commands = services.commands;
-    let manager = OutputManager::new(MediaArtifactInspector::new(
-        services.tools.ffprobe.clone(),
+    let manager = OutputManager::for_media(
+        Some(services.tools.ffprobe.clone()),
         services.run.probes().clone(),
-    ));
-    if let Some(failure) = source_failure(assess_source(job), "before output planning") {
+        commands.libraries.clone(),
+    );
+    if let Some(failure) = source_failure(
+        assess_source(&commands.libraries, job),
+        "before output planning",
+    ) {
         terminal(commands, job, tracker, ItemOutcome::Failed(failure), None)?;
         return Ok(None);
     }
@@ -230,7 +234,7 @@ pub(super) fn finish_successful_output(
     final_progress: Option<JobProgress>,
     tracker: &mut PhaseTracker,
 ) -> Result<(), String> {
-    let mut assessment = assess_source(job);
+    let mut assessment = assess_source(&commands.libraries, job);
     publish_phase(commands, job.spec.run_id, tracker, JobPhase::Verifying);
     let staging_identity = match manager.verify_staging(&transaction) {
         Ok(identity) => identity,
@@ -268,7 +272,7 @@ pub(super) fn finish_successful_output(
         }
     };
     if assessment == SourceAssessment::Matched {
-        assessment = assess_source(job);
+        assessment = assess_source(&commands.libraries, job);
     }
     let run_id = job.spec.run_id;
     let ready = if assessment == SourceAssessment::Matched {

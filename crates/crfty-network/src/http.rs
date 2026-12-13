@@ -160,12 +160,15 @@ async fn read_response(
         })?
         .to_bytes();
     let reply = serde_json::from_slice(&bytes).map_err(|_| Incompatible)?;
+    use wire::{Request as Query, Response as Answer};
     match (request, &reply) {
-        (wire::Request::View { .. }, wire::Response::View(_)) => Ok(reply),
-        (wire::Request::View { .. }, wire::Response::Accepted) | (_, wire::Response::View(_)) => {
-            Err(Incompatible)
-        }
-        _ => Ok(reply),
+        (Query::View { .. }, Answer::View(_))
+        | (Query::Browse { .. }, Answer::Listing(_))
+        | (Query::Add { .. }, Answer::Added { .. })
+        | (Query::Browse { .. } | Query::Add { .. }, Answer::FileError(_))
+        | (Query::Start | Query::Drain, Answer::Accepted)
+        | (_, Answer::Rejected | Answer::Unknown) => Ok(reply),
+        _ => Err(Incompatible),
     }
 }
 

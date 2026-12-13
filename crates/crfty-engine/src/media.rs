@@ -553,7 +553,7 @@ pub fn path_hash(path: &Path) -> io::Result<PathHash> {
     hash_native_path(&canonical)
 }
 
-fn hash_native_path(path: &Path) -> io::Result<PathHash> {
+pub(crate) fn hash_native_path(path: &Path) -> io::Result<PathHash> {
     let mut digest = Blake2bVar::new(DIGEST_BYTES)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
     digest.update(PATH_HASH_SCHEMA);
@@ -643,7 +643,7 @@ fn observe_open_file(file: &File) -> io::Result<SourceObservation> {
 }
 
 #[cfg(unix)]
-fn unix_observation(metadata: &Metadata) -> SourceObservation {
+pub(crate) fn unix_observation(metadata: &Metadata) -> SourceObservation {
     use std::os::unix::fs::MetadataExt as _;
 
     SourceObservation {

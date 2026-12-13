@@ -1,12 +1,12 @@
 # Control a Linux queue from another desktop
 
-Run the same CRFty release on the Linux host and the Windows or Linux desktop. The host needs the media tools and access to the library. The desktop needs CRFty, a connection profile and an SSH client. It can view the queue and progress, start work and stop after the current file.
+Run the same CRFty release on the Linux host and the Windows or Linux desktop. The host needs the media tools and access to the library. The desktop needs CRFty, a connection profile and an SSH client. It can browse server libraries, queue videos, follow each active job and control processing.
 
 ## Prepare the Linux host
 
 Use a fresh data directory for this preview if your existing queue was created with an earlier journal schema. The host preserves incompatible journals and cannot process them. Keep the original data directory for access to its History.
 
-Add videos to the queue in the Linux desktop application and close it. Start the service under the same account with the same data directory. Set `CRFTY_DATA_DIR` to an absolute path if you used a custom data directory.
+For remote file selection, [configure server libraries](LIBRARIES.md) and give the service a dedicated data directory. Set `CRFTY_DATA_DIR` to its absolute path. To control a preloaded queue without browsing, omit the library configuration and close the Linux desktop before starting the service under the same account with the same data directory.
 
 Create the server profile once. This example uses port 9856 and generates a random token with OpenSSL. The subshell refuses to overwrite an existing profile.
 
@@ -52,11 +52,19 @@ On either platform, start the [SSH tunnel](https://man.openbsd.org/ssh.1#L) and 
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:9856:127.0.0.1:9856 user@vm
 ```
 
-Run `./crfty --connect home` on Linux or `.\crfty.exe --connect home` on Windows in a second terminal. Select **Start queue** to begin. **Stop after file** finishes the active conversion and leaves the rest queued. Closing the window leaves the service running. Reopen the same connection to see the latest progress.
+Run `./crfty --connect home` on Linux or `.\crfty.exe --connect home` on Windows in a second terminal.
+
+## Queue videos
+
+Select **Add from server…** and open an input library. Select a video or open a folder and select **Choose this folder** to include its subfolders. Open a writable output folder and select **Add to queue**. A single video goes directly into the chosen folder. A folder selection keeps its subfolder layout. Existing outputs are skipped.
+
+The desktop needs no mounted share. If the server restarts or a selection expires, open the library again. Check the queue before repeating an action after a lost connection.
+
+Select **Start queue** to begin. **Stop after file** finishes the active conversion and leaves the rest queued. Closing the window leaves the service running. Reopen the same connection to see the latest progress.
 
 ## Connection settings and troubleshooting
 
 - `CRFTY_PROFILE_DIR` overrides the profile root on either host. Give it an absolute directory containing `server.json` on the VM or `connections/home.json` on the desktop. Linux requires private profile files with mode 600 or 400. Restrict the Windows directory to your account.
 - Profile names can contain up to 64 ASCII letters, digits, underscores and hyphens. Avoid Windows device names. A profile contains only a numeric `port` from 1 through 65535 and a `token` of 64 hexadecimal characters. If the local port is busy, change the first port in the tunnel command and the desktop profile together.
 - The token authenticates controller requests. SSH encrypts the traffic between machines. CRFty binds and connects only on IPv4 loopback. Keep both endpoints on trusted hosts. To rotate a token, stop the service, replace both profiles with a fresh pair and restart both programs.
-- If the link drops during an action, the host may have accepted it. The controller refreshes the view before enabling another action. It follows the [HTTP retry rules](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2) and never repeats a start or stop request automatically.
+- If the link drops during an action, the host may have accepted it. The controller refreshes the view before enabling another action. It follows the [HTTP retry rules](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2) and never repeats an add, start or stop request automatically.

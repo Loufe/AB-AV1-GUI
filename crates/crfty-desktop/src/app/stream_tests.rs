@@ -71,6 +71,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
         config(directory.path()),
         None,
         crfty_engine::coordinator::SleepPolicy::Allow,
+        Default::default(),
         move || {
             let _ = wake.send(());
         },

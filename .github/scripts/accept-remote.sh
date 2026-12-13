@@ -71,3 +71,51 @@ wait "$server"
 server=
 [[ ! -e $data/crfty.sentinel ]]
 echo "Remote start, disconnect, reconnect, drain and shutdown passed"
+
+# The desktop cannot address this file on Windows. Use only references
+# supplied by the service, including across a real media tool reopen.
+library="$root/films"
+output="$root/converted"
+name="Episode: 01?.mkv"
+mkdir -p "$library/Season 1" "$output"
+cp "$data/synthetic clip.mkv" "$library/Season 1/$name"
+jq -n --arg input "$library" --arg output "$output" \
+    '{inputs:{Films:$input},outputs:{Converted:$output}}' > "$config/libraries.json"
+data="$root/restricted"
+launch_library() {
+    env -i "PATH=$root/empty" "CRFTY_PROFILE_DIR=$config" "CRFTY_DATA_DIR=$data" \
+        "CRFTY_AB_AV1=$1" "CRFTY_FFMPEG=$2" "CRFTY_FFPROBE=$3" "$app" --serve &
+    server=$!
+    for _ in {1..150}; do
+        if request "$view" | jq -e '.view.health == "ready"' >/dev/null; then return; fi
+        kill -0 "$server"
+        sleep 0.2
+    done
+    return 1
+}
+stop_library() {
+    kill -TERM "$server"
+    timeout 20 tail --pid="$server" --sleep-interval=0.1 -f /dev/null
+    wait "$server"
+    server=
+}
+launch_library "$4" "$5" "$6"
+input_ref=$(request '{"browse":{"role":"input","directory":null,"offset":0}}' | jq -er '.listing.entries[0].id')
+output_ref=$(request '{"browse":{"role":"output","directory":null,"offset":0}}' | jq -er '.listing.entries[0].id')
+add=$(jq -nc --arg src "$input_ref" --arg dst "$output_ref" '{add:{source:$src,destination:$dst}}')
+request "$add" | jq -e '.added.added == 1' >/dev/null
+request "$view" | jq -e --arg name "$name" '.view.rows[0].name == $name' >/dev/null
+stop_library
+launch_library "$4" "$5" "$6"
+request "$add" | jq -e '.file_error == "expired"' >/dev/null
+request '"start"' | jq -e '. == "accepted"' >/dev/null
+for _ in {1..1200}; do
+    if request "$view" | jq -e '.view.pending == 0 and .view.session == "idle"' >/dev/null; then break; fi
+    kill -0 "$server"
+    sleep 0.2
+done
+request "$view" | jq -e '.view.rows[0].status == "converted"' >/dev/null
+stop_library
+cmp "$root/server/synthetic clip.mkv" "$library/Season 1/$name"
+[[ $("$6" -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$output/Season 1/$name") == av1 ]]
+echo "Server selection, restart, reference expiry and source-relative AV1 output passed"

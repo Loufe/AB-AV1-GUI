@@ -23,7 +23,7 @@ To bring over V2 records, follow the [History import guide](docs/HISTORY_IMPORT.
 
 ## Remote control
 
-Use [remote control](docs/REMOTE.md) to start and monitor a preloaded Linux queue from a desktop without a local library or media tools.
+Use [remote control](docs/REMOTE.md) to browse Linux libraries, queue videos and monitor conversions from a desktop without a mounted share or local media tools.
 
 ## Run a saved queue on Linux
 

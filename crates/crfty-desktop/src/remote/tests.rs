@@ -28,6 +28,7 @@ fn controller() -> Result<Controller, String> {
         client: Arc::new(Client::new(Profile::new(1, "a".repeat(64))?)?),
         page: page(),
         task: None,
+        browser: None,
         refresh_at: None,
         disconnected: None,
         notice: None,
@@ -94,9 +95,43 @@ fn remote_queue_renders_without_local_controls() -> Result<(), String> {
                 );
             harness.run();
             harness.get_by_label("Start queue");
+            harness.get_by_label("Add from server…");
             harness.get_by_label("Episode 01.mkv, Convert, Pending");
             assert!(harness.query_by_label("Add files…").is_none());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn lost_add_acknowledgement_refreshes_without_replaying_the_selection() {
+    use crfty_network::wire::FileRef;
+    let add = Request::Add {
+        source: FileRef("input".into()),
+        destination: FileRef("output".into()),
+    };
+    let sent = RefCell::new(Vec::new());
+    let update = exchange(add.clone(), 0, |request| {
+        sent.borrow_mut().push(request.clone());
+        match request {
+            Request::Add { .. } => Err(RequestError::Unavailable),
+            _ => Ok(Response::View(page())),
+        }
+    });
+    assert_eq!(sent.into_inner(), [add, Request::View { offset: 0 }]);
+    assert!(update.notice.is_some());
+    assert_eq!(update.page, Ok(page()));
+}
+
+#[test]
+fn disconnect_discards_server_selections() -> Result<(), String> {
+    let mut client = controller()?;
+    let browser = browser::Browser::default();
+    let request = browser.browse(0);
+    assert!(client.allows(&request));
+    client.browser = Some(browser);
+    client.failed("Disconnected".into(), true);
+    assert!(client.browser.is_none());
+    assert!(!client.allows(&request));
     Ok(())
 }

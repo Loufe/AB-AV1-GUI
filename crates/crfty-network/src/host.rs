@@ -1,5 +1,7 @@
 //! The server holds the engine subscription across client connections.
 
+mod files;
+
 use std::{
     collections::BTreeMap,
     sync::{
@@ -96,6 +98,7 @@ fn serve(
     stopping: &AtomicBool,
 ) -> Result<(), String> {
     let mut model = ReadModel::default();
+    let mut browser = files::Browser::default();
     while !stopping.load(Ordering::Relaxed) {
         model.pump(&mut connection);
         if model.health == Health::Unavailable {
@@ -106,6 +109,29 @@ fn serve(
                 model.pump(&mut connection);
                 let response = match call.request {
                     Request::View { offset } => Response::View(model.page(offset)),
+                    Request::Browse {
+                        role,
+                        directory,
+                        offset,
+                    } => browser
+                        .list(&connection.commands, role, directory, offset)
+                        .unwrap_or_else(Response::FileError),
+                    Request::Add {
+                        source,
+                        destination,
+                    } => {
+                        if model.health != Health::Ready {
+                            Response::Rejected
+                        } else {
+                            let response = browser
+                                .add(&connection.commands, &source, &destination)
+                                .unwrap_or_else(Response::FileError);
+                            if matches!(response, Response::Added { .. } | Response::Unknown) {
+                                model.refresh_after_command(&mut connection);
+                            }
+                            response
+                        }
+                    }
                     Request::Start => model.mutate(&mut connection, SessionCommand::Start),
                     Request::Drain => {
                         model.mutate(&mut connection, SessionCommand::StopAfterCurrent)
@@ -235,6 +261,11 @@ impl ReadModel {
             }
         };
 
+        self.refresh_after_command(connection);
+        response
+    }
+
+    fn refresh_after_command(&mut self, connection: &mut EngineConnection) {
         // A command reply guarantees driver publication. The forwarder may
         // still be delivering those events. A fresh subscriber fences the
         // committed state so a reconnect cannot receive a stale ready view.
@@ -243,7 +274,7 @@ impl ReadModel {
         loop {
             self.pump(connection);
             if self.health != Health::Reconnecting || Instant::now() >= deadline {
-                return response;
+                return;
             }
             thread::sleep(POLL_INTERVAL);
         }

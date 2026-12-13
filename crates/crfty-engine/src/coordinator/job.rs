@@ -45,7 +45,10 @@ pub(super) fn run_encode(
     } = output;
     let mut decode_mode = analysis.profile.decode_mode;
     loop {
-        if let Some(failure) = source_failure(assess_source(job), "before encoding") {
+        if let Some(failure) = source_failure(
+            assess_source(&services.commands.libraries, job),
+            "before encoding",
+        ) {
             return abandon_output(
                 &manager,
                 services.commands,
@@ -61,7 +64,7 @@ pub(super) fn run_encode(
             preset: analysis.profile.preset,
             decode_mode,
         };
-        match services.encode_attempt(&transaction.staging, attempt, tracker) {
+        match services.encode_attempt(&transaction, attempt, tracker) {
             Ok(JobReport {
                 terminal: JobTerminal::Completed(()),
                 final_telemetry,
@@ -111,9 +114,10 @@ pub(super) fn run_encode(
                 // evidence's `encode_decode`.
                 if matches!(decode_mode, DecodeMode::Hardware(_)) && !cleanup_failed(&failure.kind)
                 {
-                    if let Some(failure) =
-                        source_failure(assess_source(job), "before retrying with software decode")
-                    {
+                    if let Some(failure) = source_failure(
+                        assess_source(&services.commands.libraries, job),
+                        "before retrying with software decode",
+                    ) {
                         return abandon_output(
                             &manager,
                             services.commands,
@@ -267,7 +271,10 @@ pub(super) fn run_remux(
         manager,
         transaction,
     } = output;
-    if let Some(failure) = source_failure(assess_source(job), "before remuxing") {
+    if let Some(failure) = source_failure(
+        assess_source(&services.commands.libraries, job),
+        "before remuxing",
+    ) {
         return abandon_output(
             &manager,
             services.commands,
@@ -278,10 +285,27 @@ pub(super) fn run_remux(
             tracker,
         );
     }
+    let output = match services.commands.libraries.tool_output(&transaction) {
+        Ok(pin) => pin,
+        Err(error) => {
+            return abandon_output(
+                &manager,
+                services.commands,
+                job,
+                &transaction,
+                ItemOutcome::Failed(FailureFacts::new(
+                    FailureKind::RemuxStart,
+                    error.to_string(),
+                )),
+                None,
+                tracker,
+            );
+        }
+    };
     let handle = match remux::start(RemuxRequest {
         ffmpeg: services.tools.ffmpeg.clone(),
-        input: job.spec.input.clone(),
-        output: transaction.staging.clone(),
+        input: services.media.input().to_owned(),
+        output: output.path.clone(),
     }) {
         Ok(handle) => handle,
         Err(error) => {
@@ -401,7 +425,9 @@ pub(super) fn search_with_fallback(
     let mut target = execution.requested_target;
     let mut failed_attempts = Vec::new();
     loop {
-        if let Some(failure) = search_source_failure(job, SearchBoundary::Before) {
+        if let Some(failure) =
+            search_source_failure(&services.commands.libraries, job, SearchBoundary::Before)
+        {
             return Err(unqualified_search(failure, &profile, failed_attempts));
         }
         let attempt = SearchAttempt {
@@ -416,7 +442,10 @@ pub(super) fn search_with_fallback(
             JobTerminal::Failed(failure) => !cleanup_failed(&failure.kind),
             JobTerminal::Cancelled | JobTerminal::Panicked { .. } => false,
         };
-        if settled && let Some(failure) = search_source_failure(job, SearchBoundary::After) {
+        if settled
+            && let Some(failure) =
+                search_source_failure(&services.commands.libraries, job, SearchBoundary::After)
+        {
             let last = match terminal {
                 JobTerminal::Completed(outcome) => Some(outcome),
                 JobTerminal::Failed(failure) => match failure.kind {

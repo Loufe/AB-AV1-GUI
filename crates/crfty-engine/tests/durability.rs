@@ -1545,6 +1545,7 @@ fn a_stalled_desktop_resubscribes_after_its_wake_callback_panics() {
         },
         None,
         crfty_engine::coordinator::SleepPolicy::Allow,
+        Default::default(),
         move || {
             let _ = wake.send(());
             assert!(!first_wake.replace(false), "synthetic first wake failure");

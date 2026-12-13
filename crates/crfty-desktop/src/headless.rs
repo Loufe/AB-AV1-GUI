@@ -25,8 +25,10 @@ pub(crate) fn serve() -> Result<ExitCode, String> {
     use std::sync::Arc;
 
     let profile = Profile::load_server()?;
+    let libraries = Profile::load_libraries()?;
     let stop = startup::shutdown_flag()?;
-    let (owner, connection) = startup::start_engine(SleepPolicy::Allow, || {})?.into_parts();
+    let (owner, connection) =
+        startup::start_engine(SleepPolicy::Allow, libraries, || {})?.into_parts();
     let result = Host::start(connection).and_then(|host| {
         let host = Arc::new(host);
         let handler = Arc::clone(&host);
@@ -45,7 +47,8 @@ pub(crate) fn serve() -> Result<ExitCode, String> {
 
 pub(crate) fn run() -> Result<ExitCode, String> {
     let stop = startup::shutdown_flag()?;
-    let (owner, mut engine) = startup::start_engine(SleepPolicy::Allow, || {})?.into_parts();
+    let (owner, mut engine) =
+        startup::start_engine(SleepPolicy::Allow, Default::default(), || {})?.into_parts();
     let result = run_queue(&mut engine, &stop);
     finish(owner, result)
 }

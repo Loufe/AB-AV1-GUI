@@ -117,6 +117,10 @@ impl<'a> MediaRun<'a> {
         }
     }
 
+    pub(crate) fn input(self) -> &'a Path {
+        self.input
+    }
+
     pub fn search(
         &self,
         attempt: SearchAttempt<'_>,

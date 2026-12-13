@@ -1,11 +1,12 @@
 //! A controller owns only its connection and the last server view.
 //! Serialize requests so a late page cannot replace a newer command result.
 
+mod browser;
 mod view;
 
 use crfty_network::{
     Client, Profile, RequestError,
-    wire::{Health, QueueView, Request, Response, Session, Tools},
+    wire::{Health, Listing, QueueView, Request, Response, Session, Tools},
 };
 use eframe::egui;
 use std::{
@@ -23,14 +24,16 @@ pub(crate) struct Controller {
     client: Arc<Client>,
     page: QueueView,
     task: Option<Task<Update>>,
+    browser: Option<browser::Browser>,
     refresh_at: Option<Instant>,
     disconnected: Option<String>,
-    notice: Option<&'static str>,
+    notice: Option<String>,
 }
 
 struct Update {
     page: Result<QueueView, RequestError>,
-    notice: Option<&'static str>,
+    listing: Option<Listing>,
+    notice: Option<String>,
 }
 
 fn read_page(reply: Result<Response, RequestError>) -> Result<QueueView, RequestError> {
@@ -45,18 +48,47 @@ fn exchange(
     current_offset: u64,
     send: impl Fn(Request) -> Result<Response, RequestError>,
 ) -> Update {
+    let mut listing = None;
     let (offset, notice) = match request {
         Request::View { offset } => (offset, None),
-        Request::Start | Request::Drain => {
+        Request::Browse { .. } => {
+            let notice = match send(request) {
+                Ok(Response::Listing(page)) => {
+                    listing = Some(page);
+                    None
+                }
+                Ok(Response::FileError(error)) => Some(error.to_string()),
+                Ok(_) => {
+                    Some("Unable to browse server files. Check the library configuration.".into())
+                }
+                Err(error) => {
+                    return Update {
+                        page: Err(error),
+                        listing: None,
+                        notice: None,
+                    };
+                }
+            };
+            (current_offset, notice)
+        }
+        Request::Start | Request::Drain | Request::Add { .. } => {
             // A missing reply does not tell us whether the writer committed.
             // Only a fresh read may re-enable actions. Never replay this request.
             let notice = match send(request) {
                 Ok(Response::Accepted) => None,
+                Ok(Response::Added { added, skipped, unpersistable }) => {
+                    let mut summary = format!("Added {added} · Skipped {skipped}");
+                    if unpersistable > 0 {
+                        summary.push_str(&format!(" · {unpersistable} paths could not be saved"));
+                    }
+                    Some(summary)
+                }
+                Ok(Response::FileError(error)) => Some(error.to_string()),
                 Ok(Response::Rejected) => {
-                    Some("The server declined this action. Check queue status.")
+                    Some("The server declined this action. Check queue status.".into())
                 }
                 _ => Some(
-                    "The server did not confirm the action. Check the refreshed queue before trying again.",
+                    "The server did not confirm the action. Check the refreshed queue before trying again.".into(),
                 ),
             };
             (current_offset, notice)
@@ -64,6 +96,7 @@ fn exchange(
     };
     Update {
         page: read_page(send(Request::View { offset })),
+        listing,
         notice,
     }
 }
@@ -78,6 +111,7 @@ impl Controller {
             client,
             page,
             task: None,
+            browser: None,
             refresh_at: Some(Instant::now() + REFRESH),
             disconnected: None,
             notice: None,
@@ -103,6 +137,7 @@ impl Controller {
             }
             Request::Drain => ready && self.page.session == Session::Running,
             Request::View { .. } => true,
+            Request::Browse { .. } | Request::Add { .. } => ready,
         }
     }
 
@@ -124,6 +159,7 @@ impl Controller {
     }
 
     fn failed(&mut self, message: String, retry: bool) {
+        self.browser = None;
         self.disconnected = Some(message);
         self.refresh_at = retry.then(|| Instant::now() + RECONNECT);
     }
@@ -134,9 +170,18 @@ impl Controller {
             self.task = None;
             match result {
                 Ok(update) => {
-                    self.notice = update.notice.or(self.notice);
+                    if let Some(notice) = update.notice {
+                        self.notice = Some(notice);
+                        self.browser = None;
+                    }
+                    if let (Some(browser), Some(listing)) = (&mut self.browser, update.listing) {
+                        browser.receive(listing);
+                    }
                     match update.page {
                         Ok(page) => {
+                            if page.health != Health::Ready {
+                                self.browser = None;
+                            }
                             self.page = page;
                             self.disconnected = None;
                             self.refresh_at = Some(Instant::now() + REFRESH);
