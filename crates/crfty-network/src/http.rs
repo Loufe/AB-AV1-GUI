@@ -32,7 +32,10 @@ use crate::{Profile, wire};
 
 mod media;
 mod worker;
-pub use worker::run_worker;
+pub use worker::{
+    WorkerFailure, WorkerLifecycle, WorkerPhase, WorkerProgress, WorkerShutdown, WorkerSnapshot,
+    run_worker,
+};
 
 const CONTROLLER_PATH: &str = "/controller/v1";
 const JSON: &str = "application/json";
@@ -86,6 +89,15 @@ impl Client {
             profile,
             runtime: runtime()?,
         })
+    }
+
+    pub fn accepts_worker(&self, worker: &Profile) -> bool {
+        self.profile.address == worker.address
+            && !self
+                .profile
+                .authorization
+                .as_bytes()
+                .eq_ignore_ascii_case(worker.authorization.as_bytes())
     }
 
     /// Perform exactly one blocking exchange on a desktop worker. After a
@@ -286,7 +298,16 @@ async fn listen(
                     .max_buf_size(MAX_HEADER_BYTES)
                     .serve_connection(TokioIo::new(stream), service);
                 if !matches!(
-                    media::bounded(&stop, &progress, SERVER_DEADLINE, connection).await,
+                    media::bounded(
+                        &stop,
+                        || {
+                            let bytes = progress.load(std::sync::atomic::Ordering::Relaxed);
+                            (bytes != 0, bytes)
+                        },
+                        SERVER_DEADLINE,
+                        connection
+                    )
+                    .await,
                     Ok(Ok(()))
                 ) {
                     // Hyper errors can include bytes supplied by the peer.

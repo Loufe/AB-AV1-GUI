@@ -12,7 +12,10 @@ use crfty_core::{
 use crfty_engine::{
     driver::DriverHandle,
     job::CancellationSource,
-    worker::{Capabilities, Operation, Outcome, RemoteSlot, Report, Request, Response, WorkerPool},
+    worker::{
+        Capabilities, Operation, Outcome, RemoteSlot, Report, Request, Response, Shutdown,
+        WorkerPool,
+    },
 };
 use std::{
     io::{Read, Write},
@@ -142,6 +145,20 @@ fn prepare(
     owner: &mut RemoteSlot,
     cancel: &CancellationSource,
 ) -> Result<Box<ClaimedJob>> {
+    let reserved = reserve_conversion(driver)?;
+    let prepared = owner.prepare(
+        &driver.commands,
+        &reserved,
+        Box::new(observed()),
+        cancel.clone(),
+    )?;
+    let Reply::Claimed(Some(claim)) = prepared else {
+        return Err(format!("no assignment {prepared:?}").into());
+    };
+    Ok(claim)
+}
+
+fn reserve_conversion(driver: &DriverHandle) -> Result<Box<crfty_core::ReservedJob>> {
     let sender = &driver.commands;
     sender.submit(Command::System(SystemCommand::ToolsDiscovered {
         availability: local_tools(),
@@ -152,11 +169,115 @@ fn prepare(
     else {
         return Err("reservation failed".into());
     };
-    let prepared = owner.prepare(sender, &reserved, Box::new(observed()), cancel.token())?;
-    let Reply::Claimed(Some(claim)) = prepared else {
-        return Err(format!("no assignment {prepared:?}").into());
+    Ok(reserved)
+}
+
+#[test]
+fn draining_a_reserved_slot_does_not_admit_or_cancel_the_queue_reservation() -> TestResult {
+    let pool = WorkerPool::default();
+    let Response::Registered { session, .. } = pool.handle(register(1)) else {
+        return Err("registration failed".into());
     };
-    Ok(claim)
+    assert!(
+        pool.handle(Request::Ready {
+            session,
+            after: None
+        }) == Response::Accepted
+    );
+    let mut owner = pool.reserve().ok_or("worker did not accept readiness")?;
+    let directory = tempfile::tempdir()?;
+    let driver = DriverHandle::start(directory.path(), directory.path().join("config.json"))?;
+    add_conversion(&driver, &directory)?;
+    let reserved = reserve_conversion(&driver)?;
+    assert!(
+        pool.handle(Request::Shutdown {
+            session,
+            action: Shutdown::Drain
+        }) == Response::Accepted
+    );
+    assert!(pool.handle(Request::Poll { session }) == Response::Closing);
+    let cancel = CancellationSource::new();
+    assert_eq!(
+        owner.prepare(
+            &driver.commands,
+            &reserved,
+            Box::new(observed()),
+            cancel.clone()
+        )?,
+        Reply::RequiresLocal
+    );
+    assert!(!cancel.token().is_cancelled());
+    drop(owner);
+    assert!(pool.handle(Request::Poll { session }) == Response::Closed);
+    assert!(pool.reserve().is_none());
+
+    let Response::Registered { session: next, .. } = pool.handle(register(2)) else {
+        return Err("registration failed".into());
+    };
+    assert!(
+        pool.handle(Request::Ready {
+            session: next,
+            after: None
+        }) == Response::Accepted
+    );
+    let mut next_owner = pool
+        .reserve()
+        .ok_or("second worker did not accept readiness")?;
+    assert!(
+        matches!(next_owner.prepare(&driver.commands, &reserved, Box::new(observed()), cancel)?, Reply::Claimed(Some(job)) if job.spec.run_id == reserved.run_id)
+    );
+    driver.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn stopping_closes_admission_before_revoking_an_unpolled_attempt() -> TestResult {
+    let pool = WorkerPool::default();
+    let Response::Registered { session, .. } = pool.handle(register(1)) else {
+        return Err("registration failed".into());
+    };
+    assert!(
+        pool.handle(Request::Ready {
+            session,
+            after: None
+        }) == Response::Accepted
+    );
+    let mut owner = pool.reserve().ok_or("worker did not accept readiness")?;
+    let directory = tempfile::tempdir()?;
+    let driver = DriverHandle::start(directory.path(), directory.path().join("config.json"))?;
+    add_conversion(&driver, &directory)?;
+    let cancel = CancellationSource::new();
+    prepare(&driver, &mut owner, &cancel)?;
+    let target = QualityTarget(95);
+    let step = owner.authorize(Operation::Search { target }, DecodeMode::Software)?;
+    assert!(
+        pool.handle(Request::Shutdown {
+            session,
+            action: Shutdown::Stop
+        }) == Response::Accepted
+    );
+    assert!(cancel.token().is_cancelled());
+    assert!(pool.reserve().is_none());
+    assert!(pool.handle(Request::Poll { session }) == Response::Cancel { step });
+    let report = Report {
+        step,
+        elapsed_ms: 0,
+        outcome: Outcome::Cancelled,
+    };
+    assert!(pool.handle(Request::Report { session, report }) == Response::Accepted);
+    assert_eq!(owner.take_report()?, Some(report));
+    assert!(pool.handle(Request::Poll { session }) != Response::Closed);
+    assert_eq!(owner.settle()?, Reply::Accepted);
+    assert!(pool.handle(Request::Poll { session }) == Response::Closed);
+    assert!(
+        pool.handle(Request::Ready {
+            session,
+            after: Some(step.run)
+        }) == Response::Rejected
+    );
+    assert!(pool.reserve().is_none());
+    driver.shutdown()?;
+    Ok(())
 }
 
 #[test]
@@ -229,6 +350,13 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
         capabilities.ffmpeg_digest = "c".repeat(128);
     }
     assert!(call(changed)? == Response::Rejected);
+    assert!(pool.reserve().is_none());
+    assert!(
+        call(Request::Ready {
+            session,
+            after: None
+        })? == Response::Accepted
+    );
     let mut owner = pool.reserve().ok_or("registration missing")?;
     assert!(pool.reserve().is_none());
     let directory = tempfile::tempdir()?;
@@ -248,6 +376,12 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     let step = owner.authorize(operation, DecodeMode::Software)?;
     let assignment = call(Request::Poll { session })?;
     assert!(matches!(&assignment, Response::Attempt { step: id, .. } if *id == step));
+    assert!(
+        call(Request::Ready {
+            session,
+            after: None
+        })? == Response::Accepted
+    );
     assert!(!serde_json::to_string(&assignment)?.contains("hidden-input"));
     assert!(call(Request::Poll { session })? == assignment);
     let Response::Registered { session: other, .. } = call(register(2))? else {
@@ -358,6 +492,14 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
             .is_err()
     );
     assert_eq!(owner.settle()?, Reply::Accepted);
+    assert!(pool.reserve().is_none());
+    assert!(
+        call(Request::Ready {
+            session,
+            after: Some(step.run)
+        })? == Response::Accepted
+    );
+    assert!(pool.reserve().is_some());
     assert!(WorkerPool::default().handle(Request::Poll { session }) == Response::Rejected);
     seconds.store(2 * lease_seconds, Ordering::Relaxed);
     assert!(
@@ -416,6 +558,12 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
     else {
         return Err("registration failed".into());
     };
+    assert!(
+        pool.handle(Request::Ready {
+            session,
+            after: None
+        }) == Response::Accepted
+    );
     let mut owner = pool.reserve().ok_or("registration missing")?;
     let claim = prepare(&driver, &mut owner, &CancellationSource::new())?;
     assert_eq!(
@@ -500,6 +648,12 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
         let Response::Registered { session, .. } = pool.handle(request) else {
             return Err("registration failed".into());
         };
+        assert!(
+            pool.handle(Request::Ready {
+                session,
+                after: None
+            }) == Response::Accepted
+        );
         let mut owner = pool.reserve().ok_or("registration missing")?;
         let retry = prepare(&driver, &mut owner, &CancellationSource::new())?;
         let selected = retry.spec.action.selected_analysis();

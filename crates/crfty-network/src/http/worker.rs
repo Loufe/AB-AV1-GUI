@@ -2,6 +2,7 @@
 //! The control thread remains independent of file I/O and process settlement.
 
 use std::{
+    io,
     path::Path,
     sync::mpsc,
     thread,
@@ -17,28 +18,64 @@ use crfty_engine::{
         discovery::{DiscoveryEnvironment, discover},
     },
     worker::{
-        Capabilities, Operation, Outcome, Report, Request, Response, Session, Settlement, Step,
-        executor,
+        Capabilities, Operation, Outcome, Report, Request, Response, Session, Settlement, Shutdown,
+        Step, executor,
     },
 };
 
 use super::{Client, Profile, RequestError, media};
+
+mod lifecycle;
+pub use lifecycle::{
+    WorkerFailure, WorkerLifecycle, WorkerPhase, WorkerProgress, WorkerShutdown, WorkerSnapshot,
+};
 
 const POLL: Duration = Duration::from_millis(500);
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const LOST: &str = "Worker authorization lost. Check the server and tunnel.";
 const STORAGE: &str = "Check the worker scratch directory, available space and ownership.";
 
-pub fn run_worker(profile: Profile, parent: &Path, stop: Cancellation) -> Result<(), String> {
-    let scratch = Scratch::open(parent).map_err(|_| STORAGE)?;
+pub fn run_worker(
+    profile: Profile,
+    parent: &Path,
+    lifecycle: WorkerLifecycle,
+) -> Result<(), String> {
+    let result = start(profile, parent, &lifecycle);
+    lifecycle.finished(&result);
+    result
+}
+
+fn start(profile: Profile, parent: &Path, lifecycle: &WorkerLifecycle) -> Result<(), String> {
+    if lifecycle.shutdown() != WorkerShutdown::Running {
+        return Ok(());
+    }
+    lifecycle.phase(WorkerPhase::OpeningScratch);
+    let scratch = Scratch::open(parent).map_err(|error| {
+        tracing::warn!(kind = ?error.kind(), "Could not open worker scratch workspace");
+        if error.kind() == io::ErrorKind::WouldBlock {
+            "Another CRFty worker owns this scratch workspace. Stop it or select a different scratch directory."
+        } else {
+            STORAGE
+        }
+    })?;
+    if lifecycle.shutdown() != WorkerShutdown::Running {
+        return Ok(());
+    }
+    lifecycle.phase(WorkerPhase::VerifyingTools);
     let ToolAvailability::Located { tools, .. } =
         discover(&DiscoveryEnvironment::from_process(), &Default::default())
     else {
         return Err("The worker needs ab-av1, FFmpeg and ffprobe.".into());
     };
     let tools = MediaTools::from(&tools);
-    let capabilities = executor::capabilities(&tools, &stop)?;
+    let capabilities = executor::capabilities(&tools, &lifecycle.stop.token());
+    if lifecycle.shutdown() != WorkerShutdown::Running {
+        return Ok(());
+    }
+    let capabilities = capabilities?;
+    lifecycle.phase(WorkerPhase::Registering);
     let client = Client::new(profile)?;
+    let runtime = AbAv1Runtime::start().map_err(|_| "Cannot start media executor.")?;
     let mut nonce = [0; 32];
     getrandom::fill(&mut nonce).map_err(|_| "Cannot create a worker identity.")?;
     let request = Request::Register {
@@ -57,7 +94,6 @@ pub fn run_worker(profile: Profile, parent: &Path, stop: Cancellation) -> Result
     if lease <= super::CLIENT_DEADLINE + HEARTBEAT {
         return Err("Worker lease too short.".into());
     }
-    let runtime = AbAv1Runtime::start().map_err(|_| "Cannot start media executor.")?;
     let worker = Worker {
         client,
         tools,
@@ -66,7 +102,7 @@ pub fn run_worker(profile: Profile, parent: &Path, stop: Cancellation) -> Result
         session,
         slot,
         lease,
-        stop,
+        lifecycle: lifecycle.clone(),
         runtime,
     };
     tracing::info!("Worker registered");
@@ -97,7 +133,7 @@ struct Worker {
     session: Session,
     slot: ExecutionSlotId,
     lease: Duration,
-    stop: Cancellation,
+    lifecycle: WorkerLifecycle,
     runtime: AbAv1Runtime,
 }
 
@@ -111,22 +147,52 @@ impl Worker {
     fn listen(&self) -> Result<(), String> {
         let mut previous: Option<Step> = None;
         let mut workspace = None;
+        let mut current = None;
+        let mut ready = true;
+        let mut shutdown = None;
         let session = self.session;
-        while !self.stop.is_cancelled() {
+        self.lifecycle.idle();
+        loop {
+            if self.sync_shutdown(&mut shutdown)? {
+                break;
+            }
+            if ready && shutdown.is_none() {
+                let after = previous.map(|step| step.run);
+                if exchange(&self.client, &Request::Ready { session, after })? != Response::Accepted
+                {
+                    return Err(LOST.into());
+                }
+                ready = false;
+            }
             let response = exchange(&self.client, &Request::Poll { session })?;
             let (step, mut outcome, started) = match response {
                 Response::Idle => {
-                    close(&mut workspace)?;
+                    if current.take().is_some() {
+                        close(&mut workspace)?;
+                        self.lifecycle.idle();
+                        ready = true;
+                        continue;
+                    }
+                    thread::sleep(POLL);
+                    continue;
+                }
+                Response::Closed => break,
+                Response::Closing => {
+                    self.lifecycle.phase(WorkerPhase::Settling);
                     thread::sleep(POLL);
                     continue;
                 }
                 Response::Waiting { previous: last } if previous == Some(last) => {
+                    self.lifecycle.phase(WorkerPhase::Waiting);
                     thread::sleep(POLL);
                     continue;
                 }
                 Response::Cancel { step }
-                    if step.slot == self.slot && next_step(previous, step) =>
+                    if step.slot == self.slot && next_step(current, previous, step) =>
                 {
+                    current = Some(step.run);
+                    self.lifecycle.assigned(step.run);
+                    self.lifecycle.phase(WorkerPhase::Settling);
                     (step, Outcome::Cancelled, Instant::now())
                 }
                 Response::Attempt {
@@ -134,19 +200,21 @@ impl Worker {
                     operation,
                     profile,
                 } if step.slot == self.slot && self.capabilities.supports(&profile) => {
-                    if !next_step(previous, step) {
+                    if !next_step(current, previous, step) {
                         return Err("Unexpected worker step.".into());
                     }
-                    if step.number == 1 {
-                        close(&mut workspace)?;
+                    if self.lifecycle.shutdown() == WorkerShutdown::Stop {
+                        continue;
                     }
+                    current = Some(step.run);
+                    self.lifecycle.assigned(step.run);
                     let started = Instant::now();
                     let assignment = Assignment {
                         step,
                         operation,
                         profile,
                     };
-                    let outcome = self.run(&assignment, &mut workspace)?;
+                    let outcome = self.run(&assignment, &mut workspace, &mut shutdown)?;
                     (step, outcome, started)
                 }
                 _ => return Err(LOST.into()),
@@ -154,7 +222,7 @@ impl Worker {
             if matches!(outcome, Outcome::Encoded { .. }) {
                 // The upload itself delivers the encode result. Never replay it
                 // or release scratch based on a transport receipt alone.
-                if self.await_settlement(step)? == Settlement::Accepted {
+                if self.await_settlement(step, &mut shutdown)? == Settlement::Accepted {
                     previous = Some(step);
                     close(&mut workspace)?;
                     continue;
@@ -166,6 +234,9 @@ impl Worker {
                 outcome,
                 elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
             };
+            if self.sync_shutdown(&mut shutdown)? {
+                return Err(LOST.into());
+            }
             let response = exchange(&self.client, &Request::Report { session, report })?;
             if response != Response::Accepted {
                 // Stop can race a completed search. Only acknowledge cancellation
@@ -190,12 +261,45 @@ impl Worker {
         close(&mut workspace)
     }
 
-    fn await_settlement(&self, step: Step) -> Result<Settlement, String> {
+    fn sync_shutdown(&self, sent: &mut Option<Shutdown>) -> Result<bool, String> {
+        let action = match self.lifecycle.shutdown() {
+            WorkerShutdown::Running => return Ok(false),
+            WorkerShutdown::Drain => Shutdown::Drain,
+            WorkerShutdown::Stop => Shutdown::Stop,
+        };
+        if *sent == Some(action) {
+            return Ok(false);
+        }
+        match exchange(
+            &self.client,
+            &Request::Shutdown {
+                session: self.session,
+                action,
+            },
+        )? {
+            Response::Accepted => {
+                *sent = Some(action);
+                Ok(false)
+            }
+            Response::Closed => Ok(true),
+            _ => Err(LOST.into()),
+        }
+    }
+
+    fn await_settlement(
+        &self,
+        step: Step,
+        shutdown: &mut Option<Shutdown>,
+    ) -> Result<Settlement, String> {
+        self.lifecycle.phase(WorkerPhase::Settling);
         let request = Request::Settlement {
             session: self.session,
             step,
         };
-        while !self.stop.is_cancelled() {
+        loop {
+            if self.sync_shutdown(shutdown)? {
+                break;
+            }
             match exchange(&self.client, &request)? {
                 Response::Settlement(status @ (Settlement::Accepted | Settlement::Rejected)) => {
                     return Ok(status);
@@ -211,6 +315,7 @@ impl Worker {
         &self,
         assignment: &Assignment,
         workspace: &mut Option<RunWorkspace>,
+        shutdown: &mut Option<Shutdown>,
     ) -> Result<Outcome, String> {
         let cancel = CancellationSource::new();
         thread::scope(|scope| {
@@ -222,8 +327,17 @@ impl Worker {
                 result
             });
             let mut last = Instant::now();
+            let mut control_failure = None;
             while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(super::STOP_POLL) {
-                if self.stop.is_cancelled() {
+                if let Err(error) = self
+                    .sync_shutdown(shutdown)
+                    .and_then(|closed| if closed { Err(LOST.into()) } else { Ok(()) })
+                {
+                    control_failure = Some(error);
+                    cancel.cancel();
+                    break;
+                }
+                if *shutdown == Some(Shutdown::Stop) {
                     cancel.cancel();
                     break;
                 }
@@ -243,6 +357,9 @@ impl Worker {
                 }
             }
             let result = task.join().map_err(|_| "Worker task panicked.")??;
+            if let Some(error) = control_failure {
+                return Err(error);
+            }
             Ok(
                 if cancel.token().is_cancelled() && !matches!(result, Outcome::Encoded { .. }) {
                     Outcome::Cancelled
@@ -254,7 +371,7 @@ impl Worker {
     }
 
     fn authorized(&self, assignment: &Assignment, cancel: &Cancellation) -> Result<bool, String> {
-        if cancel.is_cancelled() || self.stop.is_cancelled() {
+        if cancel.is_cancelled() || self.lifecycle.stop.token().is_cancelled() {
             return Ok(false);
         }
         let sent = Instant::now();
@@ -274,7 +391,7 @@ impl Worker {
                 && profile == assignment.profile
                 && sent.elapsed() < self.lease =>
             {
-                Ok(!cancel.is_cancelled() && !self.stop.is_cancelled())
+                Ok(!cancel.is_cancelled() && !self.lifecycle.stop.token().is_cancelled())
             }
             Response::Cancel { step } if step == assignment.step => Ok(false),
             _ => Err(LOST.into()),
@@ -289,16 +406,21 @@ impl Worker {
     ) -> Result<Outcome, String> {
         let step = assignment.step;
         if workspace.is_none() {
+            let transfer = self.lifecycle.transfer(WorkerPhase::Downloading);
             match media::download(
                 &self.client.profile,
                 self.session,
                 step,
                 &self.scratch,
                 cancel,
+                &transfer,
             ) {
                 Ok(input) => *workspace = Some(input),
                 Err(error) => {
                     tracing::warn!(%error, "Input transfer failed");
+                    if !cancel.is_cancelled() && !self.lifecycle.stop.token().is_cancelled() {
+                        self.lifecycle.failure(&error);
+                    }
                     return Ok(Outcome::Failed);
                 }
             }
@@ -307,6 +429,10 @@ impl Worker {
         if !self.authorized(assignment, cancel)? {
             return Ok(Outcome::Cancelled);
         }
+        self.lifecycle.phase(match assignment.operation {
+            Operation::Search { .. } => WorkerPhase::Searching,
+            Operation::Encode { .. } => WorkerPhase::Encoding,
+        });
         let outcome = executor::execute(
             &self.runtime,
             &self.tools,
@@ -314,12 +440,18 @@ impl Worker {
             assignment.operation,
             &assignment.profile,
             cancel,
+            |progress| self.lifecycle.media(progress),
         )?;
+        if outcome == Outcome::Failed {
+            self.lifecycle
+                .failure("Worker media attempt failed. Check the tools and retry.");
+        }
         if let Outcome::Encoded { bytes } = outcome {
             if !self.authorized(assignment, cancel)? {
                 return Ok(Outcome::Cancelled);
             }
             input.retain_candidate().map_err(|_| STORAGE)?;
+            let transfer = self.lifecycle.transfer(WorkerPhase::Uploading);
             if let Err(error) = media::upload(
                 &self.client.profile,
                 self.session,
@@ -327,15 +459,22 @@ impl Worker {
                 input,
                 bytes,
                 cancel,
+                &transfer,
             ) {
                 tracing::warn!(%error, "Checking candidate settlement after upload failure");
+                if !cancel.is_cancelled() && !self.lifecycle.stop.token().is_cancelled() {
+                    self.lifecycle.failure(&error);
+                }
             }
         }
         Ok(outcome)
     }
 }
 
-fn next_step(previous: Option<Step>, step: Step) -> bool {
+fn next_step(current: Option<crfty_core::RunId>, previous: Option<Step>, step: Step) -> bool {
+    if current.is_some_and(|run| run != step.run) {
+        return false;
+    }
     match previous {
         Some(last) if last.run == step.run => {
             last.claim == step.claim && last.number.checked_add(1) == Some(step.number)
@@ -358,6 +497,41 @@ mod tests {
     use crfty_core::{ClaimId, RunId};
 
     #[test]
+    fn a_preexisting_shutdown_takes_no_scratch_lock() -> Result<(), Box<dyn std::error::Error>> {
+        let parent = tempfile::tempdir()?;
+        let scratch = parent.path().join("scratch");
+        let profile = Profile::new(1, "a".repeat(64))?;
+        let lifecycle = WorkerLifecycle::default();
+        lifecycle.stop();
+        lifecycle.drain();
+        run_worker(profile, &scratch, lifecycle.clone())?;
+        assert!(!scratch.exists());
+        let snapshot = lifecycle.snapshot();
+        assert_eq!(snapshot.phase, WorkerPhase::Stopped);
+        assert_eq!(snapshot.shutdown, WorkerShutdown::Stop);
+        Ok(())
+    }
+
+    #[test]
+    fn another_worker_cannot_take_the_scratch_lock() -> Result<(), Box<dyn std::error::Error>> {
+        let parent = tempfile::tempdir()?;
+        let _scratch = Scratch::open(parent.path())?;
+        let profile = Profile::new(1, "a".repeat(64))?;
+        let lifecycle = WorkerLifecycle::default();
+        let Err(error) = run_worker(profile, parent.path(), lifecycle.clone()) else {
+            return Err("worker started with someone else's scratch workspace".into());
+        };
+        assert!(error.contains("Another CRFty worker owns"));
+        let snapshot = lifecycle.snapshot();
+        assert_eq!(snapshot.phase, WorkerPhase::Failed);
+        let failure = snapshot.failure.ok_or("missing scratch failure")?;
+        assert_eq!(failure.phase, WorkerPhase::OpeningScratch);
+        assert_eq!(failure.message, error);
+        assert!(!error.contains(parent.path().to_string_lossy().as_ref()));
+        Ok(())
+    }
+
+    #[test]
     fn retries_cannot_execute_a_step_twice_or_switch_inputs() {
         let step = Step {
             slot: ExecutionSlotId::FIRST_REMOTE,
@@ -366,9 +540,10 @@ mod tests {
             number: 1,
         };
         let next = Step { number: 2, ..step };
-        assert!(next_step(None, step));
-        assert!(next_step(Some(step), next));
+        assert!(next_step(None, None, step));
+        assert!(next_step(Some(step.run), Some(step), next));
         assert!(next_step(
+            None,
             Some(next),
             Step {
                 claim: ClaimId(9),
@@ -376,7 +551,15 @@ mod tests {
                 ..step
             }
         ));
-        assert!(!next_step(None, next));
+        assert!(!next_step(None, None, next));
+        assert!(!next_step(
+            Some(step.run),
+            Some(next),
+            Step {
+                run: RunId(9),
+                ..step
+            }
+        ));
         for stale in [
             step,
             Step {
@@ -389,7 +572,7 @@ mod tests {
             },
             Step { number: 3, ..step },
         ] {
-            assert!(!next_step(Some(step), stale));
+            assert!(!next_step(Some(step.run), Some(step), stale));
         }
     }
 }
