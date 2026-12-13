@@ -444,7 +444,14 @@ fn copy_as_tool(directory: &Path, name: &str) -> PathBuf {
     // A concurrent fork can inherit the writable copy descriptor until
     // exec, causing ETXTBSY when another test starts the tool.
     #[cfg(unix)]
-    std::os::unix::fs::symlink(fixture, &destination).expect("link fake tool");
+    if destination.is_symlink() {
+        assert_eq!(
+            fs::read_link(&destination).expect("fixture target"),
+            Path::new(fixture)
+        );
+    } else {
+        std::os::unix::fs::symlink(fixture, &destination).expect("link fake tool");
+    }
     #[cfg(not(unix))]
     fs::copy(fixture, &destination).expect("copy fake tool");
     destination
