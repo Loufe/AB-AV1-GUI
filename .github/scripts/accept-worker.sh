@@ -73,7 +73,7 @@ run_batch() {
             any($active[]; .slot == 0) and any($active[]; .slot >= 2)'
     fi
     await_view '.view.pending == 0 and .view.session == "idle"'
-    request "$view" | jq -e '.view.rows | map(.status) | debug | all(. == "converted")' >/dev/null
+    request "$view" | jq -e '.view.rows | map(.status) | all(. == "converted")' >/dev/null
     for ((i=1; i<=count; i++)); do
         [[ $("$CRFTY_FFPROBE" -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$root/output/$folder-$i.mkv") == av1 ]]
     done

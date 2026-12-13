@@ -13,7 +13,7 @@ const CAPACITY: usize = 16;
 const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 // Use the production driver and stream with the test supplying assignments.
-fn start_driver(path: &Path) -> TestResult<(EngineOwner, EngineConnection)> {
+fn start_driver(path: &Path) -> TestResult<(EngineOwner, EngineConnection, mpsc::Receiver<()>)> {
     let mut driver = DriverHandle::start(path, path.join("config.json"))?;
     let events = driver.take_events().ok_or("missing driver events")?;
     let lock = Arc::clone(&driver.lock);
@@ -22,8 +22,12 @@ fn start_driver(path: &Path) -> TestResult<(EngineOwner, EngineConnection)> {
     let (sender, receiver) = mpsc::sync_channel(CAPACITY);
     let reconnect = Arc::new(Mutex::new(None));
     let pending = Arc::clone(&reconnect);
-    let forwarder =
-        thread::Builder::new().spawn(move || forward_events(events, sender, &pending, || {}))?;
+    let (wake, wakes) = mpsc::channel();
+    let forwarder = thread::Builder::new().spawn(move || {
+        forward_events(events, sender, &pending, || {
+            let _ = wake.send(());
+        })
+    })?;
     let owner = EngineOwner {
         workers: RuntimeWorkers {
             driver: Some(driver),
@@ -45,7 +49,7 @@ fn start_driver(path: &Path) -> TestResult<(EngineOwner, EngineConnection)> {
         events: receiver,
         reconnect,
     };
-    Ok((owner, connection))
+    Ok((owner, connection, wakes))
 }
 
 fn start_session(commands: &CommandSender) -> TestResult<()> {
@@ -182,7 +186,7 @@ fn finish(commands: &CommandSender, job: &JobSpec) -> TestResult<()> {
 #[test]
 fn reconnect_restores_each_active_run_after_overflow() -> TestResult<()> {
     let directory = tempfile::tempdir()?;
-    let (owner, mut connection) = start_driver(directory.path())?;
+    let (owner, mut connection, wakes) = start_driver(directory.path())?;
     let commands = connection.commands.inner.clone();
     start_session(&commands)?;
     let a = start_run(&commands, ExecutionSlotId::LOCAL)?;
@@ -193,6 +197,11 @@ fn reconnect_restores_each_active_run_after_overflow() -> TestResult<()> {
         commands.committed_settings()?;
         commands.publish_telemetry(sample(b.run_id, sequence));
         commands.committed_settings()?;
+    }
+    // Each send attempt wakes the desktop. Wait for the full-buffer attempt
+    // before draining, or the forwarder can refill the channel as we read.
+    for _ in 0..=CAPACITY {
+        wakes.recv_timeout(EVENT_TIMEOUT)?;
     }
     for _ in 0..CAPACITY {
         connection.events.recv_timeout(EVENT_TIMEOUT)?;
