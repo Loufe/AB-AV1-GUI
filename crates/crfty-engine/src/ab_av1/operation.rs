@@ -76,7 +76,7 @@ pub(crate) fn run_search_limited(
     let report = process_supervisor::run_streaming(
         &mut command,
         &cancellation,
-        ProcessLimits::new(timeout, 0, STDERR_BYTES),
+        ProcessLimits::new(timeout, 0, STDERR_BYTES).with_core_limit(request.background_cores),
         redactions(&request.input, &labels),
         move |bytes| {
             let mut protocol = lock(&reader_protocol);

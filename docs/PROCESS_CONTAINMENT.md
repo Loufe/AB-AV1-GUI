@@ -10,6 +10,15 @@ On Windows, CRFty starts each child suspended with `CREATE_NO_WINDOW`. The custo
 
 The supervisor observes the native leader and preserves its exit status. Cleanup terminates the wrapper's Job even if the leader already exited. The wrapper's wait can accept a creation notification as completion, so the supervisor checks the [active process count](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_accounting_information) in the outer Job. [Nested Job accounting](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs#resource-accounting-for-nested-jobs) covers descendants even after they close the inherited pipes. Successful settlement requires the leader status and zero active processes. A query error or a tree still active after ten seconds produces a cleanup failure. The worker withholds its report and the coordinator keeps the source blocked.
 
+## Background searches
+
+For a capped search, every launch uses the first requested number of logical CPUs in the host process's allowed set. Two independent process trees therefore share the same CPU budget. A separate percentage quota on each Windows Job could double the permitted load when both slots run. Affinity bounds parallelism, while priority affects how other tasks compete for those CPUs. Neither mechanism reserves capacity or controls GPU use.
+
+- Windows sets affinity on the accounting Job, verifies the suspended child's mask and requests below-normal priority at process creation. A host without a usable single-group affinity mask cannot run a capped search.
+- Linux sets affinity and a niceness of at least 5 on a short-lived launcher thread. The ordinary process group inherits both settings. The supervisor and later foreground launches retain their scheduling. An external tool that explicitly resets its affinity or an administrator changing the available CPUs can change this limit.
+
+A scheduling setup failure fails the search. Cancellation and shutdown use the ordinary containment path. The process scheduling tests check simultaneous trees, including a media relay, and verify that descendant heartbeats stop on cancellation.
+
 ## Failed Windows spawn
 
 The maintained dependency owns native Job, completion-port, snapshot, and thread handles during setup. Direct processes additionally own the standard-library child before any wrapper setup can fail. That owner terminates and reaps an unfinished child when setup fails, including a child still suspended before Job assignment. Once assigned, the Job's kill-on-close policy also requests termination of descendants when wrapper setup fails.

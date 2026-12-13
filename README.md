@@ -13,11 +13,13 @@ Download your platform's archive from the [desktop artifact workflow](https://gi
 
 Press **F1** for keyboard shortcuts. Use **Theme** to switch between light and dark colours or standard and compact spacing for this session.
 
+To [run queued analysis in the background](docs/ANALYSIS.md#background-analysis), open **Settings → Files & output**, enable **Limit CPUs and run at low priority**, choose a logical CPU limit and save.
+
 To see your installed version or open the GitHub releases page in your browser, go to **Settings → About**.
 
 Settings, the queue, and History use the OS application data directory under `io.github.loufe.crfty`. Set `CRFTY_DATA_DIR` to an absolute directory to exercise a fresh instance with separate data. The engine locks each data directory to a single instance.
 
-This preview stores the queue and terminal History in `history.db`. The operational schema has changed. Settle pending work in the earlier preview before switching builds. Keep the earlier data directory intact and point `CRFTY_DATA_DIR` at a fresh directory.
+This preview stores the queue and terminal History in `history.db`. This build adds CPU limits to the queue and History schemas and requires a fresh data directory. Settle pending work in the earlier preview before switching builds. Keep the earlier data directory intact and point `CRFTY_DATA_DIR` at a fresh directory.
 
 To bring over V2 records, follow the [History import guide](docs/HISTORY_IMPORT.md). Both archives include the Python converter and guide.
 

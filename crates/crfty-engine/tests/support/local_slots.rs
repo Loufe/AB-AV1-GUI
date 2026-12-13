@@ -23,6 +23,7 @@ fn cancelling_one_run_frees_its_slot_while_the_other_run_finishes() -> TestResul
     let b = media(fixture.path(), "slot-held-b.mkv", 2)?;
     let c = media(fixture.path(), "c.mkv", 3)?;
     let mut trace = Trace::start(fixture.path())?;
+    let cap = trace.background_analysis()?;
     trace.add(&[
         (&a, Operation::Analyze),
         (&b, Operation::Convert),
@@ -35,6 +36,8 @@ fn cancelling_one_run_frees_its_slot_while_the_other_run_finishes() -> TestResul
     wait_for_file(&b.with_extension("search-started"));
     let a_run = trace.prepared(&a)?;
     let b_run = trace.prepared(&b)?;
+    assert_eq!(a_run.background_cores, cap);
+    assert_eq!(b_run.background_cores, None);
     assert_ne!(a_run.slot, b_run.slot);
     assert_eq!(trace.state.conversion_runs.len(), 2);
 
@@ -62,7 +65,44 @@ fn cancelling_one_run_frees_its_slot_while_the_other_run_finishes() -> TestResul
         fs::read(b.with_file_name("slot-held-b_converted.mkv"))?,
         vec![0_u8; 4096]
     );
+    let observations = crfty_core::observations(&trace.state);
+    assert_eq!(observations.len(), 3);
+    for observation in observations {
+        assert_eq!(
+            observation.throttled,
+            observation.operation == Operation::Analyze
+        );
+    }
     trace.engine.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn shutdown_settles_background_search_and_preserves_its_provenance() -> TestResult<()> {
+    let _gate = ENGINE_TEST_GATE.lock()?;
+    let fixture = tempfile::tempdir()?;
+    let input = media(fixture.path(), "cancel-search-shutdown.mkv", 1)?;
+    let mut trace = Trace::start(fixture.path())?;
+    let cap = trace.background_analysis()?;
+    trace.add(&[(&input, Operation::Analyze)])?;
+    trace.command(SessionCommand::Start)?;
+    let heartbeat = input.with_extension("heartbeat");
+    wait_for_file(&heartbeat);
+    let job = trace.prepared(&input)?;
+    assert_eq!(job.background_cores, cap);
+    trace.engine.shutdown()?;
+    assert_heartbeat_stopped(&heartbeat);
+    let recovered = Trace::start(fixture.path())?;
+    assert_eq!(
+        recovered.item_state(job.item_id),
+        Some(&QueueItemState::Finished(ItemOutcome::Stopped))
+    );
+    let observations = crfty_core::observations(&recovered.state);
+    let [observation] = observations.as_slice() else {
+        return Err("expected one recovered observation".into());
+    };
+    assert!(observation.throttled);
+    recovered.engine.shutdown()?;
     Ok(())
 }
 
@@ -215,6 +255,22 @@ struct Trace {
 }
 
 impl Trace {
+    fn background_analysis(&self) -> TestResult<Option<std::num::NonZeroU16>> {
+        let cap = std::num::NonZeroU16::new(1);
+        assert_eq!(
+            self.engine
+                .commands
+                .submit_settings(crfty_core::SettingsCommand::SetPreferences {
+                    settings: crfty_core::Settings {
+                        background_analysis_cores: cap,
+                        ..Default::default()
+                    }
+                })?,
+            Reply::Accepted
+        );
+        Ok(cap)
+    }
+
     fn start(directory: &Path) -> TestResult<Self> {
         Self::start_with(
             directory,

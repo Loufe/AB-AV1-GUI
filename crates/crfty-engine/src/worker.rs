@@ -209,7 +209,8 @@ impl Attempt {
     }
 
     fn valid_measurement(&self, measurement: SearchMeasurement) -> bool {
-        measurement.validate(self.profile.metric).is_ok()
+        measurement.background_cores.is_none()
+            && measurement.validate(self.profile.metric).is_ok()
             && measurement.crf.0 <= crate::ab_av1::MAX_CRF * CRF_FIXED_SCALE
     }
 }

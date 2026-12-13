@@ -2176,6 +2176,7 @@ fn fixture_analysis(settings: &ExecutionSettings) -> AnalysisResult {
             predicted_size: 1_000,
             predicted_percent_basis_points: 5_000,
             predicted_duration_ms: 60_000,
+            background_cores: None,
             from_cache: false,
         },
         profile: settings.profile.clone(),

@@ -63,7 +63,7 @@ fn decode() -> Shape {
 fn measurement() -> Shape {
     object!("crf": Shape::Number, "score": Shape::Number, "predicted_size": Shape::Number,
         "predicted_percent_basis_points": Shape::Number, "predicted_duration_ms": Shape::Number,
-        "from_cache": Shape::Bool)
+        "background_cores": optional(Shape::Number), "from_cache": Shape::Bool)
 }
 
 fn profile() -> Shape {

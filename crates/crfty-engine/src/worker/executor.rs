@@ -79,13 +79,17 @@ pub fn execute(
     let media = MediaRun::isolated(runtime, tools, workspace);
     match operation {
         Operation::Search { target } => {
-            let job = media.search(SearchAttempt { target, profile });
+            let job = media.search(SearchAttempt {
+                background_cores: None,
+                target,
+                profile,
+            });
             settle(
                 job,
                 cancel,
                 Some(profile.metric),
                 progress,
-                |result| match measurement(result, profile.metric) {
+                |result| match measurement(result, profile.metric, None) {
                     Ok(measured) if measured.predicted_size > 0 => Outcome::Searched(measured),
                     _ => {
                         tracing::warn!("worker search returned an invalid measurement");
@@ -169,7 +173,7 @@ fn settle<T: Send + 'static>(
             JobTerminal::Completed(value) => Ok(completed(value)),
             JobTerminal::Failed(failure) => match failure.kind {
                 JobFailureKind::NoGoodCrf { last } => match search_metric {
-                    Some(metric) => match measurement(last, metric) {
+                    Some(metric) => match measurement(last, metric, None) {
                         Ok(measured) => Ok(Outcome::NoMatch {
                             last: Some(measured),
                         }),

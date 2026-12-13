@@ -52,6 +52,7 @@ pub(crate) fn spec(run: u64, content_key: &ContentKey, operation: Operation) -> 
     JobSpec {
         slot: crate::ExecutionSlotId::LOCAL,
         remote_platform: None,
+        background_cores: None,
         item_id: QueueItemId(run),
         claim_id: ClaimId(run),
         run_id: RunId(run),
@@ -85,6 +86,7 @@ pub(crate) fn analysis(crf_milli: u32, score_centi: u16) -> AnalysisResult {
             predicted_size: 1_000,
             predicted_percent_basis_points: 5_000,
             predicted_duration_ms: 60_000,
+            background_cores: None,
             from_cache: false,
         },
         profile: AnalysisProfile::production(),

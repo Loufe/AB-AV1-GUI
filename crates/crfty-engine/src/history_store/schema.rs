@@ -4,7 +4,7 @@ use super::{
     mapping, number,
 };
 
-const HISTORY_SCHEMA_VERSION: i64 = 6;
+const HISTORY_SCHEMA_VERSION: i64 = 7;
 
 pub(super) fn initialize(writer: &mut Database) -> Result<()> {
     let version = writer.query("PRAGMA user_version", &[])?;

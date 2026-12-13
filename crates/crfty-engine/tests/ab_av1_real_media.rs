@@ -70,6 +70,7 @@ fn real_isolated_attempts_reuse_one_input_and_clean_only_their_workspace()
     let profile = real_engine_config(root.path(), &tools).execution.profile;
     let report = run
         .search(SearchAttempt {
+            background_cores: std::num::NonZeroU16::new(1),
             target: REAL_CONTRACT_TARGET,
             profile: &profile,
         })?
@@ -576,6 +577,7 @@ fn probe_output(ffprobe: &Path, input: &Path, arguments: &[&str]) -> Vec<u8> {
 
 fn search_request(input: &Path) -> SearchRequest {
     SearchRequest {
+        background_cores: None,
         scratch: std::env::temp_dir(),
         input: input.to_owned(),
         target_vmaf: 80.0,

@@ -1747,6 +1747,7 @@ fn verify_encode(terminal: JobTerminal<()>, output: &Path) -> Result<(), Box<dyn
 
 fn search_request(input: &Path) -> SearchRequest {
     SearchRequest {
+        background_cores: None,
         scratch: std::env::temp_dir(),
         input: input.to_owned(),
         target_vmaf: 90.0,

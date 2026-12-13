@@ -351,10 +351,19 @@ pub struct SearchMeasurement {
     pub predicted_size: u64,
     pub predicted_percent_basis_points: u32,
     pub predicted_duration_ms: u64,
+    /// A restricted search can predict quality and size for a normal encode,
+    /// but its wall-clock prediction describes the restricted process tree.
+    pub background_cores: Option<std::num::NonZeroU16>,
     pub from_cache: bool,
 }
 
 impl SearchMeasurement {
+    #[must_use]
+    pub fn foreground_duration_ms(&self) -> Option<u64> {
+        (self.background_cores.is_none() && self.predicted_duration_ms > 0)
+            .then_some(self.predicted_duration_ms)
+    }
+
     pub fn validate(&self, metric: QualityMetric) -> Result<(), &'static str> {
         metric.validate_score(self.score)
     }
@@ -459,6 +468,15 @@ pub enum JobAction {
 }
 
 impl JobAction {
+    pub(crate) fn is_fresh_analysis(&self) -> bool {
+        matches!(
+            self,
+            Self::Analyze {
+                selected_analysis: None
+            }
+        )
+    }
+
     #[must_use]
     pub fn selected_analysis(&self) -> Option<&AnalysisResult> {
         match self {
@@ -522,6 +540,8 @@ pub struct WorkerPlatform {
 pub struct JobSpec {
     pub slot: crate::ExecutionSlotId,
     pub remote_platform: Option<WorkerPlatform>,
+    /// Frozen for every retry of this search. Scheduling does not change analysis identity.
+    pub background_cores: Option<std::num::NonZeroU16>,
     pub item_id: QueueItemId,
     pub claim_id: ClaimId,
     pub run_id: RunId,
@@ -582,6 +602,11 @@ impl JobSpec {
         }
         if self.slot.is_remote() && !self.remote_eligible() {
             return Err("remote assignment requires an observed separate-folder encode");
+        }
+        if self.background_cores.is_some()
+            && (self.operation != Operation::Analyze || !self.action.is_fresh_analysis())
+        {
+            return Err("only fresh Analyze jobs can run in the background");
         }
         self.output_target.validate()?;
         self.execution.validate()?;

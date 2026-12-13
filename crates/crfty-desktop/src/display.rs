@@ -61,7 +61,9 @@ pub(crate) fn show_prediction(ui: &mut egui::Ui, prediction: &SearchPrediction) 
         QualityMetric::Vmaf => "Search VMAF",
     };
     let size = bytes(prediction.predicted_size);
-    let time = duration(prediction.predicted_duration_ms);
+    let time = prediction
+        .predicted_duration_ms
+        .map_or_else(|| "—".to_owned(), duration);
     let crf = f64::from(prediction.crf.0) / f64::from(CRF_FIXED_SCALE);
     let score = prediction.metric.normalize(prediction.score);
     let line = format!(

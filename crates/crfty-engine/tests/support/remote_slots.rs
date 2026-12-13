@@ -113,6 +113,7 @@ impl Peer {
                     predicted_size: 4096,
                     predicted_percent_basis_points: 5000,
                     predicted_duration_ms: 1000,
+                    background_cores: None,
                     from_cache: false,
                 })
             ) == Response::Accepted

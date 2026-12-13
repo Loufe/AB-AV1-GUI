@@ -597,6 +597,7 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
             predicted_size: 6_000,
             predicted_percent_basis_points: 6_000,
             predicted_duration_ms: 90_000,
+            background_cores: None,
             from_cache: true,
         }),
         elapsed_ms: 100,

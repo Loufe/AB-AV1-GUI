@@ -439,6 +439,7 @@ pub(super) fn search_with_fallback(
             return Err(unqualified_search(failure, &profile, failed_attempts));
         }
         let attempt = SearchAttempt {
+            background_cores: job.spec.background_cores,
             target,
             profile: &profile,
         };
@@ -462,14 +463,15 @@ pub(super) fn search_with_fallback(
                 },
                 _ => None,
             };
-            let last_measurement =
-                last.and_then(|outcome| match measurement(outcome, profile.metric) {
+            let last_measurement = last.and_then(|outcome| {
+                match measurement(outcome, profile.metric, job.spec.background_cores) {
                     Ok(measurement) => Some(measurement),
                     Err(error) => {
                         tracing::warn!("could not retain unqualified search measurement: {error}");
                         None
                     }
-                });
+                }
+            });
             failed_attempts.push(AnalysisAttempt {
                 target,
                 last_measurement,
@@ -478,9 +480,10 @@ pub(super) fn search_with_fallback(
         }
         match terminal {
             JobTerminal::Completed(outcome) => {
-                let measured = measurement(outcome, profile.metric).map_err(|message| {
-                    ItemOutcome::Failed(FailureFacts::new(FailureKind::SearchRun, message))
-                })?;
+                let measured = measurement(outcome, profile.metric, job.spec.background_cores)
+                    .map_err(|message| {
+                        ItemOutcome::Failed(FailureFacts::new(FailureKind::SearchRun, message))
+                    })?;
                 return Ok(AnalysisResult {
                     requested_target: execution.requested_target,
                     successful_target: target,
@@ -502,9 +505,10 @@ pub(super) fn search_with_fallback(
                     ));
                 }
                 JobFailureKind::NoGoodCrf { last } => {
-                    let measured = measurement(last, profile.metric).map_err(|message| {
-                        ItemOutcome::Failed(FailureFacts::new(FailureKind::SearchRun, message))
-                    })?;
+                    let measured = measurement(last, profile.metric, job.spec.background_cores)
+                        .map_err(|message| {
+                            ItemOutcome::Failed(FailureFacts::new(FailureKind::SearchRun, message))
+                        })?;
                     failed_attempts.push(AnalysisAttempt {
                         target,
                         last_measurement: Some(measured),

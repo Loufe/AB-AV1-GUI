@@ -224,6 +224,7 @@ fn analysis() -> AnalysisResult {
             predicted_size: 1_000,
             predicted_percent_basis_points: 5_000,
             predicted_duration_ms: 60_000,
+            background_cores: None,
             from_cache: false,
         },
         profile: execution.profile,
@@ -1034,6 +1035,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
             spec: crate::JobSpec {
                 slot: crate::ExecutionSlotId::LOCAL,
                 remote_platform: None,
+                background_cores: None,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(2),
                 run_id,
@@ -1501,7 +1503,7 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
                 score: QualityScore(9_500),
                 predicted_size: 1_000,
                 predicted_percent_basis_points: 5_000,
-                predicted_duration_ms: 60_000,
+                predicted_duration_ms: Some(60_000),
                 requested_target: execution().requested_target,
                 successful_target: execution().requested_target,
             },
@@ -1779,6 +1781,54 @@ fn reservation_is_atomic_and_uses_current_queue_order() {
     assert_eq!(job.item_id, QueueItemId(2));
 
     let _competing = apply_rejected(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+}
+
+#[test]
+fn background_analysis_is_frozen_at_claim_and_checked_on_replay()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut state = AppState::default();
+    let mut request = add_request("background.mkv");
+    request.operation = Operation::Analyze;
+    let _added = apply_ok(
+        &mut state,
+        Command::Queue(QueueCommand::AddMany {
+            requests: vec![request],
+        }),
+    );
+    let _started = start_session(&mut state);
+    let cap = std::num::NonZeroU16::new(2);
+    state.settings.background_analysis_cores = cap;
+    let SuccessReply::Claimed(Some(job)) = reserve_and_prepare(&mut state).reply else {
+        return Err("expected an Analyze job".into());
+    };
+    state.settings.background_analysis_cores = None;
+    let spec = job.spec;
+    assert_eq!(spec.background_cores, cap);
+    let mut cached = analysis();
+    cached.measurement.background_cores = cap;
+    let run = state
+        .durable
+        .conversion_runs
+        .get(&spec.run_id)
+        .ok_or("missing job")?;
+    assert!(
+        run.validate_analysis(&analysis(), crate::SourceAssessment::Matched)
+            .is_err()
+    );
+    run.validate_analysis(&cached, crate::SourceAssessment::Matched)?;
+    let mut reused = spec;
+    reused.action = JobAction::Analyze {
+        selected_analysis: Some(Box::new(cached)),
+    };
+    assert!(reused.validate_prepared(reused.run_id).is_err());
+    reused.background_cores = None;
+    reused.validate_prepared(reused.run_id)?;
+    let mut invalid = serde_json::to_value(&state.settings)?;
+    *invalid
+        .get_mut("background_analysis_cores")
+        .ok_or("missing setting")? = serde_json::json!(0);
+    assert!(serde_json::from_value::<crate::Settings>(invalid).is_err());
+    Ok(())
 }
 
 #[test]
@@ -4162,6 +4212,7 @@ fn verdict_fixture(
             spec: Box::new(crate::JobSpec {
                 slot: crate::ExecutionSlotId::LOCAL,
                 remote_platform: None,
+                background_cores: None,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(2),
                 run_id: RunId(run),
@@ -4333,6 +4384,7 @@ fn latest_decisive_run_wins_the_verdict() {
             spec: Box::new(crate::JobSpec {
                 slot: crate::ExecutionSlotId::LOCAL,
                 remote_platform: None,
+                background_cores: None,
                 item_id: QueueItemId(2),
                 claim_id: ClaimId(8),
                 run_id: RunId(9),
@@ -4953,6 +5005,7 @@ fn enqueue_time_skip_reasons_are_never_terminal_outcomes() {
     let spec = crate::JobSpec {
         slot: crate::ExecutionSlotId::LOCAL,
         remote_platform: None,
+        background_cores: None,
         item_id: QueueItemId(1),
         claim_id: ClaimId(2),
         run_id: RunId(3),

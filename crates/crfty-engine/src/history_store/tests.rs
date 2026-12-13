@@ -677,7 +677,7 @@ fn missing_operations_and_mismatched_metadata_stop_writes_without_changing_evide
 #[test]
 fn unrecognized_database_versions_are_refused_without_reconfiguring_the_file()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    for version in [0, 5, 999] {
+    for version in [0, 6, 999] {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.db");
         let database = rusqlite::Connection::open(&path)?;

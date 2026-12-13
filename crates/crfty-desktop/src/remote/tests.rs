@@ -413,6 +413,7 @@ fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
                 Response::Settings(ServerSettings {
                     scan_extensions: settings.scan_extensions,
                     hardware_decode: settings.hardware_decode,
+                    background_analysis_cores: settings.background_analysis_cores,
                     privacy: settings.privacy,
                 }),
             );

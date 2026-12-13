@@ -4,6 +4,7 @@ use crfty_core::{DecodeMode, DiagnosticTail};
 
 #[derive(Debug, Clone)]
 pub struct SearchRequest {
+    pub background_cores: Option<std::num::NonZeroU16>,
     pub scratch: PathBuf,
     pub input: PathBuf,
     pub target_vmaf: f32,

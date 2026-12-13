@@ -51,6 +51,7 @@ pub(super) fn remux_progress(telemetry: RemuxTelemetry) -> JobProgress {
 pub(crate) fn measurement(
     outcome: SearchOutcome,
     metric: QualityMetric,
+    background_cores: Option<std::num::NonZeroU16>,
 ) -> Result<SearchMeasurement, String> {
     let (score, maximum, scale) = match metric {
         QualityMetric::Vmaf => (outcome.vmaf, MAX_VMAF_SCORE, VMAF_SCORE_FIXED_SCALE),
@@ -79,6 +80,7 @@ pub(crate) fn measurement(
         predicted_size: outcome.predicted_size,
         predicted_percent_basis_points: scaled_percent.round() as u32,
         predicted_duration_ms: outcome.predicted_duration.as_millis() as u64,
+        background_cores,
         from_cache: outcome.from_cache,
     })
 }

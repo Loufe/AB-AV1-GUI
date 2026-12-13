@@ -889,8 +889,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
             platform,
         }),
         operation: run.spec.operation,
-        // The current engine never deliberately throttles a run.
-        throttled: false,
+        throttled: run.spec.background_cores.is_some(),
         source: run.spec.source.as_ref().map(|source| source.facts.clone()),
         revisions: ToolRevisions {
             ab_av1: profile.ab_av1_revision.clone(),

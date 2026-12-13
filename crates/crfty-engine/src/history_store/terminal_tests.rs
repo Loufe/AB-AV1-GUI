@@ -72,6 +72,7 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
                     predicted_size: PREDICTED_BYTES,
                     predicted_percent_basis_points: 5500,
                     predicted_duration_ms: PREDICTED_DURATION,
+                    background_cores: None,
                     from_cache: false,
                 },
             });

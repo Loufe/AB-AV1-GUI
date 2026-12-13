@@ -266,6 +266,9 @@ impl ConversionRun {
             }
             selected.validate_reusable_for(&self.spec.execution)
         } else {
+            if result.measurement.background_cores != self.spec.background_cores {
+                return Err("search CPU limit differs from the prepared job");
+            }
             result.validate_for(&self.spec.execution)
         }
     }

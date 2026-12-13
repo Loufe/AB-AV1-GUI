@@ -1421,6 +1421,10 @@ fn prepare_reserved(
     let spec = JobSpec {
         slot,
         remote_platform: remote.map(|(platform, _)| platform),
+        background_cores: state
+            .settings
+            .background_analysis_cores
+            .filter(|_| action.is_fresh_analysis()),
         item_id,
         claim_id,
         run_id,

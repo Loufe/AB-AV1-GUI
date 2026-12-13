@@ -435,6 +435,36 @@ pub(crate) fn decoding_control(ui: &mut egui::Ui, hardware: &mut bool) {
     });
 }
 
+pub(crate) fn background_analysis_control(
+    ui: &mut egui::Ui,
+    cap: &mut Option<std::num::NonZeroU16>,
+) {
+    setting(ui, "Analyze jobs", |ui, _| {
+        ui.horizontal_wrapped(|ui| {
+            let mut enabled = cap.is_some();
+            if ui
+                .checkbox(&mut enabled, "Limit CPUs and run at low priority")
+                .changed()
+            {
+                *cap = enabled.then_some(std::num::NonZeroU16::MIN);
+            }
+            if let Some(limit) = cap {
+                ui.separator();
+                let label = ui.label("Logical CPU limit");
+                let mut count = limit.get();
+                if ui
+                    .add(egui::DragValue::new(&mut count).range(1..=u16::MAX))
+                    .labelled_by(label.id)
+                    .changed()
+                    && let Some(value) = std::num::NonZeroU16::new(count)
+                {
+                    *limit = value;
+                }
+            }
+        });
+    });
+}
+
 fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settings) {
     path_field(ui, actions, PathField::Input, &mut draft.last_input_folder);
     extension_controls(ui, &mut draft.scan_extensions);
@@ -487,6 +517,7 @@ fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settin
     });
     ui.separator();
     decoding_control(ui, &mut draft.hardware_decode);
+    background_analysis_control(ui, &mut draft.background_analysis_cores);
 }
 
 fn tools_status(ui: &mut egui::Ui, availability: &ToolAvailability) {
@@ -656,6 +687,34 @@ mod tests {
                     (input.left() - check.left()).abs() <= 1.,
                     "{input:?} vs {check:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn background_analysis_has_an_explicit_opt_in_and_nonzero_limit() {
+        for density in [crate::ui::Density::Compact, crate::ui::Density::Standard] {
+            for theme in [egui::Theme::Dark, egui::Theme::Light] {
+                let mut harness = Harness::builder()
+                    .with_size(egui::vec2(780., 520.))
+                    .build_ui_state(background_analysis_control, None);
+                harness.ctx.set_theme(theme);
+                density.apply(&harness.ctx);
+                harness.run_steps(3);
+                assert!(harness.query_by_label("Logical CPU limit").is_none());
+                harness
+                    .get_by_label("Limit CPUs and run at low priority")
+                    .click();
+                harness.run();
+                assert_eq!(*harness.state(), std::num::NonZeroU16::new(1));
+                let field =
+                    harness.get_by_role_and_label(egui::Role::SpinButton, "Logical CPU limit");
+                assert!(field.rect().right() <= 780.);
+                harness
+                    .get_by_label("Limit CPUs and run at low priority")
+                    .click();
+                harness.run();
+                assert_eq!(*harness.state(), None);
             }
         }
     }

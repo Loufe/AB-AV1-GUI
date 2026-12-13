@@ -275,6 +275,7 @@ pub enum QueueEdit {
 pub struct ServerSettings {
     pub scan_extensions: std::collections::BTreeSet<crfty_core::VideoExtension>,
     pub hardware_decode: bool,
+    pub background_analysis_cores: Option<std::num::NonZeroU16>,
     pub privacy: crfty_core::PrivacySettings,
 }
 

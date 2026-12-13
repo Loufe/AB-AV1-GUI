@@ -255,6 +255,7 @@ fn server_settings_expose_only_remote_preferences() -> TestResult {
         .insert("tools".into(), serde_json::json!({"ffprobe":"/private"}));
     assert!(serde_json::from_value::<Request>(bad).is_err());
     settings.hardware_decode = !settings.hardware_decode;
+    settings.background_analysis_cores = std::num::NonZeroU16::new(2);
     settings.privacy.anonymize_history = true;
     settings.scan_extensions = [crfty_core::VideoExtension::Mkv].into();
     assert_eq!(

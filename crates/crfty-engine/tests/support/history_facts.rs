@@ -39,6 +39,7 @@ pub(crate) fn prepared_for(
     let spec = JobSpec {
         slot: crfty_core::ExecutionSlotId::LOCAL,
         remote_platform: None,
+        background_cores: None,
         item_id: item.id,
         claim_id: reserved.claim_id,
         run_id: reserved.run_id,

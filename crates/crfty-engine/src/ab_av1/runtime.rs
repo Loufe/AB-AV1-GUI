@@ -258,6 +258,7 @@ mod tests {
     #[test]
     fn rejects_non_finite_adapter_requests() {
         let search = SearchRequest {
+            background_cores: None,
             scratch: std::env::temp_dir(),
             input: PathBuf::from("input.mkv"),
             target_vmaf: f32::NAN,

@@ -1883,6 +1883,7 @@ mod tests {
                 predicted_size: 500,
                 predicted_percent_basis_points: 5_000,
                 predicted_duration_ms: 30_000,
+                background_cores: None,
                 from_cache: false,
             },
             profile: execution.profile,

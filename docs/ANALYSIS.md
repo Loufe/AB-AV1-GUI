@@ -16,6 +16,14 @@ The table renders a bounded window. Ctrl+F focuses the filter. The Sort menu and
 
 Discovery reads scan extensions directly from committed engine Settings through the state writer when the request starts. That filter stays fixed for the generation; a subsequent discovery reads the latest committed filter. Neither the shell's event read model nor the frontend supplies discovery settings.
 
+## Background analysis
+
+In **Settings → Files & output**, enable **Limit CPUs and run at low priority** under **Analyze jobs**. Choose a logical CPU limit and save. In a connected window, use **Settings** to set the limit on the server. This option starts off. Enabling it selects one logical CPU until you change the value.
+
+The host applies the limit to fresh quality searches for queued **Analyze** jobs, including retries. Concurrent background searches share the same set of CPUs. If the host has fewer CPUs available, the searches can use only those available. Each job keeps the setting it had when the engine prepared it. A lower limit takes full effect when earlier jobs finish. Basic Scan, tool verification, cached results and **Convert** jobs keep their usual behaviour.
+
+A background search can still supply a quality setting and predicted size. Its timing reflects the CPU restriction, so the foreground encode time shows a dash. A running encode can still show its own live estimate. See [process scheduling](PROCESS_CONTAINMENT.md#background-searches) for platform limits.
+
 ## Basic scan
 
 `begin_analysis_basic_scan(generation, selection)` changes a `Discovered` or `Ready` generation to `BasicScanning`. The engine rejects an empty selection, unknown IDs and folder IDs before starting. Selected scans probe each distinct selected file row once at most. Unselected rows retain their previous state, so `Ready` can include unscanned files. The engine snapshots the current ffprobe executable and runs a fixed native-thread pool:

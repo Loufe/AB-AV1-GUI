@@ -663,7 +663,7 @@ mod tests {
                             predicted_size: output,
                             predicted_percent_basis_points: (output as f64 * 10_000. / input as f64)
                                 as u32,
-                            predicted_duration_ms: 45_000,
+                            predicted_duration_ms: Some(45_000),
                             requested_target: QualityTarget(95),
                             successful_target: QualityTarget(95),
                         },

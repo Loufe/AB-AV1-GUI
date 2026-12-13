@@ -168,6 +168,7 @@ impl Host {
             return Response::Settings(ServerSettings {
                 scan_extensions: settings.scan_extensions,
                 hardware_decode: settings.hardware_decode,
+                background_analysis_cores: settings.background_analysis_cores,
                 privacy: settings.privacy,
             });
         };
@@ -178,6 +179,7 @@ impl Host {
         }
         settings.scan_extensions = changes.scan_extensions;
         settings.hardware_decode = changes.hardware_decode;
+        settings.background_analysis_cores = changes.background_analysis_cores;
         settings.privacy = changes.privacy;
         self.after_change(command_result(self.commands.submit_settings(
             crfty_core::SettingsCommand::SetPreferences { settings },
@@ -565,6 +567,7 @@ mod tests {
             let spec = JobSpec {
                 slot: ExecutionSlotId(id - 1),
                 remote_platform: None,
+                background_cores: None,
                 item_id: item.id,
                 claim_id: ClaimId(2 * id - 1),
                 run_id: RunId(2 * id),

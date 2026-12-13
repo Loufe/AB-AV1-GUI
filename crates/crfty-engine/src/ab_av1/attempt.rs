@@ -82,6 +82,7 @@ pub struct MediaRun<'a> {
 }
 
 pub struct SearchAttempt<'a> {
+    pub background_cores: Option<std::num::NonZeroU16>,
     pub target: QualityTarget,
     pub profile: &'a AnalysisProfile,
 }
@@ -130,10 +131,15 @@ impl<'a> MediaRun<'a> {
         &self,
         attempt: SearchAttempt<'_>,
     ) -> Result<JobHandle<JobTerminal<SearchOutcome>, Telemetry>, StartJobError> {
-        let SearchAttempt { profile, target } = attempt;
+        let SearchAttempt {
+            profile,
+            target,
+            background_cores,
+        } = attempt;
         self.runtime.start_search(
             self.tools.clone(),
             SearchRequest {
+                background_cores,
                 input: self.input.to_owned(),
                 scratch: self.scratch.to_owned(),
                 target_vmaf: match profile.metric {

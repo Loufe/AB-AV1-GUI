@@ -30,6 +30,7 @@
             "predicted_size": 3100000,
             "predicted_percent_basis_points": 3875,
             "predicted_duration_ms": 240000,
+            "background_cores": 2,
             "from_cache": false
           },
           "profile": {

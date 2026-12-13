@@ -73,7 +73,7 @@ pub struct SearchPrediction {
     pub score: QualityScore,
     pub predicted_size: u64,
     pub predicted_percent_basis_points: u32,
-    pub predicted_duration_ms: u64,
+    pub predicted_duration_ms: Option<u64>,
     pub requested_target: QualityTarget,
     pub successful_target: QualityTarget,
 }
@@ -87,7 +87,7 @@ impl SearchPrediction {
             score: result.measurement.score,
             predicted_size: result.measurement.predicted_size,
             predicted_percent_basis_points: result.measurement.predicted_percent_basis_points,
-            predicted_duration_ms: result.measurement.predicted_duration_ms,
+            predicted_duration_ms: result.measurement.foreground_duration_ms(),
             requested_target: result.requested_target,
             successful_target: result.successful_target,
         }
@@ -606,6 +606,7 @@ mod tests {
                 predicted_size: 500,
                 predicted_percent_basis_points: 5_000,
                 predicted_duration_ms: 30_000,
+                background_cores: None,
                 from_cache: false,
             },
             profile: execution.profile.clone(),
@@ -711,7 +712,7 @@ mod tests {
                     score: QualityScore(9_550),
                     predicted_size: 500,
                     predicted_percent_basis_points: 5_000,
-                    predicted_duration_ms: 30_000,
+                    predicted_duration_ms: Some(30_000),
                     requested_target: execution.requested_target,
                     successful_target: execution.requested_target,
                 }

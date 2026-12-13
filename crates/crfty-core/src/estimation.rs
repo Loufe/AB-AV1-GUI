@@ -236,10 +236,10 @@ impl EstimationModel {
     ) -> Option<TimeEstimate> {
         if operation == Operation::Convert
             && let Some(analysis) = fresh_analysis
-            && analysis.measurement.predicted_duration_ms > 0
+            && let Some(duration_ms) = analysis.measurement.foreground_duration_ms()
         {
             return Some(TimeEstimate {
-                duration_ms: analysis.measurement.predicted_duration_ms,
+                duration_ms,
                 basis: EstimateBasis::AnalysisPrediction,
             });
         }
@@ -295,6 +295,7 @@ mod tests {
         JobSpec {
             slot: crate::ExecutionSlotId::LOCAL,
             remote_platform: None,
+            background_cores: None,
             item_id: QueueItemId(run),
             claim_id: ClaimId(run),
             run_id: RunId(run),
@@ -440,6 +441,7 @@ mod tests {
                 predicted_size: 400_000,
                 predicted_percent_basis_points: 4_000,
                 predicted_duration_ms,
+                background_cores: None,
                 from_cache: false,
             },
             profile: AnalysisProfile::production(),
@@ -516,6 +518,23 @@ mod tests {
         assert_eq!(estimate.basis, EstimateBasis::AnalysisPrediction);
         assert_eq!(estimate.duration_ms, 123_456);
         assert_eq!(estimate.confidence(), EstimateConfidence::Precise);
+    }
+
+    #[test]
+    fn a_background_search_keeps_size_without_predicting_foreground_time() {
+        let mut result = analysis_with_prediction(123_456);
+        result.measurement.background_cores = std::num::NonZeroU16::new(2);
+        let prediction = crate::SearchPrediction::from_result(&result);
+        assert_eq!(prediction.predicted_size, result.measurement.predicted_size);
+        assert_eq!(prediction.predicted_duration_ms, None);
+        assert_eq!(
+            EstimationModel::default().estimate(
+                Operation::Convert,
+                &meta(VideoCodec::Hevc, 1920, 1080, 600_000),
+                Some(&result)
+            ),
+            None
+        );
     }
 
     #[test]

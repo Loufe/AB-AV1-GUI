@@ -158,6 +158,7 @@ impl Workspace {
                     ui.colored_label(palette(ui).warning, "Choose at least one extension.");
                 }
                 settings::decoding_control(ui, &mut draft.hardware_decode);
+                settings::background_analysis_control(ui, &mut draft.background_analysis_cores);
                 ui.separator();
                 settings::privacy_controls(ui, &mut draft.privacy);
             });

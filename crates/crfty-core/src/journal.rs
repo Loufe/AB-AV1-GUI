@@ -7,7 +7,7 @@ use crate::{
     output::validate_output_delta, state::runtime_pair_matches,
 };
 
-pub const JOURNAL_SCHEMA_VERSION: u32 = 28;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 29;
 
 /// Compaction fires at an idle writer barrier when the journal is both large
 /// in absolute terms and dominated by dead upserts. The floor keeps
