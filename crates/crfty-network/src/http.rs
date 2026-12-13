@@ -351,6 +351,11 @@ async fn decode<T: serde::de::DeserializeOwned>(
 }
 
 fn error_response(status: StatusCode) -> Reply {
+    // A status code gives diagnostics without recording any peer-supplied bytes.
+    tracing::debug!(
+        code = status.as_u16(),
+        "Loopback listener rejected exchange"
+    );
     let mut reply = Response::new(Full::default());
     *reply.status_mut() = status;
     if status == StatusCode::METHOD_NOT_ALLOWED {

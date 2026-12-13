@@ -4,16 +4,19 @@ umask 077
 app=$1 fixture=$2 root=$3
 data="$root/server"
 config="$root/profiles"
+client_logs="$root/synthetic controller logs"
 mkdir -p "$data" "$config/connections" "$root/empty"
 "$fixture" installed-desktop seed-headless "$data" "$4" "$5" "$6"
 
 port=$(shuf -i 32768-60999 -n 1)
 token=$(openssl rand -hex 32)
+wrong=$(openssl rand -hex 32)
 printf '{"port":%d,"token":"%s"}\n' "$port" "$token" > "$config/server.json"
 cp "$config/server.json" "$config/connections/home.json"
-printf '{"port":%d,"token":"%s"}\n' "$port" "$(openssl rand -hex 32)" > "$config/connections/wrong.json"
+printf '{"port":%d,"token":"%s"}\n' "$port" "$wrong" > "$config/connections/wrong.json"
 
-env -i "PATH=$root/empty" "CRFTY_PROFILE_DIR=$config" "CRFTY_DATA_DIR=$data" "CRFTY_AB_AV1=$fixture" "$app" --serve &
+env -i "PATH=$root/empty" "CRFTY_PROFILE_DIR=$config" "CRFTY_DATA_DIR=$data" "CRFTY_AB_AV1=$fixture" \
+    "$app" --serve 2>"$root/server.stderr" &
 server=$!
 cleanup() {
     if [[ -n ${window_pid:-} ]]; then kill "$window_pid" 2>/dev/null || true; fi
@@ -34,11 +37,17 @@ for _ in {1..150}; do
 done
 request "$view" | jq -e '.view.pending == 2 and .view.health == "ready"' >/dev/null
 
-client=(env -u CRFTY_AB_AV1 -u CRFTY_FFMPEG -u CRFTY_FFPROBE "PATH=$root/empty" "CRFTY_PROFILE_DIR=$config" "CRFTY_DATA_DIR=$root/unused" "$app" --connect)
+client=(env -u CRFTY_AB_AV1 -u CRFTY_FFMPEG -u CRFTY_FFPROBE "PATH=$root/empty" "CRFTY_PROFILE_DIR=$config"
+    "CRFTY_DATA_DIR=$root/unused" "CRFTY_CONTROLLER_LOG_DIR=$client_logs" "$app" --connect)
 if timeout 15 "${client[@]}" wrong 2>"$root/rejected"; then exit 1; fi
 grep -q 'refused' "$root/rejected"
+bad_status=$(printf 'Authorization: Bearer %s\n' "$token" |
+    curl --disable --noproxy '*' --max-time 5 --silent --output /dev/null --write-out '%{http_code}' \
+        -H @- -H 'Content-Type: application/json' --data '{"synthetic private request payload":true}' \
+        "http://127.0.0.1:$port/controller/v1")
+[[ $bad_status == 400 ]]
 open_window() {
-    "${client[@]}" home &
+    "${client[@]}" home 2>>"$root/controller.stderr" &
     window_pid=$!
     window=$(timeout 20 xdotool search --sync --onlyvisible --limit 1 --pid "$window_pid" --name '^CRFty$')
     xdotool windowfocus "$window"
@@ -82,9 +91,13 @@ cp "$data/synthetic clip.mkv" "$library/Season 1/$name"
 jq -n --arg input "$library" --arg output "$output" \
     '{inputs:{Films:$input},outputs:{Converted:$output}}' > "$config/libraries.json"
 data="$root/restricted"
+mkdir "$data"
+jq --arg logs "$data/private logs" \
+    '.log_folder = $logs | .tools = {ab_av1:null,ffmpeg:null,ffprobe:null}' \
+    "$root/server/config.json" > "$data/config.json"
 launch_library() {
     env -i "PATH=$root/empty" "CRFTY_PROFILE_DIR=$config" "CRFTY_DATA_DIR=$data" \
-        "CRFTY_AB_AV1=$1" "CRFTY_FFMPEG=$2" "CRFTY_FFPROBE=$3" "$app" --serve &
+        "CRFTY_AB_AV1=$1" "CRFTY_FFMPEG=$2" "CRFTY_FFPROBE=$3" "$app" --serve 2>>"$root/server.stderr" &
     server=$!
     for _ in {1..150}; do
         if request "$view" | jq -e '.view.health == "ready"' >/dev/null; then return; fi
@@ -151,8 +164,34 @@ for tab in 2 3 4 5 1; do
     sleep 0.3
     kill -0 "$window_pid"
 done
+stop_library
+wait_for_controller_log() {
+    for _ in {1..100}; do
+        if grep -Fq "$1" "$client_logs/"*.log; then return; fi
+        kill -0 "$window_pid"
+        sleep 0.2
+    done
+    echo "Controller did not record $1" >&2
+    return 1
+}
+wait_for_controller_log "Controller connection interrupted"
+launch_library "$4" "$5" "$6"
+wait_for_controller_log "Controller reconnected"
 close_window
 stop_library
 cmp "$root/server/synthetic clip.mkv" "$library/Season 1/$name"
 [[ $("$6" -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$output/Season 1/$name") == av1 ]]
 echo "Server Analysis, History, Statistics, settings, restart and source-relative AV1 output passed"
+
+server_logs=("$root/server/private logs/"*.log "$data/private logs/"*.log)
+grep -Eq 'logging started.*directory="folder_[0-9a-f]{12}"' "${server_logs[@]}"
+grep -Eq 'rejected exchange.*code=401' "${server_logs[@]}"
+grep -Eq 'rejected exchange.*code=400' "${server_logs[@]}"
+grep -Eq 'logging started.*directory="folder_[0-9a-f]{12}"' "$client_logs/"*.log
+if grep -Fqi -f <(printf '%s\n' "$token" "$wrong" 'Authorization:' 'Bearer ' \
+    'synthetic controller logs' 'synthetic private request payload' 'cancel-search-stop' 'Episode: 01?' "$root") \
+    "${server_logs[@]}" "$client_logs/"*.log "$root/server.stderr" "$root/controller.stderr" "$root/rejected"; then
+    echo "Remote diagnostics exposed a synthetic path, credential or request payload" >&2
+    exit 1
+fi
+echo "Remote logs recorded masked paths, request rejection and controller reconnection"

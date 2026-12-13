@@ -83,7 +83,10 @@ fn exchange(
             }
             // A missing reply does not tell us whether the writer committed.
             // Refresh before re-enabling actions. Never replay the mutation.
-            Err(_) => Response::Unknown,
+            Err(error) => {
+                tracing::warn!(%error, "Controller action reply was not confirmed");
+                Response::Unknown
+            }
         };
         notice = command_notice(&request, &response);
         reply = Some((request, response));
@@ -148,6 +151,7 @@ impl Controller {
         // Validate the endpoint before creating a viewport or starting any local engine.
         let page = read_page(client.request(Request::View { offset: 0 }))
             .map_err(|error| error.to_string())?;
+        tracing::info!("Controller connected");
         Ok(Self {
             client,
             page,
@@ -213,6 +217,9 @@ impl Controller {
     }
 
     fn failed(&mut self, message: String, retry: bool) {
+        if self.disconnected.as_ref() != Some(&message) {
+            tracing::warn!(error = %message, "Controller connection interrupted");
+        }
         self.browser = None;
         self.workspace.invalidate();
         self.disconnected = Some(message);
@@ -230,6 +237,9 @@ impl Controller {
                 return;
             }
         };
+        if self.disconnected.is_some() {
+            tracing::info!("Controller reconnected");
+        }
         if page.health != Health::Ready {
             self.browser = None;
             self.workspace.invalidate();

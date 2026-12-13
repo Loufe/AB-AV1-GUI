@@ -72,6 +72,8 @@ Select **Start queue** to begin. **Stop after assigned jobs** finishes all assig
 
 The connected **Settings** view changes scan extensions, hardware decoding and privacy on the server. Configure library roots and media tool locations on the host. Theme and spacing affect the desktop. The controller has no local library, file reveal, or History import.
 
+Controller logs always mask paths. Find them in `io.github.loufe.crfty/controller/logs` under the user cache directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux and `%LOCALAPPDATA%` on Windows). Set `CRFTY_CONTROLLER_LOG_DIR` to an absolute path to use a different folder. The server uses its own log settings. Both record connection diagnostics without credentials or raw request bodies.
+
 ## Worker sessions and recovery
 
 The production queue still assigns every conversion to the server. A headless worker can register and wait for work. Only the [worker test harness](TESTING.md#headless-worker-acceptance) assigns media and receives candidates. The service needs a verified upload and publication path before it can distribute real conversions.
