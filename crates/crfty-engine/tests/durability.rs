@@ -1853,7 +1853,7 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
         matches!(
             snapshot.durable.queue.first().expect("queue item").state,
             crfty_core::QueueItemState::Finished(ItemOutcome::Converted(
-                crfty_core::CompletionEvidence::RecoveredAtStartup
+                crfty_core::EncodeCompletion::RecoveredAtStartup
             ))
         ),
         "settled success must recover as converted: {snapshot:?}"
@@ -1866,7 +1866,7 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
     assert!(matches!(
         run.outcome,
         Some(ItemOutcome::Converted(
-            crfty_core::CompletionEvidence::RecoveredAtStartup
+            crfty_core::EncodeCompletion::RecoveredAtStartup
         ))
     ));
     assert_eq!(run.started_at, Some(UnixMillis(1_000)));

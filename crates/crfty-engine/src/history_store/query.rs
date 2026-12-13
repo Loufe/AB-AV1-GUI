@@ -126,7 +126,7 @@ impl SqlQuery {
             ));
         }
         let mut parameters = Vec::new();
-        let filter = if identity.outcomes.is_empty() {
+        let outcome_filter = if identity.outcomes.is_empty() {
             "0".to_owned()
         } else {
             let placeholders = vec!["?"; identity.outcomes.len()].join(",");
@@ -140,9 +140,9 @@ impl SqlQuery {
         };
         let filter = if let Some(search) = &identity.search {
             parameters.push(Value::Text(search.to_ascii_lowercase()));
-            format!("({filter}) AND instr(p.file_name,?) > 0")
+            format!("({outcome_filter}) AND instr(p.file_name,?) > 0")
         } else {
-            filter
+            outcome_filter
         };
         let column = request.order.column();
         let (direction, comparison) = match request.direction {

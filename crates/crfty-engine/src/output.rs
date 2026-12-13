@@ -85,7 +85,7 @@ impl OutputError {
         }
     }
 
-    /// The failed tool run's bounded stderr tail, unscrubbed.
+    /// The bounded stderr tail with the probed path and filename masked.
     #[must_use]
     pub fn diagnostic(&self) -> Option<&BoundedOutput> {
         match self {
@@ -795,5 +795,24 @@ impl ArtifactInspector for MediaArtifactInspector {
             MIN_VERIFIED_OUTPUT_SIZE,
             &self.cancellation,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConflictKind, OutputError};
+
+    #[test]
+    fn conflict_classification_ignores_diagnostic_wording() {
+        for detail in ["identity mismatch", "failed to inspect staging", "other"] {
+            assert_eq!(
+                OutputError::IdentityMismatch(detail).conflict_kind(),
+                ConflictKind::IdentityMismatch
+            );
+            assert_eq!(
+                OutputError::new(detail, std::io::Error::other(detail)).conflict_kind(),
+                ConflictKind::InspectionFailed
+            );
+        }
     }
 }

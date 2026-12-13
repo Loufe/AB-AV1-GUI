@@ -16,8 +16,8 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisIntent, AnalysisProfile, CompletionEvidence, DEFAULT_VMAF_TARGET, DecodeMode,
-    DecodePreference, ExecutionSettings, HardwareDecoder, ItemOutcome, MIN_VMAF_FALLBACK_TARGET,
+    AnalysisIntent, AnalysisProfile, DEFAULT_VMAF_TARGET, DecodeMode, DecodePreference,
+    EncodeCompletion, ExecutionSettings, HardwareDecoder, ItemOutcome, MIN_VMAF_FALLBACK_TARGET,
     Operation, OutputTarget, OverwriteDecision, QualityMetric, QueueAddRequest, QueueCommand,
     QueueItemId, SessionCommand, VMAF_FALLBACK_STEP,
 };
@@ -241,7 +241,7 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
     if input.ends_with("grow-during-probe.mkv") {
         fs::OpenOptions::new()
             .append(true)
-            .open(input)?
+            .open(&input)?
             .write_all(b"x")?;
     } else if input.ends_with("link-during-probe.mkv") {
         fs::hard_link(&input, input.with_extension("link"))?;
@@ -314,17 +314,25 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
             || argument.contains("encode-ladder_hw.mkv")
             || argument.contains("change-after-promotion.mkv")
     });
-    let probe = if verifies_staging || probes_av1 {
-        PROBE.replace("\"codec_name\": \"h264\"", "\"codec_name\": \"av1\"")
+    let format_name = if input.ends_with("mov-in-mkv.mkv")
+        || input
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with("av1.mp4"))
+    {
+        "mov,mp4,m4a,3gp,3g2,mj2"
     } else {
-        PROBE.to_owned()
+        "matroska,webm"
+    };
+    let probe = PROBE.replace("matroska", format_name);
+    let probe = if verifies_staging || probes_av1 {
+        probe.replace("\"codec_name\": \"h264\"", "\"codec_name\": \"av1\"")
+    } else {
+        probe
     };
     let mut stdout = io::stdout().lock();
     stdout.write_all(probe.as_bytes())?;
     stdout.write_all(b"\n")?;
-    if let Some(input) = env::args_os().next_back().map(PathBuf::from)
-        && input.ends_with("slot-duplicate.mkv")
-    {
+    if input.ends_with("slot-duplicate.mkv") {
         stdout.flush()?;
         fs::OpenOptions::new()
             .create(true)
@@ -542,7 +550,7 @@ fn run_coordinator_contract(
         )
         .into());
     }
-    let expected_encode_evidence = CompletionEvidence::LiveEncode {
+    let expected_encode_evidence = EncodeCompletion::LiveEncode {
         input_size: 8192,
         output_size: 4096,
         encode_decode: DecodeMode::Software,
@@ -808,7 +816,7 @@ fn run_ladder_contract(
             (*item_id == QueueItemId(1) || *item_id == QueueItemId(3))
                 && matches!(
                     outcome,
-                    ItemOutcome::Converted(CompletionEvidence::LiveEncode {
+                    ItemOutcome::Converted(EncodeCompletion::LiveEncode {
                         encode_decode: DecodeMode::Software,
                         ..
                     })

@@ -5,13 +5,13 @@ use super::{
     prepared_video, reserve_and_prepare_observed, start_session,
 };
 use crate::{
-    AnalysisAttempt, AppState, ArtifactIdentity, ClaimId, Command, CompletionEvidence,
-    DestructiveIdentity, DestructiveObservation, DurableDelta, FailureFacts, FailureKind,
+    AnalysisAttempt, AppState, ArtifactIdentity, ClaimId, Command, DestructiveIdentity,
+    DestructiveObservation, DurableDelta, EncodeCompletion, FailureFacts, FailureKind,
     FileSystemFacts, FileTimeNs, HistoryBrowseFacts, HistoryOutcome, ItemOutcome, MediaContainer,
     MediaObservation, Observation, ObservedOutcome, OutputDelta, OutputRecoveryAction, OutputState,
-    OutputTarget, OutputTransaction, QueueCommand, QueueItemId, QueueItemState, Replacement,
-    RetainedArtifact, RetainedLocation, RunId, SourceAssessment, SuccessReply, UnixMillis,
-    UnqualifiedSearch, VideoCodec, WorkerCommand, observations, recover_output,
+    OutputTarget, OutputTransaction, QueueCommand, QueueItemId, QueueItemState, RemuxCompletion,
+    Replacement, RetainedArtifact, RetainedLocation, RunId, SourceAssessment, SuccessReply,
+    UnixMillis, UnqualifiedSearch, VideoCodec, WorkerCommand, observations, recover_output,
 };
 
 const ITEM: QueueItemId = QueueItemId(1);
@@ -398,11 +398,10 @@ fn encode_and_remux_conflicts_retain_verified_staging_and_preserve_qualified_sea
                     matched,
                 )?;
                 if !matched {
-                    let complete = CompletionEvidence::RecoveredAtStartup;
                     let success = if remux {
-                        ItemOutcome::Remuxed(complete)
+                        ItemOutcome::Remuxed(RemuxCompletion::RecoveredAtStartup)
                     } else {
-                        ItemOutcome::Converted(complete)
+                        ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup)
                     };
                     let state = assert_retained(
                         state,
@@ -556,7 +555,7 @@ fn recovery_rechecks_the_source_until_settlement() -> Result<(), serde_json::Err
         }
         terminal(
             &mut ready,
-            ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+            ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
             true,
         )?;
     }
@@ -617,7 +616,7 @@ fn check_recovery(
                 assert_retained(
                     state.clone(),
                     artifact,
-                    ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+                    ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
                 )?;
             }
         }

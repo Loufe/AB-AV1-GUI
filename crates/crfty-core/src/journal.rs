@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AppState, ContentKey, DurableDelta, DurableState, JournalSequence, QueueItemState,
-    SessionState, UnixMillis, Verdict, fold, media::validate_media_size,
+    AppState, ContentKey, ConversionRun, DurableDelta, DurableState, JournalSequence,
+    NativeObservation, NativeRecording, QueueItemState, SessionState, UnixMillis, Verdict, fold,
+    media::validate_media_size, observation::checked_terminal_observation,
     output::validate_output_delta, state::runtime_pair_matches,
 };
 
@@ -42,32 +43,60 @@ pub fn compaction_quiescent(state: &AppState) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JournalEnvelope {
+pub struct JournalEnvelope<Deltas = Vec<DurableDelta>> {
     pub sequence: JournalSequence,
-    pub deltas: Vec<DurableDelta>,
+    pub deltas: Deltas,
 }
 
 pub struct DurableBatch {
     pub state: DurableState,
-    pub recordings: Vec<crate::NativeRecording>,
+    pub recordings: Vec<NativeRecording>,
 }
 
 /// Recordings are captured after their terminal fold, before later deltas can
 /// change related facts. A rejected batch leaves the caller's state intact.
 pub fn apply_durable_batch(
-    state: &DurableState,
+    before: &DurableState,
     deltas: &[DurableDelta],
+    capture_paths: bool,
 ) -> Result<DurableBatch, &'static str> {
-    let mut state = state.clone();
     let mut recordings = Vec::new();
+    let state = fold_batch(before, deltas, |state, run, observation| {
+        recordings.push(NativeRecording::from_terminal(
+            state,
+            run,
+            observation,
+            capture_paths,
+        ));
+    })?;
+    Ok(DurableBatch { state, recordings })
+}
+
+pub(crate) fn fold_durable_batch(
+    before: &DurableState,
+    deltas: &[DurableDelta],
+) -> Result<DurableState, &'static str> {
+    fold_batch(before, deltas, |_, _, _| {})
+}
+
+fn fold_batch(
+    before: &DurableState,
+    deltas: &[DurableDelta],
+    mut record: impl FnMut(&DurableState, &ConversionRun, NativeObservation),
+) -> Result<DurableState, &'static str> {
+    let mut state = before.clone();
     for delta in deltas {
         validate_durable_delta(&state, delta)?;
         fold(&mut state, delta);
-        if let Some(recording) = crate::observation::terminal_recording(&state, delta)? {
-            recordings.push(recording);
+        // A validated reservation-only terminal has no prepared run.
+        if let DurableDelta::ItemFinished { run_id, .. } = delta
+            && let Some(run) = state.conversion_runs.get(run_id)
+            && let Some(observation) = checked_terminal_observation(&state, run)?
+        {
+            record(&state, run, observation);
         }
     }
-    Ok(DurableBatch { state, recordings })
+    Ok(state)
 }
 
 /// The folded state a compaction wrote as the new journal's head line,
@@ -117,7 +146,7 @@ struct JournalLineRef<'a> {
 #[derive(Serialize)]
 enum JournalRecordRef<'a> {
     Snapshot(JournalSnapshotRef<'a>),
-    Deltas(&'a JournalEnvelope),
+    Deltas(JournalEnvelope<&'a [DurableDelta]>),
 }
 
 /// Field-borrowing mirror of [`JournalSnapshot`] so compaction serializes the
@@ -147,10 +176,15 @@ pub struct JournalReplay {
     pub delta_bytes: usize,
 }
 
-pub fn encode_record(envelope: &JournalEnvelope) -> Result<Vec<u8>, serde_json::Error> {
+pub fn encode_record(
+    envelope: &JournalEnvelope<impl AsRef<[DurableDelta]>>,
+) -> Result<Vec<u8>, serde_json::Error> {
     encode_line(&JournalLineRef {
         schema_version: JOURNAL_SCHEMA_VERSION,
-        record: JournalRecordRef::Deltas(envelope),
+        record: JournalRecordRef::Deltas(JournalEnvelope {
+            sequence: envelope.sequence,
+            deltas: envelope.deltas.as_ref(),
+        }),
     })
 }
 
@@ -250,8 +284,8 @@ pub fn replay(bytes: &[u8]) -> JournalReplay {
                     corruption = Some("empty journal batch".to_owned());
                     break;
                 }
-                let batch = match apply_durable_batch(&state, &envelope.deltas) {
-                    Ok(batch) => batch,
+                let advanced = match fold_durable_batch(&state, &envelope.deltas) {
+                    Ok(advanced) => advanced,
                     Err(reason) => {
                         corruption = Some(format!("invalid durable transition: {reason}"));
                         break;
@@ -264,7 +298,7 @@ pub fn replay(bytes: &[u8]) -> JournalReplay {
                         break;
                     }
                 };
-                state = batch.state;
+                state = advanced;
             }
         }
         offset += segment.len();
@@ -334,7 +368,7 @@ fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
         }
         if let Some(outcome) = &run.outcome {
             crate::reducer::validate_terminal_evidence(run, output, outcome)?;
-            crate::observation::checked_terminal_observation(state, run)?;
+            checked_terminal_observation(state, run)?;
         }
     }
     for (run_id, output) in &state.outputs {

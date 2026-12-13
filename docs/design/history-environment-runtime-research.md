@@ -34,7 +34,7 @@ The rewrite already records more execution identity than the estimator uses:
 
 - `ExecutionSettings`: requested VMAF target, fallback floor/step, overwrite rule, and requested decoder preference.
 - `AnalysisProfile`: preset, maximum encoded percent, sample count and duration, thorough mode, actual analysis decoder, pinned ab-av1 revision, and reported FFmpeg and encoder revision proxies.
-- `CompletionEvidence::LiveEncode`: settled input/output byte sizes and the decoder actually used by the successful encode.
+- `EncodeCompletion::LiveEncode` records the settled input and output byte sizes and the decoder that completed the encode.
 - `ConversionRun`: immutable job specification, analysis, outcome, wall-clock timestamps, and monotonic phase spans.
 
 The revision fields are not yet equally authoritative. The session-start capability probe proves that the located FFmpeg can run `libsvtav1` and `libvmaf`, then assigns ffprobe's JSON `-show_program_version` result to both `ffmpeg_revision` and `encoder_revision`. FFmpeg and ffprobe may resolve from different tiers or builds, and a dynamically linked SVT library may change without either program version changing. Those fields are therefore proxies that can permit a stale analysis cache hit; they must not be described as exact runtime revisions until the executed FFmpeg and encoder are independently verified.

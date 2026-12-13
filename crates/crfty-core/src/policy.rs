@@ -76,21 +76,10 @@ pub(crate) fn select_analysis(
     let analyses = record.analyses.get(&execution.profile)?;
     analyses
         .range(execution.requested_target..)
-        .find_map(|(_, result)| {
-            result
-                .validate_reusable_for(execution)
-                .is_ok()
-                .then(|| result.clone())
-        })
-        .or_else(|| {
-            analyses.values().rev().find_map(|result| {
-                let same_fallback_request = result.requested_target == execution.requested_target
-                    && result.fallback_floor == execution.fallback_floor
-                    && result.fallback_step == execution.fallback_step;
-                (same_fallback_request && result.validate_reusable_for(execution).is_ok())
-                    .then(|| result.clone())
-            })
-        })
+        .chain(analyses.range(..execution.requested_target).rev())
+        .map(|(_, result)| result)
+        .find(|result| result.validate_reusable_for(execution).is_ok())
+        .cloned()
 }
 
 /// Whether a decided verdict still describes the file that would be enqueued,

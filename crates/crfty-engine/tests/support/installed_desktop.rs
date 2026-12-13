@@ -10,7 +10,7 @@ use std::{
 
 use crfty_core::{
     AnalysisActivity, AnalysisDelta, AnalysisIntent, AnalysisProfile, AnalysisQueueExclusion,
-    AnalysisQueueRequest, AnalysisSelection, CompletionEvidence, EncodeMeasurement, EphemeralDelta,
+    AnalysisQueueRequest, AnalysisSelection, EncodeCompletion, EncodeMeasurement, EphemeralDelta,
     ExecutionSettings, HistoryOutcome, ItemOutcome, Observation, ObservedOutcome, Operation,
     QueueItemState, Reply, Settings, SettingsCommand, ToolAvailability, ToolPathSettings,
 };
@@ -194,9 +194,7 @@ fn verify(config: EngineConfig, data: &Path, headless: bool) -> Result<(), Box<d
     if !matches!(stopped.state, Finished(ItemOutcome::Stopped))
         || !matches!(
             converted.state,
-            Finished(ItemOutcome::Converted(
-                CompletionEvidence::LiveEncode { .. }
-            ))
+            Finished(ItemOutcome::Converted(EncodeCompletion::LiveEncode { .. }))
         )
     {
         return Err(format!("unexpected restored queue: {queue:?}").into());

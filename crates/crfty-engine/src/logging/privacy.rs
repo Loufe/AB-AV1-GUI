@@ -10,16 +10,12 @@
 //! byte-identical to V2 — BLAKE2b with a 16-byte digest, hex-encoded and
 //! truncated to 12 characters — so V2 and V3 logs remain cross-referenceable.
 
-use std::{fmt::Write as _, path::Path, sync::LazyLock};
+use std::{path::Path, sync::LazyLock};
 
-use blake2::{
-    Blake2bVar,
-    digest::{Update, VariableOutput},
-};
+use crate::Blake2b128;
+use blake2::Digest;
 use regex::Regex;
 
-/// Digest width matching V2's `hashlib.blake2b(..., digest_size=16)`.
-const HASH_DIGEST_BYTES: usize = 16;
 /// Hex characters kept from the digest, matching V2's 12-character truncation.
 const HASH_HEX_CHARS: usize = 12;
 /// Longest extension (including the dot) still treated as a file extension by
@@ -96,19 +92,8 @@ static ANONYMIZED_TOKEN: LazyLock<Option<Regex>> = LazyLock::new(|| {
 /// BLAKE2b-16 hash of `value`, hex-truncated to 12 characters — byte-identical
 /// to V2's `privacy.compute_hash`.
 pub(crate) fn compute_hash(value: &str) -> String {
-    let Ok(mut digest) = Blake2bVar::new(HASH_DIGEST_BYTES) else {
-        // 16 bytes is always a valid BLAKE2b width; guarded by a unit test.
-        return "invalid-hash".to_owned();
-    };
-    digest.update(value.as_bytes());
-    let mut output = [0u8; HASH_DIGEST_BYTES];
-    if digest.finalize_variable(&mut output).is_err() {
-        return "invalid-hash".to_owned();
-    }
-    let mut hex = String::with_capacity(HASH_HEX_CHARS);
-    for byte in output.iter().take(HASH_HEX_CHARS / 2) {
-        let _ = write!(hex, "{byte:02x}");
-    }
+    let mut hex = format!("{:x}", Blake2b128::digest(value.as_bytes()));
+    hex.truncate(HASH_HEX_CHARS);
     hex
 }
 

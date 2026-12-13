@@ -4,10 +4,10 @@
 use std::path::PathBuf;
 
 use crfty_core::{
-    ClaimedJob, Command, CompletionEvidence, ConflictKind, FailureFacts, FailureKind, ItemOutcome,
-    JobPhase, JobProgress, OutputDelta, OutputState, OutputTransaction, Replacement,
-    RetainedArtifact, RetainedLocation, RunId, SkipReason, SourceAssessment, Telemetry,
-    WorkerCommand,
+    ClaimedJob, Command, ConflictKind, EncodeCompletion, FailureFacts, FailureKind, ItemOutcome,
+    JobPhase, JobProgress, OutputDelta, OutputState, OutputTransaction, RemuxCompletion,
+    Replacement, RetainedArtifact, RetainedLocation, RunId, SkipReason, SourceAssessment,
+    Telemetry, WorkerCommand,
 };
 
 use crate::{
@@ -388,7 +388,7 @@ fn settled_outcome(
     if let Some(final_identity) = transaction.settled_identity() {
         return Ok(match success {
             SuccessfulJob::Encode { decode_mode } => {
-                ItemOutcome::Converted(CompletionEvidence::LiveEncode {
+                ItemOutcome::Converted(EncodeCompletion::LiveEncode {
                     input_size: transaction.input_identity.size,
                     output_size: final_identity.destructive.size,
                     encode_decode: decode_mode,
@@ -396,7 +396,7 @@ fn settled_outcome(
             }
             // The remux adapter reports only the output path; sizes come from
             // the identities the settlement itself verified.
-            SuccessfulJob::Remux => ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+            SuccessfulJob::Remux => ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
                 input_size: transaction.input_identity.size,
                 output_size: final_identity.destructive.size,
             }),

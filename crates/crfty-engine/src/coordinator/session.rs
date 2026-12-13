@@ -121,7 +121,6 @@ pub(super) fn run_session(
         );
     };
     let tools = MediaTools::from(&located);
-    let tools = &tools;
     // The probe is the gate before the first claim (ADR-023): binaries that
     // cannot encode or score never reserve an item. The reducer composes the
     // reported revisions and decoders into every claim this session prepares.
@@ -129,7 +128,7 @@ pub(super) fn run_session(
         let probe_cancellation = CancellationSource::new();
         let outcome = {
             let _registration = cancellation.register_probe(&probe_cancellation);
-            probe_capabilities(tools, &probe_cancellation.token())
+            probe_capabilities(&tools, &probe_cancellation.token())
         };
         let verification = match outcome {
             ProbeOutcome::Verified {
@@ -169,7 +168,7 @@ pub(super) fn run_session(
             );
         }
     }
-    super::dispatch::run(commands, runtimes, tools, cancellation)
+    super::dispatch::run(commands, runtimes, &tools, cancellation)
 }
 
 pub(super) fn process_job(

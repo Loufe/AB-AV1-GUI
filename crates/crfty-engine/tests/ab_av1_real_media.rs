@@ -281,7 +281,7 @@ fn real_coordinator_analyzes_encodes_verifies_and_promotes() {
                 matches!(
                     outcome,
                     crfty_core::ItemOutcome::Converted(
-                        crfty_core::CompletionEvidence::LiveEncode { .. }
+                        crfty_core::EncodeCompletion::LiveEncode { .. }
                     )
                 ),
                 "unexpected outcome: {outcome:?}"
@@ -364,9 +364,7 @@ fn real_coordinator_remuxes_av1_mp4_without_reencoding() {
             assert!(
                 matches!(
                     outcome,
-                    crfty_core::ItemOutcome::Remuxed(
-                        crfty_core::CompletionEvidence::LiveRemux { .. }
-                    )
+                    crfty_core::ItemOutcome::Remuxed(crfty_core::RemuxCompletion::LiveRemux { .. })
                 ),
                 "unexpected outcome: {outcome:?}"
             );

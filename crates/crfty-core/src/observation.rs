@@ -31,11 +31,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnalysisAttempt, AnalysisResult, CompletionEvidence, ContentKey, ConversionRun, Crf,
-    DecodeMode, DurableState, DurationMs, FailureKind, ItemOutcome, JobPhase, MetricScore,
-    Operation, PhaseSpan, QualityMetric, QualityTarget, RunId, SearchMeasurement, ToolRevisions,
-    TranslatedId, TranslatedObservation, TranslatedOutcome, TranslatedQuality, TranslatedSource,
-    UnixMillis, UnqualifiedSearch, VideoCodec, VideoMeta,
+    AnalysisAttempt, AnalysisResult, ContentKey, ConversionRun, Crf, DecodeMode, DurableState,
+    DurationMs, EncodeCompletion, FailureKind, ItemOutcome, JobPhase, MetricScore, Operation,
+    PhaseSpan, QualityMetric, QualityTarget, RemuxCompletion, RunId, SearchMeasurement,
+    ToolRevisions, TranslatedId, TranslatedObservation, TranslatedOutcome, TranslatedQuality,
+    TranslatedSource, UnixMillis, UnqualifiedSearch, VideoCodec, VideoMeta,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,7 +125,7 @@ impl SourceFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeRecording {
     pub observation: NativeObservation,
-    pub paths: ObservationPaths,
+    pub paths: Option<ObservationPaths>,
 }
 
 /// What the run concluded, carrying only the evidence that outcome can
@@ -764,31 +764,25 @@ impl DurableState {
     }
 }
 
-pub(crate) fn terminal_recording(
-    state: &DurableState,
-    delta: &crate::DurableDelta,
-) -> Result<Option<NativeRecording>, &'static str> {
-    let crate::DurableDelta::ItemFinished { run_id, .. } = delta else {
-        return Ok(None);
-    };
-    let Some(run) = state.conversion_runs.get(run_id) else {
-        // A validated reservation-only terminal has no prepared run.
-        return Ok(None);
-    };
-    let Some(observation) = checked_terminal_observation(state, run)? else {
-        return Ok(None);
-    };
-    Ok(Some(NativeRecording {
-        observation,
-        paths: ObservationPaths {
-            source: run.spec.input.clone(),
-            output: state
-                .outputs
-                .get(run_id)
-                .filter(|output| output.settled_identity().is_some())
-                .map(|output| output.final_path.clone()),
-        },
-    }))
+impl NativeRecording {
+    pub(crate) fn from_terminal(
+        state: &DurableState,
+        run: &ConversionRun,
+        observation: NativeObservation,
+        capture_paths: bool,
+    ) -> Self {
+        Self {
+            observation,
+            paths: capture_paths.then(|| ObservationPaths {
+                source: run.spec.input.clone(),
+                output: state
+                    .outputs
+                    .get(&run.spec.run_id)
+                    .filter(|output| output.settled_identity().is_some())
+                    .map(|output| output.final_path.clone()),
+            }),
+        }
+    }
 }
 
 pub(crate) fn checked_terminal_observation(
@@ -834,7 +828,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
             search: search_evidence(run)?,
             encode: EncodeEvidence {
                 measurement: match evidence {
-                    CompletionEvidence::LiveEncode {
+                    EncodeCompletion::LiveEncode {
                         input_size,
                         output_size,
                         encode_decode,
@@ -845,8 +839,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
                         },
                         decode: *encode_decode,
                     },
-                    CompletionEvidence::LiveRemux { .. } => return None,
-                    CompletionEvidence::RecoveredAtStartup => EncodeMeasurement::Recovered {
+                    EncodeCompletion::RecoveredAtStartup => EncodeMeasurement::Recovered {
                         sizes: recovered_sizes(state, run.spec.run_id),
                     },
                 },
@@ -858,7 +851,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
         ItemOutcome::Remuxed(evidence) => ObservedOutcome::Remuxed {
             remux: RemuxEvidence {
                 measurement: match evidence {
-                    CompletionEvidence::LiveRemux {
+                    RemuxCompletion::LiveRemux {
                         input_size,
                         output_size,
                     } => RemuxMeasurement::Live {
@@ -867,8 +860,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
                             output: *output_size,
                         },
                     },
-                    CompletionEvidence::LiveEncode { .. } => return None,
-                    CompletionEvidence::RecoveredAtStartup => RemuxMeasurement::Recovered {
+                    RemuxCompletion::RecoveredAtStartup => RemuxMeasurement::Recovered {
                         sizes: recovered_sizes(state, run.spec.run_id),
                     },
                 },
@@ -1060,7 +1052,7 @@ mod tests {
             run(
                 3,
                 "b",
-                ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+                ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
                     input_size: 8_000,
                     output_size: 7_900,
                 }),
@@ -1236,12 +1228,12 @@ mod tests {
             run(
                 1,
                 "a",
-                ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+                ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
             ),
             run(
                 2,
                 "b",
-                ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+                ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
             ),
         ]);
         state
@@ -1277,7 +1269,7 @@ mod tests {
         };
 
         let source = key("source");
-        let recovered = ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup);
+        let recovered = ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup);
         let mut durable = state_with(vec![run(1, "source", recovered.clone())]);
         durable
             .outputs
@@ -1692,7 +1684,7 @@ mod tests {
         let state = state_with(vec![run(
             1,
             "a",
-            ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+            ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
         )]);
         let observation = assessed(only(&state), Some(SourceAssessment::Matched));
         assert!(observation.decisive_fact().is_some());
@@ -1712,7 +1704,7 @@ mod tests {
             run(
                 1,
                 "a",
-                ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+                ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
                     input_size: 8_000,
                     output_size: 7_900,
                 }),
@@ -1889,11 +1881,9 @@ mod tests {
             Just(ItemOutcome::Analyzed),
             (1u64..1_000_000, 1u64..1_000_000)
                 .prop_map(|(input, output)| ItemOutcome::Converted(live(input, output))),
-            Just(ItemOutcome::Converted(
-                CompletionEvidence::RecoveredAtStartup
-            )),
+            Just(ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup)),
             (1u64..1_000_000, 1u64..1_000_000).prop_map(|(input_size, output_size)| {
-                ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+                ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
                     input_size,
                     output_size,
                 })

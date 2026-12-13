@@ -5,6 +5,8 @@
 //! This crate may depend on [`crfty_core`] but cannot depend on
 //! user-interface frameworks.
 
+type Blake2b128 = blake2::Blake2b<blake2::digest::consts::U16>;
+
 pub mod ab_av1;
 pub mod analysis;
 pub mod config;

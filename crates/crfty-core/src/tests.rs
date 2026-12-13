@@ -16,21 +16,21 @@ use crate::{
     AnalysisActivity, AnalysisCommand, AnalysisDisplayText, AnalysisFileScan, AnalysisGenerationId,
     AnalysisIntent, AnalysisProfile, AnalysisResult, AnalysisRow, AnalysisRowEntry, AnalysisRowId,
     AnalysisScanFailure, AppState, ArtifactIdentity, BasicScanDisposition,
-    COMPACTION_IDLE_MIN_JOURNAL_BYTES, ClaimId, Command, CompletionEvidence, ConflictKind,
-    ContentKey, ConversionRun, Crf, CurrentFileIdentity, DecodeMode, DecodePreference,
-    DefaultOutputMode, DestructiveIdentity, DestructiveObservation, DurableDelta, DurationMs,
-    Effect, EphemeralDelta, ExecutionSettings, FailureFacts, FailureKind, FileRecord,
-    FileSystemFacts, FileSystemId, FileTimeNs, ItemOutcome, JobAction, JobPhase, JobProgress,
-    JournalEnvelope, JournalSequence, LocatedTool, LocatedTools, MediaContainer, MediaObservation,
-    MediaTool, Operation, OutputDelta, OutputRecoveryAction, OutputState, OutputTarget,
-    OutputTransaction, OverwriteDecision, PathBinding, PathHash, PhaseSpan, ProbeFailure,
-    ProjectionCommand, QualityMetric, QualityScore, QualityTarget, QueueAddRequest, QueueCommand,
-    QueueItemEdit, QueueItemId, QueueItemState, Replacement, RunId, SearchMeasurement,
-    SessionAggregates, SessionCommand, SessionState, Settings, SettingsCommand, SkipReason,
-    SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolCapability, ToolLocationFailure,
-    ToolPathSettings, ToolRevisions, ToolSource, ToolVerification, ToolsCommand, UnixMillis,
-    VideoCodec, VideoMeta, WorkerCommand, compaction_due, compaction_quiescent, encode_record,
-    encode_snapshot, observations, permitted_profiles, recover_output, replay, select_job_action,
+    COMPACTION_IDLE_MIN_JOURNAL_BYTES, ClaimId, Command, ConflictKind, ContentKey, ConversionRun,
+    Crf, CurrentFileIdentity, DecodeMode, DecodePreference, DefaultOutputMode, DestructiveIdentity,
+    DestructiveObservation, DurableDelta, DurationMs, Effect, EncodeCompletion, EphemeralDelta,
+    ExecutionSettings, FailureFacts, FailureKind, FileRecord, FileSystemFacts, FileSystemId,
+    FileTimeNs, ItemOutcome, JobAction, JobPhase, JobProgress, JournalEnvelope, JournalSequence,
+    LocatedTool, LocatedTools, MediaContainer, MediaObservation, MediaTool, Operation, OutputDelta,
+    OutputRecoveryAction, OutputState, OutputTarget, OutputTransaction, OverwriteDecision,
+    PathBinding, PathHash, PhaseSpan, ProbeFailure, ProjectionCommand, QualityMetric, QualityScore,
+    QualityTarget, QueueAddRequest, QueueCommand, QueueItemEdit, QueueItemId, QueueItemState,
+    RemuxCompletion, Replacement, RunId, SearchMeasurement, SessionAggregates, SessionCommand,
+    SessionState, Settings, SettingsCommand, SkipReason, SuccessReply, SystemCommand, Telemetry,
+    ToolAvailability, ToolCapability, ToolLocationFailure, ToolPathSettings, ToolRevisions,
+    ToolSource, ToolVerification, ToolsCommand, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
+    compaction_due, compaction_quiescent, encode_record, encode_snapshot, observations,
+    permitted_profiles, recover_output, replay, select_job_action,
 };
 
 fn apply_ok(state: &mut AppState, command: Command) -> crate::Applied {
@@ -2108,6 +2108,28 @@ fn analysis_selection_prefers_exact_then_lowest_qualifying_target() {
 }
 
 #[test]
+fn analysis_selection_chooses_the_highest_reusable_fallback() {
+    let settings = execution();
+    let mut record = FileRecord::new(media_observation("fallback selection").metadata);
+    let mut fallback = analysis();
+    fallback.successful_target = QualityTarget(92);
+    record.record_analysis(fallback.clone());
+
+    fallback.successful_target = QualityTarget(93);
+    record.record_analysis(fallback.clone());
+
+    let mut different_request = fallback.clone();
+    different_request.successful_target = QualityTarget(94);
+    different_request.fallback_step = settings.fallback_step.saturating_add(1);
+    record.record_analysis(different_request);
+
+    assert_eq!(
+        crate::policy::select_analysis(&record, &settings),
+        Some(fallback)
+    );
+}
+
+#[test]
 fn analysis_metric_is_profile_identity_and_unknown_metrics_are_rejected()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut record = FileRecord::new(media_observation("metric-selection").metadata);
@@ -2283,7 +2305,7 @@ fn converted_requires_a_successfully_committed_output() {
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
-            outcome: ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+            outcome: ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
             final_telemetry: None,
@@ -2320,7 +2342,7 @@ fn converted_requires_a_successfully_committed_output() {
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
-            outcome: ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+            outcome: ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
             final_telemetry: None,
@@ -2374,7 +2396,7 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
     );
     output.run_id = RunId(2);
     output.input_identity = destructive("input", 10_000);
-    let live_remux = ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+    let live_remux = ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
         input_size: 10_000,
         output_size: 20,
     });
@@ -2383,7 +2405,7 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
         validate_terminal_evidence(
             run,
             Some(&output),
-            &ItemOutcome::Remuxed(CompletionEvidence::RecoveredAtStartup),
+            &ItemOutcome::Remuxed(RemuxCompletion::RecoveredAtStartup),
         )
         .is_ok()
     );
@@ -2391,23 +2413,21 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
         validate_terminal_evidence(
             run,
             Some(&output),
-            &ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+            &ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
         )
         .is_err()
     );
-    // Evidence provenance must match the outcome kind: a remux cannot carry
-    // adapter encode facts and vice versa.
-    assert!(
-        validate_terminal_evidence(
-            run,
-            Some(&output),
-            &ItemOutcome::Remuxed(CompletionEvidence::LiveEncode {
-                input_size: 10_000,
-                output_size: 20,
-                encode_decode: DecodeMode::Software,
-            }),
-        )
-        .is_err()
+    assert_eq!(
+        validate_terminal_evidence(run, None, &live_remux),
+        Err("successful outcome requires a settled output")
+    );
+    let mismatched_size = ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
+        input_size: 10_000,
+        output_size: 30,
+    });
+    assert_eq!(
+        validate_terminal_evidence(run, Some(&output), &mismatched_size),
+        Err("completion measurements disagree with the settled output")
     );
 }
 
@@ -2447,12 +2467,10 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
         validate_terminal_evidence(
             run,
             Some(&output),
-            &ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+            &ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
         )
         .is_err()
     );
-    // Converted with remux-shaped evidence is a provenance lie even when the
-    // run is otherwise valid.
     let started_state = active_state();
     let started_run = started_state
         .durable
@@ -2460,22 +2478,20 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
         .get(&RunId(2))
         .expect("started run");
     assert!(started_run.started_at.is_some());
-    assert!(
-        validate_terminal_evidence(
-            started_run,
-            Some(&output),
-            &ItemOutcome::Converted(CompletionEvidence::LiveRemux {
-                input_size: 10,
-                output_size: 20,
-            }),
-        )
-        .is_err()
+    let mismatched_size = ItemOutcome::Converted(EncodeCompletion::LiveEncode {
+        input_size: 11,
+        output_size: 20,
+        encode_decode: DecodeMode::Software,
+    });
+    assert_eq!(
+        validate_terminal_evidence(started_run, Some(&output), &mismatched_size),
+        Err("completion measurements disagree with the settled output")
     );
     assert!(
         validate_terminal_evidence(
             started_run,
             Some(&output),
-            &ItemOutcome::Converted(CompletionEvidence::LiveEncode {
+            &ItemOutcome::Converted(EncodeCompletion::LiveEncode {
                 input_size: 10,
                 output_size: 20,
                 encode_decode: DecodeMode::Software,
@@ -2483,6 +2499,27 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn completion_deserialization_rejects_evidence_for_the_wrong_operation() {
+    for value in [
+        serde_json::json!({
+            "Converted": {"LiveRemux": {"input_size": 100, "output_size": 70}}
+        }),
+        serde_json::json!({
+            "Remuxed": {"LiveEncode": {
+                "input_size": 100, "output_size": 70, "encode_decode": "Software"
+            }}
+        }),
+        serde_json::json!({
+            "Remuxed": {"LiveRemux": {
+                "input_size": 100, "output_size": 70, "encode_decode": "Software"
+            }}
+        }),
+    ] {
+        assert!(serde_json::from_value::<ItemOutcome>(value).is_err());
+    }
 }
 
 #[test]
@@ -2567,7 +2604,7 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
             observation: Box::new(later),
         },
     ];
-    let batch = crate::apply_durable_batch(&before, &deltas)?;
+    let batch = crate::apply_durable_batch(&before, &deltas, true)?;
     let [recording] = batch.recordings.as_slice() else {
         return Err("expected one recording".into());
     };
@@ -2580,8 +2617,18 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
     );
     assert_eq!(recording.observation.started_at, Some(UnixMillis(200)));
     assert_eq!(recording.observation.finished_at, Some(UnixMillis(100)));
-    assert_eq!(recording.paths.source, PathBuf::from("synthetic.mkv"));
+    assert_eq!(
+        recording.paths.as_ref().map(|paths| paths.source.as_path()),
+        Some(std::path::Path::new("synthetic.mkv"))
+    );
     assert_eq!(recording.observation.validate(), Ok(()));
+    let anonymized = crate::apply_durable_batch(&before, &deltas, false)?;
+    assert_eq!(anonymized.state, batch.state);
+    let [anonymized_recording] = anonymized.recordings.as_slice() else {
+        return Err("expected one anonymized recording".into());
+    };
+    assert_eq!(anonymized_recording.observation, recording.observation);
+    assert_eq!(anonymized_recording.paths, None);
     assert_eq!(
         batch
             .state
@@ -2593,7 +2640,7 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
     let mut partitioned = before.clone();
     let mut recordings = Vec::new();
     for delta in &deltas {
-        let next = crate::apply_durable_batch(&partitioned, std::slice::from_ref(delta))?;
+        let next = crate::apply_durable_batch(&partitioned, std::slice::from_ref(delta), true)?;
         partitioned = next.state;
         recordings.extend(next.recordings);
     }
@@ -2602,7 +2649,7 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
     let mut bytes = encode_snapshot("fixture", UnixMillis(0), JournalSequence(0), &before)?;
     bytes.extend(encode_record(&JournalEnvelope {
         sequence: JournalSequence(0),
-        deltas,
+        deltas: deltas.as_slice(),
     })?);
     let restored = replay(&bytes);
     assert_eq!(restored.corruption, None);
@@ -2645,7 +2692,7 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
         return Err("missing prepared source".into());
     };
     source.facts.width = 1;
-    assert!(crate::apply_durable_batch(&reserved, &malformed).is_err());
+    assert!(crate::apply_durable_batch(&reserved, &malformed, true).is_err());
     let before = app.durable.clone();
     let terminal = DurableDelta::ItemFinished {
         item_id: QueueItemId(1),
@@ -2655,7 +2702,7 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
         at: UnixMillis(100),
         phase_spans: Vec::new(),
     };
-    assert!(crate::apply_durable_batch(&before, &[terminal.clone(), terminal]).is_err());
+    assert!(crate::apply_durable_batch(&before, &[terminal.clone(), terminal], true).is_err());
     assert_eq!(app.durable, before);
     Ok(())
 }
@@ -2684,7 +2731,7 @@ fn checked_batch_excludes_skips_and_reservation_only_terminals()
         at: UnixMillis(100),
         phase_spans: Vec::new(),
     };
-    let reservation = crate::apply_durable_batch(&app.durable, &[terminal])?;
+    let reservation = crate::apply_durable_batch(&app.durable, &[terminal], true)?;
     assert!(reservation.recordings.is_empty());
     assert!(reservation.state.conversion_runs.is_empty());
     let mut app = active_state();
@@ -2698,7 +2745,7 @@ fn checked_batch_excludes_skips_and_reservation_only_terminals()
         at: UnixMillis(100),
         phase_spans: Vec::new(),
     };
-    let skipped = crate::apply_durable_batch(&app.durable, &[terminal])?;
+    let skipped = crate::apply_durable_batch(&app.durable, &[terminal], true)?;
     assert!(skipped.recordings.is_empty());
     app.durable = skipped.state;
     assert!(observations(&app.durable).is_empty());
@@ -2710,7 +2757,7 @@ fn session_aggregates_absorb_counts_every_outcome_and_live_evidence() {
     let mut aggregates = SessionAggregates::default();
     aggregates.absorb(&ItemOutcome::Analyzed, &[]);
     aggregates.absorb(
-        &ItemOutcome::Converted(CompletionEvidence::LiveEncode {
+        &ItemOutcome::Converted(EncodeCompletion::LiveEncode {
             input_size: 1_000,
             output_size: 400,
             encode_decode: DecodeMode::Software,
@@ -2727,7 +2774,7 @@ fn session_aggregates_absorb_counts_every_outcome_and_live_evidence() {
         ],
     );
     aggregates.absorb(
-        &ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+        &ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
             input_size: 500,
             output_size: 480,
         }),
@@ -2735,7 +2782,7 @@ fn session_aggregates_absorb_counts_every_outcome_and_live_evidence() {
     );
     // A crash-recovered success counts the item but measured no bytes.
     aggregates.absorb(
-        &ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+        &ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
         &[],
     );
     aggregates.absorb(
@@ -4181,7 +4228,7 @@ fn decisive_outcomes_upsert_the_record_verdict() {
     fold_finished(
         &mut state,
         3,
-        ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+        ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
         5_000,
     );
     assert_eq!(
@@ -4207,7 +4254,7 @@ fn decisive_outcomes_upsert_the_record_verdict() {
     fold_finished(
         &mut unsettled,
         3,
-        ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+        ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
         5_000,
     );
     assert_eq!(record_verdict(&unsettled), None);
@@ -4276,7 +4323,7 @@ fn latest_decisive_run_wins_the_verdict() {
     fold_finished(
         &mut state,
         3,
-        ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+        ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
         5_000,
     );
     // A later run against the same content re-decides it.
@@ -5315,8 +5362,8 @@ fn clear_completed_keeps_failed_items_and_runs_in_any_session_state() {
 fn clear_completed_removes_every_terminal_outcome_except_failed() {
     let outcomes = [
         ItemOutcome::Analyzed,
-        ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
-        ItemOutcome::Remuxed(CompletionEvidence::RecoveredAtStartup),
+        ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
+        ItemOutcome::Remuxed(RemuxCompletion::RecoveredAtStartup),
         ItemOutcome::NotWorthwhile {
             assessment: crate::SourceAssessment::Matched,
             attempts: Vec::new(),
@@ -6523,7 +6570,7 @@ fn finished_verdict_absorbs_the_measured_summary() {
             item_id: QueueItemId(1),
             claim_id: ClaimId(2),
             run_id: RunId(3),
-            outcome: ItemOutcome::Converted(CompletionEvidence::LiveEncode {
+            outcome: ItemOutcome::Converted(EncodeCompletion::LiveEncode {
                 input_size: 10_000,
                 output_size: 4_000,
                 encode_decode: DecodeMode::Software,
@@ -6584,7 +6631,7 @@ fn finished_verdict_absorbs_the_measured_summary() {
             item_id: QueueItemId(1),
             claim_id: ClaimId(2),
             run_id: RunId(3),
-            outcome: ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+            outcome: ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
                 input_size: 10_000,
                 output_size: 9_800,
             }),

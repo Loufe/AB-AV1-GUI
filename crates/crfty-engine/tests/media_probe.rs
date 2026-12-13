@@ -31,6 +31,28 @@ const MINIMUM_OUTPUT_BYTES: u64 = 1024;
 static ENGINE_TEST_GATE: Mutex<()> = Mutex::new(());
 
 #[test]
+fn container_follows_the_probe_even_when_the_suffix_disagrees()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crfty_core::MediaContainer;
+    let fixture = tempfile::tempdir()?;
+    let inspector = MediaInspector::new(copy_as_tool(fixture.path(), "ffprobe"));
+    for (name, expected) in [
+        ("matroska-in-mp4.mp4", MediaContainer::Matroska),
+        ("descriptor", MediaContainer::Matroska),
+        (
+            "mov-in-mkv.mkv",
+            MediaContainer::Other("mov,mp4,m4a,3gp,3g2,mj2".into()),
+        ),
+    ] {
+        let input = fixture.path().join(name);
+        fs::write(&input, b"video")?;
+        let observed = inspector.observe(&input, &CancellationSource::new().token())?;
+        assert_eq!(observed.metadata.container, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_size_change_during_probe_rejects_the_observation() -> std::io::Result<()> {
     let fixture = tempfile::tempdir()?;
     let inspector = MediaInspector::new(copy_as_tool(fixture.path(), "ffprobe"));

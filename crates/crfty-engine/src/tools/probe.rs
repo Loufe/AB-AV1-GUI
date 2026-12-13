@@ -309,8 +309,8 @@ fn run_step(
 
 /// The stderr tail is human-oriented and only ever shown, never matched.
 fn diagnostic(stderr_tail: &BoundedOutput, status: &str) -> String {
-    let tail = String::from_utf8_lossy(stderr_tail.as_bytes());
-    let tail = tail.trim();
+    let diagnostic = String::from_utf8_lossy(stderr_tail.as_bytes());
+    let tail = diagnostic.trim();
     if tail.is_empty() {
         status.to_owned()
     } else {

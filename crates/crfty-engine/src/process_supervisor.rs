@@ -234,10 +234,10 @@ where
     let reader_stop = CancellationSource::new();
     let reader_cancelled = reader_stop.token();
     let stdout_stop = reader_stop.clone();
-    let stdout_reader = thread::Builder::new()
+    let stdout_reader = match thread::Builder::new()
         .name("crfty-process-stdout".to_owned())
-        .spawn(move || read_head(stdout, limits.stdout_head_bytes, observer, stdout_stop));
-    let stdout_reader = match stdout_reader {
+        .spawn(move || read_head(stdout, limits.stdout_head_bytes, observer, stdout_stop))
+    {
         Ok(reader) => reader,
         Err(error) => {
             drop(stderr);
@@ -249,12 +249,11 @@ where
         }
     };
     let stderr_stop = reader_stop.clone();
-    let stderr_reader = thread::Builder::new()
+    let stderr_reader = match thread::Builder::new()
         .name("crfty-process-stderr".to_owned())
         .spawn(move || {
             read_tail_redacted(stderr, limits.stderr_tail_bytes, redactions, stderr_stop)
-        });
-    let stderr_reader = match stderr_reader {
+        }) {
         Ok(reader) => reader,
         Err(error) => {
             let intended = ProcessTerminal::SupervisionFailed(failure(
@@ -272,66 +271,34 @@ where
     };
 
     let started = Instant::now();
-    let mut exit_status = None;
-    loop {
-        // A reader stop always records its failure, which `finish` reports in
-        // place of this placeholder terminal.
+    let intended = loop {
+        // A stopped reader supplies its own failure when both readers join.
         if cancellation.is_cancelled() || reader_cancelled.is_cancelled() {
-            return terminate_and_finish(
-                &mut child,
-                ProcessTerminal::Cancelled,
-                stdout_reader,
-                stderr_reader,
-            );
+            break ProcessTerminal::Cancelled;
         }
-
-        if exit_status.is_none() {
-            match child.try_wait() {
-                Ok(Some(status)) => exit_status = Some(status),
-                Ok(None) => {}
-                Err(error) => {
-                    let terminal = ProcessTerminal::SupervisionFailed(failure(
-                        ProcessFailureStage::Wait,
-                        error,
-                    ));
-                    return terminate_and_finish(
-                        &mut child,
-                        terminal,
-                        stdout_reader,
-                        stderr_reader,
-                    );
-                }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break ProcessTerminal::Success(status),
+            Ok(Some(status)) => break ProcessTerminal::ToolFailed(status),
+            Ok(None) => {}
+            Err(error) => {
+                break ProcessTerminal::SupervisionFailed(failure(
+                    ProcessFailureStage::Wait,
+                    error,
+                ));
             }
         }
-
-        if let Some(status) = exit_status {
-            let terminal = if status.success() {
-                ProcessTerminal::Success(status)
-            } else {
-                ProcessTerminal::ToolFailed(status)
-            };
-            // The directly spawned leader defines the invocation's terminal
-            // status. Any descendants still in its containment unit are
-            // cleanup, regardless of whether they retained or replaced the
-            // leader's pipe handles. This keeps pipe inheritance from changing
-            // success into a timeout and prevents silent descendants from
-            // outliving the caller-owned concurrency permit.
-            return terminate_and_finish(&mut child, terminal, stdout_reader, stderr_reader);
-        }
-
         if limits
             .timeout
             .is_some_and(|timeout| started.elapsed() >= timeout)
         {
-            return terminate_and_finish(
-                &mut child,
-                ProcessTerminal::TimedOut,
-                stdout_reader,
-                stderr_reader,
-            );
+            break ProcessTerminal::TimedOut;
         }
         thread::sleep(STATUS_POLL_INTERVAL);
-    }
+    };
+    // Leader exit fixes the result, but descendants may still own pipes.
+    // Settle the group before joining either reader.
+    let terminal = cleanup_terminal(intended, child.terminate_group_and_wait());
+    finish(terminal, stdout_reader, stderr_reader)
 }
 
 fn terminate_without_readers(
@@ -342,16 +309,6 @@ fn terminate_without_readers(
     let intended = ProcessTerminal::SupervisionFailed(ProcessFailure { stage, message });
     let terminal = cleanup_terminal(intended, child.terminate_group_and_wait());
     report(terminal)
-}
-
-fn terminate_and_finish(
-    child: &mut ContainedChild,
-    intended: ProcessTerminal,
-    stdout_reader: thread::JoinHandle<ReaderResult>,
-    stderr_reader: thread::JoinHandle<ReaderResult>,
-) -> ProcessReport {
-    let terminal = cleanup_terminal(intended, child.terminate_group_and_wait());
-    finish(terminal, stdout_reader, stderr_reader)
 }
 
 fn cleanup_terminal(

@@ -271,8 +271,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        AnalysisProfile, ClaimId, CompletionEvidence, ContentKey, ConversionRun, Crf, DecodeMode,
-        DurationMs, ExecutionSettings, FileRecord, ItemOutcome, JobAction, JobPhase, JobSpec,
+        AnalysisProfile, ClaimId, ContentKey, ConversionRun, Crf, DecodeMode, DurationMs,
+        EncodeCompletion, ExecutionSettings, FileRecord, ItemOutcome, JobAction, JobPhase, JobSpec,
         MediaContainer, OutputTarget, PhaseSpan, QualityScore, QualityTarget, QueueItemId, RunId,
         SearchMeasurement, UnixMillis, Verdict, VerdictKind, VideoMeta,
     };
@@ -375,7 +375,7 @@ mod tests {
         let mut conversion = run_shell(run, &content_key, Operation::Convert);
         conversion.spec.source = Some(crate::test_support::prepared_source(frozen_source));
         conversion.analysis = Some(analysis_with_prediction(60_000));
-        conversion.outcome = Some(ItemOutcome::Converted(CompletionEvidence::LiveEncode {
+        conversion.outcome = Some(ItemOutcome::Converted(EncodeCompletion::LiveEncode {
             input_size: 1_000_000,
             output_size: 400_000,
             encode_decode: DecodeMode::Software,

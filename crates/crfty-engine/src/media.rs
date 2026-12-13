@@ -7,7 +7,6 @@
 //! unsupervised probe path.
 
 use std::{
-    ffi::OsStr,
     fmt,
     fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom},
@@ -16,10 +15,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use blake2::{
-    Blake2bVar,
-    digest::{Update, VariableOutput},
-};
+use crate::Blake2b128;
+use blake2::digest::{FixedOutput, Update};
 use crfty_core::{
     ArtifactIdentity, AudioCodec, AudioStreamMeta, ContentKey, DestructiveIdentity, FileSystemId,
     FileTimeNs, HardwareDecoder, MediaContainer, MediaObservation, PathBinding, PathHash,
@@ -34,8 +31,6 @@ const CONTENT_KEY_SCHEMA: &[u8] = b"ck1";
 const CONTENT_KEY_TEXT_PREFIX: &str = "ck1:";
 const PATH_HASH_SCHEMA: &[u8] = b"ph2";
 const PATH_HASH_TEXT_PREFIX: &str = "ph2:";
-const DIGEST_BYTES: usize = 16;
-const HEX_CHARACTERS_PER_BYTE: usize = 2;
 const SAMPLE_ALIGNMENT_BYTES: u64 = 4 * 1024;
 const WHOLE_FILE_LIMIT: u64 = 4 * 1024 * 1024;
 const EDGE_SAMPLE: usize = 256 * 1024;
@@ -305,7 +300,7 @@ impl MediaInspector {
                 })
             }
             ProcessTerminal::Success(_) => {
-                parse_probe_document(path, size_bytes, report.stdout.as_bytes()).map_err(|error| {
+                parse_probe_document(size_bytes, report.stdout.as_bytes()).map_err(|error| {
                     MediaError::InvalidOutput {
                         detail: error.to_string(),
                         diagnostic: report.stderr_tail,
@@ -330,7 +325,7 @@ impl MediaInspector {
     }
 }
 
-fn parse_probe_document(path: &Path, size_bytes: u64, bytes: &[u8]) -> io::Result<VideoMeta> {
+fn parse_probe_document(size_bytes: u64, bytes: &[u8]) -> io::Result<VideoMeta> {
     let probe: ProbeDocument = serde_json::from_slice(bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     // All streams arrive in one probe; classify by codec_type. The first
@@ -380,13 +375,17 @@ fn parse_probe_document(path: &Path, size_bytes: u64, bytes: &[u8]) -> io::Resul
         "vp9" => VideoCodec::Vp9,
         _ => VideoCodec::Other(codec_name),
     };
-    let container = if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(OsStr::new("mkv")))
-    {
+    let name = format.format_name;
+    if name.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "media format name is empty",
+        ));
+    }
+    let container = if name.split(',').any(|alias| alias == "matroska") {
         MediaContainer::Matroska
     } else {
-        MediaContainer::Other(format.format_name.unwrap_or_default())
+        MediaContainer::Other(name)
     };
     Ok(VideoMeta {
         codec,
@@ -495,8 +494,7 @@ fn sampled_identity(
         return Err(MediaError::ChangedDuringSampling);
     }
     let size = expected.size;
-    let mut digest = Blake2bVar::new(DIGEST_BYTES)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+    let mut digest = Blake2b128::default();
     digest.update(CONTENT_KEY_SCHEMA);
     digest.update(&size.to_le_bytes());
     digest.update(&header.duration_ms.to_le_bytes());
@@ -541,7 +539,10 @@ fn sampled_identity(
         return Err(MediaError::ChangedDuringSampling);
     }
     let artifact = ArtifactIdentity {
-        content_key: ContentKey(finalize_hex(digest, CONTENT_KEY_TEXT_PREFIX)?),
+        content_key: ContentKey(format!(
+            "{CONTENT_KEY_TEXT_PREFIX}{:x}",
+            digest.finalize_fixed()
+        )),
         destructive: after_path.destructive,
     };
     Ok((artifact, after_path.changed_ns))
@@ -563,19 +564,21 @@ fn codec_header(codec: &VideoCodec) -> &str {
 /// here so enqueue facts and claim-time observations agree.
 pub fn path_hash(path: &Path) -> io::Result<PathHash> {
     let canonical = std::fs::canonicalize(path)?;
-    hash_native_path(&canonical)
+    Ok(hash_native_path(&canonical))
 }
 
-pub(crate) fn hash_native_path(path: &Path) -> io::Result<PathHash> {
-    let mut digest = Blake2bVar::new(DIGEST_BYTES)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+pub(crate) fn hash_native_path(path: &Path) -> PathHash {
+    let mut digest = Blake2b128::default();
     digest.update(PATH_HASH_SCHEMA);
     update_native_path(&mut digest, path);
-    Ok(PathHash(finalize_hex(digest, PATH_HASH_TEXT_PREFIX)?))
+    PathHash(format!(
+        "{PATH_HASH_TEXT_PREFIX}{:x}",
+        digest.finalize_fixed()
+    ))
 }
 
 #[cfg(unix)]
-fn update_native_path(digest: &mut Blake2bVar, path: &Path) {
+fn update_native_path(digest: &mut Blake2b128, path: &Path) {
     use std::os::unix::ffi::OsStrExt as _;
 
     digest.update(b"unix\0");
@@ -583,7 +586,7 @@ fn update_native_path(digest: &mut Blake2bVar, path: &Path) {
 }
 
 #[cfg(windows)]
-fn update_native_path(digest: &mut Blake2bVar, path: &Path) {
+fn update_native_path(digest: &mut Blake2b128, path: &Path) {
     use std::os::windows::ffi::OsStrExt as _;
 
     digest.update(b"windows\0");
@@ -593,29 +596,15 @@ fn update_native_path(digest: &mut Blake2bVar, path: &Path) {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn update_native_path(digest: &mut Blake2bVar, path: &Path) {
+fn update_native_path(digest: &mut Blake2b128, path: &Path) {
     digest.update(b"other\0");
     digest.update(path.as_os_str().as_encoded_bytes());
-}
-
-fn finalize_hex(digest: Blake2bVar, prefix: &str) -> io::Result<String> {
-    let mut bytes = [0_u8; DIGEST_BYTES];
-    digest
-        .finalize_variable(&mut bytes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
-    let mut encoded = String::with_capacity(prefix.len() + bytes.len() * HEX_CHARACTERS_PER_BYTE);
-    encoded.push_str(prefix);
-    for byte in bytes {
-        use std::fmt::Write as _;
-        write!(&mut encoded, "{byte:02x}").map_err(|error| io::Error::other(error.to_string()))?;
-    }
-    Ok(encoded)
 }
 
 const READ_BUFFER_BYTES: usize = 32 * 1024;
 
 fn hash_region(
-    digest: &mut Blake2bVar,
+    digest: &mut Blake2b128,
     file: &mut std::fs::File,
     offset: u64,
     length: usize,
@@ -773,7 +762,7 @@ struct ProbeSideData {
 #[derive(Deserialize)]
 struct ProbeFormat {
     duration: Option<String>,
-    format_name: Option<String>,
+    format_name: String,
 }
 
 fn deserialize_optional_i16<'de, D>(deserializer: D) -> Result<Option<i16>, D::Error>
@@ -844,7 +833,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
     fn ph2_distinguishes_non_unicode_paths_that_render_identically() {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt as _, path::PathBuf};
 
@@ -852,8 +840,8 @@ mod tests {
         let second = PathBuf::from(OsString::from_vec(b"/videos/movie-\x81.mkv".to_vec()));
         assert_eq!(first.to_string_lossy(), second.to_string_lossy());
 
-        let first_hash = hash_native_path(&first).expect("first native path hash");
-        let second_hash = hash_native_path(&second).expect("second native path hash");
+        let first_hash = hash_native_path(&first);
+        let second_hash = hash_native_path(&second);
         assert!(first_hash.0.starts_with("ph2:"));
         assert_ne!(first_hash, second_hash);
     }
@@ -880,17 +868,41 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
     fn ph2_hashes_windows_wide_units_without_lossy_conversion() {
         use std::{ffi::OsString, os::windows::ffi::OsStringExt as _, path::PathBuf};
 
         let first = PathBuf::from(OsString::from_wide(&[0x0043, 0x003a, 0x005c, 0xd800]));
         let second = PathBuf::from(OsString::from_wide(&[0x0043, 0x003a, 0x005c, 0xd801]));
         assert_eq!(first.to_string_lossy(), second.to_string_lossy());
-        assert_ne!(
-            hash_native_path(&first).expect("first native path hash"),
-            hash_native_path(&second).expect("second native path hash")
+        assert_ne!(hash_native_path(&first), hash_native_path(&second));
+    }
+
+    #[test]
+    fn format_aliases_are_exact_and_required() -> std::io::Result<()> {
+        let probe = |format| {
+            let document = serde_json::json!({
+                "streams": [{"codec_type":"video","codec_name":"av1","width":16,"height":9}],
+                "format": format,
+            });
+            super::parse_probe_document(42, &serde_json::to_vec(&document)?)
+        };
+        for name in ["matroska", "webm,matroska"] {
+            assert_eq!(
+                probe(serde_json::json!({"duration":"1","format_name":name}))?.container,
+                MediaContainer::Matroska
+            );
+        }
+        assert_eq!(
+            probe(serde_json::json!({"duration":"1","format_name":"notmatroska"}))?.container,
+            MediaContainer::Other("notmatroska".into())
         );
+        for format in [
+            serde_json::json!({"duration":"1"}),
+            serde_json::json!({"duration":"1","format_name":" "}),
+        ] {
+            assert!(probe(format).is_err());
+        }
+        Ok(())
     }
 
     #[test]
@@ -902,8 +914,8 @@ mod tests {
         fs::rename(&path, directory.path().join("original.mkv"))?;
         fs::write(&path, b"other")?;
         let header = super::parse_probe_document(
-            &path, expected.size,
-            br#"{"streams":[{"codec_type":"video","codec_name":"av1","width":16,"height":9}],"format":{"duration":"1"}}"#,
+            expected.size,
+            br#"{"streams":[{"codec_type":"video","codec_name":"av1","width":16,"height":9}],"format":{"duration":"1","format_name":"matroska,webm"}}"#,
         )?;
         assert!(matches!(
             sampled_identity(
