@@ -6,7 +6,7 @@ use std::{
 use crfty_core::RunId;
 use crfty_engine::{ab_av1::Telemetry, job::CancellationSource};
 
-use super::media::TransferProgress;
+use super::{Settlement, media::TransferProgress};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WorkerShutdown {
@@ -68,6 +68,7 @@ pub struct WorkerLifecycle {
 struct State {
     snapshot: WorkerSnapshot,
     transfer: Option<Arc<TransferProgress>>,
+    upload_error: Option<WorkerFailure>,
 }
 
 impl State {
@@ -80,13 +81,13 @@ impl State {
         }
     }
 
-    fn failure(&mut self, message: &str) {
-        self.snapshot.failure = Some(WorkerFailure {
+    fn failure(&self, message: &str) -> WorkerFailure {
+        WorkerFailure {
             run: self.snapshot.run,
             phase: self.snapshot.phase,
             progress: self.progress(),
             message: message.to_owned(),
-        });
+        }
     }
 
     fn set_phase(&mut self, phase: WorkerPhase) {
@@ -168,7 +169,22 @@ impl WorkerLifecycle {
     }
 
     pub(super) fn failure(&self, message: &str) {
-        self.lock().failure(message);
+        let mut state = self.lock();
+        state.snapshot.failure = Some(state.failure(message));
+    }
+
+    // The receipt may be lost after the server has already committed the file.
+    pub(super) fn unconfirmed_upload(&self, message: String) {
+        let mut state = self.lock();
+        state.upload_error = Some(state.failure(&message));
+    }
+
+    pub(super) fn settled(&self, settlement: Settlement) {
+        let mut state = self.lock();
+        let failure = state.upload_error.take();
+        if settlement == Settlement::Rejected && failure.is_some() {
+            state.snapshot.failure = failure;
+        }
     }
 
     pub(super) fn finished(&self, result: &Result<(), String>) {
@@ -179,13 +195,16 @@ impl WorkerLifecycle {
                 state.set_phase(WorkerPhase::Stopped);
             }
             Err(error) => {
-                if !state
-                    .snapshot
-                    .failure
-                    .as_ref()
-                    .is_some_and(|failure| failure.run == state.snapshot.run)
+                let run = state.snapshot.run;
+                if let Some(failure) = &mut state.snapshot.failure
+                    && failure.run == run
                 {
-                    state.failure(error);
+                    if failure.message != *error {
+                        failure.message.push(' ');
+                        failure.message.push_str(error);
+                    }
+                } else {
+                    state.snapshot.failure = Some(state.failure(error));
                 }
                 state.set_phase(WorkerPhase::Failed);
             }
@@ -194,5 +213,37 @@ impl WorkerLifecycle {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::worker::SETTLEMENT_UNKNOWN;
+
+    #[test]
+    fn a_lost_upload_receipt_defers_to_settlement() {
+        for result in [Some(Settlement::Accepted), Some(Settlement::Rejected), None] {
+            let lifecycle = WorkerLifecycle::default();
+            lifecycle.assigned(RunId(4));
+            lifecycle.transfer(WorkerPhase::Uploading);
+            lifecycle.unconfirmed_upload("Receipt lost.".into());
+            lifecycle.phase(WorkerPhase::Settling);
+            assert!(lifecycle.snapshot().failure.is_none());
+            if let Some(status) = result {
+                lifecycle.settled(status);
+            } else {
+                lifecycle.finished(&Err(SETTLEMENT_UNKNOWN.into()));
+            }
+            let failure = lifecycle.snapshot().failure;
+            assert_eq!(
+                failure.as_ref().map(|f| (f.phase, f.message.as_str())),
+                match result {
+                    Some(Settlement::Rejected) => Some((WorkerPhase::Uploading, "Receipt lost.")),
+                    None => Some((WorkerPhase::Settling, SETTLEMENT_UNKNOWN)),
+                    _ => None,
+                }
+            );
+        }
     }
 }

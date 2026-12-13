@@ -223,7 +223,9 @@ impl Worker {
             if matches!(outcome, Outcome::Encoded { .. }) {
                 // The upload itself delivers the encode result. Never replay it
                 // or release scratch based on a transport receipt alone.
-                if self.await_settlement(step, &mut shutdown)? == Settlement::Accepted {
+                let settlement = self.await_settlement(step, &mut shutdown)?;
+                self.lifecycle.settled(settlement);
+                if settlement == Settlement::Accepted {
                     previous = Some(step);
                     close(&mut workspace)?;
                     continue;
@@ -471,7 +473,7 @@ impl Worker {
             ) {
                 tracing::warn!(%error, "Checking candidate settlement after upload failure");
                 if !cancel.is_cancelled() && !self.lifecycle.stop.token().is_cancelled() {
-                    self.lifecycle.failure(&error);
+                    self.lifecycle.unconfirmed_upload(error);
                 }
             }
         }
