@@ -45,39 +45,72 @@ impl Profile {
         Self::load(&root()?.join("server.json"))
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn load_libraries() -> Result<crfty_engine::libraries::Libraries, String> {
+        use crfty_engine::libraries::Libraries;
+        use std::collections::BTreeMap;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Config {
+            inputs: BTreeMap<String, PathBuf>,
+            outputs: BTreeMap<String, PathBuf>,
+        }
+        let path = root()?.join("libraries.json");
+        let invalid = "Check libraries.json and use distinct absolute server folders.";
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Libraries::default());
+            }
+            Ok(metadata) if metadata.is_file() => {}
+            _ => return Err(invalid.to_owned()),
+        }
+        let bytes = profile_bytes(&path)?;
+        let config: Config = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+        Libraries::restricted(config.inputs, config.outputs).map_err(|error| {
+            tracing::error!(kind = ?error.kind(), "Invalid server library roots");
+            invalid.to_owned()
+        })
+    }
+
     pub fn load_client(name: &str) -> Result<Self, String> {
         let filename = client_filename(name)?;
         Self::load(&root()?.join("connections").join(filename))
     }
 
     fn load(path: &Path) -> Result<Self, String> {
-        let entry = fs::symlink_metadata(path).map_err(|_| UNREADABLE_PROFILE)?;
-        if !entry.is_file() {
-            return Err(UNREADABLE_PROFILE.into());
-        }
-        let file = File::open(path).map_err(|_| UNREADABLE_PROFILE)?;
-        let metadata = file.metadata().map_err(|_| UNREADABLE_PROFILE)?;
-        if !metadata.is_file() || metadata.len() > PROFILE_LIMIT {
-            return Err(INVALID_PROFILE.into());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if metadata.permissions().mode() & 0o077 != 0 {
-                return Err("Restrict the connection profile to its owner with chmod 600.".into());
-            }
-        }
-        // A parser diagnostic can contain the unknown field or its value.
-        let mut bytes = Vec::new();
-        file.take(PROFILE_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| UNREADABLE_PROFILE)?;
-        if bytes.len() as u64 > PROFILE_LIMIT {
-            return Err(INVALID_PROFILE.into());
-        }
+        let bytes = profile_bytes(path)?;
         let profile: StoredProfile = serde_json::from_slice(&bytes).map_err(|_| INVALID_PROFILE)?;
         Self::new(profile.port, profile.token)
     }
+}
+
+fn profile_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let entry = fs::symlink_metadata(path).map_err(|_| UNREADABLE_PROFILE)?;
+    if !entry.is_file() {
+        return Err(UNREADABLE_PROFILE.into());
+    }
+    let file = File::open(path).map_err(|_| UNREADABLE_PROFILE)?;
+    let metadata = file.metadata().map_err(|_| UNREADABLE_PROFILE)?;
+    if !metadata.is_file() || metadata.len() > PROFILE_LIMIT {
+        return Err(INVALID_PROFILE.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err("Restrict the connection profile to its owner with chmod 600.".into());
+        }
+    }
+    // A parser diagnostic can contain the unknown field or its value.
+    let mut bytes = Vec::new();
+    file.take(PROFILE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| UNREADABLE_PROFILE)?;
+    if bytes.len() as u64 > PROFILE_LIMIT {
+        return Err(INVALID_PROFILE.into());
+    }
+
+    Ok(bytes)
 }
 
 fn root() -> Result<PathBuf, String> {

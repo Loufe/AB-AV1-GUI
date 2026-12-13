@@ -8,11 +8,7 @@ use crfty_core::{
     ItemOutcome, JobAction, OutputDelta, OutputState, QueueItemState, RunId, WorkerCommand, fold,
 };
 
-use crate::{
-    driver::CommandSender,
-    job::Cancellation,
-    output::{MediaArtifactInspector, OutputManager},
-};
+use crate::{driver::CommandSender, job::Cancellation, output::OutputManager};
 
 use super::{require_accepted, source::source_failure};
 use crate::clock::now_millis;
@@ -51,10 +47,8 @@ pub(super) fn recover_startup(
     mut state: DurableState,
 ) -> DurableState {
     let can_probe = ffprobe.is_some();
-    let manager = OutputManager::new(MediaArtifactInspector::for_recovery(
-        ffprobe,
-        cancellation.clone(),
-    ));
+    let manager =
+        OutputManager::for_media(ffprobe, cancellation.clone(), commands.libraries.clone());
     let active: Vec<_> = state
         .queue
         .iter()

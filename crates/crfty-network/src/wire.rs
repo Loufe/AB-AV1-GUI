@@ -10,7 +10,18 @@ pub const PAGE_SIZE: u64 = 50;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    View { offset: u64 },
+    View {
+        offset: u64,
+    },
+    Browse {
+        role: Role,
+        directory: Option<FileRef>,
+        offset: u64,
+    },
+    Add {
+        source: FileRef,
+        destination: FileRef,
+    },
     Start,
     Drain,
 }
@@ -19,6 +30,13 @@ pub enum Request {
 #[serde(rename_all = "snake_case")]
 pub enum Response {
     View(QueueView),
+    Listing(Listing),
+    Added {
+        added: u32,
+        skipped: u32,
+        unpersistable: u32,
+    },
+    FileError(FileError),
     Accepted,
     Rejected,
     Unknown,
@@ -127,5 +145,47 @@ impl From<&QueueItemState> for Status {
                 ItemOutcome::Failed(_) => Self::Failed,
             },
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Input,
+    Output,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRef(pub String);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub name: String,
+    pub id: FileRef,
+    pub directory: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listing {
+    pub offset: u64,
+    pub total: u64,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileError {
+    Expired,
+    Denied,
+    Unavailable,
+}
+
+impl std::fmt::Display for FileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Expired => "Selection expired. Choose the server folder again.",
+            Self::Denied => "Access denied. Check the server library permissions.",
+            Self::Unavailable => "Cannot open the selection. Refresh the server folder.",
+        })
     }
 }

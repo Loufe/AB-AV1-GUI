@@ -192,7 +192,29 @@ pub(super) fn run_session(
         // Opened before the claim-time probe so a Force Stop that lands while
         // ffprobe is reading the input terminates it like any other run work.
         let run = cancellation.begin_run(run_id);
-        let observation = match inspector.observe(&reserved.input, run.probes()) {
+        let input = match commands.libraries.reserve(&reserved) {
+            Ok(input) => input,
+            Err(error) => {
+                tracing::warn!(%error, "Could not authorize server library paths");
+                require_accepted(
+                    "reject inaccessible server paths",
+                    commands.submit(Command::Worker(WorkerCommand::AbandonReservation {
+                        item_id: reserved.item_id,
+                        claim_id,
+                        run_id,
+                        at: now_millis(),
+                        disposition: crfty_core::ReservationDisposition::Failed(
+                            crfty_core::FailureFacts::new(
+                                crfty_core::FailureKind::OutputPrepare,
+                                "Check the server library paths and permissions.",
+                            ),
+                        ),
+                    })),
+                )?;
+                continue;
+            }
+        };
+        let observation = match inspector.observe(&input.path, run.probes()) {
             Ok(observation) => Some(Box::new(observation)),
             Err(MediaError::Cancelled) => None,
             Err(error) => {
@@ -250,7 +272,15 @@ pub(super) fn run_session(
                 at: now_millis(),
             })),
         )?;
-        process_job(commands, runtime, tools, &run, &job, input_duration_ms)?;
+        process_job(
+            commands,
+            runtime,
+            tools,
+            &run,
+            &job,
+            &input.path,
+            input_duration_ms,
+        )?;
     }
     require_accepted(
         "finish worker session",
@@ -264,13 +294,14 @@ fn process_job(
     tools: &MediaTools,
     run: &RunScope<'_>,
     job: &ClaimedJob,
+    input: &std::path::Path,
     input_duration_ms: Option<u64>,
 ) -> Result<(), String> {
     let mut tracker = PhaseTracker::new();
     let scratch = std::env::temp_dir();
     let services = JobServices {
         commands,
-        media: MediaRun::direct(runtime, tools, &job.spec.input, &scratch),
+        media: MediaRun::direct(runtime, tools, input, &scratch),
         tools,
         run,
         input_duration_ms,

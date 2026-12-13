@@ -349,6 +349,7 @@ mod tests {
             config.clone(),
             None,
             SleepPolicy::Allow,
+            Default::default(),
             move || {
                 let _ = notify.send(());
             },
@@ -360,6 +361,7 @@ mod tests {
                 config.clone(),
                 Some(&second_log_dir),
                 SleepPolicy::Allow,
+                Default::default(),
                 || {}
             ),
             Err(crfty_engine::coordinator::EngineStartError::AlreadyRunning { .. })

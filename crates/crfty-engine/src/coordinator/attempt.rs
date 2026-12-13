@@ -1,10 +1,7 @@
 //! One supervised operation at a time. Cancellation remains registered until
 //! the adapter has settled its process tree and returned a terminal report.
 
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use super::{
     session::{JobServices, PhaseTracker, publish_phase},
@@ -25,13 +22,18 @@ const ADAPTER_REPORT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 impl JobServices<'_> {
     pub(super) fn encode_attempt(
         self,
-        staging: &Path,
+        transaction: &crfty_core::OutputTransaction,
         attempt: EncodeAttempt,
         tracker: &mut PhaseTracker,
     ) -> Result<JobReport<JobTerminal<()>, AdapterTelemetry>, FailureFacts> {
+        let staging = self
+            .commands
+            .libraries
+            .tool_output(transaction)
+            .map_err(|error| FailureFacts::new(FailureKind::EncodeStart, error.to_string()))?;
         let handle = self
             .media
-            .encode(staging, attempt)
+            .encode(&staging.path, attempt)
             .map_err(|error| FailureFacts::new(FailureKind::EncodeStart, error.to_string()))?;
         publish_phase(self.commands, self.run.id(), tracker, JobPhase::Encoding);
         self.monitor(

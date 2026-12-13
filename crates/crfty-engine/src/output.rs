@@ -19,6 +19,7 @@ const STAGING_PART_SUFFIX: &str = ".part";
 use crate::{
     filesystem::sync_parent as sync_parent_directory,
     job::Cancellation,
+    libraries::{Libraries, PinnedPath},
     media::{MediaError, MediaInspector, destructive_identity},
     process_supervisor::BoundedOutput,
 };
@@ -117,11 +118,21 @@ impl std::error::Error for OutputError {
 
 pub struct OutputManager<I> {
     inspector: I,
+    libraries: Libraries,
 }
 
 impl<I: ArtifactInspector> OutputManager<I> {
     pub fn new(inspector: I) -> Self {
-        Self { inspector }
+        Self {
+            inspector,
+            libraries: Libraries::default(),
+        }
+    }
+
+    fn entry(&self, path: &Path) -> Result<PinnedPath, OutputError> {
+        self.libraries
+            .output_entry(path)
+            .map_err(|error| OutputError::new("cannot open output directory", error))
     }
 
     /// Plans an output transaction without touching the filesystem beyond
@@ -160,6 +171,9 @@ impl<I: ArtifactInspector> OutputManager<I> {
         transaction
             .validate_replacement()
             .map_err(OutputError::IdentityMismatch)?;
+        self.libraries
+            .validate_transaction(&transaction)
+            .map_err(|error| OutputError::new("output denied", error))?;
         Ok(transaction)
     }
 
@@ -173,16 +187,24 @@ impl<I: ArtifactInspector> OutputManager<I> {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid output state"),
             ));
         }
+        let entry = self.entry(&transaction.staging)?;
         let staging_file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&transaction.staging)
+            .open(&entry.path)
             .map_err(|error| {
                 OutputError::new("failed to create staging file exclusively", error)
             })?;
         staging_file
             .sync_all()
             .map_err(|error| OutputError::new("failed to synchronize new staging file", error))?;
+        #[cfg(target_os = "linux")]
+        if self.libraries.restricted_mode() {
+            let metadata = staging_file.metadata().map_err(|error| {
+                OutputError::new("failed to inspect opened staging file", error)
+            })?;
+            return Ok(crate::media::unix_observation(&metadata).destructive);
+        }
         drop(staging_file);
         self.inspector
             .inspect_file(&transaction.staging)
@@ -199,10 +221,14 @@ impl<I: ArtifactInspector> OutputManager<I> {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid output state"),
             ));
         }
+        let pin = self
+            .libraries
+            .media(&transaction.staging)
+            .map_err(|error| OutputError::new("cannot pin output", error))?;
         let staging = OpenOptions::new()
             .read(true)
             .write(true)
-            .open(&transaction.staging)
+            .open(&pin.path)
             .map_err(|error| OutputError::new("failed to open staging file", error))?;
         staging
             .sync_all()
@@ -253,10 +279,11 @@ impl<I: ArtifactInspector> OutputManager<I> {
             expected,
             "new staging file changed before journal acknowledgement",
         )?;
-        std::fs::remove_file(staging).map_err(|error| {
+        let entry = self.entry(staging)?;
+        std::fs::remove_file(&entry.path).map_err(|error| {
             OutputError::new("failed to remove unjournaled staging file", error)
         })?;
-        sync_parent(staging)
+        sync_parent(&entry.path)
     }
 
     pub fn abandon_intent(
@@ -366,6 +393,9 @@ impl<I: ArtifactInspector> OutputManager<I> {
         &self,
         transaction: &OutputTransaction,
     ) -> Result<Option<OutputDelta>, OutputError> {
+        self.libraries
+            .validate_transaction(transaction)
+            .map_err(|error| OutputError::new("output recovery denied", error))?;
         let facts = self.facts(transaction)?;
         let action = recover_output(transaction, &facts);
         self.execute(transaction, action)
@@ -399,10 +429,11 @@ impl<I: ArtifactInspector> OutputManager<I> {
                     )?;
                 }
                 require_identity(&self.inspector, &path, &expected, "staging file changed")?;
-                std::fs::remove_file(&path).map_err(|error| {
+                let entry = self.entry(&path)?;
+                std::fs::remove_file(&entry.path).map_err(|error| {
                     OutputError::new("failed to remove abandoned staging file", error)
                 })?;
-                sync_parent(&path)?;
+                sync_parent(&entry.path)?;
                 Ok(Some(completion))
             }
             OutputRecoveryAction::Promote {
@@ -439,25 +470,27 @@ impl<I: ArtifactInspector> OutputManager<I> {
                         "destination changed before promotion",
                     )?;
                 }
+                let source = self.entry(&staging)?;
+                let destination = self.entry(&final_path)?;
                 if expected_final.is_none() {
                     let mut path =
-                        tempfile::TempPath::try_from_path(&staging).map_err(|error| {
+                        tempfile::TempPath::try_from_path(&source.path).map_err(|error| {
                             OutputError::new("failed to open staging path for publication", error)
                         })?;
                     // The ledger owns cleanup even if persistence fails.
                     path.disable_cleanup(true);
-                    path.persist_noclobber(&final_path).map_err(|error| {
+                    path.persist_noclobber(&destination.path).map_err(|error| {
                         OutputError::new(
                             "failed to publish output without overwriting",
                             error.error,
                         )
                     })?;
                 } else {
-                    std::fs::rename(&staging, &final_path).map_err(|error| {
+                    std::fs::rename(&source.path, &destination.path).map_err(|error| {
                         OutputError::new("failed to promote staging output", error)
                     })?;
                 }
-                sync_parent(&final_path)?;
+                sync_parent(&destination.path)?;
                 let final_identity =
                     self.inspector.verify_output(&final_path).map_err(|error| {
                         OutputError::new("promoted output verification failed", error)
@@ -538,9 +571,10 @@ impl<I: ArtifactInspector> OutputManager<I> {
                         },
                     }));
                 }
-                std::fs::remove_file(&path)
+                let entry = self.entry(&path)?;
+                std::fs::remove_file(&entry.path)
                     .map_err(|error| OutputError::new("failed to retire original", error))?;
-                sync_parent(&path)?;
+                sync_parent(&entry.path)?;
                 Ok(Some(OutputDelta::OriginalRetired {
                     run_id: transaction.run_id,
                 }))
@@ -700,22 +734,29 @@ fn byte_artifact_identity(path: &Path) -> io::Result<ArtifactIdentity> {
 /// output-verification probes as well as its encode.
 #[derive(Debug, Clone)]
 pub(crate) struct MediaArtifactInspector {
+    libraries: Libraries,
     media: Option<MediaInspector>,
     cancellation: Cancellation,
 }
 
-impl MediaArtifactInspector {
-    pub(crate) fn new(ffprobe: PathBuf, cancellation: Cancellation) -> Self {
-        Self::for_recovery(Some(ffprobe), cancellation)
-    }
-
-    pub(crate) fn for_recovery(ffprobe: Option<PathBuf>, cancellation: Cancellation) -> Self {
+impl OutputManager<MediaArtifactInspector> {
+    pub(crate) fn for_media(
+        ffprobe: Option<PathBuf>,
+        cancellation: Cancellation,
+        libraries: Libraries,
+    ) -> Self {
         Self {
-            media: ffprobe.map(MediaInspector::new),
-            cancellation,
+            inspector: MediaArtifactInspector {
+                media: ffprobe.map(MediaInspector::new),
+                cancellation,
+                libraries: libraries.clone(),
+            },
+            libraries,
         }
     }
+}
 
+impl MediaArtifactInspector {
     fn media(&self) -> Result<&MediaInspector, MediaError> {
         self.media
             .as_ref()
@@ -725,15 +766,19 @@ impl MediaArtifactInspector {
 
 impl ArtifactInspector for MediaArtifactInspector {
     fn inspect_file(&self, path: &Path) -> io::Result<DestructiveIdentity> {
-        destructive_identity(path)
+        destructive_identity(&self.libraries.media(path)?.path)
     }
 
     fn inspect_media(&self, path: &Path) -> Result<ArtifactIdentity, MediaError> {
-        self.media()?.inspect_artifact(path, &self.cancellation)
+        self.media()?
+            .inspect_artifact(&self.libraries.media(path)?.path, &self.cancellation)
     }
 
     fn verify_output(&self, path: &Path) -> Result<ArtifactIdentity, MediaError> {
-        self.media()?
-            .verify_av1(path, MIN_VERIFIED_OUTPUT_SIZE, &self.cancellation)
+        self.media()?.verify_av1(
+            &self.libraries.media(path)?.path,
+            MIN_VERIFIED_OUTPUT_SIZE,
+            &self.cancellation,
+        )
     }
 }

@@ -125,6 +125,7 @@ enum DriverCommand {
     },
     QueuePaths {
         files: Vec<crate::scan::ScannedFile>,
+        destination: Option<std::path::PathBuf>,
         operation: crfty_core::Operation,
         intent: crfty_core::AnalysisIntent,
     },
@@ -202,6 +203,7 @@ impl DriverCommand {
             | Self::History(_) => Err("command requires the driver"),
             Self::QueuePaths {
                 files,
+                destination,
                 operation,
                 intent,
             } => {
@@ -215,8 +217,18 @@ impl DriverCommand {
                             timestamp_reliability: file.timestamp_reliability,
                             operation,
                             intent,
-                            output_target: state.settings.output.target(file.source_root)?,
-                            overwrite: crfty_core::OverwriteDecision::FollowSettings,
+                            output_target: match &destination {
+                                Some(directory) => crfty_core::OutputTarget::SeparateFolder {
+                                    directory: directory.clone(),
+                                    source_root: file.source_root,
+                                },
+                                None => state.settings.output.target(file.source_root)?,
+                            },
+                            overwrite: if destination.is_some() {
+                                crfty_core::OverwriteDecision::Deny
+                            } else {
+                                crfty_core::OverwriteDecision::FollowSettings
+                            },
                         })
                     })
                     .collect::<Result<Vec<_>, &'static str>>()?;
@@ -268,6 +280,7 @@ struct DriverPersistence {
 
 #[derive(Clone)]
 pub struct CommandSender {
+    pub(crate) libraries: crate::libraries::Libraries,
     sender: mpsc::SyncSender<Envelope>,
     telemetry: Arc<Mutex<BTreeMap<RunId, Telemetry>>>,
 }
@@ -334,11 +347,13 @@ impl CommandSender {
     pub(crate) fn enqueue_paths(
         &self,
         files: Vec<crate::scan::ScannedFile>,
+        destination: Option<std::path::PathBuf>,
         operation: crfty_core::Operation,
         intent: crfty_core::AnalysisIntent,
     ) -> Result<Reply, SubmitError> {
         self.submit_driver(DriverCommand::QueuePaths {
             files,
+            destination,
             operation,
             intent,
         })
@@ -501,6 +516,7 @@ impl DriverHandle {
             })?;
         Ok(Self {
             commands: CommandSender {
+                libraries: Default::default(),
                 sender: command_tx,
                 telemetry,
             },
@@ -1727,6 +1743,7 @@ mod tests {
                 Envelope {
                     resources: Default::default(),
                     command: DriverCommand::QueuePaths {
+                        destination: None,
                         files: vec![crate::scan::ScannedFile {
                             path: "source/movie.mkv".into(),
                             path_hash: None,

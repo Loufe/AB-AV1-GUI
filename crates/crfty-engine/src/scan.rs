@@ -178,7 +178,7 @@ fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
         || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
 }
 
-fn is_discoverable_video(path: &Path, extensions: &BTreeSet<VideoExtension>) -> bool {
+pub(crate) fn is_discoverable_video(path: &Path, extensions: &BTreeSet<VideoExtension>) -> bool {
     !crate::output::is_staging_file(path)
         && path.extension().is_some_and(|extension| {
             extensions.iter().any(|candidate| {

@@ -19,6 +19,9 @@ subtle = { version = "2.6.1", default-features = false }
 tokio = { version = "1.49.0", default-features = false, features = ["net", "rt", "time"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+getrandom = "0.4.3"
+
 [dev-dependencies]
 tempfile = { version = "3.27.0", default-features = false }
 

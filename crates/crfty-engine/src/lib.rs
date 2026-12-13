@@ -13,6 +13,7 @@ pub mod driver;
 pub mod history_import;
 pub mod history_store;
 pub mod job;
+pub mod libraries;
 pub mod lock;
 pub mod logging;
 pub mod media;

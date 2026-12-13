@@ -9,15 +9,24 @@ use crfty_core::{
 
 use crate::media::{SourceObservation, source_observation};
 
-pub(super) fn assess_source(job: &ClaimedJob) -> SourceAssessment {
-    inspect_source(job).0
+pub(super) fn assess_source(
+    libraries: &crate::libraries::Libraries,
+    job: &ClaimedJob,
+) -> SourceAssessment {
+    inspect_source(libraries, job).0
 }
 
-fn inspect_source(job: &ClaimedJob) -> (SourceAssessment, Option<SourceObservation>) {
+fn inspect_source(
+    libraries: &crate::libraries::Libraries,
+    job: &ClaimedJob,
+) -> (SourceAssessment, Option<SourceObservation>) {
     let Some(source) = &job.spec.source else {
         return (SourceAssessment::Unassessable, None);
     };
-    match source_observation(&job.spec.input) {
+    match libraries
+        .input(&job.spec.input)
+        .and_then(|pin| source_observation(&pin.path))
+    {
         Ok(actual) => {
             let mut assessment = source.identity.assess_source(&actual.destructive);
             if assessment == SourceAssessment::Matched
@@ -45,10 +54,11 @@ pub(super) enum SearchBoundary {
 }
 
 pub(super) fn search_source_failure(
+    libraries: &crate::libraries::Libraries,
     job: &ClaimedJob,
     boundary: SearchBoundary,
 ) -> Option<FailureFacts> {
-    let (assessment, actual) = inspect_source(job);
+    let (assessment, actual) = inspect_source(libraries, job);
     let changes = match (assessment, job.spec.source.as_ref(), actual) {
         (SourceAssessment::PropertiesChanged, Some(expected), Some(actual)) => {
             source_property_changes(&expected.identity, expected.changed_ns, &actual)
