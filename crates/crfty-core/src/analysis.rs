@@ -123,6 +123,18 @@ pub struct AnalysisRow {
     pub display_path: AnalysisDisplayText,
 }
 
+impl AnalysisRow {
+    pub(crate) fn with_scan(&self, scan: AnalysisFileScan) -> Self {
+        Self {
+            id: self.id,
+            parent: self.parent,
+            entry: AnalysisRowEntry::File { scan },
+            display_name: self.display_name.clone(),
+            display_path: self.display_path.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnalysisActivity {
     Discovering,
