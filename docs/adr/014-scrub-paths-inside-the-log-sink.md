@@ -25,16 +25,18 @@ Log lines routinely embed file paths, and paths identify people. In V3, `tracing
 
 ## Decision outcome
 
-Chosen option: **one process-global sink that masks paths inside the write path**. The subscriber's layers are installed once. Everything a setting can alter (masking toggle, configured-folder placeholders, target directory, open file) lives behind one sink mutex. The driver loads the settings under the data-directory lock, then initializes the sink with the saved toggle. `reconfigure` runs only after a settings write durably succeeds. Directory changes open the new file before swapping, so a failure keeps the existing sink. Sink-internal failures report directly to stderr because emitting through `tracing` inside the write path would deadlock on the sink mutex.
+Chosen option: **one process-global sink that masks paths inside the write path**. The subscriber installs its layers once. The driver loads Settings under the data-directory lock and initializes the sink with the saved toggle. After a Settings write succeeds, the driver applies the masking toggle and folder placeholders. It opens the new file before switching directories, so a failed switch keeps the existing file sink and the next Settings write can retry. Sink failures report directly to stderr because emitting through `tracing` from the write path would re-enter the sink.
 
 The filter handles quoted structured path fields and common path and video filename patterns in free text. Unrecognized paths can remain. The hashes are unsalted and can link entries with candidate names. Settings describes the filter as masking recognized paths.
 
-Retroactive scrubbing (`scrub_log_files`) reuses the same filter under the sink lock. It closes the active file, atomically rewrites matching regular CRFty launch and rolled logs in the active folder, and reopens the active file in append mode. Already masked tokens stay intact on subsequent scrubs. The result counts examined, rewritten, and failed files.
+Retroactive scrubbing (`scrub_log_files`) takes a snapshot of the filter and active directory under the state lock. A separate file-operation lock serializes the scrub with appends, rotation, pruning, and directory switches. The scrub closes the active file, atomically rewrites matching regular CRFty launch and rolled logs, and reopens the active file in append mode. Already masked tokens stay intact on subsequent scrubs. The result counts examined, rewritten, and failed files.
+
+Stderr uses the state lock and receives each event before the file layer. While a scrub is running, threads that reach the file layer wait for it to finish.
 
 ### Consequences
 
 * Good: Both file and stderr output from the subscriber use the same filter
-* Good: No reload-handle plumbing; reconfiguration is one mutex-guarded update
+* Good: Settings changes apply without rebuilding subscriber layers
 * Good: V2 and V3 hashes are interchangeable, verified by frozen parity vectors
 * Bad: Every logged line pays a regex pass while anonymization is on
 * Bad: Global subscriber initialization is process-wide. Tests use an isolated subscriber and sink to exercise formatted writes and scrubbing
