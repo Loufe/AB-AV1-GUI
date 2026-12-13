@@ -1,4 +1,4 @@
-//! Seeds a disposable queue and checks the packaged desktop's persisted results.
+//! Prepares synthetic media and checks the packaged desktop's persisted results.
 
 use std::{
     error::Error,
@@ -25,6 +25,10 @@ use super::native_media::{generate_fixture, probe_codec};
 
 const INPUT: &str = "synthetic clip.mkv";
 const OUTPUT: &str = "synthetic clip_av1.mkv";
+const WORKFLOW_MEDIA: &str = "workflow media";
+const WORKFLOW_ANALYZE: &str = "Review.mkv";
+const WORKFLOW_INPUT: &str = "Conversion.mkv";
+const WORKFLOW_OUTPUT: &str = "Conversion_av1.mkv";
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
@@ -73,6 +77,22 @@ pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
             }
         },
         Some("verify" | "verify-headless") => verify(config, &data, mode == "verify-headless"),
+        Some("prepare-workflow") => {
+            let ffmpeg = next_path(&mut arguments)?;
+            let media = data.join(WORKFLOW_MEDIA);
+            fs::create_dir(&media)?;
+            generate_fixture(&ffmpeg, &media.join(WORKFLOW_ANALYZE))?;
+            fs::copy(media.join(WORKFLOW_ANALYZE), media.join(WORKFLOW_INPUT))?;
+            Ok(())
+        }
+        Some("verify-workflow") => {
+            let tools = ToolPathSettings {
+                ab_av1: Some(next_path(&mut arguments)?),
+                ffmpeg: Some(next_path(&mut arguments)?),
+                ffprobe: Some(next_path(&mut arguments)?),
+            };
+            verify_workflow(config, &data.join(WORKFLOW_MEDIA), &tools)
+        }
         _ => Err("unknown installed fixture mode".into()),
     }
 }
@@ -244,33 +264,132 @@ fn verify(config: EngineConfig, data: &Path, headless: bool) -> Result<(), Box<d
     if probe_codec(ffprobe, &output)? != "av1" {
         return Err("installed output is not AV1".into());
     }
-    let history = engine.history_reader().browse(PageRequest {
-        order: Order::Recorded,
-        direction: Direction::Ascending,
-        outcomes: Some(expected.iter().copied().collect()),
-        search: None,
-        after: None,
-        limit: expected.len() + 1,
-    })?;
-    let outcomes: Vec<_> = history
-        .entries
-        .iter()
-        .map(|entry| HistoryOutcome::of(&entry.observation))
-        .collect();
-    if outcomes != expected || history.entries.iter().any(|entry| entry.paths.is_some()) {
-        return Err(
-            format!("expected pathless History outcomes {expected:?}, got {outcomes:?}").into(),
-        );
-    }
+    let history = verify_history(&engine, expected)?;
     if headless {
         engine.shutdown()?;
         return Ok(());
     }
-    let [.., analysis, conversion] = history.entries.as_slice() else {
+    let [.., analysis, conversion] = history.as_slice() else {
         return Err("missing History results".into());
     };
-    let (Observation::Native(prediction), Observation::Native(native)) =
-        (&analysis.observation, &conversion.observation)
+    verify_prediction_and_measurement(
+        analysis,
+        conversion,
+        &snapshot.settings.tools,
+        &data.join(INPUT),
+        &output,
+    )?;
+    println!("Restored five outcomes, reused prediction and verified pathless History");
+    engine.shutdown()?;
+    Ok(())
+}
+
+fn verify_workflow(
+    config: EngineConfig,
+    media: &Path,
+    tools: &ToolPathSettings,
+) -> Result<(), Box<dyn Error>> {
+    let engine = EngineRuntime::start(config)?;
+    let DriverEvent::Snapshot(snapshot) = engine.events.recv_timeout(SNAPSHOT_TIMEOUT)? else {
+        return Err("no persisted workflow snapshot".into());
+    };
+    if &snapshot.settings.tools != tools {
+        return Err("Settings did not retain the three configured executable paths".into());
+    }
+    let [analyzed, converted] = snapshot.durable.queue.as_slice() else {
+        return Err("expected two queue entries added through Analysis".into());
+    };
+    let input = media.join(WORKFLOW_INPUT);
+    let output = media.join(WORKFLOW_OUTPUT);
+    if analyzed.input != media.join(WORKFLOW_ANALYZE)
+        || analyzed.state != QueueItemState::Finished(ItemOutcome::Analyzed)
+        || converted.input != input
+        || !matches!(
+            converted.state,
+            QueueItemState::Finished(ItemOutcome::Converted(EncodeCompletion::LiveEncode { .. }))
+        )
+    {
+        return Err("unexpected Analysis and conversion outcomes after restart".into());
+    }
+    let ffprobe = tools
+        .ffprobe
+        .as_deref()
+        .ok_or("missing configured ffprobe")?;
+    if probe_codec(ffprobe, &output)? != "av1" {
+        return Err("installed workflow output is not AV1".into());
+    }
+    let history = verify_history(
+        &engine,
+        &[HistoryOutcome::Analyzed, HistoryOutcome::Converted],
+    )?;
+    let [analysis, conversion] = history.as_slice() else {
+        return Err("missing installed workflow History results".into());
+    };
+    verify_prediction_and_measurement(analysis, conversion, tools, &input, &output)?;
+    engine.shutdown()?;
+    println!("Verified Settings, native AV1 output and prediction reuse across two pathless runs");
+    Ok(())
+}
+
+fn verify_history(
+    engine: &EngineRuntime,
+    expected: &[HistoryOutcome],
+) -> Result<Vec<Observation>, Box<dyn Error>> {
+    let reader = engine.history_reader();
+    let mut entries = Vec::new();
+    let mut after = None;
+    let mut previous_run = None;
+    let outcomes: std::collections::BTreeSet<_> = [
+        HistoryOutcome::Converted,
+        HistoryOutcome::Remuxed,
+        HistoryOutcome::NotWorthwhile,
+        HistoryOutcome::Analyzed,
+        HistoryOutcome::Failed,
+        HistoryOutcome::Stopped,
+        HistoryOutcome::Incomplete,
+    ]
+    .into_iter()
+    .collect();
+    for &outcome in expected {
+        let page = reader.browse(PageRequest {
+            order: Order::Recorded,
+            direction: Direction::Ascending,
+            outcomes: Some(outcomes.clone()),
+            search: None,
+            after: after.as_ref(),
+            limit: 1,
+        })?;
+        let [entry] = page.entries.as_slice() else {
+            return Err("expected one record in each bounded History page".into());
+        };
+        let Observation::Native(native) = &entry.observation else {
+            return Err("expected native installed History".into());
+        };
+        if page.matched != expected.len() as u64
+            || entry.paths.is_some()
+            || HistoryOutcome::of(&entry.observation) != outcome
+            || previous_run.is_some_and(|run| run >= native.run_id)
+        {
+            return Err(format!("invalid History observation for {outcome:?}").into());
+        }
+        previous_run = Some(native.run_id);
+        entries.push(entry.observation.clone());
+        after = page.next;
+        if after.is_some() != (entries.len() < expected.len()) {
+            return Err("unexpected continuation for installed History".into());
+        }
+    }
+    Ok(entries)
+}
+
+fn verify_prediction_and_measurement(
+    analysis: &Observation,
+    conversion: &Observation,
+    tools: &ToolPathSettings,
+    input: &Path,
+    output: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let (Observation::Native(prediction), Observation::Native(native)) = (analysis, conversion)
     else {
         return Err("expected native History evidence".into());
     };
@@ -283,9 +402,7 @@ fn verify(config: EngineConfig, data: &Path, headless: bool) -> Result<(), Box<d
     let EncodeMeasurement::Live { sizes, .. } = &encode.measurement else {
         return Err("expected measured output in History".into());
     };
-    let ab_av1 = snapshot
-        .settings
-        .tools
+    let ab_av1 = tools
         .ab_av1
         .as_deref()
         .ok_or("missing persisted ab-av1 path")?;
@@ -295,15 +412,10 @@ fn verify(config: EngineConfig, data: &Path, headless: bool) -> Result<(), Box<d
         || native.revisions.ab_av1 != executable_revision(ab_av1)?
         || native.revisions.ffmpeg.is_empty()
         || native.revisions.encoder != native.revisions.ffmpeg
-        || sizes.input != fs::metadata(data.join(INPUT))?.len()
+        || sizes.input != fs::metadata(input)?.len()
         || sizes.output != fs::metadata(output)?.len()
     {
         return Err("History is missing live search, tool provenance, or measured sizes".into());
     }
-    println!(
-        "Restored five outcomes, reused prediction and verified pathless History (FFmpeg {})",
-        native.revisions.ffmpeg
-    );
-    engine.shutdown()?;
     Ok(())
 }

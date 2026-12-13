@@ -8,6 +8,7 @@ param(
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 $ProgressPreference = "SilentlyContinue"
+. (Join-Path $PSScriptRoot "desktop-ui.ps1")
 
 $install = Join-Path $Root "installed"
 $data = Join-Path $Root "fresh data"
@@ -92,13 +93,13 @@ function Get-AppWindow($Process) {
     }
 }
 
-function Open-App([switch] $BlockSearch) {
+function Open-App([switch] $BlockSearch, [string] $DataDirectory = $data) {
     $start = [System.Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $appPath
     $start.WorkingDirectory = $package
     $start.UseShellExecute = $false
     $start.Environment["PATH"] = $emptyPath
-    $start.Environment["CRFTY_DATA_DIR"] = $data
+    $start.Environment["CRFTY_DATA_DIR"] = $DataDirectory
     foreach ($override in "CRFTY_AB_AV1", "CRFTY_FFMPEG", "CRFTY_FFPROBE") {
         $null = $start.Environment.Remove($override)
     }
@@ -106,13 +107,15 @@ function Open-App([switch] $BlockSearch) {
     [System.Diagnostics.Process]::Start($start)
 }
 
-function Wait-ForWriter($Process) {
+function Wait-ForWriter($Process, [string] $DataDirectory = $data) {
     Wait-ForWindow $Process
+    $writerDatabase = Join-Path $DataDirectory "history.db"
+    $writerSentinel = Join-Path $DataDirectory "crfty.sentinel"
     Wait-Until {
         !$Process.HasExited -and
-        (Test-Path -LiteralPath $database -PathType Leaf) -and
-        (Test-Path -LiteralPath $sentinel -PathType Leaf) -and
-        (Get-Content -LiteralPath $sentinel -Raw) -match "pid $($Process.Id)\s*$"
+        (Test-Path -LiteralPath $writerDatabase -PathType Leaf) -and
+        (Test-Path -LiteralPath $writerSentinel -PathType Leaf) -and
+        (Get-Content -LiteralPath $writerSentinel -Raw) -match "pid $($Process.Id)\s*$"
     } 30 "CRFty window and its writer in the data directory"
 }
 
@@ -133,10 +136,8 @@ function Send-AppKey($Process, [string] $Windows, [string] $Linux) {
 }
 
 function Save-AppImage($Process, [string] $Name) {
-    if (!$IsWindows) {
-        Start-Sleep -Milliseconds 350
-        /usr/bin/import -window (Get-AppWindow $Process) (Join-Path $results "$Name.png")
-    }
+    Start-Sleep -Milliseconds 350
+    Save-DesktopImage (Get-AppWindow $Process) (Join-Path $results "$Name.png")
 }
 
 function Close-App($Process) {
@@ -168,6 +169,107 @@ function Assert-CleanShutdown {
     }
 }
 
+function Set-PathClipboard([string] $Value) {
+    if ($IsWindows) {
+        Set-Clipboard -Value $Value
+    } else {
+        $clipboard = Join-Path $Root "clipboard.txt"
+        Set-Content -LiteralPath $clipboard -Value $Value -NoNewline -Encoding utf8NoBOM
+        xclip -selection clipboard $clipboard
+    }
+}
+
+function Get-WorkflowFolderDialog {
+    if ($IsWindows) {
+        $dialog = [DesktopInput]::FindWindow("#32770", "Choose folders to analyze")
+        if ($dialog -ne [IntPtr]::Zero) { return $dialog }
+    } else {
+        $PSNativeCommandUseErrorActionPreference = $false
+        xdotool search --onlyvisible --limit 1 --name '^Choose folders to analyze$'
+    }
+}
+
+function Select-WorkflowFolder([string] $Path, [string] $Capture) {
+    Wait-Until { Get-WorkflowFolderDialog } 15 "the native Analysis folder picker"
+    $dialog = Get-WorkflowFolderDialog
+    Set-PathClipboard $Path
+    if ($IsWindows) {
+        $null = [DesktopInput]::SetForegroundWindow($dialog)
+        $keyboard.SendKeys('%d')
+        $keyboard.SendKeys('^v')
+        $keyboard.SendKeys('{ENTER}')
+        Click-DesktopText $dialog 'Select Folder' $Capture
+    } else {
+        xdotool windowfocus $dialog key --clearmodifiers ctrl+l
+        $null = Wait-DesktopText $dialog 'Location:' $Capture
+        xdotool key --clearmodifiers ctrl+v
+        $null = Wait-DesktopText $dialog 'workflow media' $Capture
+        xdotool key --clearmodifiers Return
+        Start-Sleep -Milliseconds 500
+        if (Get-WorkflowFolderDialog) { Click-DesktopText $dialog '^Open$' $Capture }
+    }
+    Wait-Until { !(Get-WorkflowFolderDialog) } 10 "the native folder picker to accept the selection"
+}
+
+function Complete-InteractiveWorkflow($Process, [string] $DataDirectory, $Tools) {
+    $window = Get-AppWindow $Process
+    $capture = Join-Path $results "interactive-last.png"
+    $config = Join-Path $DataDirectory "config.json"
+    Send-AppKey $Process '^5' 'ctrl+5'
+    foreach ($missing in 'ab-av1', 'ffmpeg', 'probe') {
+        $null = Wait-DesktopText $window "$missing was not found on the search path" (Join-Path $results "interactive-missing-tools.png")
+    }
+    $null = Wait-DesktopText $window 'Installation guide' (Join-Path $results "interactive-missing-tools.png")
+
+    foreach ($tool in "ab_av1", "ffmpeg", "ffprobe") {
+        Click-DesktopText $window 'Search PATH' $capture
+        Set-PathClipboard $Tools[$tool]
+        Send-AppKey $Process '^v' 'ctrl+v'
+        Send-AppKey $Process '{ENTER}' 'Return'
+        Wait-Until {
+            (Test-Path -LiteralPath $config) -and
+            (Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).tools.$tool -eq $Tools[$tool]
+        } 10 "the $tool Settings edit to persist"
+    }
+    $null = Wait-DesktopText $window 'Checked when the queue starts' $capture
+    Click-DesktopText $window 'Files & output' $capture
+    Click-DesktopText $window 'Use hardware decoding when available' $capture
+    Click-DesktopText $window 'Privacy & data' $capture
+    Click-DesktopText $window 'Mask recognized file paths' $capture
+    Click-DesktopText $window 'Omit file paths from new History entries' $capture
+    Click-DesktopPrimary $window $capture
+    Wait-Until {
+        $saved = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+        $saved.privacy.anonymize_logs -and $saved.privacy.anonymize_history -and !$saved.hardware_decode
+    } 10 "the saved privacy and decoding preferences"
+
+    Send-AppKey $Process '^2' 'ctrl+2'
+    $null = Wait-DesktopText $window 'Find videos worth converting' $capture
+    Click-DesktopPrimary $window $capture
+    Select-WorkflowFolder (Join-Path $DataDirectory "workflow media") (Join-Path $results "interactive-picker.png")
+    $null = Wait-DesktopText $window '0 of 2 scanned' (Join-Path $results "interactive-discovered.png")
+    Click-DesktopPrimary $window $capture
+    $null = Wait-DesktopText $window '2 of 2 scanned' (Join-Path $results "interactive-scanned.png")
+    Click-DesktopText $window 'Review\.mkv' $capture
+    Click-DesktopText $window 'Analyze selected' $capture
+    $null = Wait-DesktopText $window 'Added 1 to the queue' $capture
+    Send-AppKey $Process '^1' 'ctrl+1'
+    Send-AppKey $Process '^{ENTER}' 'ctrl+Return'
+    $null = Wait-DesktopText $window '\bAnalyzed\b' $capture 180
+
+    Send-AppKey $Process '^5' 'ctrl+5'
+    Click-DesktopText $window 'Media tools' $capture
+    $null = Wait-DesktopText $window '\bVerified\b' (Join-Path $results "interactive-verified-tools.png")
+    Send-AppKey $Process '^2' 'ctrl+2'
+    $null = Wait-DesktopText $window 'Predicted output' (Join-Path $results "interactive-prediction.png")
+    Click-DesktopText $window 'Conversion\.mkv' $capture
+    Click-DesktopPrimary $window $capture
+    $null = Wait-DesktopText $window 'Added 1 to the queue' $capture
+    Send-AppKey $Process '^1' 'ctrl+1'
+    Send-AppKey $Process '^{ENTER}' 'ctrl+Return'
+    $null = Wait-DesktopText $window '\bConverted\b' $capture 180
+}
+
 $app = $null
 $second = $null
 try {
@@ -190,6 +292,20 @@ try {
         bash (Join-Path $PSScriptRoot "accept-headless.sh") $appPath $fixture (Join-Path $Root "headless data") $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
         bash (Join-Path $PSScriptRoot "accept-remote.sh") $appPath $fixture (Join-Path $Root "remote data") $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
     }
+    $workflowData = Join-Path $Root "interactive data"
+    New-Item -ItemType Directory -Path $workflowData | Out-Null
+    & $fixture installed-desktop prepare-workflow $workflowData $tools.ffmpeg
+    $app = Open-App -DataDirectory $workflowData
+    Wait-ForWriter $app $workflowData
+    Complete-InteractiveWorkflow $app $workflowData $tools
+    Close-App $app
+    $app = Open-App -DataDirectory $workflowData
+    Wait-ForWriter $app $workflowData
+    Send-AppKey $app '^3' 'ctrl+3'
+    $null = Wait-DesktopText (Get-AppWindow $app) '2 records' (Join-Path $results "interactive-restored-history.png")
+    Close-App $app
+    & $fixture installed-desktop verify-workflow $workflowData $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
+
     & $fixture installed-desktop seed $data $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
     # A heartbeat proves the search and its descendant are both running.
     $app = Open-App -BlockSearch
@@ -235,7 +351,7 @@ try {
         throw "Expected masked paths in the installed application's synthetic logs"
     }
 } catch {
-    if (!$IsWindows -and $null -ne $app -and !$app.HasExited) {
+    if ($null -ne $app -and !$app.HasExited) {
         try { Save-AppImage $app "failure" } catch { Write-Warning "Could not capture the failed window: $_" }
     }
     throw
