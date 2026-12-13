@@ -1,4 +1,4 @@
-//! Each HTTP/1 connection carries one controller exchange. There is no
+//! Each HTTP/1 connection carries one exchange. There is no
 //! connection pool, environment proxy, redirect or automatic request retry.
 
 use std::{convert::Infallible, fmt, sync::Arc, time::Duration};
@@ -23,6 +23,10 @@ use tokio::{
 };
 
 use crate::{Profile, wire};
+
+mod media;
+mod worker;
+pub use worker::run_worker;
 
 const CONTROLLER_PATH: &str = "/controller/v1";
 const JSON: &str = "application/json";
@@ -49,7 +53,7 @@ impl fmt::Display for RequestError {
             }
             Self::Unauthorized => "Connection refused. Check the profile token.",
             Self::Incompatible => {
-                "Incompatible controller response. Check the port and CRFty versions."
+                "Incompatible coordinator response. Check the port and CRFty versions."
             }
         })
     }
@@ -62,7 +66,7 @@ fn runtime() -> Result<Runtime, String> {
         .enable_io()
         .enable_time()
         .build()
-        .map_err(|_| "Cannot start the controller transport.".into())
+        .map_err(|_| "Cannot start the HTTP transport.".into())
 }
 
 pub struct Client {
@@ -81,14 +85,27 @@ impl Client {
     /// Perform exactly one blocking exchange on a desktop worker. After a
     /// missing mutation reply, read a fresh view before offering another action.
     pub fn request(&self, request: wire::Request) -> Result<wire::Response, RequestError> {
-        self.runtime.block_on(self.exchange(request))
+        let reply = self.json(CONTROLLER_PATH, &request)?;
+        validate_response(&request, reply)
     }
 
-    async fn exchange(&self, request: wire::Request) -> Result<wire::Response, RequestError> {
+    fn json<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        request: &impl serde::Serialize,
+    ) -> Result<T, RequestError> {
+        self.runtime.block_on(self.exchange(path, request))
+    }
+
+    async fn exchange<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        request: &impl serde::Serialize,
+    ) -> Result<T, RequestError> {
         use RequestError::{Incompatible, Unavailable};
 
-        let payload = serde_json::to_vec(&request).map_err(|_| Incompatible)?;
-        let message = Request::post(CONTROLLER_PATH)
+        let payload = serde_json::to_vec(request).map_err(|_| Incompatible)?;
+        let message = Request::post(path)
             .header(HOST, self.profile.address.to_string())
             .header(AUTHORIZATION, self.profile.authorization.clone())
             .header(CONTENT_TYPE, JSON)
@@ -114,7 +131,7 @@ impl Client {
                 .send_request(message)
                 .await
                 .map_err(|_| Unavailable)?;
-            read_response(&request, response).await
+            read_response(response).await
         })
         .await;
         driver.abort();
@@ -122,10 +139,9 @@ impl Client {
     }
 }
 
-async fn read_response(
-    request: &wire::Request,
+async fn read_response<T: serde::de::DeserializeOwned>(
     response: Response<Incoming>,
-) -> Result<wire::Response, RequestError> {
+) -> Result<T, RequestError> {
     use RequestError::{Incompatible, Unauthorized, Unavailable};
     match response.status() {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(Unauthorized),
@@ -159,7 +175,14 @@ async fn read_response(
             }
         })?
         .to_bytes();
-    let reply = serde_json::from_slice(&bytes).map_err(|_| Incompatible)?;
+    serde_json::from_slice(&bytes).map_err(|_| Incompatible)
+}
+
+fn validate_response(
+    request: &wire::Request,
+    reply: wire::Response,
+) -> Result<wire::Response, RequestError> {
+    use RequestError::Incompatible;
     use wire::{Request as Query, Response as Answer};
     match (request, &reply) {
         (Query::View { .. }, Answer::View(_))

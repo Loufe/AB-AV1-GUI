@@ -2,9 +2,8 @@
 //!
 //! The caller owns concurrency: hold a permit while calling [`run`]. The call
 //! requests process-group/Job termination, waits for the direct child, and joins
-//! both pipe readers before returning. Windows Job completion notifications do
-//! not independently prove that every descendant has exited; the containment
-//! contract documents this platform limit.
+//! both pipe readers before returning. Windows cleanup checks the active
+//! process count across the entire Job tree.
 
 use std::{
     collections::VecDeque,
@@ -174,6 +173,13 @@ where
         .stderr(Stdio::piped());
     let mut child = match ContainedChild::spawn(command) {
         Ok(child) => child,
+        #[cfg(windows)]
+        Err(error) if crate::process::windows::spawn_cleanup_failed(&error) => {
+            return report(ProcessTerminal::CleanupFailed(failure(
+                ProcessFailureStage::Spawn,
+                error,
+            )));
+        }
         Err(error) => {
             return report(ProcessTerminal::SpawnFailed(failure(
                 ProcessFailureStage::Spawn,

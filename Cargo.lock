@@ -569,6 +569,7 @@ dependencies = [
 name = "crfty-desktop"
 version = "3.0.0-alpha.0"
 dependencies = [
+ "blake2",
  "crfty-core",
  "crfty-engine",
  "crfty-network",
@@ -580,6 +581,7 @@ dependencies = [
  "fastframe-ui",
  "jiff",
  "rfd",
+ "serde_json",
  "signal-hook",
  "tempfile",
  "tracing",
@@ -607,6 +609,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "win32job",
  "windows",
 ]
 
@@ -614,6 +617,7 @@ dependencies = [
 name = "crfty-network"
 version = "3.0.0-alpha.0"
 dependencies = [
+ "blake2",
  "crfty-core",
  "crfty-engine",
  "directories",
@@ -4308,6 +4312,16 @@ dependencies = [
  "raw-window-handle",
  "static_assertions",
  "web-sys",
+]
+
+[[package]]
+name = "win32job"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21b25acac91041257d64f5625690b626133e0ca9e4e17814552b5803b1a82f7c"
+dependencies = [
+ "thiserror 1.0.69",
+ "windows",
 ]
 
 [[package]]

@@ -183,3 +183,9 @@ fn unique_suffix() -> u128 {
         .expect("system time after epoch")
         .as_nanos()
 }
+
+#[test]
+fn worker_cancellation_waits_for_a_live_search_tree_and_blocks_encode()
+-> Result<(), Box<dyn std::error::Error>> {
+    run_media_contract("worker-attempt")
+}

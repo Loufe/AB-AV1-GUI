@@ -23,6 +23,8 @@ rfd = "0.17.2"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+serde_json.workspace = true
+blake2 = { version = "0.10.6", default-features = false }
 crfty-engine = { path = "../crfty-engine", features = ["contract-test-fixture"] }
 egui_kittest = { version = "0.38.0", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }

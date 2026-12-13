@@ -32,7 +32,7 @@ struct ResultFields {
 impl ResultFields {
     fn outcome(self) -> Result<SearchOutcome, String> {
         if !self.crf.is_finite()
-            || !(0.0..=70.0).contains(&self.crf)
+            || !(0.0..=super::MAX_CRF as f32).contains(&self.crf)
             || !self.vmaf.is_finite()
             || !(0.0..=100.0).contains(&self.vmaf)
             || !self.predicted_encode_percent.is_finite()

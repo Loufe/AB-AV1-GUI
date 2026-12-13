@@ -22,6 +22,10 @@ Rust tests use the production lint policy. Keep reusable JSON fixtures for domai
 
 The [Linux remote harness](../.github/scripts/accept-remote.sh) runs the packaged service and controller under separate data directories. A synthetic queue starts through the desktop shortcut. The controller has an empty tool search path. The test verifies credential rejection, a live process heartbeat across a window close, reconnection to the active job, drain and clean service shutdown. The controller must leave its local data directory untouched.
 
+## Headless worker acceptance
+
+With the three media tool overrides set, run the native engine contracts first to build the Windows media relay. Run `cargo test -p crfty-desktop --all-features --locked --test worker -- --ignored --nocapture`. The [worker harness](../crates/crfty-desktop/tests/worker.rs) launches `crfty --worker home` with an unusable queue directory. It stalls a synthetic video download until the worker renews its lease, requests two searches and an encode on that single download, and checks the received digest and AV1 codec. It then revokes the next assignment after transfer. The expected authorization failure ends the process.
+
 ## Linux headless acceptance
 
 The [headless harness](../.github/scripts/accept-headless.sh) runs the extracted desktop binary with an empty environment except for an isolated data directory, an empty search path and a controlled search override for the first run. It sends SIGTERM during a blocked search, verifies that its descendant stops, then reopens the queue and converts the remaining synthetic input with real media tools. A final empty run checks repeat startup. The fixture inspects the output, queue and History after shutdown.

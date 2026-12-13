@@ -7,7 +7,7 @@ use std::{
 use process_wrap::std::{ChildWrapper, CommandWrap};
 
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(windows)]
 use windows::WindowsChild;
 

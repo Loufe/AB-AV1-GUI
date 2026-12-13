@@ -136,6 +136,7 @@ fn cleanup_failure_preserves_the_initiating_error_and_every_step()
         .finish::<()>(Err(primary))
         .err()
         .ok_or("missing setup failure")?;
+    assert!(spawn_cleanup_failed(&error));
     let failure = error
         .get_ref()
         .and_then(|error| error.downcast_ref::<SpawnFailure>())
@@ -234,5 +235,49 @@ fn leaf_fixture() -> Result<(), Box<dyn std::error::Error>> {
         counter = counter.wrapping_add(1);
         thread::sleep(Duration::from_millis(20));
     }
+    Ok(())
+}
+
+#[test]
+fn settlement_observes_the_entire_job_with_detached_pipes() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let mut command = helper(TREE_FIXTURE)?;
+    command.env(FIXTURE_DIRECTORY, directory.path());
+    let mut child = WindowsChild::spawn(&mut command)?;
+    wait_for_file(&directory.path().join("ready"))?;
+    let before = child.accounting.query_basic_and_io_accounting_info()?;
+    child.start_kill()?;
+    let status = child.wait()?;
+    assert!(!status.success());
+    assert!(before.active_processes >= 2);
+    assert_eq!(
+        child
+            .accounting
+            .query_basic_and_io_accounting_info()?
+            .active_processes,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn settlement_preserves_an_already_exited_leaders_status() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut command = Command::new(env::current_exe()?);
+    command.arg("--list").stdout(Stdio::null());
+    let mut child = super::super::ContainedChild::spawn(&mut command)?;
+    let deadline = Instant::now() + READY_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            return Err("test child did not exit".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success());
+    assert_eq!(child.terminate_group_and_wait()?, status);
     Ok(())
 }

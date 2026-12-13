@@ -8,7 +8,7 @@ use crfty_core::{
 
 use crate::{
     ab_av1::{
-        JobFailureKind, JobTerminal, ProcessFailureKind,
+        JobFailureKind, JobTerminal,
         attempt::{EncodeAttempt, SearchAttempt},
     },
     driver::CommandSender,
@@ -112,7 +112,7 @@ pub(super) fn run_encode(
                 // failure never retries. The requested JobSpec is never
                 // rewritten — the divergence is recorded in the terminal
                 // evidence's `encode_decode`.
-                if matches!(decode_mode, DecodeMode::Hardware(_)) && !cleanup_failed(&failure.kind)
+                if matches!(decode_mode, DecodeMode::Hardware(_)) && !failure.kind.cleanup_failed()
                 {
                     if let Some(failure) = source_failure(
                         assess_source(&services.commands.libraries, job),
@@ -439,7 +439,7 @@ pub(super) fn search_with_fallback(
             .map_err(ItemOutcome::Failed)?;
         let settled = match &terminal {
             JobTerminal::Completed(_) => true,
-            JobTerminal::Failed(failure) => !cleanup_failed(&failure.kind),
+            JobTerminal::Failed(failure) => !failure.kind.cleanup_failed(),
             JobTerminal::Cancelled | JobTerminal::Panicked { .. } => false,
         };
         if settled
@@ -487,7 +487,7 @@ pub(super) fn search_with_fallback(
                 // Residue from an unsettled process tree or workspace must not
                 // be raced by another search, so cleanup failure ends both
                 // ladders with the primary failure still in its message.
-                kind if cleanup_failed(&kind) => {
+                kind if kind.cleanup_failed() => {
                     return Err(ItemOutcome::Failed(
                         FailureFacts::new(FailureKind::SearchRun, failure.message)
                             .with_diagnostic(failure.diagnostic),
@@ -572,13 +572,4 @@ fn unqualified_search(
         }));
     }
     ItemOutcome::Failed(failure)
-}
-
-fn cleanup_failed(kind: &JobFailureKind) -> bool {
-    matches!(
-        kind,
-        JobFailureKind::Process {
-            kind: ProcessFailureKind::Cleanup
-        }
-    )
 }

@@ -1,6 +1,8 @@
 //! A run binds one input to one executor. The coordinator supplies operation
 //! parameters and chooses when to retry. Each handle returns one settled report.
 
+pub(super) mod scratch;
+
 use std::{
     io,
     path::{Path, PathBuf},
@@ -24,6 +26,8 @@ pub struct RunWorkspace {
     directory: tempfile::TempDir,
     input: PathBuf,
     candidate: PathBuf,
+    // A live run prevents restart cleanup even if its worker is shutting down.
+    scratch_lock: Option<std::sync::Arc<crate::lock::DataLock>>,
 }
 
 impl RunWorkspace {
@@ -35,7 +39,7 @@ impl RunWorkspace {
             ));
         }
         let mut builder = tempfile::Builder::new();
-        builder.prefix("crfty-run-");
+        builder.prefix(scratch::RUN_PREFIX);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -51,6 +55,7 @@ impl RunWorkspace {
             directory,
             input,
             candidate,
+            scratch_lock: None,
         })
     }
 

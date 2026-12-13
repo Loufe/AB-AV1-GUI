@@ -24,11 +24,13 @@ use crfty_core::{
 };
 use crfty_engine::{
     coordinator::{
-        EngineConfig, EngineRuntime, FixedTools, PUBLIC_EVENT_CHANNEL_CAPACITY, ToolsConfig,
+        EngineConfig, EngineOptions, EngineRuntime, FixedTools, PUBLIC_EVENT_CHANNEL_CAPACITY,
+        SleepPolicy, ToolsConfig,
     },
     driver::{DriverEvent, DriverHandle, DriverStartError},
     history_store::{Direction, HistoryStore, OperationalState, Order, OutcomeClass, PageRequest},
     job::CancellationSource,
+    libraries::Libraries,
     media::{MediaError, MediaInspector},
     output::{ArtifactInspector, FixtureByteInspector, OutputError, OutputManager},
     process_supervisor::BoundedOutput,
@@ -1633,6 +1635,7 @@ struct OutputRecoveryFixture {
     final_path: PathBuf,
     staging: PathBuf,
     ffprobe: PathBuf,
+    libraries: Libraries,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1651,17 +1654,34 @@ fn seed_output_recovery(
     cut: OutputCrashCut,
 ) -> OutputRecoveryFixture {
     let data_dir = directory.path();
-    let input = directory
-        .path()
-        .join(if replacement == Replacement::ReplaceInPlace {
-            "input_coordinated.mkv"
-        } else {
-            "input_coordinated.mp4"
-        });
+    let separate = replacement == Replacement::KeepOriginal && cut != OutputCrashCut::Settled;
+    let source = if separate {
+        let source = data_dir.join("source");
+        fs::create_dir(&source).expect("separate source folder");
+        source
+    } else {
+        data_dir.to_path_buf()
+    };
+    let input = source.join(if replacement == Replacement::ReplaceInPlace {
+        "input_coordinated.mkv"
+    } else {
+        "input_coordinated.mp4"
+    });
     fs::write(&input, b"input bytes").expect("input fixture");
     let (final_path, output_target) = match replacement {
         Replacement::ReplaceInPlace => (input.clone(), OutputTarget::Replace),
         Replacement::RetireOriginal => (input.with_extension("mkv"), OutputTarget::Replace),
+        Replacement::KeepOriginal if separate => {
+            let directory = data_dir.join("output");
+            fs::create_dir(&directory).expect("separate output folder");
+            (
+                directory.join("input_coordinated.mkv"),
+                OutputTarget::SeparateFolder {
+                    directory,
+                    source_root: None,
+                },
+            )
+        }
         Replacement::KeepOriginal => (
             directory.path().join("input_coordinated.av1.mkv"),
             OutputTarget::Suffix {
@@ -1798,13 +1818,14 @@ fn seed_output_recovery(
         final_path,
         staging: transaction.staging,
         ffprobe,
+        libraries: Libraries::default(),
     }
 }
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
 fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFixture) {
     let executable = std::env::current_exe().expect("test executable");
-    let engine = EngineRuntime::start(EngineConfig {
+    let config = EngineConfig {
         data_dir: fixture.data_dir.clone(),
         config_path: directory.path().join("config.json"),
         tools: fixture_tools(MediaTools {
@@ -1813,7 +1834,17 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
             ffprobe: fixture.ffprobe.clone(),
         }),
         execution: ExecutionSettings::default(),
-    })
+    };
+    let engine = EngineRuntime::start_with_options(
+        config,
+        None,
+        SleepPolicy::Allow,
+        EngineOptions {
+            libraries: fixture.libraries.clone(),
+            ..Default::default()
+        },
+        || {},
+    )
     .expect("engine startup recovery");
     let DriverEvent::Snapshot(snapshot) = engine.events.recv().expect("recovered snapshot") else {
         panic!("expected recovered snapshot");
@@ -1851,7 +1882,7 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
             "telemetry after recovered terminal: {event:?}"
         );
     }
-    let entry = engine
+    let page = engine
         .history_reader()
         .browse(PageRequest {
             order: Order::Date,
@@ -1861,7 +1892,9 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
             after: None,
             limit: 1,
         })
-        .expect("History page")
+        .expect("History page");
+    assert_eq!((page.revision, page.matched), (1, 1));
+    let entry = page
         .entries
         .into_iter()
         .next()
@@ -1876,6 +1909,57 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
     assert_eq!(observation.run_id, RunId(2));
     assert_eq!(entry.seq, 1);
     engine.shutdown().expect("engine shutdown");
+}
+
+#[cfg(feature = "contract-test-fixture")]
+#[test]
+fn startup_recovers_linked_separate_output_once_across_restarts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _serial = ENGINE_GUARD.lock().map_err(|_| "engine guard poisoned")?;
+    let directory = TestDirectory::new("linked-separate-output");
+    let fixture =
+        seed_output_recovery(&directory, Replacement::KeepOriginal, OutputCrashCut::Ready);
+    // The destination link reached disk before the staging unlink and
+    // OutputCommitted. Both paths refer to the same verified file.
+    fs::hard_link(&fixture.staging, &fixture.final_path)?;
+    verify_repeated_recovery(&directory, &fixture)
+}
+
+#[cfg(all(target_os = "linux", feature = "contract-test-fixture"))]
+#[test]
+fn restricted_startup_recovers_atomic_separate_output_once_across_restarts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _serial = ENGINE_GUARD.lock().map_err(|_| "engine guard poisoned")?;
+    let directory = TestDirectory::new("restricted-atomic-output");
+    // Restricted libraries disallow multiply-linked media and atomically
+    // rename without replacement. A crash can leave just the final name.
+    let mut fixture = seed_output_recovery(
+        &directory,
+        Replacement::KeepOriginal,
+        OutputCrashCut::Renamed,
+    );
+    fixture.libraries = Libraries::restricted(
+        [("source".into(), directory.path().join("source"))].into(),
+        [("output".into(), directory.path().join("output"))].into(),
+    )?;
+    verify_repeated_recovery(&directory, &fixture)
+}
+
+#[cfg(feature = "contract-test-fixture")]
+fn verify_repeated_recovery(
+    directory: &TestDirectory,
+    fixture: &OutputRecoveryFixture,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let expected = FixtureByteInspector.inspect_file(&fixture.final_path)?;
+    for _ in 0..2 {
+        recover_output_success(directory, fixture);
+        assert_eq!(
+            FixtureByteInspector.inspect_file(&fixture.final_path)?,
+            expected
+        );
+        assert_eq!(fs::read(&fixture.input)?, b"input bytes");
+    }
+    Ok(())
 }
 
 #[test]
