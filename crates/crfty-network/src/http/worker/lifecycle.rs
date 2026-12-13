@@ -90,9 +90,11 @@ impl State {
     }
 
     fn set_phase(&mut self, phase: WorkerPhase) {
+        if self.snapshot.phase != WorkerPhase::Uploading || phase != WorkerPhase::Settling {
+            self.transfer = None;
+        }
         self.snapshot.phase = phase;
         self.snapshot.progress = None;
-        self.transfer = None;
     }
 }
 

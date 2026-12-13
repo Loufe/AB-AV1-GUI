@@ -220,6 +220,7 @@ struct Worker {
     capabilities: Capabilities,
     expires: Instant,
     reservation: Reservation,
+    // Each offer is tied to the run the worker has finished cleaning up.
     ready: bool,
     last_ready: Option<Option<RunId>>,
     shutdown: Option<Shutdown>,
@@ -435,8 +436,8 @@ impl Registry {
                 if worker.shutdown.is_some() {
                     return None;
                 }
-                worker.expires = now + LEASE;
                 if worker.last_ready == Some(after) {
+                    worker.expires = now + LEASE;
                     return Some(Response::Accepted);
                 }
                 if !worker.settled() || worker.last.map(|report| report.step.run) != after {
@@ -444,6 +445,7 @@ impl Registry {
                 }
                 worker.ready = true;
                 worker.last_ready = Some(after);
+                worker.expires = now + LEASE;
                 if let Some(ready) = &self.ready {
                     ready();
                 }
@@ -709,6 +711,8 @@ impl RemoteSlot {
             },
         )?;
         if let Reply::Claimed(Some(claim)) = &reply {
+            // While the writer decides admission, a stop must not cancel a job
+            // that needs a local slot.
             let mut registry = self.pool.0.lock().map_err(|_| "worker registry failed")?;
             if let Some(worker) = registry.sessions.get_mut(&self.session) {
                 if worker.shutdown == Some(Shutdown::Stop) {

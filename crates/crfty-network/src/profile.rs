@@ -66,18 +66,21 @@ impl Profile {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn with_worker(mut self, worker: Self) -> Result<Self, String> {
-        if self.address != worker.address
-            || self
-                .authorization
-                .as_bytes()
-                .eq_ignore_ascii_case(worker.authorization.as_bytes())
-        {
+        if !self.accepts_worker(&worker) {
             return Err(
                 "Use the same port and different worker and controller credentials.".into(),
             );
         }
         self.workers = Some((worker.authorization, Default::default()));
         Ok(self)
+    }
+
+    pub(crate) fn accepts_worker(&self, worker: &Self) -> bool {
+        self.address == worker.address
+            && !self
+                .authorization
+                .as_bytes()
+                .eq_ignore_ascii_case(worker.authorization.as_bytes())
     }
 
     #[cfg(target_os = "linux")]
@@ -189,6 +192,15 @@ fn client_filename(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contributor_uses_the_same_endpoint_with_distinct_credentials() -> Result<(), String> {
+        let controller = Profile::new(9856, "a".repeat(64))?;
+        assert!(controller.accepts_worker(&Profile::new(9856, "b".repeat(64))?));
+        assert!(!controller.accepts_worker(&Profile::new(9857, "b".repeat(64))?));
+        assert!(!controller.accepts_worker(&Profile::new(9856, "A".repeat(64))?));
+        Ok(())
+    }
 
     #[test]
     fn names_are_portable_single_components() -> Result<(), String> {

@@ -34,6 +34,7 @@ const POLL: Duration = Duration::from_millis(500);
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const LOST: &str = "Worker authorization lost. Check the server and tunnel.";
 const STORAGE: &str = "Check the worker scratch directory, available space and ownership.";
+const SETTLEMENT_UNKNOWN: &str = "Output settlement unknown. Worker candidate retained.";
 
 pub fn run_worker(
     profile: Profile,
@@ -107,11 +108,11 @@ fn start(profile: Profile, parent: &Path, lifecycle: &WorkerLifecycle) -> Result
     };
     tracing::info!("Worker registered");
     let result = worker.listen();
-    worker
-        .runtime
-        .shutdown()
-        .map_err(|_| "Worker shutdown failed.")?;
-    result
+    let shutdown = worker.runtime.shutdown().map_err(|error| {
+        tracing::warn!(%error, "Worker media executor did not shut down cleanly");
+        "Worker shutdown failed.".to_owned()
+    });
+    result.and(shutdown)
 }
 
 // Registration, reads and identical reports are idempotent. A retry never
@@ -296,11 +297,15 @@ impl Worker {
             session: self.session,
             step,
         };
+        let unknown = |error: String| {
+            tracing::warn!(%error, "Worker candidate settlement could not be confirmed");
+            SETTLEMENT_UNKNOWN
+        };
         loop {
-            if self.sync_shutdown(shutdown)? {
+            if self.sync_shutdown(shutdown).map_err(unknown)? {
                 break;
             }
-            match exchange(&self.client, &request)? {
+            match exchange(&self.client, &request).map_err(unknown)? {
                 Response::Settlement(status @ (Settlement::Accepted | Settlement::Rejected)) => {
                     return Ok(status);
                 }
@@ -308,7 +313,7 @@ impl Worker {
                 _ => break,
             }
         }
-        Err("Output settlement unknown. Worker candidate retained.".into())
+        Err(SETTLEMENT_UNKNOWN.into())
     }
 
     fn run(
@@ -405,6 +410,9 @@ impl Worker {
         cancel: &Cancellation,
     ) -> Result<Outcome, String> {
         let step = assignment.step;
+        if cancel.is_cancelled() || self.lifecycle.stop.token().is_cancelled() {
+            return Ok(Outcome::Cancelled);
+        }
         if workspace.is_none() {
             let transfer = self.lifecycle.transfer(WorkerPhase::Downloading);
             match media::download(

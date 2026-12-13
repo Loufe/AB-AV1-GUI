@@ -92,12 +92,7 @@ impl Client {
     }
 
     pub fn accepts_worker(&self, worker: &Profile) -> bool {
-        self.profile.address == worker.address
-            && !self
-                .profile
-                .authorization
-                .as_bytes()
-                .eq_ignore_ascii_case(worker.authorization.as_bytes())
+        self.profile.accepts_worker(worker)
     }
 
     /// Perform exactly one blocking exchange on a desktop worker. After a
