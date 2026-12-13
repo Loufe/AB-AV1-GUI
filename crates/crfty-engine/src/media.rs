@@ -27,6 +27,9 @@ use serde::Deserialize;
 use crate::job::Cancellation;
 use crate::process_supervisor::{self, BoundedOutput, ProcessLimits, ProcessTerminal};
 
+mod conversion;
+pub use conversion::{Av1Verification, ExpectedAv1};
+
 const CONTENT_KEY_SCHEMA: &[u8] = b"ck1";
 const CONTENT_KEY_TEXT_PREFIX: &str = "ck1:";
 const PATH_HASH_SCHEMA: &[u8] = b"ph2";
@@ -90,6 +93,16 @@ pub enum MediaError {
     OutputNotAv1 {
         codec: VideoCodec,
     },
+    OutputDurationMismatch {
+        expected_ms: u64,
+        actual_ms: u64,
+    },
+    OutputStreamMismatch {
+        stream: usize,
+    },
+    OutputStreamDurationMismatch {
+        stream: usize,
+    },
 }
 
 impl MediaError {
@@ -111,7 +124,10 @@ impl MediaError {
             | Self::ChangedAfterProbe
             | Self::ChangedDuringSampling
             | Self::OutputTooSmall { .. }
-            | Self::OutputNotAv1 { .. } => None,
+            | Self::OutputNotAv1 { .. }
+            | Self::OutputDurationMismatch { .. }
+            | Self::OutputStreamMismatch { .. }
+            | Self::OutputStreamDurationMismatch { .. } => None,
         }
     }
 }
@@ -149,6 +165,25 @@ impl fmt::Display for MediaError {
                 "output video codec is {}, not AV1",
                 codec_header(codec)
             ),
+            Self::OutputDurationMismatch {
+                expected_ms,
+                actual_ms,
+            } => write!(
+                formatter,
+                "output duration is {actual_ms} ms, expected {expected_ms} ms"
+            ),
+            Self::OutputStreamMismatch { stream } => {
+                write!(
+                    formatter,
+                    "output stream {stream} differs from the encode mapping"
+                )
+            }
+            Self::OutputStreamDurationMismatch { stream } => {
+                write!(
+                    formatter,
+                    "output stream {stream} has incomplete or changed packet timing"
+                )
+            }
         }
     }
 }
@@ -172,6 +207,7 @@ impl From<io::Error> for MediaError {
 pub struct MediaInspector {
     ffprobe: PathBuf,
     probe_timeout: Duration,
+    packet_probe_timeout: Duration,
 }
 
 impl MediaInspector {
@@ -180,12 +216,14 @@ impl MediaInspector {
         Self {
             ffprobe,
             probe_timeout: TOOL_QUERY_TIMEOUT,
+            packet_probe_timeout: conversion::PACKET_QUERY_TIMEOUT,
         }
     }
 
     #[must_use]
     pub fn with_probe_timeout(mut self, timeout: Duration) -> Self {
         self.probe_timeout = timeout;
+        self.packet_probe_timeout = timeout;
         self
     }
 
@@ -203,7 +241,7 @@ impl MediaInspector {
                 content_key: identity.content_key,
             },
             changed_ns,
-            metadata,
+            metadata: metadata.video,
         })
     }
 
@@ -222,31 +260,47 @@ impl MediaInspector {
         minimum_size: u64,
         cancellation: &Cancellation,
     ) -> Result<ArtifactIdentity, MediaError> {
-        let size_bytes = std::fs::metadata(path)?.len();
+        self.inspect_av1(path, minimum_size, cancellation)
+            .map(|(_, identity)| identity)
+    }
+
+    fn inspect_av1(
+        &self,
+        path: &Path,
+        minimum_size: u64,
+        cancellation: &Cancellation,
+    ) -> Result<(ProbeInspection, ArtifactIdentity), MediaError> {
+        let size_bytes = destructive_identity(path)?.size;
         if size_bytes < minimum_size {
             return Err(MediaError::OutputTooSmall {
                 size_bytes,
                 minimum_bytes: minimum_size,
             });
         }
-        let (video, identity, _) = self.inspect(path, cancellation)?;
-        if video.codec != VideoCodec::Av1 {
-            return Err(MediaError::OutputNotAv1 { codec: video.codec });
+        let (inspection, identity, _) = self.inspect(path, cancellation)?;
+        if inspection.video.codec != VideoCodec::Av1 {
+            return Err(MediaError::OutputNotAv1 {
+                codec: inspection.video.codec,
+            });
         }
-        Ok(identity)
+        if identity.destructive.size < minimum_size {
+            return Err(MediaError::ChangedAfterProbe);
+        }
+        Ok((inspection, identity))
     }
 
     fn inspect(
         &self,
         path: &Path,
         cancellation: &Cancellation,
-    ) -> Result<(VideoMeta, ArtifactIdentity, Option<FileTimeNs>), MediaError> {
+    ) -> Result<(ProbeInspection, ArtifactIdentity, Option<FileTimeNs>), MediaError> {
         let expected = destructive_identity(path)?;
         let metadata = self.probe(path, expected.size, cancellation)?;
         if destructive_identity(path)? != expected {
             return Err(MediaError::ChangedAfterProbe);
         }
-        let (identity, changed_ns) = sampled_identity(path, &expected, &metadata, cancellation)?;
+        let (identity, changed_ns) =
+            sampled_identity(path, &expected, &metadata.video, cancellation)?;
         Ok((metadata, identity, changed_ns))
     }
 
@@ -255,32 +309,18 @@ impl MediaInspector {
         path: &Path,
         size_bytes: u64,
         cancellation: &Cancellation,
-    ) -> Result<VideoMeta, MediaError> {
+    ) -> Result<ProbeInspection, MediaError> {
         let mut command = Command::new(&self.ffprobe);
         command
             .args([
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=codec_type,codec_name,width,height,channels:stream_tags=rotate:stream_side_data=rotation:format=duration,format_name",
+                "stream=index,codec_type,codec_name,width,height,channels:stream_disposition=attached_pic:stream_tags=rotate:stream_side_data=rotation:format=duration,format_name",
                 "-of",
                 "json",
             ])
             .arg(path);
-        // Scrub before retaining the tail so its leading edge cannot cut
-        // through a path and leave a recognizable fragment.
-        let mut redactions = Vec::new();
-        for value in [Some(path.as_os_str()), path.file_name()]
-            .into_iter()
-            .flatten()
-        {
-            let native = process_supervisor::native_diagnostic_bytes(value);
-            let display = value.to_string_lossy();
-            if native != display.as_bytes() {
-                redactions.push((display.as_bytes().to_vec(), b"[input]".to_vec()));
-            }
-            redactions.push((native, b"[input]".to_vec()));
-        }
         let report = process_supervisor::run_streaming(
             &mut command,
             cancellation,
@@ -289,7 +329,7 @@ impl MediaInspector {
                 PROBE_STDOUT_BYTES,
                 DIAGNOSTIC_STDERR_BYTES,
             ),
-            redactions,
+            path_redactions(path),
             |_| Ok(()),
         );
         match report.terminal {
@@ -325,7 +365,30 @@ impl MediaInspector {
     }
 }
 
-fn parse_probe_document(size_bytes: u64, bytes: &[u8]) -> io::Result<VideoMeta> {
+// Scrub before retaining the tail so its leading edge cannot cut through a
+// path and leave a recognizable fragment.
+fn path_redactions(path: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut redactions = Vec::new();
+    for value in [Some(path.as_os_str()), path.file_name()]
+        .into_iter()
+        .flatten()
+    {
+        let native = process_supervisor::native_diagnostic_bytes(value);
+        let display = value.to_string_lossy();
+        if native != display.as_bytes() {
+            redactions.push((display.as_bytes().to_vec(), b"[input]".to_vec()));
+        }
+        redactions.push((native, b"[input]".to_vec()));
+    }
+    redactions
+}
+
+struct ProbeInspection {
+    video: VideoMeta,
+    streams: Vec<ProbeStream>,
+}
+
+fn parse_probe_document(size_bytes: u64, bytes: &[u8]) -> io::Result<ProbeInspection> {
     let probe: ProbeDocument = serde_json::from_slice(bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     // All streams arrive in one probe; classify by codec_type. The first
@@ -333,7 +396,7 @@ fn parse_probe_document(size_bytes: u64, bytes: &[u8]) -> io::Result<VideoMeta> 
     let mut video = None;
     let mut audio = Vec::new();
     let mut subtitle_count = 0_u32;
-    for stream in probe.streams {
+    for stream in &probe.streams {
         match stream.codec_type.as_str() {
             "video" if video.is_none() => video = Some(stream),
             "audio" => audio.push(AudioStreamMeta {
@@ -364,7 +427,7 @@ fn parse_probe_document(size_bytes: u64, bytes: &[u8]) -> io::Result<VideoMeta> 
         .side_data_list
         .iter()
         .find_map(|data| data.rotation)
-        .or_else(|| stream.tags.and_then(|tags| tags.rotate))
+        .or_else(|| stream.tags.as_ref().and_then(|tags| tags.rotate))
         .unwrap_or_default()
         .rem_euclid(FULL_ROTATION_DEGREES);
     let codec_name = stream.codec_name.to_ascii_lowercase();
@@ -387,16 +450,19 @@ fn parse_probe_document(size_bytes: u64, bytes: &[u8]) -> io::Result<VideoMeta> 
     } else {
         MediaContainer::Other(name)
     };
-    Ok(VideoMeta {
-        codec,
-        container,
-        width: stream.width,
-        height: stream.height,
-        rotation_degrees: rotation,
-        duration_ms: (duration * MILLISECONDS_PER_SECOND).round() as u64,
-        size_bytes,
-        audio,
-        subtitle_count,
+    Ok(ProbeInspection {
+        video: VideoMeta {
+            codec,
+            container,
+            width: stream.width,
+            height: stream.height,
+            rotation_degrees: rotation,
+            duration_ms: (duration * MILLISECONDS_PER_SECOND).round() as u64,
+            size_bytes,
+            audio,
+            subtitle_count,
+        },
+        streams: probe.streams,
     })
 }
 
@@ -733,6 +799,7 @@ struct ProbeDocument {
 
 #[derive(Deserialize)]
 struct ProbeStream {
+    index: Option<u32>,
     #[serde(default)]
     codec_type: String,
     #[serde(default)]
@@ -743,9 +810,17 @@ struct ProbeStream {
     height: u32,
     #[serde(default)]
     channels: u16,
+    #[serde(default)]
+    disposition: ProbeDisposition,
     tags: Option<ProbeTags>,
     #[serde(default)]
     side_data_list: Vec<ProbeSideData>,
+}
+
+#[derive(Default, Deserialize)]
+struct ProbeDisposition {
+    #[serde(default)]
+    attached_pic: u8,
 }
 
 #[derive(Deserialize)]
@@ -885,6 +960,7 @@ mod tests {
                 "format": format,
             });
             super::parse_probe_document(42, &serde_json::to_vec(&document)?)
+                .map(|inspection| inspection.video)
         };
         for name in ["matroska", "webm,matroska"] {
             assert_eq!(
@@ -921,7 +997,7 @@ mod tests {
             sampled_identity(
                 &path,
                 &expected,
-                &header,
+                &header.video,
                 &CancellationSource::new().token()
             ),
             Err(super::MediaError::ChangedDuringSampling)

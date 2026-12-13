@@ -317,11 +317,13 @@ fn scan_failure(error: MediaError) -> AnalysisScanFailure {
         MediaError::ChangedDuringSampling => AnalysisScanFailure::ChangedDuringSampling,
         // Verification verdicts belong to output checks; a scan never asks
         // for them, so they cannot occur here.
-        verdict @ (MediaError::OutputTooSmall { .. } | MediaError::OutputNotAv1 { .. }) => {
-            AnalysisScanFailure::Unavailable {
-                detail: verdict.to_string(),
-            }
-        }
+        verdict @ (MediaError::OutputTooSmall { .. }
+        | MediaError::OutputNotAv1 { .. }
+        | MediaError::OutputDurationMismatch { .. }
+        | MediaError::OutputStreamMismatch { .. }
+        | MediaError::OutputStreamDurationMismatch { .. }) => AnalysisScanFailure::Unavailable {
+            detail: verdict.to_string(),
+        },
     }
 }
 

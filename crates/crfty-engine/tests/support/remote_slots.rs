@@ -485,6 +485,64 @@ fn accepted_candidate_survives_a_source_change_and_an_expired_lease() -> TestRes
 }
 
 #[test]
+fn incomplete_candidates_never_reach_publication() -> TestResult<()> {
+    let _gate = ENGINE_TEST_GATE.lock()?;
+    for (name, detail) in [
+        ("remote-short-output.mp4", "output duration"),
+        ("remote-missing-stream.mp4", "output stream"),
+    ] {
+        let fixture = tempfile::tempdir()?;
+        let held = media(fixture.path(), "slot-held-original.mkv", 1)?;
+        let source = media(fixture.path(), name, 8)?;
+        let peer = Peer::register(WorkerPool::default())?;
+        let mut trace = Trace::start_with(
+            fixture.path(),
+            EngineOptions {
+                workers: peer.pool.clone(),
+                ..Default::default()
+            },
+        )?;
+        trace.add(&[(&held, Operation::Analyze)])?;
+        trace.add_with_target(
+            &[(&source, Operation::Convert)],
+            separate(fixture.path().join("output")),
+        )?;
+        trace.command(SessionCommand::Start)?;
+        let local = trace.prepared(&held)?;
+        let job = trace.prepared(&source)?;
+        assert_eq!(job.slot, peer.slot);
+        let step = peer
+            .drive_to_encode(&mut trace, &job, &[8; 8192])
+            .map_err(|error| format!("{name}: {error}"))?;
+        let bytes = [42; 4096];
+        let mut upload = peer
+            .pool
+            .begin_upload(peer.session, step, 4096, digest(&bytes))?;
+        upload.write_chunk(&bytes)?;
+        upload.accept()?;
+        let ItemOutcome::Failed(failure) = trace.finished(job.run_id)? else {
+            return Err("incomplete candidate did not fail verification".into());
+        };
+        assert_eq!(failure.kind, FailureKind::OutputPromote);
+        assert!(failure.message.contains(detail), "{failure:?}");
+        let transaction = trace
+            .state
+            .outputs
+            .get(&job.run_id)
+            .ok_or("missing transaction")?;
+        assert_eq!(transaction.state, crfty_core::OutputState::Abandoned);
+        assert!(!transaction.staging.exists());
+        assert!(!transaction.final_path.exists());
+        assert_eq!(fs::read(source)?, [8; 8192]);
+        fs::write(held.with_extension("search-release"), b"continue")?;
+        assert_eq!(trace.finished(local.run_id)?, ItemOutcome::Analyzed);
+        trace.idle()?;
+        trace.engine.shutdown()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn wrong_digest_and_stalled_transfer_revoke_the_exact_candidate() -> TestResult<()> {
     let _gate = ENGINE_TEST_GATE.lock()?;
     for stall in [false, true] {

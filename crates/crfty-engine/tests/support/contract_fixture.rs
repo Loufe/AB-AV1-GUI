@@ -329,6 +329,16 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
     } else {
         probe
     };
+    let probe = if verifies_staging && input.to_string_lossy().contains("remote-short-output") {
+        probe.replace("\"duration\": \"10\"", "\"duration\": \"2\"")
+    } else if input.ends_with("remote-missing-stream.mp4") {
+        probe.replace(
+            "}],",
+            r#"}, {"index": 1, "codec_type": "audio", "codec_name": "aac", "channels": 2}],"#,
+        )
+    } else {
+        probe
+    };
     let mut stdout = io::stdout().lock();
     stdout.write_all(probe.as_bytes())?;
     stdout.write_all(b"\n")?;

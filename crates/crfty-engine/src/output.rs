@@ -20,7 +20,10 @@ use crate::{
     filesystem::sync_parent as sync_parent_directory,
     job::Cancellation,
     libraries::{Libraries, PinnedPath},
-    media::{MediaError, MediaInspector, destructive_identity, observe_open_file},
+    media::{
+        Av1Verification, ExpectedAv1, MediaError, MediaInspector, destructive_identity,
+        observe_open_file,
+    },
     process_supervisor::BoundedOutput,
 };
 
@@ -334,26 +337,6 @@ impl<I: ArtifactInspector> OutputManager<I> {
         self.inspector
             .verify_output(&transaction.staging)
             .map_err(|error| OutputError::new("staging output verification failed", error))
-    }
-
-    pub(crate) fn verify_received(
-        &self,
-        transaction: &OutputTransaction,
-        received: &DestructiveIdentity,
-    ) -> Result<ArtifactIdentity, OutputError> {
-        require_identity(
-            &self.inspector,
-            &transaction.staging,
-            received,
-            "received staging changed before verification",
-        )?;
-        let identity = self.verify_staging(transaction)?;
-        if identity.destructive != *received {
-            return Err(OutputError::IdentityMismatch(
-                "received staging changed during verification",
-            ));
-        }
-        Ok(identity)
     }
 
     pub fn retry_intent(
@@ -886,6 +869,82 @@ impl OutputManager<MediaArtifactInspector> {
             },
             libraries,
         }
+    }
+
+    pub(crate) fn expect_av1(
+        &self,
+        source: &Path,
+        expected_source: &DestructiveIdentity,
+        verification: Av1Verification,
+        cancellation: &Cancellation,
+    ) -> Result<ExpectedAv1, OutputError> {
+        let inspect = || {
+            let input = self.libraries.input(source)?;
+            self.inspector.media()?.expect_av1(
+                &input.path,
+                expected_source,
+                verification,
+                cancellation,
+            )
+        };
+        inspect().map_err(|error| OutputError::new("source media verification failed", error))
+    }
+
+    pub(crate) fn verify_received(
+        &self,
+        transaction: &OutputTransaction,
+        received: &DestructiveIdentity,
+        expected: &ExpectedAv1,
+    ) -> Result<ArtifactIdentity, OutputError> {
+        if expected.source_identity() != &transaction.input_identity {
+            return Err(OutputError::IdentityMismatch(
+                "remote verification evidence describes a different original",
+            ));
+        }
+        if transaction.replacement != Replacement::KeepOriginal && !expected.has_packet_evidence() {
+            return Err(OutputError::IdentityMismatch(
+                "remote replacement requires source packet verification",
+            ));
+        }
+        if !matches!(transaction.state, OutputState::StagingCreated { .. }) {
+            return Err(OutputError::IdentityMismatch(
+                "received output has no recorded staging file",
+            ));
+        }
+        require_identity(
+            &self.inspector,
+            &transaction.staging,
+            received,
+            "received staging changed before verification",
+        )?;
+        let pin = self
+            .libraries
+            .media(&transaction.staging)
+            .map_err(|error| OutputError::new("cannot pin received output", error))?;
+        let identity = self
+            .inspector
+            .media()
+            .and_then(|media| {
+                media.verify_av1_conversion(
+                    &pin.path,
+                    MIN_VERIFIED_OUTPUT_SIZE,
+                    expected,
+                    &self.inspector.cancellation,
+                )
+            })
+            .map_err(|error| OutputError::new("staging output verification failed", error))?;
+        if identity.destructive != *received {
+            return Err(OutputError::IdentityMismatch(
+                "received staging changed during verification",
+            ));
+        }
+        require_identity(
+            &self.inspector,
+            &transaction.staging,
+            received,
+            "received staging changed during verification",
+        )?;
+        Ok(identity)
     }
 }
 

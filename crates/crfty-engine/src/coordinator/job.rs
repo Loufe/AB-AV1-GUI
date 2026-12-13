@@ -14,6 +14,7 @@ use crate::{
     driver::CommandSender,
     failure::scrub_tail,
     job::JobReport,
+    media::ExpectedAv1,
     rate::RateSample,
     remux::{self, RemuxRequest, RemuxTerminal},
 };
@@ -34,6 +35,7 @@ pub(super) enum SuccessfulJob {
     RemoteEncode {
         decode_mode: DecodeMode,
         candidate: DestructiveIdentity,
+        expected: ExpectedAv1,
     },
     Remux,
 }
