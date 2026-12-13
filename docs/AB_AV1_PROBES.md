@@ -2,6 +2,8 @@
 
 CRFty directly supervises its media inspection and session-start capability probes with bounded stdout, bounded stderr, concurrent readers, and per-invocation deadlines. Cancellation stops their process group or Windows Job before the terminal report is published.
 
+Basic Scan, queue inspection, and output verification share one media probe. It masks the probed path and filename as stderr arrives, before retaining the diagnostic tail. This keeps the tail boundary from exposing part of a path. The truncation flag reports whether the tail dropped any bytes after masking.
+
 Official ab-av1 is an external CLI. Its internal FFprobe invocations and local input sniff remain upstream implementation details: CRFty does not impose an individual timeout or memory-capture limit on them and does not expose the former patched library's probe-error categories. Stopping the outer CLI cancels that whole operation, including a blocked internal read. See the [process boundary](design/ab-av1-process-boundary.md).
 
 The session-start synthetic quality search has an outer deadline and verifies the required JSON contract against the selected executable. Its timeout, launch, and supervision failures remain typed capability failures. Ordinary quality searches have cooperative cancellation without a fixed deadline.
