@@ -1,11 +1,10 @@
-use super::{active_run, pending};
+use super::pending;
 use crate::{
     display::{operation, output, phase},
-    runtime::Model,
     ui::palette,
 };
 use crfty_core::{JobPhase, Operation, QueueItem};
-use crfty_network::wire::{QueueView, Status};
+use crfty_network::wire::{ActiveRow, QueueView, Status};
 use eframe::egui;
 use fastframe_ui::{Column, TableCell, TableDelegate, TableRows};
 
@@ -20,7 +19,8 @@ pub(crate) fn columns() -> [Column<'static>; 3] {
 pub(crate) enum Rows<'a> {
     Local {
         queue: &'a [QueueItem],
-        model: &'a Model,
+        active: &'a [ActiveRow],
+        revision: u64,
     },
     Remote(&'a QueueView),
 }
@@ -52,44 +52,45 @@ impl Row<'_> {
 
 impl Rows<'_> {
     fn row(&self, index: usize) -> Option<Row<'_>> {
-        match self {
-            Self::Local { queue, model } => {
+        let (row, id, active) = match self {
+            Self::Local { queue, active, .. } => {
                 let item = queue.get(index)?;
-                let phase = match item.state {
-                    crfty_core::QueueItemState::Reserved { .. }
-                    | crfty_core::QueueItemState::Claimed { .. } => Some(JobPhase::Preparing),
-                    _ => active_run(item)
-                        .and_then(|id| model.telemetry.get(&id))
-                        .map(|sample| sample.phase),
-                };
-                Some(Row {
-                    name: item
-                        .input
-                        .file_name()
-                        .unwrap_or(item.input.as_os_str())
-                        .to_string_lossy(),
-                    operation: item.operation,
-                    status: Status::from(&item.state),
-                    phase,
-                    local: Some(item),
-                })
+                (
+                    Row {
+                        name: item
+                            .input
+                            .file_name()
+                            .unwrap_or(item.input.as_os_str())
+                            .to_string_lossy(),
+                        operation: item.operation,
+                        status: Status::from(&item.state),
+                        phase: None,
+                        local: Some(item),
+                    },
+                    item.id.0,
+                    *active,
+                )
             }
             Self::Remote(view) => {
                 let item = view.rows.get(index)?;
-                let phase = view
-                    .active
-                    .iter()
-                    .find(|active| active.row.id == item.id)
-                    .map(|active| active.progress.phase);
-                Some(Row {
-                    name: std::borrow::Cow::Borrowed(&item.name),
-                    operation: item.operation,
-                    status: item.status,
-                    phase,
-                    local: None,
-                })
+                (
+                    Row {
+                        name: std::borrow::Cow::Borrowed(&item.name),
+                        operation: item.operation,
+                        status: item.status,
+                        phase: None,
+                        local: None,
+                    },
+                    item.id,
+                    view.active.as_slice(),
+                )
             }
-        }
+        };
+        let phase = active
+            .iter()
+            .find(|active| active.row.id == id)
+            .map(|active| active.progress.phase);
+        Some(Row { phase, ..row })
     }
 }
 
@@ -125,7 +126,10 @@ impl TableDelegate for Rows<'_> {
             .all(|&row| queue.get(row).is_some_and(pending))
     }
     fn accepts_drop(&self, context: &egui::Context, row: usize) -> bool {
-        let Self::Local { queue, model } = self else {
+        let Self::Local {
+            queue, revision, ..
+        } = self
+        else {
             return false;
         };
         queue
@@ -133,7 +137,7 @@ impl TableDelegate for Rows<'_> {
             .position(pending)
             .is_some_and(|first| row >= first)
             && egui::DragAndDrop::payload::<TableRows>(context)
-                .is_some_and(|drag| drag.tag == model.queue_revision)
+                .is_some_and(|drag| drag.tag == *revision)
     }
     fn cell(&mut self, ui: &mut egui::Ui, cell: &TableCell<'_>) {
         let Some(item) = self.row(cell.row) else {

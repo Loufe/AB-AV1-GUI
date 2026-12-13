@@ -174,11 +174,7 @@ impl Model {
                 self.tools = snapshot.tools;
                 self.session = snapshot.session;
                 self.aggregates = snapshot.aggregates;
-                self.telemetry = snapshot
-                    .telemetry
-                    .into_iter()
-                    .map(|update| (update.run_id, update))
-                    .collect();
+                self.telemetry = snapshot.telemetry;
                 self.health = snapshot.degraded.map_or(Health::Ready, Health::Degraded);
                 self.queue_revision = self.queue_revision.wrapping_add(1);
                 self.history_changed();
@@ -480,7 +476,7 @@ mod tests {
             tools: ToolAvailability::default(),
             session: SessionState::Running,
             aggregates,
-            telemetry: Some(telemetry.clone()),
+            telemetry: [(run_id, telemetry.clone())].into(),
             degraded: None,
         };
         stream.send(DriverEvent::ViewSnapshot(Box::new(snapshot.clone())))?;
@@ -512,7 +508,7 @@ mod tests {
 
         snapshot.session = SessionState::Idle;
         snapshot.app.durable.queue.clear();
-        snapshot.telemetry = None;
+        snapshot.telemetry.clear();
         snapshot.degraded = Some("Synthetic degraded report".to_owned());
         stream.send(DriverEvent::ViewSnapshot(Box::new(snapshot)))?;
         model.drain_events(&events, &context);

@@ -145,7 +145,7 @@ Initialize logging once per process, including a desktop that also contributes a
 
 ## The concurrency contract
 
-The [queue contract](../QUEUE.md) relies on a finished prefix, one active row and a pending tail. Use a **dispatched prefix in dispatch order and a pending tail in user order**. A dispatched row can be active or finished. Completion never rearranges the list. Retry moves a row to the tail. A released reservation returns to the front of the pending tail. Release several together in their original order. Keep selection by `QueueItemId`.
+The [queue contract](../QUEUE.md) uses a **dispatched prefix in dispatch order and a pending tail in user order**. A dispatched row can be active or finished. Completion keeps the row in place. Retry moves a row to the tail. A released reservation returns to the front of the pending tail. Release several together in their original order. Keep selection by `QueueItemId`. The [event-stream contract](event-stream.md) covers reconnect progress for all active runs.
 
 ```text
 Queue order       A queued     B queued     C queued     D queued
@@ -165,8 +165,6 @@ Use one server dispatcher and respect queue order. Prepare one head item at a ti
 | `coordinator/session.rs` ends when one worker exhausts its loop | One supervisor owns admission, session completion and stop. An idle slot cannot finish a session |
 | `coordinator/supervision.rs` has one active cancellation scope | Register probes and adapters by run. Retain the session-wide cancellation latch through late registration |
 | `ab_av1/runtime.rs` has one busy slot | Keep one runtime per local execution slot and retain its busy guard |
-| `driver.rs` collects telemetry by run but keeps only one latest sample for reconnect | Keep a latest sample per active run, evict on terminal, restore all through `DesktopSnapshot` |
-| Desktop `queue.rs` finds the first active row | Render all active rows with worker and phase. Keep the full pending permutation for reorder |
 
 The writer alone grants assignments. Store the binding once and derive occupancy. A slot is local to a registered worker session. Keep socket handles, heartbeat timers and live credentials out of durable state. Record the execution profile and any worker provenance needed to interpret History. Worker display names can identify people and should stay out of anonymized records.
 

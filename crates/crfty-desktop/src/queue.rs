@@ -2,25 +2,26 @@ use crate::ui::keys;
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 use crfty_core::{
-    AnalysisIntent, CRF_FIXED_SCALE, ItemOutcome, JobProgress, Operation, OutputTarget,
-    OverwriteDecision, QualityMetric, QueueCommand, QueueItem, QueueItemEdit, QueueItemId,
-    QueueItemState, RunId, SessionCommand, SessionState,
+    AnalysisIntent, ItemOutcome, Operation, OutputTarget, OverwriteDecision, QueueCommand,
+    QueueItem, QueueItemEdit, QueueItemId, QueueItemState, SessionCommand, SessionState,
 };
 use crfty_engine::os_actions::{open_path, reveal_path};
+use crfty_network::{projection::active_rows, wire::Activity};
 use eframe::egui;
 use fastframe_ui::{Column, Table, TableRows, TableState};
 
 use crate::{
     app::{Actions, Completion, View, file_dialog},
     display::{
-        basename, duration, intent_menu, operation, operation_menu, output, phase,
-        show_native_run_evidence, skip_reason, status,
+        intent_menu, operation, operation_menu, output, show_native_run_evidence, skip_reason,
+        status,
     },
     runtime::{Model, accepted},
 };
 
 #[cfg(test)]
 mod inspect_tests;
+pub(crate) mod progress;
 pub(crate) mod rows;
 mod toolbar;
 use crate::ui::{palette, secondary, table};
@@ -61,13 +62,16 @@ impl QueueView {
         }
         self.toolbar(ui, model, actions);
         self.confirm_action(ui, model, actions);
-        if let Some(item) = queue.iter().find(|item| active_run(item).is_some()) {
-            egui::Frame::group(ui.style())
-                .fill(palette(ui).raised)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    progress(ui, model, item);
-                });
+        let active = active_rows(&model.snapshot.durable, &model.telemetry).collect::<Vec<_>>();
+        if !active.is_empty() {
+            progress::show(ui, &active, "Local worker");
+            session_totals(ui, model);
+            if active
+                .iter()
+                .any(|row| matches!(row.progress.activity, Activity::Search { .. }))
+            {
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+            }
         }
         if queue.is_empty() {
             self.table.selection.clear();
@@ -142,7 +146,14 @@ impl QueueView {
             .drag_tag(model.queue_revision)
             .drop_between_rows(control)
             .max_height(ui.available_height().max(MIN_TABLE_HEIGHT))
-            .show(ui, &mut rows::Rows::Local { queue, model });
+            .show(
+                ui,
+                &mut rows::Rows::Local {
+                    queue,
+                    active: &active,
+                    revision: model.queue_revision,
+                },
+            );
         self.table_id = Some(response.response.id);
         if response.activated.is_some() {
             self.inspect = true;
@@ -186,7 +197,7 @@ impl QueueView {
         if let Some(edit) = self.edit.as_mut()
             && (!queue
                 .iter()
-                .any(|item| item.id == edit.id && active_run(item).is_none())
+                .any(|item| item.id == edit.id && item.state.active_run_id().is_none())
                 || edit.show(ui, actions, model))
         {
             self.edit = None;
@@ -331,7 +342,7 @@ impl QueueView {
                 },
             );
         }
-        if active_run(item).is_none()
+        if item.state.active_run_id().is_none()
             && secondary(
                 ui,
                 can_edit && model.session == SessionState::Idle,
@@ -394,7 +405,7 @@ fn selection_actions(
         }
     }
     let removable =
-        control && !rows.is_empty() && rows.iter().all(|item| active_run(item).is_none());
+        control && !rows.is_empty() && rows.iter().all(|item| item.state.active_run_id().is_none());
     if secondary(
         ui,
         removable,
@@ -446,15 +457,6 @@ fn clearable(item: &QueueItem) -> bool {
     matches!(&item.state, QueueItemState::Finished(outcome) if !matches!(outcome, ItemOutcome::Failed(_)))
 }
 
-pub(crate) fn active_run(item: &QueueItem) -> Option<RunId> {
-    match item.state {
-        QueueItemState::Reserved { run_id, .. }
-        | QueueItemState::Claimed { run_id, .. }
-        | QueueItemState::Running { run_id, .. } => Some(run_id),
-        _ => None,
-    }
-}
-
 fn pending_order(queue: &[QueueItem]) -> Vec<QueueItemId> {
     queue
         .iter()
@@ -497,76 +499,7 @@ fn reordered(
     (remaining != order).then_some(remaining)
 }
 
-fn progress(ui: &mut egui::Ui, model: &Model, item: &QueueItem) {
-    let telemetry = active_run(item).and_then(|run| model.telemetry.get(&run));
-    ui.add(egui::Label::new(egui::RichText::new(basename(&item.input)).strong()).truncate());
-    ui.horizontal_wrapped(|ui| {
-        let Some(telemetry) = telemetry else {
-            ui.spinner();
-            ui.label("Preparing");
-            return;
-        };
-        if let JobProgress::Search {
-            target,
-            started_at,
-            last_trial,
-        } = &telemetry.progress
-        {
-            ui.spinner();
-            let elapsed = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-            ui.label(format!(
-                "Searching for VMAF {} · {} elapsed",
-                target.0,
-                duration(elapsed)
-            ));
-            if let Some(trial) = last_trial {
-                let unit = if trial.completed == 1 {
-                    "trial"
-                } else {
-                    "trials"
-                };
-                ui.label(format!(
-                    "{} {unit} complete · Last CRF {:.2} at VMAF {:.2}",
-                    trial.completed,
-                    f64::from(trial.crf.0) / f64::from(CRF_FIXED_SCALE),
-                    QualityMetric::Vmaf.normalize(trial.vmaf),
-                ));
-            } else {
-                ui.label("Waiting for the first trial");
-            }
-            ui.ctx().request_repaint_after(Duration::from_secs(1));
-            return;
-        }
-        ui.colored_label(palette(ui).active, phase(telemetry.phase));
-        let fraction = match telemetry.progress {
-            JobProgress::OutputPositionMs(position) => model
-                .snapshot
-                .durable
-                .conversion_runs
-                .get(&telemetry.run_id)
-                .and_then(|run| run.spec.source.as_ref())
-                .filter(|media| media.facts.duration_ms > 0)
-                .map(|media| position as f32 / media.facts.duration_ms as f32),
-            _ => None,
-        };
-        if let Some(fraction) = fraction {
-            let fraction = fraction.clamp(0.0, 1.0);
-            ui.add(
-                egui::ProgressBar::new(fraction)
-                    .desired_width((ui.available_width() * 0.58).max(120.0))
-                    .fill(palette(ui).active),
-            );
-            ui.strong(format!("{:.0}%", fraction * 100.0));
-        } else {
-            ui.spinner();
-        }
-        if let Some(fps) = telemetry.fps_centi {
-            ui.label(format!("{:.1} fps", f64::from(fps) / 100.0));
-        }
-        if let Some(eta) = telemetry.eta_ms {
-            ui.label(format!("{} remaining", duration(eta)));
-        }
-    });
+fn session_totals(ui: &mut egui::Ui, model: &Model) {
     let totals = &model.aggregates;
     ui.colored_label(
         palette(ui).muted,
@@ -812,7 +745,8 @@ mod tests {
     #[test]
     fn search_progress_shows_elapsed_time_and_the_latest_completed_trial() {
         use crfty_core::{
-            ClaimId, Crf, JobPhase, QualityScore, QualityTarget, SearchTrial, Telemetry,
+            ClaimId, Crf, JobPhase, JobProgress, QualityScore, QualityTarget, RunId, SearchTrial,
+            Telemetry,
         };
         use egui_kittest::{Harness, kittest::Queryable};
 
@@ -830,6 +764,7 @@ mod tests {
             },
         };
         let mut model = Model::default();
+        model.snapshot.durable.queue.push(item);
         let mut update = Telemetry {
             run_id,
             sequence: 1,
@@ -846,7 +781,11 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(900.0, 400.0))
             .build_ui_state(
-                move |ui, model: &mut Model| progress(ui, model, &item),
+                |ui, model: &mut Model| {
+                    let active =
+                        active_rows(&model.snapshot.durable, &model.telemetry).collect::<Vec<_>>();
+                    progress::show(ui, &active, "Local worker");
+                },
                 model,
             );
         harness.get_by_label_contains("Searching for VMAF 95");
@@ -868,6 +807,124 @@ mod tests {
                 .query_by_label("Waiting for the first trial")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn active_rows_keep_selection_and_pending_order_when_a_later_run_finishes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crfty_core::{
+            ClaimId, DurableDelta, EphemeralDelta, JobPhase, JobProgress, RunId, Telemetry,
+        };
+        use crfty_engine::driver::DriverEvent;
+        use egui_kittest::{Harness, kittest::Queryable};
+        use std::sync::mpsc;
+
+        let [a, b, c, d] = [1, 2, 3, 4].map(QueueItemId);
+        let [a_run, b_run] = [2, 4].map(RunId);
+        let mut model = Model::default();
+        model.snapshot.durable.queue = [
+            (
+                a,
+                "first.mkv",
+                QueueItemState::Running {
+                    claim_id: ClaimId(1),
+                    run_id: a_run,
+                },
+            ),
+            (
+                b,
+                "second.mkv",
+                QueueItemState::Running {
+                    claim_id: ClaimId(3),
+                    run_id: b_run,
+                },
+            ),
+            (c, "third.mkv", QueueItemState::Queued),
+            (d, "fourth.mkv", QueueItemState::Queued),
+        ]
+        .into_iter()
+        .map(|(id, name, state)| QueueItem {
+            id,
+            input: name.into(),
+            operation: Operation::Convert,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: OutputTarget::Replace,
+            overwrite: OverwriteDecision::FollowSettings,
+            state,
+        })
+        .collect();
+        let (send, receive) = mpsc::channel();
+        for (run_id, phase, fps) in [
+            (a_run, JobPhase::Encoding, 2000),
+            (b_run, JobPhase::Remuxing, 5000),
+        ] {
+            send.send(DriverEvent::Ephemeral(EphemeralDelta::Telemetry(
+                Telemetry {
+                    run_id,
+                    sequence: 1,
+                    phase,
+                    progress: JobProgress::OutputPositionMs(100),
+                    fps_centi: Some(fps),
+                    eta_ms: None,
+                },
+            )))?;
+        }
+        let mut actions = Actions::default();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(780.0, 520.0))
+            .build_ui_state(
+                |ui, (view, model): &mut (QueueView, Model)| {
+                    model.drain_events(&receive, ui.ctx());
+                    view.show(ui, model, &mut actions);
+                },
+                (QueueView::default(), model),
+            );
+        harness.get_by_label("20.0 fps");
+        harness.get_by_label("50.0 fps");
+        harness
+            .get_by_role_and_label(egui::Role::Row, "first.mkv, Convert, Encoding")
+            .click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.table.selection.cursor(), Some(a.0));
+
+        send.send(DriverEvent::Ephemeral(EphemeralDelta::TelemetryCleared {
+            run_id: b_run,
+        }))?;
+        send.send(DriverEvent::Durable(DurableDelta::ItemFinished {
+            item_id: b,
+            claim_id: ClaimId(3),
+            run_id: b_run,
+            outcome: ItemOutcome::Incomplete,
+            at: crfty_core::UnixMillis(2000),
+            phase_spans: Vec::new(),
+        }))?;
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.table.selection.cursor(), Some(a.0));
+        assert!(harness.query_by_label("50.0 fps").is_none());
+        harness.get_by_label("20.0 fps");
+        harness.get_by_role_and_label(egui::Role::Row, "second.mkv, Convert, Interrupted");
+
+        let order = pending_order(&harness.state().1.snapshot.durable.queue);
+        let pending_order = reordered(&order, &[d].into_iter().collect(), 0)
+            .ok_or("pending move should produce a full permutation")?;
+        assert_eq!(pending_order, [d, c]);
+        send.send(DriverEvent::Durable(DurableDelta::QueueReordered {
+            pending_order,
+        }))?;
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.table.selection.cursor(), Some(a.0));
+        assert!(
+            harness
+                .state()
+                .1
+                .snapshot
+                .durable
+                .queue
+                .iter()
+                .map(|item| item.id)
+                .eq([a, b, d, c])
+        );
+        Ok(())
     }
 
     #[test]

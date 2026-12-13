@@ -1,6 +1,6 @@
 //! Display values and the controller commands exposed by the HTTP service.
 
-use crfty_core::{ItemOutcome, JobPhase, Operation, QueueItemState};
+use crfty_core::{ExecutionSlotId, ItemOutcome, JobPhase, Operation, QueueItemState, SearchTrial};
 
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +65,7 @@ pub struct QueueRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveRow {
     pub row: QueueRow,
+    pub slot: Option<ExecutionSlotId>,
     pub progress: Progress,
 }
 
@@ -80,8 +81,15 @@ pub struct Progress {
 #[serde(rename_all = "snake_case")]
 pub enum Activity {
     Working,
-    Search { elapsed_ms: u64, target_vmaf: u8 },
-    OutputPositionMs(u64),
+    Search {
+        elapsed_ms: u64,
+        target_vmaf: u8,
+        last_trial: Option<SearchTrial>,
+    },
+    Output {
+        position_ms: u64,
+        duration_ms: Option<u64>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

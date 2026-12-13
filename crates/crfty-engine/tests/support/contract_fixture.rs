@@ -977,11 +977,15 @@ fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Er
                 target,
                 started_at: reconnected,
                 last_trial: None,
-            }) = snapshot.telemetry.map(|update| update.progress)
+            }) = snapshot
+                .telemetry
+                .values()
+                .next()
+                .map(|update| &update.progress)
             else {
                 return Err("the reconnect snapshot lost the active search".into());
             };
-            assert_eq!((target, reconnected), (DEFAULT_VMAF_TARGET, started_at));
+            assert_eq!((*target, *reconnected), (DEFAULT_VMAF_TARGET, started_at));
 
             fs::write(input.with_extension("start-trial"), b"continue")?;
             let (still_started, trial) =

@@ -64,6 +64,18 @@ pub enum QueueItemState {
     Finished(ItemOutcome),
 }
 
+impl QueueItemState {
+    #[must_use]
+    pub const fn active_run_id(&self) -> Option<RunId> {
+        match *self {
+            Self::Reserved { run_id, .. }
+            | Self::Claimed { run_id, .. }
+            | Self::Running { run_id, .. } => Some(run_id),
+            Self::Queued | Self::Finished(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemOutcome {
     Analyzed,
@@ -352,13 +364,10 @@ impl DurableState {
         self.active_run_ids().next().is_some()
     }
 
-    pub(crate) fn active_run_ids(&self) -> impl Iterator<Item = RunId> {
-        self.queue.iter().filter_map(|item| match item.state {
-            QueueItemState::Reserved { run_id, .. }
-            | QueueItemState::Claimed { run_id, .. }
-            | QueueItemState::Running { run_id, .. } => Some(run_id),
-            QueueItemState::Queued | QueueItemState::Finished(_) => None,
-        })
+    pub fn active_run_ids(&self) -> impl Iterator<Item = RunId> {
+        self.queue
+            .iter()
+            .filter_map(|item| item.state.active_run_id())
     }
 
     /// The lone unassigned reservation is the last dispatched row. Releasing
@@ -706,7 +715,7 @@ pub enum JobProgress {
     OutputPositionMs(u64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchTrial {
     pub completed: usize,
     pub crf: Crf,

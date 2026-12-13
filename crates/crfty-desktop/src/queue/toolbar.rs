@@ -3,7 +3,7 @@ use eframe::egui::{self, RichText};
 
 use super::{
     Add, AnalysisIntent, Operation, QueueCommand, QueueView, SessionCommand, SessionState, View,
-    active_run, clearable, operation, pending, queue_command, session,
+    clearable, operation, pending, queue_command, session,
 };
 use crate::{
     app::Actions,
@@ -255,14 +255,14 @@ impl QueueView {
                         .clicked()
                     {
                         self.confirm = Some(QueueCommandConfirmation::ForceStop(
-                            model.snapshot.durable.queue.iter().find_map(active_run),
+                            model.snapshot.durable.active_run_ids().collect(),
                         ));
                         ui.close();
                     }
                 })
                 .response
                 .accessible_name("Stop options")
-                .on_hover_text("Interrupt the current job");
+                .on_hover_text("Interrupt active jobs");
             });
             if secondary(
                 ui,
@@ -278,10 +278,10 @@ impl QueueView {
     }
 
     pub(super) fn confirm_action(&mut self, ui: &egui::Ui, model: &Model, actions: &mut Actions) {
-        let Some(action) = self.confirm else { return };
+        let Some(action) = &self.confirm else { return };
         let (title, description, label) = match action {
             QueueCommandConfirmation::Clear(version)
-                if version == model.queue_revision && model.session == SessionState::Idle =>
+                if *version == model.queue_revision && model.session == SessionState::Idle =>
             {
                 (
                     "Clear the queue?",
@@ -289,15 +289,18 @@ impl QueueView {
                     "Clear queue",
                 )
             }
-            QueueCommandConfirmation::ForceStop(id)
+            QueueCommandConfirmation::ForceStop(runs)
                 if matches!(
                     model.session,
                     SessionState::Running | SessionState::StopAfterCurrent
-                ) && id == model.snapshot.durable.queue.iter().find_map(active_run) =>
+                ) && runs
+                    .iter()
+                    .copied()
+                    .eq(model.snapshot.durable.active_run_ids()) =>
             {
                 (
                     "Force stop now?",
-                    "Interrupt the current operation. Unfinished work may be lost.",
+                    "Interrupt active work. Unfinished work may be lost.",
                     "Force stop",
                 )
             }
@@ -338,8 +341,7 @@ impl QueueView {
     }
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum QueueCommandConfirmation {
     Clear(u64),
-    ForceStop(Option<super::RunId>),
+    ForceStop(Vec<crfty_core::RunId>),
 }
