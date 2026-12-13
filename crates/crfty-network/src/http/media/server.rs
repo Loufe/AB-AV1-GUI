@@ -85,7 +85,7 @@ async fn candidate(
     let mut digest = [0; 64];
     for (byte, pair) in digest
         .iter_mut()
-        .zip(media.blake2b.as_bytes().chunks_exact(2))
+        .zip(media.blake2b.as_bytes().as_chunks::<2>().0)
     {
         *byte =
             u8::from_str_radix(std::str::from_utf8(pair).map_err(|_| BAD)?, 16).map_err(|_| BAD)?;

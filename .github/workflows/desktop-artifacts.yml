@@ -13,6 +13,8 @@ on:
       - "tools/export_history_v3.py"
       - "docs/HISTORY_IMPORT.md"
       - "docs/REMOTE.md"
+      - ".github/scripts/accept-worker.sh"
+      - ".github/scripts/accept-worker-windows.ps1"
       - ".github/scripts/accept-remote-host.sh"
       - ".github/scripts/accept-remote-windows.ps1"
       - ".github/scripts/install-mesa.ps1"
@@ -32,6 +34,8 @@ on:
       - "tools/export_history_v3.py"
       - "docs/HISTORY_IMPORT.md"
       - "docs/REMOTE.md"
+      - ".github/scripts/accept-worker.sh"
+      - ".github/scripts/accept-worker-windows.ps1"
       - ".github/scripts/accept-remote-host.sh"
       - ".github/scripts/accept-remote-windows.ps1"
       - ".github/scripts/install-mesa.ps1"
@@ -126,8 +130,8 @@ jobs:
           $binary = if ($IsWindows) { "crfty-contract-fixture.exe" } else { "crfty-contract-fixture" }
           Copy-Item "target/release/$binary", ".github/scripts/accept-desktop.ps1", ".github/scripts/install-media-tools.ps1" -Destination $harness.FullName
           if ($IsLinux) { Copy-Item ".github/scripts/accept-headless.sh", ".github/scripts/accept-remote.sh" -Destination $harness.FullName }
-          if ($IsLinux) { Copy-Item ".github/scripts/accept-remote-host.sh" -Destination $harness.FullName }
-          if ($IsWindows) { Copy-Item ".github/scripts/accept-remote-windows.ps1", ".github/scripts/install-mesa.ps1" -Destination $harness.FullName }
+          if ($IsLinux) { Copy-Item ".github/scripts/accept-remote-host.sh", ".github/scripts/accept-worker.sh" -Destination $harness.FullName }
+          if ($IsWindows) { Copy-Item ".github/scripts/accept-remote-windows.ps1", ".github/scripts/accept-worker-windows.ps1", ".github/scripts/install-mesa.ps1" -Destination $harness.FullName }
       - name: Upload the test harness separately
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -247,7 +251,7 @@ jobs:
           $media = (Invoke-Guest wslpath -a $tools).Trim()
           Invoke-Guest mkdir -p "$env:LINUX_ROOT/media"
           Invoke-Guest tar -xzf "$archives/CRFty-linux-x86_64.tar.gz" -C $env:LINUX_ROOT
-          Invoke-Guest cp "$harness/accept-remote-host.sh" "$harness/crfty-contract-fixture" $env:LINUX_ROOT
+          Invoke-Guest cp "$harness/accept-worker.sh" "$harness/accept-remote-host.sh" "$harness/crfty-contract-fixture" $env:LINUX_ROOT
           Invoke-Guest cp -r "$media/search" "$media/encode" "$env:LINUX_ROOT/media"
           Invoke-Guest chmod +x "$env:LINUX_ROOT/crfty-contract-fixture" "$env:LINUX_ROOT/media/search/ab-av1" "$env:LINUX_ROOT/media/encode/ffmpeg" "$env:LINUX_ROOT/media/encode/ffprobe"
       - name: Verify the Windows controller against the Linux archive
@@ -263,6 +267,14 @@ jobs:
             LinuxRoot = $env:LINUX_ROOT
           }
           ./remote-windows/accept-remote-windows.ps1 @test
+      - name: Verify separate whole videos with the packaged Windows worker
+        id: worker
+        if: ${{ !cancelled() && (steps.acceptance.outcome == 'success' || steps.acceptance.outcome == 'failure') }}
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          ./remote-windows/accept-worker-windows.ps1 -Root "$env:RUNNER_TEMP/remote-acceptance" `
+            -Distribution $env:LINUX_DISTRO -User $env:LINUX_USER -LinuxRoot $env:LINUX_ROOT
       - name: Upload the Windows controller window capture
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -283,3 +295,4 @@ jobs:
             "- Archive $($archive.Name) (SHA-256 $hash)" >> $env:GITHUB_STEP_SUMMARY
           }
           "- Remote acceptance $env:TEST_RESULT" >> $env:GITHUB_STEP_SUMMARY
+          "- Whole-file worker ${{ steps.worker.outcome }}" >> $env:GITHUB_STEP_SUMMARY

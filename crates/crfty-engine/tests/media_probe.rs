@@ -440,11 +440,13 @@ fn copy_as_tool(directory: &Path, name: &str) -> PathBuf {
         format!("{name}.{extension}")
     };
     let destination = directory.join(file_name);
-    fs::copy(
-        PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
-        &destination,
-    )
-    .expect("copy fake tool");
+    let fixture = env!("CARGO_BIN_EXE_crfty-contract-fixture");
+    // A concurrent fork can inherit the writable copy descriptor until
+    // exec, causing ETXTBSY when another test starts the tool.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fixture, &destination).expect("link fake tool");
+    #[cfg(not(unix))]
+    fs::copy(fixture, &destination).expect("copy fake tool");
     destination
 }
 
