@@ -4,7 +4,7 @@ use crfty_core::{
 };
 
 use super::{
-    DurabilityToken, HistoryStore, Result, StoreError,
+    HistoryStore, Result, StoreError,
     database::{Database, Value},
     mapping, number, store,
 };
@@ -48,11 +48,7 @@ impl HistoryStore {
 
     /// The writer replays once, then advances the in-memory fold after commit.
     /// A storage error discards that fold so the next append must replay.
-    pub fn append_operations(
-        &mut self,
-        deltas: &[DurableDelta],
-        record_paths: bool,
-    ) -> Result<DurabilityToken> {
+    pub fn append_operations(&mut self, deltas: &[DurableDelta], record_paths: bool) -> Result<()> {
         self.append_operations_at(deltas, record_paths, |_| Ok(()))
     }
 
@@ -62,7 +58,7 @@ impl HistoryStore {
         deltas: &[DurableDelta],
         record_paths: bool,
         before_commit: impl FnOnce(),
-    ) -> Result<DurabilityToken> {
+    ) -> Result<()> {
         self.append_operations_at(deltas, record_paths, |_| {
             before_commit();
             Ok(())
@@ -74,7 +70,7 @@ impl HistoryStore {
         deltas: &[DurableDelta],
         record_paths: bool,
         before_commit: impl FnOnce(&Database) -> Result<()>,
-    ) -> Result<DurabilityToken> {
+    ) -> Result<()> {
         let prior = self.operations.take();
         let transaction = self.database.transaction(true)?;
         let OperationalState::Ready(mut previous) = (match prior {
@@ -88,11 +84,11 @@ impl HistoryStore {
         if deltas.is_empty() {
             transaction.commit()?;
             self.operations = Some(previous);
-            return Ok(DurabilityToken::new());
+            return Ok(());
         }
         let record = encode_record(&JournalEnvelope {
             sequence: previous.next_sequence,
-            deltas: deltas.to_vec(),
+            deltas,
         })
         .map_err(|error| StoreError::context("encode operational batch", error))?;
         let next_sequence = previous
@@ -100,7 +96,7 @@ impl HistoryStore {
             .0
             .checked_add(1)
             .ok_or_else(|| StoreError("operational sequence exhausted".to_owned()))?;
-        let after = apply_durable_batch(&previous.state, deltas)
+        let after = apply_durable_batch(&previous.state, deltas, record_paths)
             .map_err(|reason| StoreError::context("invalid operational batch", reason))?;
         let record_len = record.len();
         transaction.database.execute(
@@ -114,8 +110,12 @@ impl HistoryStore {
         for recording in after.recordings {
             let observation = Observation::Native(Box::new(recording.observation));
             let packed = mapping::pack(&observation)?;
-            let paths = record_paths.then_some(recording.paths);
-            store::insert(transaction.database, &observation, paths.as_ref(), packed)?;
+            store::insert(
+                transaction.database,
+                &observation,
+                recording.paths.as_ref(),
+                packed,
+            )?;
         }
         if inserted {
             store::advance_revision(transaction.database)?;
@@ -134,7 +134,7 @@ impl HistoryStore {
         previous.valid_prefix_len = previous.valid_prefix_len.saturating_add(record_len);
         previous.delta_bytes = previous.delta_bytes.saturating_add(record_len);
         self.operations = Some(previous);
-        Ok(DurabilityToken::new())
+        Ok(())
     }
 
     /// The driver supplies its session state at the writer barrier. History

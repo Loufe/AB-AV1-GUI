@@ -125,7 +125,7 @@ impl SourceFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeRecording {
     pub observation: NativeObservation,
-    pub paths: ObservationPaths,
+    pub paths: Option<ObservationPaths>,
 }
 
 /// What the run concluded, carrying only the evidence that outcome can
@@ -764,31 +764,25 @@ impl DurableState {
     }
 }
 
-pub(crate) fn terminal_recording(
-    state: &DurableState,
-    delta: &crate::DurableDelta,
-) -> Result<Option<NativeRecording>, &'static str> {
-    let crate::DurableDelta::ItemFinished { run_id, .. } = delta else {
-        return Ok(None);
-    };
-    let Some(run) = state.conversion_runs.get(run_id) else {
-        // A validated reservation-only terminal has no prepared run.
-        return Ok(None);
-    };
-    let Some(observation) = checked_terminal_observation(state, run)? else {
-        return Ok(None);
-    };
-    Ok(Some(NativeRecording {
-        observation,
-        paths: ObservationPaths {
-            source: run.spec.input.clone(),
-            output: state
-                .outputs
-                .get(run_id)
-                .filter(|output| output.settled_identity().is_some())
-                .map(|output| output.final_path.clone()),
-        },
-    }))
+impl NativeRecording {
+    pub(crate) fn from_terminal(
+        state: &DurableState,
+        run: &ConversionRun,
+        observation: NativeObservation,
+        capture_paths: bool,
+    ) -> Self {
+        Self {
+            observation,
+            paths: capture_paths.then(|| ObservationPaths {
+                source: run.spec.input.clone(),
+                output: state
+                    .outputs
+                    .get(&run.spec.run_id)
+                    .filter(|output| output.settled_identity().is_some())
+                    .map(|output| output.final_path.clone()),
+            }),
+        }
+    }
 }
 
 pub(crate) fn checked_terminal_observation(

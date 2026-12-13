@@ -356,17 +356,17 @@ pub(super) fn insert(
     ]);
     insert_facts(database, "observations", &facts)?;
     for (list, attempts) in packed.children {
-        for (ordinal, mut facts) in attempts.into_iter().enumerate() {
-            facts.insert("owner".to_owned(), Value::Blob(number::unsigned(seq)));
-            facts.insert("list".to_owned(), Value::Text(list.clone()));
-            facts.insert(
+        for (ordinal, mut attempt) in attempts.into_iter().enumerate() {
+            attempt.insert("owner".to_owned(), Value::Blob(number::unsigned(seq)));
+            attempt.insert("list".to_owned(), Value::Text(list.clone()));
+            attempt.insert(
                 "ordinal".to_owned(),
                 Value::Integer(
                     i64::try_from(ordinal)
                         .map_err(|error| StoreError::context("attempt ordinal", error))?,
                 ),
             );
-            insert_facts(database, "history_attempts", &facts)?;
+            insert_facts(database, "history_attempts", &attempt)?;
         }
     }
     if let Some(paths) = paths {
@@ -458,11 +458,11 @@ fn select_page(database: &Database, request: PageRequest<'_>) -> Result<Page> {
     let mut ids = Vec::new();
     let mut next = None;
     for row in rows {
-        let [Value::Text(identity), Value::Blob(seq), value] = row.as_slice() else {
+        let [Value::Text(identity), Value::Blob(seq_bytes), value] = row.as_slice() else {
             return Err(StoreError("invalid History page row".to_owned()));
         };
         ids.push(parse_identity(identity)?);
-        let seq = number::read_unsigned(seq)?;
+        let seq = number::read_unsigned(seq_bytes)?;
         next = more.then(|| query.cursor(value.clone(), seq));
     }
     Ok(Page {
@@ -497,35 +497,39 @@ pub(super) fn advance_revision(database: &Database) -> Result<()> {
 }
 
 fn detail(database: &Database, id: &ObservationId) -> Result<Option<Entry>> {
-    let columns: Vec<_> = mapping::columns(false).into_keys().collect();
-    let rows = database.query(
+    let observation_columns: Vec<_> = mapping::columns(false).into_keys().collect();
+    let observation_rows = database.query(
         &format!(
             "SELECT seq,{} FROM observations WHERE identity=?",
-            columns.join(",")
+            observation_columns.join(",")
         ),
         &[Value::Text(identity(id)?)],
     )?;
-    let Some(row) = rows.into_iter().next() else {
+    let Some(observation_row) = observation_rows.into_iter().next() else {
         return Ok(None);
     };
-    let mut row = row.into_iter();
-    let Some(Value::Blob(seq)) = row.next() else {
+    let mut observation_values = observation_row.into_iter();
+    let Some(Value::Blob(seq_bytes)) = observation_values.next() else {
         return Err(StoreError("invalid History detail sequence".to_owned()));
     };
-    let seq = number::read_unsigned(&seq)?;
-    let facts = columns.into_iter().zip(row).collect();
-    let columns: Vec<_> = mapping::columns(true).into_keys().collect();
-    let rows = database.query(
+    let seq = number::read_unsigned(&seq_bytes)?;
+    let facts = observation_columns
+        .into_iter()
+        .zip(observation_values)
+        .collect();
+    let attempt_columns: Vec<_> = mapping::columns(true).into_keys().collect();
+    let attempt_rows = database.query(
         &format!(
             "SELECT list,ordinal,{} FROM history_attempts WHERE owner=? ORDER BY list,ordinal",
-            columns.join(",")
+            attempt_columns.join(",")
         ),
         &[Value::Blob(number::unsigned(seq))],
     )?;
     let mut children = Children::new();
-    for row in rows {
-        let mut row = row.into_iter();
-        let (Some(Value::Text(list)), Some(Value::Integer(ordinal))) = (row.next(), row.next())
+    for row in attempt_rows {
+        let mut values = row.into_iter();
+        let (Some(Value::Text(list)), Some(Value::Integer(ordinal))) =
+            (values.next(), values.next())
         else {
             return Err(StoreError("invalid History attempt position".to_owned()));
         };
@@ -533,7 +537,7 @@ fn detail(database: &Database, id: &ObservationId) -> Result<Option<Entry>> {
         if usize::try_from(ordinal).ok() != Some(entries.len()) {
             return Err(StoreError("History attempt list has a gap".to_owned()));
         }
-        entries.push(columns.iter().cloned().zip(row).collect());
+        entries.push(attempt_columns.iter().cloned().zip(values).collect());
     }
     let observation = mapping::unpack(&facts, &children)?;
     if observation.id() != *id {
@@ -541,11 +545,11 @@ fn detail(database: &Database, id: &ObservationId) -> Result<Option<Entry>> {
             "History identity disagrees with its facts".to_owned(),
         ));
     }
-    let rows = database.query(
+    let path_rows = database.query(
         "SELECT source,output FROM observation_paths WHERE owner=?",
         &[Value::Blob(number::unsigned(seq))],
     )?;
-    let paths = rows
+    let paths = path_rows
         .first()
         .map(|row| match row.as_slice() {
             [Value::Blob(source), output] => Ok(ObservationPaths {

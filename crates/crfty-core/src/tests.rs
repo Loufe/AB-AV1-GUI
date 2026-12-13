@@ -2604,7 +2604,7 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
             observation: Box::new(later),
         },
     ];
-    let batch = crate::apply_durable_batch(&before, &deltas)?;
+    let batch = crate::apply_durable_batch(&before, &deltas, true)?;
     let [recording] = batch.recordings.as_slice() else {
         return Err("expected one recording".into());
     };
@@ -2617,8 +2617,18 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
     );
     assert_eq!(recording.observation.started_at, Some(UnixMillis(200)));
     assert_eq!(recording.observation.finished_at, Some(UnixMillis(100)));
-    assert_eq!(recording.paths.source, PathBuf::from("synthetic.mkv"));
+    assert_eq!(
+        recording.paths.as_ref().map(|paths| paths.source.as_path()),
+        Some(std::path::Path::new("synthetic.mkv"))
+    );
     assert_eq!(recording.observation.validate(), Ok(()));
+    let anonymized = crate::apply_durable_batch(&before, &deltas, false)?;
+    assert_eq!(anonymized.state, batch.state);
+    let [anonymized_recording] = anonymized.recordings.as_slice() else {
+        return Err("expected one anonymized recording".into());
+    };
+    assert_eq!(anonymized_recording.observation, recording.observation);
+    assert_eq!(anonymized_recording.paths, None);
     assert_eq!(
         batch
             .state
@@ -2630,7 +2640,7 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
     let mut partitioned = before.clone();
     let mut recordings = Vec::new();
     for delta in &deltas {
-        let next = crate::apply_durable_batch(&partitioned, std::slice::from_ref(delta))?;
+        let next = crate::apply_durable_batch(&partitioned, std::slice::from_ref(delta), true)?;
         partitioned = next.state;
         recordings.extend(next.recordings);
     }
@@ -2639,7 +2649,7 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
     let mut bytes = encode_snapshot("fixture", UnixMillis(0), JournalSequence(0), &before)?;
     bytes.extend(encode_record(&JournalEnvelope {
         sequence: JournalSequence(0),
-        deltas,
+        deltas: deltas.as_slice(),
     })?);
     let restored = replay(&bytes);
     assert_eq!(restored.corruption, None);
@@ -2682,7 +2692,7 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
         return Err("missing prepared source".into());
     };
     source.facts.width = 1;
-    assert!(crate::apply_durable_batch(&reserved, &malformed).is_err());
+    assert!(crate::apply_durable_batch(&reserved, &malformed, true).is_err());
     let before = app.durable.clone();
     let terminal = DurableDelta::ItemFinished {
         item_id: QueueItemId(1),
@@ -2692,7 +2702,7 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
         at: UnixMillis(100),
         phase_spans: Vec::new(),
     };
-    assert!(crate::apply_durable_batch(&before, &[terminal.clone(), terminal]).is_err());
+    assert!(crate::apply_durable_batch(&before, &[terminal.clone(), terminal], true).is_err());
     assert_eq!(app.durable, before);
     Ok(())
 }
@@ -2721,7 +2731,7 @@ fn checked_batch_excludes_skips_and_reservation_only_terminals()
         at: UnixMillis(100),
         phase_spans: Vec::new(),
     };
-    let reservation = crate::apply_durable_batch(&app.durable, &[terminal])?;
+    let reservation = crate::apply_durable_batch(&app.durable, &[terminal], true)?;
     assert!(reservation.recordings.is_empty());
     assert!(reservation.state.conversion_runs.is_empty());
     let mut app = active_state();
@@ -2735,7 +2745,7 @@ fn checked_batch_excludes_skips_and_reservation_only_terminals()
         at: UnixMillis(100),
         phase_spans: Vec::new(),
     };
-    let skipped = crate::apply_durable_batch(&app.durable, &[terminal])?;
+    let skipped = crate::apply_durable_batch(&app.durable, &[terminal], true)?;
     assert!(skipped.recordings.is_empty());
     app.durable = skipped.state;
     assert!(observations(&app.durable).is_empty());
