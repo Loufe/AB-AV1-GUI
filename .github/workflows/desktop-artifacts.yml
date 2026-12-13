@@ -280,7 +280,7 @@ jobs:
             LinuxRoot = $env:LINUX_ROOT
           }
           ./remote-windows/accept-remote-windows.ps1 @test
-      - name: Verify separate whole videos with the packaged Windows worker
+      - name: Verify whole-file contribution and drain from the Windows desktop
         id: worker
         if: ${{ !cancelled() && (steps.acceptance.outcome == 'success' || steps.acceptance.outcome == 'failure') }}
         shell: pwsh
@@ -293,7 +293,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: desktop-remote-acceptance-Windows
-          path: ${{ runner.temp }}/remote-acceptance/controller.png
+          path: ${{ runner.temp }}/remote-acceptance/*.png
       - name: Record the remote acceptance result
         if: always()
         shell: pwsh

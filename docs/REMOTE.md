@@ -27,7 +27,7 @@ Start the host with `./crfty --serve`. It waits for commands on `127.0.0.1`. Lea
 
 Copy the server profile over SSH into the desktop's private configuration directory as `connections/home.json`. Anyone with this file and access to the port can control the queue. Keep the token out of shell arguments, logs and source control.
 
-These examples assume the default Linux configuration directory. Replace `user@vm` with the SSH account on your VM. Verify its SSH host key on first use.
+These examples assume the default Linux configuration directory. Replace `user@vm` with the SSH account on your VM. Use its IP address or hostname in place of `vm`. Verify its SSH host key on first use. CRFty uses an explicit tunnel. It does not search your network or open router ports.
 
 On Windows, use PowerShell.
 
@@ -80,15 +80,34 @@ With the default single server slot, the server takes the first file. A register
 
 The worker downloads a copy of the input. Enable this only on trusted machines. The worker receives no library path or destination access. The server checks the upload length and digest, verifies the staged AV1 file and checks the source before publication. If the upload reply is lost, the worker checks settlement before removing its local copy.
 
-The worker endpoint is disabled by default. To enable it, place a separate private `worker.json` beside `server.json`. Give it the same port and a different random token using the profile format above. Copy only `server.json` to the controller. Keep the worker credential separate. Both roles use the same loopback listener and SSH tunnel.
+The worker endpoint is disabled by default. To enable it, place a separate private `worker.json` beside `server.json`. Give it the same port and a different random token using the profile format above. A controller that only manages the queue needs just the server profile. Keep the worker credential separate. Both roles use the same loopback listener and SSH tunnel.
 
-To start a headless worker on Linux or Windows, install the [media tools](../README.md) on that machine and open the same tunnel. Copy the worker credential into `workers/home.json` under the profile root. Restrict it to the worker account. Use `./crfty --worker home` on Linux or `.\crfty.exe --worker home` on Windows. The worker runs without a window. It opens no queue or History database. It exits on lost authorization. On Linux, SIGINT and SIGTERM request cancellation and wait for the active attempt to stop.
+Install the [media tools](../README.md) on the contributing machine. Copy the worker credential into `workers/home.json` under the profile root and restrict it to the worker account. Use the same profile name for both roles. Keep the SSH tunnel open until the worker finishes.
+
+### Contribute from the connected desktop
+
+Open the connected desktop and choose **Contribute**. You can also start it with `./crfty --connect home --contribute` on Linux or `.\crfty.exe --connect home --contribute` on Windows. If local tools or the worker profile are missing, the window can still control the server. Fix the local setup and retry contribution. A controller-only session skips local tool checks.
+
+- **Finish and stop contributing** lets the desktop complete its current video, including any retries. The server continues assigning work to other available slots.
+- **Stop contributing now** stops the local worker and waits for its processes to exit. A candidate already accepted by the server can still be published.
+- **Cancel this file** targets one run. The worker stays available for another file.
+- When closing a contributing window, choose **Finish and close** or **Stop and close**. Leave the tunnel open until the window exits.
+
+### Run a worker without a window
+
+Use `./crfty --worker home` on Linux or `.\crfty.exe --worker home` on Windows. Closing a controller window leaves this separate process running. The worker runs without a window. It opens no queue or History database. It exits on lost authorization. On Linux, SIGINT and SIGTERM request cancellation and wait for the active attempt to stop.
 
 Worker logs use path masking. Find them under `io.github.loufe.crfty/worker/logs` in the user cache directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux and `%LOCALAPPDATA%` on Windows). The worker uses the parent of this log directory for scratch by default. To change it, set `CRFTY_WORKER_SCRATCH` to an absolute path on a trusted local disk. Limit access to your account. Each worker needs its own scratch parent.
 
 Leave space for at least twice the input size. Searches and unusually large outputs can require more. CRFty locks a private `.crfty-worker` subdirectory, keeps a single copy of the input across retries and removes disposable runs on restart. A candidate whose receipt is uncertain stays there. Preserve that directory until you have confirmed the result on the server.
 
+### Recover interrupted work
+
 The server keeps a [source hold](QUEUE.md#stopping-and-containment) when a worker loses contact during an attempt. A timeout alone cannot establish that its process stopped. After verifying that the worker and its media processes have exited, stop the Linux service. With the same data directory and profile, run `./crfty --confirm-worker-stopped RUN` on the server. Replace `RUN` with the earlier run ID in the failure message. Restart the service and explicitly retry the file. Never release a hold while the worker might still be encoding.
+
+For a clean shutdown, choose **Stop after assigned jobs**, wait for the queue to become idle, and close the workers before stopping the Linux service. After a crash, restart the service with the same data directory and library roots. Check the queue and History before retrying. Keep any retained candidate until you inspect the source conflict. Never rename a temporary file into place while the coordinator owns it.
+
+Remote workers write to separate output folders. Keep input and output roots separate and prevent other applications from renaming, writing or deleting files there during conversion and recovery. A file identity check cannot exclude an external writer racing a later rename.
 
 ## Connection settings and troubleshooting
 

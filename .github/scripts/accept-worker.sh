@@ -66,13 +66,16 @@ run_batch() {
         jq -er --arg name "$folder" '.listing.entries[] | select(.name==$name).id')
     request "$(jq -nc --arg src "$source" --arg dst "$destination" '{add:{source:$src,destination:$dst}}')" |
         jq -e --argjson count "$count" '.added.added == $count' >/dev/null
+    local started=$EPOCHREALTIME
     request '"start"' | jq -e '. == "accepted"' >/dev/null
     if [[ $count == 2 ]]; then
         await_view '(.view.active | map(select(.slot != null))) as $active |
             ($active | length) == 2 and ($active | map(.row.id) | unique | length) == 2 and
             any($active[]; .slot == 0) and any($active[]; .slot >= 2)'
+        touch "$root/both-active"
     fi
     await_view '.view.pending == 0 and .view.session == "idle"'
+    awk -v batch="$folder" -v start="$started" -v end="$EPOCHREALTIME" 'BEGIN { printf "%s queue wall time %.2f seconds\n", batch, end - start }'
     request "$view" | jq -e '.view.rows | map(.status) | all(. == "converted")' >/dev/null
     for ((i=1; i<=count; i++)); do
         [[ $("$CRFTY_FFPROBE" -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$root/output/$folder-$i.mkv") == av1 ]]
@@ -90,4 +93,8 @@ request "$history" | jq -e --arg os "$os" '
 # Leave the service available until the worker observes durable settlement.
 scratch=${4:-"$root/scratch"}
 timeout 30 bash -c 'while compgen -G "$1/crfty-run-*" >/dev/null; do sleep 0.2; done' _ "$scratch/.crfty-worker"
+if [[ $os == windows ]]; then
+    timeout 90 bash -c 'until [[ -f $1 ]]; do sleep 0.2; done' _ "$root/closed"
+    request "$view" | jq -e '.view.session == "idle" and .view.total == 3' >/dev/null
+fi
 echo "Single input stayed local. Distinct whole videos completed on Linux and the $os worker."

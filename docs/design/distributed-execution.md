@@ -71,7 +71,7 @@ Keep the existing crates through local refactoring. Add a network crate when the
 
 ## Available capabilities
 
-The [controller guide](../REMOTE.md) describes the supported desktop and server workflows. The server runs one or two local slots. The [worker session protocol](../../crates/crfty-engine/src/worker.rs) accepts registration, renewal and reports on a separate authenticated route. A [headless worker](../REMOTE.md#worker-sessions-and-recovery) can convert a separate video while local slots are busy. The server streams the returned candidate into its journaled stage and owns verification and publication. The launch contract below includes planned contribution modes.
+The [controller guide](../REMOTE.md) describes the supported desktop and server workflows. The server runs one or two local slots. The [worker session protocol](../../crates/crfty-engine/src/worker.rs) accepts registration, renewal and reports on a separate authenticated route. A [connected desktop or headless worker](../REMOTE.md#worker-sessions-and-recovery) can convert a separate video while local slots are busy. The server streams the returned candidate into its journaled stage and owns verification and publication.
 
 ## Launch contract
 

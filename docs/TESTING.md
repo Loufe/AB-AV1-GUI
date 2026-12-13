@@ -24,11 +24,22 @@ The [Linux remote harness](../.github/scripts/accept-remote.sh) runs the package
 
 The [Windows controller harness](../.github/scripts/accept-remote-windows.ps1) extracts the Windows archive and connects to the packaged Linux service in an Ubuntu WSL2 guest. It rejects a wrong token, sends an incompatible request and restarts the service to exercise reconnection in the same window. It clicks through the server browser to select a Linux filename that Windows cannot create and a writable destination. The [Linux verifier](../.github/scripts/accept-remote-host.sh) checks the unchanged source, the AV1 output in the selected folder and clean shutdown. Both hosts check their synthetic diagnostics for masked paths and the absence of credentials and request bodies. The job records both archive checksums.
 
-## Headless worker acceptance
+## Worker acceptance
 
 With the three media tool overrides set, run the native engine contracts first to build the Windows media relay. Run `cargo test -p crfty-desktop --all-features --locked --test worker -- --ignored --nocapture`. The [worker harness](../crates/crfty-desktop/tests/worker.rs) launches `crfty --worker home` with an unusable queue directory. It stalls a synthetic video download until the worker renews its lease, requests two searches and an encode on that single download, and checks the received digest and AV1 codec. It drops the candidate receipt and checks that the worker requests settlement without repeating the upload. It then revokes the next assignment after transfer. The expected authorization failure ends the process.
 
 On Linux, run `bash .github/scripts/accept-worker.sh target/debug/crfty "$(mktemp -d)"` with the same media tool overrides. The [whole-file test](../.github/scripts/accept-worker.sh) starts an isolated service and worker. It checks a single local conversion and two different simultaneous conversions against the published AV1 files and native History records.
+
+The [Windows contribution harness](../.github/scripts/accept-worker-windows.ps1) uses the same synthetic library with the installed Windows controller and the Linux service under WSL2. It starts `--connect home --contribute`, requests window closure with both slots active, chooses **Finish and close** and verifies the worker exits cleanly while the service is still usable.
+
+### Validate replacement on the target storage
+
+Keep remote replacement disabled until this rehearsal passes on the target volume. Use a private disposable folder containing only synthetic files. Record filesystem type, mount options, archive checksums, tool versions, and host slot settings. The service needs exclusive write access during publication and recovery. Verify that the mount supports same-directory atomic rename, stable file identities, file sync and directory sync. Do not infer these guarantees from a run on a different mount.
+
+1. Include an MKV, a file requiring conversion to MKV, two inputs with the same stem, and clips containing audio, subtitles, chapters and attachments. Record source checksums. Use a separate test data directory for each run.
+2. Time the full queue from start to idle with one server slot alone, then repeat with identical inputs and a contributing desktop. Record the file assignment and terminal outcome of every run. Include transfer and verification in both measurements.
+3. Rehearse replacement in place and retirement after publishing a distinct output. Repeat with a changed destination, changed source, replaced staging file, insufficient space, a failed final sync and a lost upload reply. Verify original checksums after every rejected attempt. Keep any valid conflict candidate inspectable.
+4. Restart at each durable output boundary. Scan during upload and again after recovery. Check the stage stays out of the queue, each committed result appears once, and interrupted work waits for explicit retry.
 
 ## Linux headless acceptance
 
