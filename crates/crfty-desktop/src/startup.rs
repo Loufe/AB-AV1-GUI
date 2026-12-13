@@ -83,6 +83,37 @@ pub(crate) fn service_options(
     ))
 }
 
+pub(crate) fn worker(name: &str) -> Result<(), String> {
+    use crfty_engine::job::CancellationSource;
+    let base = directories::BaseDirs::new()
+        .ok_or("No user cache directory")?
+        .cache_dir()
+        .join(crate::APP_ID)
+        .join("worker");
+    crfty_engine::logging::init_worker(&base.join("logs"));
+    let profile = crfty_network::Profile::load_worker(name)?;
+    let scratch = match std::env::var_os("CRFTY_WORKER_SCRATCH") {
+        Some(path) => PathBuf::from(path),
+        None => {
+            std::fs::create_dir_all(&base).map_err(|_| "Cannot create worker cache")?;
+            base
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let stop = {
+        use signal_hook::consts::{SIGINT, SIGTERM};
+        let flag = Arc::new(AtomicBool::new(false));
+        for signal in [SIGINT, SIGTERM] {
+            signal_hook::flag::register(signal, flag.clone())
+                .map_err(|_| "Cannot install worker shutdown handler")?;
+        }
+        CancellationSource::from_flag(flag)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let stop = CancellationSource::new();
+    crfty_network::run_worker(profile, &scratch, stop.token())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

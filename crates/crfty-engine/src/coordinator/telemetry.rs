@@ -48,7 +48,7 @@ pub(super) fn remux_progress(telemetry: RemuxTelemetry) -> JobProgress {
 
 /// The search ran under `metric`, which selects the score the adapter
 /// reported and its fixed-point scale.
-pub(super) fn measurement(
+pub(crate) fn measurement(
     outcome: SearchOutcome,
     metric: QualityMetric,
 ) -> Result<SearchMeasurement, String> {

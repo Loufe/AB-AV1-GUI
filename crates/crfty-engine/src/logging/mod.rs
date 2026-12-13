@@ -501,6 +501,13 @@ fn unix_now_seconds() -> u64 {
         .unwrap_or(0)
 }
 
+/// A detached worker has no queue settings or graphical error surface.
+pub fn init_worker(directory: &Path) {
+    let mut settings = Settings::default();
+    settings.privacy.anonymize_logs = true;
+    init(directory, &settings);
+}
+
 #[cfg(test)]
 mod tests {
     use std::{fs, path::Path, sync::Arc};

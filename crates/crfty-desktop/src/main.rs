@@ -53,6 +53,7 @@ fn desktop(controller: Option<remote::Controller>) -> Result<std::process::ExitC
 enum LaunchMode {
     Desktop,
     Connect(String),
+    Worker(String),
     #[cfg(target_os = "linux")]
     Serve,
     #[cfg(target_os = "linux")]
@@ -68,11 +69,17 @@ fn launch_mode(
         (None, None, None) => Ok(LaunchMode::Desktop),
         #[cfg(target_os = "linux")]
         (Some(flag), None, None) if flag == "--serve" => Ok(LaunchMode::Serve),
-        (Some(flag), Some(name), None) if flag == "--connect" => name
+        (Some(flag), Some(name), None) if flag == "--connect" || flag == "--worker" => name
             .into_string()
             .ok()
             .filter(|name| !name.is_empty() && !name.starts_with('-'))
-            .map(LaunchMode::Connect)
+            .map(|name| {
+                if flag == "--worker" {
+                    LaunchMode::Worker(name)
+                } else {
+                    LaunchMode::Connect(name)
+                }
+            })
             .ok_or("Expected a connection name"),
         #[cfg(target_os = "linux")]
         (Some(flag), None, None) if flag == "--headless" => Ok(LaunchMode::Headless),
@@ -85,10 +92,10 @@ fn launch_mode(
             .ok_or("Expected a positive run ID"),
         #[cfg(target_os = "linux")]
         _ => Err(
-            "Usage: crfty [--headless | --serve | --connect PROFILE | --confirm-worker-stopped RUN]",
+            "Usage: crfty [--headless | --serve | --worker PROFILE | --connect PROFILE | --confirm-worker-stopped RUN]",
         ),
         #[cfg(not(target_os = "linux"))]
-        _ => Err("Usage: crfty [--connect PROFILE]"),
+        _ => Err("Usage: crfty [--worker PROFILE | --connect PROFILE]"),
     }
 }
 
@@ -101,6 +108,16 @@ fn main() -> std::process::ExitCode {
         Ok(LaunchMode::Serve) => headless::serve(),
         #[cfg(target_os = "linux")]
         Ok(LaunchMode::ConfirmStopped(run)) => headless::confirm_stopped(run),
+        Ok(LaunchMode::Worker(name)) => {
+            return match startup::worker(&name) {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(error) => {
+                    tracing::error!(%error, "Worker stopped");
+                    eprintln!("CRFty worker: {error}");
+                    std::process::ExitCode::FAILURE
+                }
+            };
+        }
         Ok(LaunchMode::Connect(name)) => {
             remote::Controller::connect(&name).and_then(|client| desktop(Some(client)))
         }
@@ -148,7 +165,14 @@ mod tests {
             parse(&["--connect", "home"]),
             Ok(LaunchMode::Connect("home".into()))
         );
+        assert_eq!(
+            parse(&["--worker", "home"]),
+            Ok(LaunchMode::Worker("home".into()))
+        );
         for args in [
+            &["--worker"][..],
+            &["--worker", "--connect"],
+            &["--worker", "home", "--serve"],
             &["--connect"][..],
             &["--connect", ""],
             &["--connect", "--serve"],

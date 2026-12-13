@@ -74,9 +74,15 @@ The connected **Settings** view changes scan extensions, hardware decoding and p
 
 ## Worker sessions and recovery
 
-The production queue assigns work to local slots on the server. The worker protocol supports registration and authorized attempt reports for testing. This preview has no worker launcher or remote media transfer.
+The production queue still assigns every conversion to the server. A headless worker can register and wait for work. Only the [worker test harness](TESTING.md#headless-worker-acceptance) assigns media and receives candidates. The service needs a verified upload and publication path before it can distribute real conversions.
 
 The worker endpoint is disabled by default. To exercise registration on a test server, place a separate private `worker.json` beside `server.json`. Give it the same port and a different random token using the profile format above. Copy only `server.json` to the controller. Keep the worker credential separate. Both roles use the same loopback listener and SSH tunnel.
+
+To start a headless worker on Linux or Windows, install the [media tools](../README.md) on that machine and open the same tunnel. Copy the worker credential into `workers/home.json` under the profile root. Restrict it to the worker account. Use `./crfty --worker home` on Linux or `.\crfty.exe --worker home` on Windows. The worker runs without a window. It opens no queue or History database. It exits on lost authorization. On Linux, SIGINT and SIGTERM request cancellation and wait for the active attempt to stop.
+
+Worker logs use path masking. Find them under `io.github.loufe.crfty/worker/logs` in the user cache directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux and `%LOCALAPPDATA%` on Windows). The worker uses the parent of this log directory for scratch by default. To change it, set `CRFTY_WORKER_SCRATCH` to an absolute path on a trusted local disk. Limit access to your account. Each worker needs its own scratch parent.
+
+Leave space for at least twice the input size. Searches and unusually large outputs can require more. CRFty locks a private `.crfty-worker` subdirectory, keeps a single copy of the input across retries and removes disposable runs on restart. A candidate whose receipt is uncertain stays there. Preserve that directory until you have confirmed the result on the server.
 
 The server keeps a [source hold](QUEUE.md#stopping-and-containment) when a worker loses contact during an attempt. A timeout alone cannot establish that its process stopped. After verifying that the worker and its media processes have exited, stop the Linux service. With the same data directory and profile, run `./crfty --confirm-worker-stopped RUN` on the server. Replace `RUN` with the earlier run ID in the failure message. Restart the service and explicitly retry the file. Never release a hold while the worker might still be encoding.
 

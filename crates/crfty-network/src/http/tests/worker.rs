@@ -1,17 +1,18 @@
 use super::{CLIENT_DEADLINE, Stream, TestResult, listen, local_server, runtime};
 use crate::{Profile, wire};
 use crfty_core::{
-    AnalysisIntent, Command, ContentKey, Crf, DecodeMode, DestructiveIdentity, FileSystemId,
-    FileTimeNs, LocatedTool, LocatedTools, MediaContainer, MediaObservation,
+    AnalysisAttempt, AnalysisIntent, ClaimedJob, Command, ContentKey, Crf, DecodeMode,
+    DestructiveIdentity, FailureFacts, FailureKind, FileSystemId, FileTimeNs, HardwareDecoder,
+    ItemOutcome, LocatedTool, LocatedTools, MediaContainer, MediaObservation,
     Operation as QueueOperation, OutputTarget, OverwriteDecision, PathBinding, PathHash,
-    QualityTarget, QueueAddRequest, QueueCommand, Reply, SessionCommand, SystemCommand,
-    TimestampReliability, ToolAvailability, ToolRevisions, ToolSource, ToolVerification,
-    VideoCodec, VideoMeta, WorkerCommand,
+    QualityScore, QualityTarget, QueueAddRequest, QueueCommand, Reply, SessionCommand,
+    SourceAssessment, SystemCommand, TimestampReliability, ToolAvailability, ToolRevisions,
+    ToolSource, ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
 };
 use crfty_engine::{
     driver::DriverHandle,
     job::CancellationSource,
-    worker::{Capabilities, Operation, Outcome, Report, Request, Response, WorkerPool},
+    worker::{Capabilities, Operation, Outcome, RemoteSlot, Report, Request, Response, WorkerPool},
 };
 use std::{
     io::{Read, Write},
@@ -104,6 +105,60 @@ fn register(nonce: u8) -> Request {
     }
 }
 
+fn test_pool() -> (WorkerPool, Arc<AtomicU64>) {
+    let seconds = Arc::new(AtomicU64::new(0));
+    let clock = seconds.clone();
+    let now = Instant::now();
+    let pool =
+        WorkerPool::with_clock(move || now + Duration::from_secs(clock.load(Ordering::Relaxed)));
+    (pool, seconds)
+}
+
+fn add_conversion(driver: &DriverHandle, directory: &tempfile::TempDir) -> TestResult {
+    let add = QueueAddRequest {
+        input: directory.path().join("hidden-input.mkv"),
+        path_hash: None,
+        identity: None,
+        timestamp_reliability: TimestampReliability::Unknown,
+        operation: QueueOperation::Convert,
+        intent: AnalysisIntent::ReuseIfFresh,
+        output_target: OutputTarget::SeparateFolder {
+            directory: directory.path().join("output"),
+            source_root: None,
+        },
+        overwrite: OverwriteDecision::FollowSettings,
+    };
+    let reply = driver
+        .commands
+        .submit(Command::Queue(QueueCommand::AddMany {
+            requests: vec![add],
+        }))?;
+    assert!(matches!(reply, Reply::QueueAdded(summary) if summary.added == 1));
+    Ok(())
+}
+
+fn prepare(
+    driver: &DriverHandle,
+    owner: &mut RemoteSlot,
+    cancel: &CancellationSource,
+) -> Result<Box<ClaimedJob>> {
+    let sender = &driver.commands;
+    sender.submit(Command::System(SystemCommand::ToolsDiscovered {
+        availability: local_tools(),
+    }))?;
+    sender.submit(Command::Session(SessionCommand::Start))?;
+    let Reply::Reserved(Some(reserved)) =
+        sender.submit(Command::Worker(WorkerCommand::ReserveNext))?
+    else {
+        return Err("reservation failed".into());
+    };
+    let prepared = owner.prepare(sender, &reserved, Box::new(observed()), cancel.token())?;
+    let Reply::Claimed(Some(claim)) = prepared else {
+        return Err(format!("no assignment {prepared:?}").into());
+    };
+    Ok(claim)
+}
+
 #[test]
 fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     let (listener, port) = local_server()?;
@@ -114,11 +169,7 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     };
     assert!(profile(&controller).is_err());
     let mut profile = profile(&worker)?;
-    let seconds = Arc::new(AtomicU64::new(0));
-    let now = Instant::now();
-    let clock = seconds.clone();
-    let pool =
-        WorkerPool::with_clock(move || now + Duration::from_secs(clock.load(Ordering::Relaxed)));
+    let (pool, seconds) = test_pool();
     profile
         .workers
         .as_mut()
@@ -178,37 +229,9 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     assert!(pool.reserve().is_none());
     let directory = tempfile::tempdir()?;
     let driver = DriverHandle::start(directory.path(), directory.path().join("config.json"))?;
-    let sender = &driver.commands;
-    let add = QueueAddRequest {
-        input: directory.path().join("hidden-input.mkv"),
-        path_hash: None,
-        identity: None,
-        timestamp_reliability: TimestampReliability::Unknown,
-        operation: QueueOperation::Convert,
-        intent: AnalysisIntent::Refresh,
-        output_target: OutputTarget::SeparateFolder {
-            directory: directory.path().join("output"),
-            source_root: None,
-        },
-        overwrite: OverwriteDecision::FollowSettings,
-    };
-    sender.submit(Command::Queue(QueueCommand::AddMany {
-        requests: vec![add],
-    }))?;
-    sender.submit(Command::System(SystemCommand::ToolsDiscovered {
-        availability: local_tools(),
-    }))?;
-    sender.submit(Command::Session(SessionCommand::Start))?;
-    let Reply::Reserved(Some(reserved)) =
-        sender.submit(Command::Worker(WorkerCommand::ReserveNext))?
-    else {
-        return Err("reservation failed".into());
-    };
+    add_conversion(&driver, &directory)?;
     let cancel = CancellationSource::new();
-    let prepared = owner.prepare(sender, &reserved, Box::new(observed()), cancel.token())?;
-    let Reply::Claimed(Some(claim)) = prepared else {
-        return Err(format!("no assignment {prepared:?}").into());
-    };
+    let claim = prepare(&driver, &mut owner, &cancel)?;
     assert_eq!(claim.spec.slot, slot);
     assert_eq!(
         claim.spec.execution.profile.ffmpeg_revision,
@@ -342,5 +365,178 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     stop.store(true, Ordering::Relaxed);
     server.join().map_err(|_| "listener panic")??;
     driver.shutdown()?;
+    Ok(())
+}
+
+fn interrupt(driver: DriverHandle, claim: &ClaimedJob) -> TestResult {
+    let spec = &claim.spec;
+    assert_eq!(
+        driver
+            .commands
+            .submit(Command::Worker(WorkerCommand::Terminal {
+                item_id: spec.item_id,
+                claim_id: spec.claim_id,
+                run_id: spec.run_id,
+                outcome: ItemOutcome::Failed(FailureFacts::new(
+                    FailureKind::EncodeStart,
+                    "interrupted"
+                )),
+                at: UnixMillis(2_000_000_000_000),
+                phase_spans: Vec::new(),
+                final_telemetry: None,
+            }))?,
+        Reply::Accepted
+    );
+    driver.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let start = || DriverHandle::start(directory.path(), directory.path().join("config.json"));
+    let driver = start()?;
+    add_conversion(&driver, &directory)?;
+    let (pool, seconds) = test_pool();
+    let mut request = register(1);
+    if let Request::Register { capabilities, .. } = &mut request {
+        capabilities
+            .hardware_decoders
+            .insert(HardwareDecoder::H264Cuvid);
+    }
+    let Response::Registered {
+        session,
+        lease_seconds,
+        ..
+    } = pool.handle(request)
+    else {
+        return Err("registration failed".into());
+    };
+    let mut owner = pool.reserve().ok_or("registration missing")?;
+    let claim = prepare(&driver, &mut owner, &CancellationSource::new())?;
+    assert_eq!(
+        claim.spec.execution.profile.decode_mode,
+        DecodeMode::Hardware(HardwareDecoder::H264Cuvid)
+    );
+    let crf = Crf(30_000);
+    let encode = Operation::Encode { crf };
+    let software = DecodeMode::Software;
+    assert!(owner.authorize(encode, software).is_err());
+    let search = |target| Operation::Search {
+        target: QualityTarget(target),
+    };
+    let first = Report {
+        step: owner.authorize(search(95), software)?,
+        outcome: Outcome::NoMatch,
+        elapsed_ms: 100,
+    };
+    assert!(
+        pool.handle(Request::Report {
+            session,
+            report: first
+        }) == Response::Accepted
+    );
+    assert_eq!(owner.take_report()?, Some(first));
+    let success = Report {
+        step: owner.authorize(search(94), software)?,
+        outcome: Outcome::Searched {
+            crf,
+            score: QualityScore(9_540),
+            predicted_size: 6_000,
+            predicted_percent_basis_points: 6_000,
+            predicted_duration_ms: 90_000,
+            from_cache: true,
+        },
+        elapsed_ms: 100,
+    };
+    assert!(
+        pool.handle(Request::Report {
+            session,
+            report: success
+        }) == Response::Accepted
+    );
+    seconds.store(lease_seconds, Ordering::Relaxed);
+    assert!(
+        pool.handle(Request::Report {
+            session,
+            report: success
+        }) == Response::Rejected
+    );
+    assert_eq!(owner.take_report()?, Some(success));
+    let failed = AnalysisAttempt {
+        target: QualityTarget(95),
+        last_measurement: None,
+    };
+    assert_eq!(
+        owner.record_analysis(SourceAssessment::Matched, vec![failed.clone()])?,
+        Reply::Accepted
+    );
+    assert!(matches!(
+        owner.record_analysis(SourceAssessment::Matched, vec![])?,
+        Reply::Rejected { .. }
+    ));
+    assert_eq!(owner.authorize(encode, software), Err("worker expired"));
+    assert_eq!(owner.settle()?, Reply::Accepted);
+    interrupt(driver, &claim)?;
+
+    for same_tools in [false, true] {
+        let driver = start()?;
+        assert_eq!(
+            driver.commands.submit(Command::Queue(QueueCommand::Retry {
+                item_id: claim.spec.item_id,
+                patch: None
+            }))?,
+            Reply::Accepted
+        );
+        let pool = WorkerPool::default();
+        let mut request = register(2);
+        if !same_tools && let Request::Register { capabilities, .. } = &mut request {
+            capabilities.ffmpeg_digest = "c".repeat(128);
+        }
+        let Response::Registered { session, .. } = pool.handle(request) else {
+            return Err("registration failed".into());
+        };
+        let mut owner = pool.reserve().ok_or("registration missing")?;
+        let retry = prepare(&driver, &mut owner, &CancellationSource::new())?;
+        let selected = retry.spec.action.selected_analysis();
+        if same_tools {
+            let found = selected.ok_or("settled search missing after restart")?;
+            assert_eq!(found.profile, retry.spec.execution.profile);
+            assert_eq!(found.profile.decode_mode, software);
+            assert_eq!(found.successful_target, QualityTarget(94));
+            assert_eq!(found.failed_attempts, std::slice::from_ref(&failed));
+            assert_eq!(found.measurement.crf, crf);
+            assert!(found.measurement.from_cache);
+            assert!(owner.authorize(search(95), software).is_err());
+            assert!(
+                owner
+                    .authorize(Operation::Encode { crf: Crf(1) }, software)
+                    .is_err()
+            );
+            let report = Report {
+                step: owner.authorize(encode, software)?,
+                outcome: Outcome::Failed,
+                ..success
+            };
+            assert!(pool.handle(Request::Report { session, report }) == Response::Accepted);
+            assert_eq!(owner.take_report()?, Some(report));
+        } else {
+            assert!(selected.is_none());
+            let report = Report {
+                step: owner.authorize(search(95), software)?,
+                ..success
+            };
+            assert!(pool.handle(Request::Report { session, report }) == Response::Accepted);
+            assert_eq!(owner.take_report()?, Some(report));
+            assert!(owner.authorize(encode, software).is_err());
+            assert!(matches!(
+                owner.record_analysis(SourceAssessment::IdentityDiffers, vec![])?,
+                Reply::Rejected { .. }
+            ));
+            assert!(owner.authorize(encode, software).is_err());
+        }
+        assert_eq!(owner.settle()?, Reply::Accepted);
+        interrupt(driver, &retry)?;
+    }
     Ok(())
 }

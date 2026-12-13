@@ -13,7 +13,7 @@ mod recovery;
 mod session;
 mod source;
 mod supervision;
-mod telemetry;
+pub(crate) mod telemetry;
 
 #[cfg(test)]
 mod active_run_tests;

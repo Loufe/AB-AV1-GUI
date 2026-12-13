@@ -10,6 +10,10 @@ on:
       - crates/crfty-engine/Cargo.toml
       - crates/crfty-engine/src/**
       - crates/crfty-engine/tests/**
+      - crates/crfty-network/**
+      - crates/crfty-desktop/src/main.rs
+      - crates/crfty-desktop/src/startup.rs
+      - crates/crfty-desktop/tests/worker.rs
       - .github/scripts/install-media-tools.ps1
       - .github/workflows/media-contract.yml
   pull_request:
@@ -20,6 +24,10 @@ on:
       - crates/crfty-engine/Cargo.toml
       - crates/crfty-engine/src/**
       - crates/crfty-engine/tests/**
+      - crates/crfty-network/**
+      - crates/crfty-desktop/src/main.rs
+      - crates/crfty-desktop/src/startup.rs
+      - crates/crfty-desktop/tests/worker.rs
       - .github/scripts/install-media-tools.ps1
       - .github/workflows/media-contract.yml
 
@@ -45,7 +53,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libdbus-1-dev pkg-config
+          sudo apt-get install -y libdbus-1-dev pkg-config libwayland-dev libxkbcommon-dev libegl-dev libgl-dev
       - name: Install official ab-av1 and FFmpeg
         shell: pwsh
         run: |
@@ -59,3 +67,5 @@ jobs:
       # variables locate the originals of the tools copied into the test directory.
       - name: Run native tool contract
         run: cargo test -p crfty-engine --all-features --locked --test tools_native -- --ignored --nocapture
+      - name: Run headless worker against a synthetic receiver
+        run: cargo test -p crfty-desktop --all-features --locked --test worker -- --ignored --nocapture

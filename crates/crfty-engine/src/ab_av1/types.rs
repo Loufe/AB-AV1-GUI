@@ -69,6 +69,17 @@ pub enum JobFailureKind {
     Other,
 }
 
+impl JobFailureKind {
+    pub(crate) fn cleanup_failed(&self) -> bool {
+        matches!(
+            self,
+            Self::Process {
+                kind: ProcessFailureKind::Cleanup
+            }
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobFailure {
     pub kind: JobFailureKind,

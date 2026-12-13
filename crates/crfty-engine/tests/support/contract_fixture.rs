@@ -161,6 +161,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
             run_source_continuity_contract(media_config(arguments)?)
         }
         Some(argument) if argument == "protect-input" => protect_input(media_config(arguments)?),
+        Some(argument) if argument == "worker-attempt" => worker_attempt(media_config(arguments)?),
         Some(argument) if argument == "ladder" => run_ladder_contract(arguments),
         Some(argument) if argument == "cleanup-ladder" => run_cleanup_ladder_contract(arguments),
         Some(argument) if argument == "cli-case" => run_cli_case(arguments),
@@ -251,6 +252,14 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
             .is_some_and(|name| name.contains(".part."))
     });
     let probes_av1 = env::args_os().any(|argument| {
+        // Restricted server probes receive a pinned descriptor path.
+        #[cfg(target_os = "linux")]
+        if Path::new(&argument).starts_with("/proc")
+            && std::fs::read_link(&argument)
+                .is_ok_and(|path| path.ends_with("input_coordinated.mkv"))
+        {
+            return true;
+        }
         let argument = argument.to_string_lossy();
         argument.contains("already-av1.mp4")
             || argument.contains("already-av1.mkv")
@@ -1829,9 +1838,8 @@ fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
             .arg("heartbeat")
             .arg(input.with_extension("heartbeat"))
             .spawn()?;
-        loop {
-            thread::sleep(Duration::from_secs(1));
-        }
+        thread::sleep(Duration::from_secs(30));
+        return Err("fixture search cancellation timed out".into());
     }
     if input
         .file_name()
@@ -2111,6 +2119,94 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
             return Err(format!("relay changed arguments: {records:?}").into());
         }
     }
+    runtime.shutdown()?;
+    Ok(())
+}
+
+fn worker_attempt(config: EngineConfig) -> Result<(), Box<dyn Error>> {
+    use crfty_engine::{
+        ab_av1::attempt::RunWorkspace,
+        job::CancellationSource,
+        tools::executable_revision,
+        worker::{Operation, Outcome, executor},
+    };
+
+    let ToolsConfig::Fixed(fixed) = config.tools else {
+        return Err("fixture requires explicit tools".into());
+    };
+    let tools = MediaTools::from(&fixed.tools);
+    let source = CancellationSource::new();
+    let facts = executor::capabilities(&tools, &source.token())?;
+    let mut profile = config.execution.profile;
+    profile.ab_av1_revision = executable_revision(&tools.ab_av1)?;
+    profile.ffmpeg_revision = executable_revision(&tools.ffmpeg)?;
+    profile.encoder_revision = profile.ffmpeg_revision.clone();
+    assert!(facts.supports(&profile));
+    profile.decode_mode = DecodeMode::Hardware(HardwareDecoder::H264Qsv);
+    assert!(!facts.supports(&profile));
+    profile.decode_mode = DecodeMode::Hardware(HardwareDecoder::H264Cuvid);
+    assert!(facts.supports(&profile));
+    let mut changed = profile.clone();
+    changed.ffmpeg_revision.push('0');
+    assert!(!facts.supports(&changed));
+
+    let runtime = AbAv1Runtime::start()?;
+    let root = config.data_dir.join("cancel-search");
+    fs::create_dir(&root)?;
+    let workspace = RunWorkspace::create(&root, crfty_core::VideoExtension::Mkv)?;
+    write_distinct_media(workspace.input(), 1)?;
+    let heartbeat = workspace.input().with_extension("heartbeat");
+    let search = Operation::Search {
+        target: DEFAULT_VMAF_TARGET,
+    };
+    let token = source.token();
+    thread::scope(|scope| -> Result<(), Box<dyn Error>> {
+        let running = scope
+            .spawn(|| executor::execute(&runtime, &tools, &workspace, search, &profile, &token));
+        let ready = wait_for_file(&heartbeat);
+        source.cancel();
+        let report = running.join().map_err(|_| "attempt panicked")??;
+        ready?;
+        assert_eq!(report, Outcome::Cancelled);
+        Ok(())
+    })?;
+    let stopped = fs::read(&heartbeat)?;
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(fs::read(&heartbeat)?, stopped);
+    assert_eq!(
+        executor::execute(
+            &runtime,
+            &tools,
+            &workspace,
+            Operation::Encode {
+                crf: crfty_core::Crf(30_000)
+            },
+            &profile,
+            &source.token(),
+        )?,
+        Outcome::Cancelled
+    );
+    assert!(!workspace.candidate().exists());
+    workspace.close()?;
+    let workspace = RunWorkspace::create(&config.data_dir, crfty_core::VideoExtension::Mkv)?;
+    write_distinct_media(workspace.input(), 2)?;
+    let next = CancellationSource::new();
+    let encode = |crf| {
+        executor::execute(
+            &runtime,
+            &tools,
+            &workspace,
+            Operation::Encode {
+                crf: crfty_core::Crf(crf),
+            },
+            &profile,
+            &next.token(),
+        )
+    };
+    assert_eq!(encode(70_001)?, Outcome::Failed);
+    assert!(!workspace.candidate().exists());
+    assert_eq!(encode(70_000)?, Outcome::Encoded { bytes: 4096 });
+    workspace.close()?;
     runtime.shutdown()?;
     Ok(())
 }

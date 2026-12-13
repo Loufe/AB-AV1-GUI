@@ -1,4 +1,4 @@
-//! Authenticated controller requests to a loopback coordinator.
+//! Authenticated controller and worker requests to a loopback coordinator.
 
 #![forbid(unsafe_code)]
 
@@ -9,5 +9,5 @@ mod profile;
 pub mod projection;
 pub mod wire;
 
-pub use http::{Client, RequestError, serve};
+pub use http::{Client, RequestError, run_worker, serve};
 pub use profile::Profile;

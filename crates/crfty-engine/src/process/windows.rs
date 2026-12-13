@@ -3,25 +3,32 @@
 use std::{
     future::Future,
     io,
-    os::windows::io::{AsHandle, BorrowedHandle},
+    os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle},
     pin::Pin,
     process::{Child, ChildStderr, ChildStdout, Command, ExitStatus},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, CreationFlags, JobObject, KillOnDrop};
-use tokio::{process::Command as TokioCommand, runtime::Runtime};
+use tokio::process::Command as TokioCommand;
+use win32job::{ExtendedLimitInfo, Job};
+
+const SETTLEMENT_LIMIT: Duration = Duration::from_secs(10);
+const SETTLEMENT_POLL: Duration = Duration::from_millis(10);
 
 pub(super) struct WindowsChild {
     child: Box<dyn ChildWrapper>,
-    runtime: Runtime,
+    accounting: Job,
     stdout: Option<ChildStdout>,
     stderr: Option<ChildStderr>,
 }
 
 impl WindowsChild {
     pub(super) fn spawn(command: &mut Command) -> io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let accounting =
+            Job::create_with_limit_info(ExtendedLimitInfo::new().limit_kill_on_job_close())
+                .map_err(io::Error::other)?;
         let placeholder = Command::new(command.get_program());
         let owned_command = TokioCommand::from(std::mem::replace(command, placeholder));
         let mut wrapped = command_wrap(owned_command);
@@ -34,12 +41,18 @@ impl WindowsChild {
             let mut child = command.as_std_mut().spawn()?;
             stdout = child.stdout.take();
             stderr = child.stderr.take();
-            Ok(Box::new(NativeChild::new(child, cleanup.clone())))
+            let native = NativeChild::new(child, cleanup.clone());
+            // The wrapper resumes the suspended child only after this hook
+            // returns. Its termination Job nests inside this accounting Job.
+            accounting
+                .assign_process(native.child.as_raw_handle() as isize)
+                .map_err(io::Error::other)?;
+            Ok(Box::new(native))
         });
         *command = wrapped.into_command().into_std();
         cleanup.finish(result).map(|child| Self {
             child,
-            runtime,
+            accounting,
             stdout,
             stderr,
         })
@@ -62,7 +75,28 @@ impl WindowsChild {
     }
 
     pub(super) fn wait(&mut self) -> io::Result<ExitStatus> {
-        self.runtime.block_on(self.child.wait())
+        // process-wrap accepts any completion packet, including creation
+        // notifications. Only zero active processes proves the tree exited.
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.try_wait()?
+                && self
+                    .accounting
+                    .query_basic_and_io_accounting_info()
+                    .map_err(io::Error::other)?
+                    .active_processes
+                    == 0
+            {
+                return Ok(status);
+            }
+            if started.elapsed() >= SETTLEMENT_LIMIT {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Windows Job tree did not settle after termination",
+                ));
+            }
+            std::thread::sleep(SETTLEMENT_POLL);
+        }
     }
 }
 
@@ -217,6 +251,12 @@ impl CleanupNotes {
             }
         })
     }
+}
+
+pub(crate) fn spawn_cleanup_failed(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|source| source.is::<SpawnFailure>())
 }
 
 #[derive(Debug)]

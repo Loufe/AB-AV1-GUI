@@ -1,0 +1,531 @@
+//! A media exchange gets its own current-thread runtime. Disk I/O and HTTP
+//! backpressure can stall this transfer without blocking lease renewal.
+
+use std::{
+    fs::File,
+    io::{self, Read, Seek, Write},
+    pin::{Pin, pin},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use blake2::{Blake2b512, Digest};
+use crfty_core::VideoExtension;
+use crfty_engine::{
+    ab_av1::{Scratch, attempt::RunWorkspace},
+    job::Cancellation,
+    worker::{Session, Step},
+};
+use http_body_util::{BodyExt, Empty};
+use hyper::{
+    Request, Response, StatusCode,
+    body::{Body, Bytes, Frame, Incoming},
+    header::{AUTHORIZATION, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue},
+};
+use hyper_util::rt::TokioIo;
+use serde::{Deserialize, Serialize};
+use tokio::{
+    net::TcpStream,
+    time::{Instant, timeout},
+};
+
+use super::{MAX_HEADER_BYTES, Profile, STOP_POLL, runtime};
+
+const CHUNK: usize = 64 * 1024;
+const STALL: Duration = Duration::from_secs(30);
+const MEDIA: &str = "crfty-media";
+const BINARY: &str = "application/octet-stream";
+const INVALID: &str = "Invalid media transfer metadata.";
+const INTERRUPTED: &str = "Media connection interrupted.";
+const CANCELLED: &str = "Media transfer cancelled.";
+const MISMATCH: &str = "Media length or digest mismatch.";
+
+#[derive(Serialize)]
+struct Assignment {
+    session: Session,
+    step: Step,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Media {
+    extension: VideoExtension,
+    bytes: u64,
+    blake2b: String,
+}
+
+impl Media {
+    // A trailer can disappear at an intermediary. Require the integrity
+    // metadata in a single header before reserving any space.
+    fn read(response: &Response<Incoming>) -> Result<Self, String> {
+        let mut headers = response.headers().get_all(MEDIA).iter();
+        let value = headers.next().ok_or(INVALID)?;
+        let media: Self = serde_json::from_slice(value.as_bytes()).map_err(|_| INVALID)?;
+        if headers.next().is_some()
+            || media.bytes == 0
+            || media.blake2b.len() != 128
+            || !media
+                .blake2b
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(INVALID.into());
+        }
+        Ok(media)
+    }
+}
+
+fn request(
+    profile: &Profile,
+    session: Session,
+    step: Step,
+    path: &str,
+) -> Result<hyper::http::request::Builder, String> {
+    let payload = serde_json::to_vec(&Assignment { session, step }).map_err(|_| INVALID)?;
+    let mut assignment = HeaderValue::from_bytes(&payload).map_err(|_| INVALID)?;
+    assignment.set_sensitive(true);
+    Ok(Request::post(path)
+        .header(HOST, profile.address.to_string())
+        .header(AUTHORIZATION, profile.authorization.clone())
+        .header("crfty-assignment", assignment)
+        .header(CONNECTION, "close"))
+}
+
+async fn send<B>(profile: &Profile, message: Request<B>) -> Result<Response<Incoming>, String>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let stream = TcpStream::connect(profile.address)
+        .await
+        .map_err(|_| INTERRUPTED)?;
+    let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
+        .max_buf_size(MAX_HEADER_BYTES)
+        .handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| INTERRUPTED)?;
+    // The private runtime drops this driver together with the body on exit.
+    tokio::spawn(connection);
+    sender
+        .send_request(message)
+        .await
+        .map_err(|_| INTERRUPTED.into())
+}
+
+fn transfer<T>(
+    cancel: &Cancellation,
+    progress: &AtomicU64,
+    work: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    runtime()?.block_on(async {
+        let mut work = pin!(work);
+        let mut previous = 0;
+        let mut last = Instant::now();
+        loop {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.into());
+            }
+            if let Ok(result) = timeout(STOP_POLL, &mut work).await {
+                return result;
+            }
+            let current = progress.load(Ordering::Relaxed);
+            if current != previous {
+                previous = current;
+                last = Instant::now();
+            } else if last.elapsed() >= STALL {
+                return Err("Media transfer stalled.".into());
+            }
+        }
+    })
+}
+
+pub(crate) fn download(
+    profile: &Profile,
+    session: Session,
+    step: Step,
+    scratch: &Scratch,
+    cancel: &Cancellation,
+) -> Result<RunWorkspace, String> {
+    let message = request(profile, session, step, "/worker/v1/input")?
+        .body(Empty::<Bytes>::new())
+        .map_err(|_| INVALID)?;
+    let progress = AtomicU64::new(0);
+    transfer(cancel, &progress, async {
+        let response = send(profile, message).await?;
+        if response.status() != StatusCode::OK
+            || response
+                .headers()
+                .get(CONTENT_TYPE)
+                .is_none_or(|value| value != BINARY)
+        {
+            return Err("The coordinator refused the input transfer.".into());
+        }
+        let media = Media::read(&response)?;
+        let mut body = response.into_body();
+        if body
+            .size_hint()
+            .exact()
+            .is_some_and(|length| length != media.bytes)
+        {
+            return Err(MISMATCH.into());
+        }
+        let workspace = scratch
+            .create(media.extension, media.bytes)
+            .map_err(|_| "Cannot reserve worker scratch space.")?;
+        let mut input = File::options()
+            .write(true)
+            .open(workspace.input())
+            .map_err(|_| "Cannot open the reserved worker input.")?;
+        let mut digest = Blake2b512::new();
+        let mut remaining = media.bytes;
+        while let Some(frame) = body.frame().await {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.into());
+            }
+            let data = frame
+                .map_err(|_| INTERRUPTED)?
+                .into_data()
+                .map_err(|_| INVALID)?;
+            remaining = remaining.checked_sub(data.len() as u64).ok_or(MISMATCH)?;
+            input
+                .write_all(&data)
+                .map_err(|_| "Cannot write worker input.")?;
+            digest.update(&data);
+            progress.store(media.bytes - remaining, Ordering::Relaxed);
+        }
+        if remaining != 0 || format!("{:x}", digest.finalize()) != media.blake2b {
+            return Err(MISMATCH.into());
+        }
+        input.sync_all().map_err(|_| "Cannot sync worker input.")?;
+        if cancel.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        Ok(workspace)
+    })
+}
+
+struct Candidate {
+    file: io::Take<File>,
+    progress: Arc<AtomicU64>,
+    cancel: Cancellation,
+}
+
+impl Body for Candidate {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        if self.cancel.is_cancelled() {
+            return Poll::Ready(Some(Err(io::ErrorKind::Interrupted.into())));
+        }
+        let mut chunk = vec![0; CHUNK];
+        let count = self.file.read(&mut chunk)?;
+        if count == 0 {
+            return Poll::Ready(None);
+        }
+        chunk.truncate(count);
+        self.progress.fetch_add(count as u64, Ordering::Relaxed);
+        Poll::Ready(Some(Ok(Frame::data(Bytes::from(chunk)))))
+    }
+}
+
+fn candidate_digest(file: &mut File, bytes: u64, cancel: &Cancellation) -> io::Result<String> {
+    if bytes == 0 || file.metadata()?.len() != bytes {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut digest = Blake2b512::new();
+    let mut buffer = vec![0; CHUNK];
+    let mut input = file.take(bytes);
+    while !cancel.is_cancelled() {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            if input.limit() != 0 || file.metadata()?.len() != bytes {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            file.rewind()?;
+            return Ok(format!("{:x}", digest.finalize()));
+        }
+        digest.update(buffer.get(..count).ok_or(io::ErrorKind::InvalidData)?);
+    }
+    Err(io::ErrorKind::Interrupted.into())
+}
+
+pub(crate) fn upload(
+    profile: &Profile,
+    session: Session,
+    step: Step,
+    workspace: &RunWorkspace,
+    bytes: u64,
+    cancel: &Cancellation,
+) -> Result<(), String> {
+    let mut file =
+        File::open(workspace.candidate()).map_err(|_| "Cannot open worker candidate.")?;
+    let media = Media {
+        extension: VideoExtension::Mkv,
+        bytes,
+        blake2b: candidate_digest(&mut file, bytes, cancel)
+            .map_err(|_| "Cannot verify worker candidate.")?,
+    };
+    let progress = Arc::new(AtomicU64::new(0));
+    let message = request(profile, session, step, "/worker/v1/candidate")?
+        .header(CONTENT_TYPE, BINARY)
+        .header(CONTENT_LENGTH, bytes)
+        .header(MEDIA, serde_json::to_string(&media).map_err(|_| INVALID)?)
+        .body(Candidate {
+            file: file.take(bytes),
+            progress: Arc::clone(&progress),
+            cancel: cancel.clone(),
+        })
+        .map_err(|_| INVALID)?;
+    transfer(cancel, &progress, async {
+        let response = send(profile, message).await?;
+        if response.status() != StatusCode::NO_CONTENT
+            || progress.load(Ordering::Relaxed) != bytes
+            || Media::read(&response)? != media
+        {
+            return Err("Candidate receipt unconfirmed.".into());
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{CLIENT_DEADLINE, MAX_RESPONSE_BYTES};
+    use super::*;
+    use crfty_core::{ClaimId, ExecutionSlotId, RunId};
+    use crfty_engine::job::CancellationSource;
+    use std::{
+        fs,
+        io::{BufRead, BufReader},
+        net::{Ipv4Addr, TcpListener, TcpStream},
+        thread,
+    };
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    const STEP: Step = Step {
+        slot: ExecutionSlotId(1),
+        claim: ClaimId(2),
+        run: RunId(3),
+        number: 1,
+    };
+
+    fn session() -> serde_json::Result<Session> {
+        serde_json::from_value(serde_json::to_value([0_u8; 32])?)
+    }
+
+    fn header(data: &[u8]) -> serde_json::Result<String> {
+        serde_json::to_string(&Media {
+            extension: VideoExtension::Mkv,
+            bytes: data.len() as u64,
+            blake2b: format!("{:x}", Blake2b512::digest(data)),
+        })
+    }
+
+    fn exchange(
+        reply: impl FnOnce(&mut BufReader<TcpStream>, &str) -> io::Result<()> + Send,
+        client: impl FnOnce(&Profile) -> TestResult,
+    ) -> TestResult {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        let profile = Profile::new(listener.local_addr()?.port(), "a".repeat(64))?;
+        thread::scope(|scope| {
+            let server = scope.spawn(move || -> io::Result<()> {
+                let started = Instant::now();
+                let stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e)
+                            if e.kind() == io::ErrorKind::WouldBlock
+                                && started.elapsed() < CLIENT_DEADLINE =>
+                        {
+                            thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(e) => return Err(e),
+                    }
+                };
+                stream.set_nonblocking(false)?;
+                stream.set_read_timeout(Some(CLIENT_DEADLINE))?;
+                stream.set_write_timeout(Some(CLIENT_DEADLINE))?;
+                let mut reader = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    if reader.read_line(&mut headers)? == 0 {
+                        return Err(io::Error::other("Missing media request"));
+                    }
+                }
+                assert!(headers.contains(&format!("authorization: Bearer {}", "a".repeat(64))));
+                let authority = serde_json::to_string(&Assignment {
+                    session: session()?,
+                    step: STEP,
+                })?;
+                assert!(headers.contains(&format!("crfty-assignment: {authority}\r\n")));
+                reply(&mut reader, &headers)
+            });
+            let result = client(&profile);
+            server
+                .join()
+                .map_err(|_| "Media test receiver panicked")??;
+            result
+        })
+    }
+
+    #[test]
+    fn rejects_invalid_input_before_exposing_workspace() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let scratch = Scratch::open(root.path())?;
+        let cancel = CancellationSource::new().token();
+        let media = header(b"abc")?;
+        for (suffix, expected) in [
+            ("Content-Length: 3\r\n\r\nabc".to_owned(), INVALID),
+            (
+                "crfty-media: {\"extension\":\"mkv\",\"bytes\":3}\r\nContent-Length: 3\r\n\r\nabc"
+                    .to_owned(),
+                INVALID,
+            ),
+            (
+                format!(
+                    "crfty-media: {media}\r\ncrfty-media: {media}\r\nContent-Length: 3\r\n\r\nabc"
+                ),
+                INVALID,
+            ),
+            (
+                format!(
+                    "Transfer-Encoding: chunked\r\nTrailer: crfty-media\r\n\r\n3\r\nabc\r\n0\r\ncrfty-media: {media}\r\n\r\n"
+                ),
+                INVALID,
+            ),
+            (
+                format!("crfty-media: {media}\r\nContent-Length: 3\r\n\r\nab"),
+                INTERRUPTED,
+            ),
+            (
+                format!("crfty-media: {media}\r\nContent-Length: 3\r\n\r\nbad"),
+                MISMATCH,
+            ),
+            (
+                format!("crfty-media: {media}\r\nContent-Length: 4\r\n\r\nabcd"),
+                MISMATCH,
+            ),
+            (
+                format!(
+                    "crfty-media: {media}\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n1\r\nd\r\n0\r\n\r\n"
+                ),
+                MISMATCH,
+            ),
+        ] {
+            exchange(
+                |reader, _| {
+                    write!(
+                        reader.get_mut(),
+                        "HTTP/1.1 200 OK\r\nContent-Type: {BINARY}\r\n{suffix}"
+                    )
+                },
+                |profile| {
+                    let result = download(profile, session()?, STEP, &scratch, &cancel);
+                    assert_eq!(result.err().as_deref(), Some(expected));
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stalled_body_observes_cancellation_without_another_frame() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let scratch = Scratch::open(root.path())?;
+        let cancel = CancellationSource::new();
+        exchange(
+            |reader, _| {
+                let media = header(b"abc")?;
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Type: {BINARY}\r\ncrfty-media: {media}\r\nContent-Length: 3\r\n\r\na"
+                )?;
+                cancel.cancel();
+                match reader.read(&mut [0]) {
+                    Ok(0) => (),
+                    Err(error) if error.kind() == io::ErrorKind::ConnectionReset => (),
+                    result => panic!("Expected the cancelled client to disconnect, got {result:?}"),
+                }
+                Ok(())
+            },
+            |profile| {
+                let result = download(profile, session()?, STEP, &scratch, &cancel.token());
+                assert_eq!(result.err().as_deref(), Some(CANCELLED));
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn media_exceeds_json_limit_and_receipt_must_match_candidate() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let scratch = Scratch::open(root.path())?;
+        let cancel = CancellationSource::new().token();
+        let payload = vec![7; MAX_RESPONSE_BYTES + 1];
+        let media = header(&payload)?;
+        exchange(
+            |reader, headers| {
+                assert!(headers.starts_with("POST /worker/v1/input "));
+                let stream = reader.get_mut();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {BINARY}\r\ncrfty-media: {media}\r\nContent-Length: {}\r\n\r\n",
+                    payload.len()
+                )?;
+                stream.write_all(&payload)
+            },
+            |profile| {
+                let workspace = download(profile, session()?, STEP, &scratch, &cancel)?;
+                assert_eq!(fs::read(workspace.input())?, payload);
+                fs::write(workspace.candidate(), &payload)?;
+                for valid in [false, true] {
+                    exchange(
+                        |reader, headers| {
+                            assert!(headers.starts_with("POST /worker/v1/candidate "));
+                            assert!(headers.contains(&format!("crfty-media: {media}\r\n")));
+                            assert!(
+                                headers.contains(&format!("content-length: {}\r\n", payload.len()))
+                            );
+                            let mut body = vec![0; payload.len()];
+                            reader.read_exact(&mut body)?;
+                            assert_eq!(body, payload);
+                            let receipt = if valid {
+                                media.clone()
+                            } else {
+                                header(b"different")?
+                            };
+                            write!(
+                                reader.get_mut(),
+                                "HTTP/1.1 204 No Content\r\ncrfty-media: {receipt}\r\n\r\n"
+                            )
+                        },
+                        |profile| {
+                            let result = upload(
+                                profile,
+                                session()?,
+                                STEP,
+                                &workspace,
+                                payload.len() as u64,
+                                &cancel,
+                            );
+                            assert_eq!(result.is_ok(), valid);
+                            Ok(())
+                        },
+                    )?;
+                }
+                workspace.close()?;
+                Ok(())
+            },
+        )
+    }
+}

@@ -2,16 +2,19 @@
 //! exclusive source hold before any attempt can become visible to a worker.
 //! Losing a lease revokes that authority but cannot prove process settlement.
 
+pub mod executor;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
 use crfty_core::{
-    AnalysisProfile, CRF_FIXED_SCALE, ClaimId, Command, Crf, DecodeMode, ExecutionSlotId,
-    HardwareDecoder, MediaObservation, QualityScore, QualityTarget, Reply, ReservedJob, RunId,
-    ToolRevisions, WorkerCommand,
+    AnalysisAttempt, AnalysisProfile, AnalysisResult, CRF_FIXED_SCALE, ClaimId, Command, Crf,
+    DecodeMode, ExecutionSettings, ExecutionSlotId, HardwareDecoder, MediaObservation,
+    QualityScore, QualityTarget, QueueItemId, Reply, ReservedJob, RunId, SearchMeasurement,
+    SourceAssessment, ToolRevisions, WorkerCommand,
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +36,18 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    pub fn supports(&self, profile: &AnalysisProfile) -> bool {
+        let revisions = self.revisions();
+        profile.validate().is_ok()
+            && profile.ab_av1_revision == revisions.ab_av1
+            && profile.ffmpeg_revision == revisions.ffmpeg
+            && profile.encoder_revision == revisions.encoder
+            && match profile.decode_mode {
+                DecodeMode::Software => true,
+                DecodeMode::Hardware(decoder) => self.hardware_decoders.contains(&decoder),
+            }
+    }
+
     fn valid(&self) -> bool {
         [&self.ab_av1_digest, &self.ffmpeg_digest]
             .iter()
@@ -76,6 +91,7 @@ pub enum Outcome {
         predicted_size: u64,
         predicted_percent_basis_points: u32,
         predicted_duration_ms: u64,
+        from_cache: bool,
     },
     Encoded {
         bytes: u64,
@@ -121,6 +137,9 @@ pub enum Response {
         lease_seconds: u64,
     },
     Idle,
+    Waiting {
+        previous: Step,
+    },
     Attempt {
         step: Step,
         operation: Operation,
@@ -137,6 +156,9 @@ struct Attempt {
     step: Step,
     operation: Operation,
     profile: AnalysisProfile,
+    // A report accepted under a live lease survives expiry while the
+    // coordinator is still processing the preceding exchange.
+    report: OnceLock<Report>,
 }
 
 impl Attempt {
@@ -153,7 +175,7 @@ impl Attempt {
                     },
                 ) => {
                     self.profile.metric.validate_score(score).is_ok()
-                        && crf.0 <= 63 * CRF_FIXED_SCALE
+                        && crf.0 <= crate::ab_av1::MAX_CRF * CRF_FIXED_SCALE
                         && predicted_size > 0
                 }
                 (Operation::Search { .. }, Outcome::NoMatch) => true,
@@ -170,7 +192,7 @@ struct Worker {
     capabilities: Capabilities,
     expires: Instant,
     reserved: bool,
-    active: Option<Attempt>,
+    active: Option<Arc<Attempt>>,
     cancellation: Option<Cancellation>,
     last: Option<Report>,
 }
@@ -185,8 +207,12 @@ impl Worker {
             if self.last == Some(report) {
                 return Response::Accepted;
             }
-            if !self.active.as_ref().is_some_and(|a| a.accepts(report))
+            let Some(active) = &self.active else {
+                return Response::Rejected;
+            };
+            if !active.accepts(report)
                 || (cancelled && report.outcome != Outcome::Cancelled)
+                || active.report.set(report).is_err()
             {
                 return Response::Rejected;
             }
@@ -195,6 +221,14 @@ impl Worker {
             return Response::Accepted;
         }
         let Some(attempt) = &self.active else {
+            if self.reserved
+                && self.cancellation.is_some()
+                && let Some(report) = self.last
+            {
+                return Response::Waiting {
+                    previous: report.step,
+                };
+            }
             return Response::Idle;
         };
         if cancelled {
@@ -338,9 +372,49 @@ impl WorkerPool {
 
 struct Binding {
     step: Step,
-    profile: AnalysisProfile,
+    item_id: QueueItemId,
+    execution: ExecutionSettings,
+    analysis: Analysis,
     cancellation: Cancellation,
     writer: CommandSender,
+}
+
+enum Analysis {
+    Searching,
+    Pending(Box<AnalysisResult>),
+    Recorded { crf: Crf, decoder: DecodeMode },
+    Rejected,
+}
+
+impl Analysis {
+    fn recorded(result: &AnalysisResult) -> Self {
+        Self::Recorded {
+            crf: result.measurement.crf,
+            decoder: result.profile.decode_mode,
+        }
+    }
+
+    fn permits(
+        &self,
+        operation: Operation,
+        decoder: DecodeMode,
+        execution: &ExecutionSettings,
+    ) -> bool {
+        match (self, operation) {
+            (Self::Searching, Operation::Search { target }) => {
+                (execution.fallback_floor..=execution.requested_target).contains(&target)
+                    && (decoder == execution.profile.decode_mode || decoder == DecodeMode::Software)
+            }
+            (
+                Self::Recorded {
+                    crf,
+                    decoder: measured,
+                },
+                Operation::Encode { crf: requested },
+            ) => *crf == requested && (decoder == *measured || decoder == DecodeMode::Software),
+            _ => false,
+        }
+    }
 }
 
 /// Losing this owner while a step is outstanding invalidates the session.
@@ -351,7 +425,7 @@ pub struct RemoteSlot {
     slot: ExecutionSlotId,
     capabilities: Capabilities,
     binding: Option<Binding>,
-    awaiting: Option<Step>,
+    awaiting: Option<Arc<Attempt>>,
 }
 
 impl RemoteSlot {
@@ -388,7 +462,13 @@ impl RemoteSlot {
                     run: job.run_id,
                     number: 0,
                 },
-                profile: claim.spec.execution.profile.clone(),
+                item_id: job.item_id,
+                execution: claim.spec.execution.clone(),
+                analysis: claim
+                    .spec
+                    .action
+                    .selected_analysis()
+                    .map_or(Analysis::Searching, Analysis::recorded),
                 cancellation,
                 writer: commands.clone(),
             });
@@ -410,7 +490,8 @@ impl RemoteSlot {
     ) -> Result<Step, &'static str> {
         let Binding {
             step,
-            profile,
+            execution,
+            analysis,
             cancellation,
             ..
         } = self
@@ -425,7 +506,7 @@ impl RemoteSlot {
             .ok_or("worker expired")?;
         if self.awaiting.is_some()
             || cancellation.is_cancelled()
-            || (decoder != DecodeMode::Software && decoder != profile.decode_mode)
+            || !analysis.permits(operation, decoder, execution)
         {
             return Err("attempt is not authorized");
         }
@@ -433,32 +514,99 @@ impl RemoteSlot {
             .number
             .checked_add(1)
             .ok_or("attempt sequence exhausted")?;
-        let mut profile = profile.clone();
+        let mut profile = execution.profile.clone();
         profile.decode_mode = decoder;
         worker.cancellation = Some(cancellation.clone());
-        worker.active = Some(Attempt {
+        let attempt = Arc::new(Attempt {
             step: *step,
             operation,
             profile,
+            report: OnceLock::new(),
         });
-        self.awaiting = Some(*step);
+        worker.active = Some(Arc::clone(&attempt));
+        self.awaiting = Some(attempt);
         Ok(*step)
     }
 
     pub fn take_report(&mut self) -> Result<Option<Report>, &'static str> {
-        let mut registry = self.pool.0.lock().map_err(|_| "worker registry failed")?;
-        registry.expire();
-        let worker = registry
-            .sessions
-            .get(&self.session)
-            .ok_or("worker expired")?;
-        let report = worker
-            .last
-            .filter(|report| Some(report.step) == self.awaiting);
-        if report.is_some() {
-            self.awaiting = None;
+        let connected = self.connected();
+        let Some(attempt) = &self.awaiting else {
+            return Ok(None);
+        };
+        let Some(&report) = attempt.report.get() else {
+            return connected.then_some(None).ok_or("worker expired");
+        };
+        if let (
+            Operation::Search { target },
+            Outcome::Searched {
+                crf,
+                score,
+                predicted_size,
+                predicted_percent_basis_points,
+                predicted_duration_ms,
+                from_cache,
+            },
+        ) = (attempt.operation, report.outcome)
+        {
+            let binding = self
+                .binding
+                .as_mut()
+                .ok_or("no committed remote assignment")?;
+            binding.analysis = Analysis::Pending(Box::new(AnalysisResult {
+                requested_target: binding.execution.requested_target,
+                successful_target: target,
+                fallback_floor: binding.execution.fallback_floor,
+                fallback_step: binding.execution.fallback_step,
+                failed_attempts: Vec::new(),
+                measurement: SearchMeasurement {
+                    crf,
+                    score,
+                    predicted_size,
+                    predicted_percent_basis_points,
+                    predicted_duration_ms,
+                    from_cache,
+                },
+                profile: attempt.profile.clone(),
+            }));
         }
-        Ok(report)
+        self.awaiting = None;
+        Ok(Some(report))
+    }
+
+    /// The coordinator supplies source continuity and retry history. Only the
+    /// accepted step determines the measurement, tool profile and target.
+    pub fn record_analysis(
+        &mut self,
+        assessment: SourceAssessment,
+        failed_attempts: Vec<AnalysisAttempt>,
+    ) -> Result<Reply, SubmitError> {
+        let Some(binding) = &mut self.binding else {
+            return Ok(Reply::Rejected {
+                reason: "no committed remote assignment".into(),
+            });
+        };
+        let current = std::mem::replace(&mut binding.analysis, Analysis::Rejected);
+        let Analysis::Pending(mut result) = current else {
+            binding.analysis = current;
+            return Ok(Reply::Rejected {
+                reason: "no settled search to record".into(),
+            });
+        };
+        result.failed_attempts = failed_attempts;
+        let recorded = Analysis::recorded(&result);
+        let reply = binding
+            .writer
+            .submit(Command::Worker(WorkerCommand::RecordAnalysis {
+                item_id: binding.item_id,
+                claim_id: binding.step.claim,
+                run_id: binding.step.run,
+                result,
+                assessment,
+            }))?;
+        if reply == Reply::Accepted {
+            binding.analysis = recorded;
+        }
+        Ok(reply)
     }
 
     pub fn settle(mut self) -> Result<Reply, SubmitError> {

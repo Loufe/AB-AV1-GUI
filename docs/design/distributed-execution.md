@@ -71,7 +71,7 @@ Keep the existing crates through local refactoring. Add a network crate when the
 
 ## Available capabilities
 
-The [controller guide](../REMOTE.md) describes the supported desktop and server workflows. The server runs one or two local slots. The [worker session protocol](../../crates/crfty-engine/src/worker.rs) accepts registration, renewal and reports on a separate authenticated route. The production dispatcher keeps remote assignment disabled until the server can verify and publish the uploaded candidate. The launch contract below includes planned contribution modes.
+The [controller guide](../REMOTE.md) describes the supported desktop and server workflows. The server runs one or two local slots. The [worker session protocol](../../crates/crfty-engine/src/worker.rs) accepts registration, renewal and reports on a separate authenticated route. The [headless worker](../REMOTE.md#worker-sessions-and-recovery) can download an input and return a candidate to a synthetic receiver. The production dispatcher keeps remote assignment disabled until the server can verify and publish the uploaded candidate. The launch contract below includes planned contribution modes.
 
 ## Launch contract
 
@@ -200,7 +200,7 @@ verify → promote → terminal commit
 acknowledge settlement ────────────────────────► release scratch
 ```
 
-A local slot uses the original and journaled stage directly. A remote slot gets a private directory with safe names and a coordinator-selected container extension. Keep the local copy through retries. Place search scratch there too. The existing search adapter uses the system temporary directory, which can be a different volume from the configured workspace.
+A local slot uses the original and journaled stage directly. A remote slot gets a private directory with safe names and a coordinator-selected container extension. Keep the local copy through retries. The search adapter creates each temporary directory in the assigned scratch location.
 
 Use small purpose-specific messages. The following shapes illustrate the division of responsibility.
 
@@ -238,6 +238,10 @@ The extra round trip at each attempt boundary preserves source checks and fallba
 The loopback listener separates controller requests at `/controller/v1` from worker requests at `/worker/v1`. An independent credential enables the worker endpoint. Workers initiate all connections. Small typed requests carry control information. A streamed body carries media. A controller subscription carries notifications and progress. Keep a separate path for heartbeats so a slow upload cannot block cancellation. Use authentication even on a private network. Start on loopback behind an existing encrypted tunnel. Direct local network access needs authenticated encryption and explicit pairing. Keep controller and worker permissions distinct.
 
 The server accepts at most 16 live worker registrations. A worker uses a fresh random 32-byte nonce per registration and reuses it to recover a lost registration reply. The server assigns a random session ID and a slot. A valid exchange renews a 30-second lease on the server’s monotonic clock. Restart drops all sessions. A separate controller connection has no bearing on the lease.
+
+The worker polls on its control thread. During a transfer or media operation that thread renews the lease independently. Each operation runs in a scoped thread that owns its blocking work through process settlement. The worker checks the exact step again after download and before upload. A waiting reply keeps the verified input available between steps. An idle reply releases it. A matching search report accepted before expiry can still reach the queue writer after expiry. Only a live session can start another operation. The writer checks source continuity and execution profile before recording a reusable measurement.
+
+The [media client](../../crates/crfty-network/src/http/media.rs) sends the session and step in a sensitive `crfty-assignment` header. The input response and candidate request carry an initial `crfty-media` header with the container extension, exact byte count and lowercase BLAKE2b-512 digest. The sender hashes the file before streaming. The receiver counts and hashes the body independently. The synthetic receiver acknowledges the candidate with HTTP 204 and matching metadata. The worker protects the candidate on disk before upload and requires both the receipt and the report acknowledgement for normal cleanup. Production publication also requires durable settlement status.
 
 The coordinator commits the assignment, source hold and start before exposing an operation. A worker polls for its current step and reports its result with the exact slot, claim, run and step number. The server retains the last accepted report for retries. Only the coordinator can advance to a new step. Cancellation restricts a pending step to a cancellation acknowledgement. Lost contact invalidates authority and leaves the [source hold](../QUEUE.md#stopping-and-containment) intact. Worker facts include the platform, hardware decoders and executable digests. Durable measurements exclude addresses, credentials and command lines.
 
@@ -285,7 +289,7 @@ A worker can still renew while its transfer makes no progress. Track the last by
 | Exclusive execution | [Job execution semantics](https://kubernetes.io/docs/concepts/workloads/controllers/job/#handling-pod-and-container-failures) illustrate how a job configured for one completion can still start twice. Keep the source blocked when worker termination is uncertain. |
 | Cancellation | [Tokio blocking tasks](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html) can continue after their caller aborts. Require a settled process report before releasing a slot. |
 | HTTP retries | [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2) distinguish retryable effects from ambiguous writes. Look up assignment or settlement state before repeating an operation whose reply was lost. |
-| Bounded transfer | [Axum body limits](https://docs.rs/axum/latest/axum/extract/struct.DefaultBodyLimit.html) depend on the extractor. Count streamed bytes independently. [HTTP digest fields](https://www.rfc-editor.org/rfc/rfc9530.html#section-6.5) can be lost in trailers. Require a verified digest before consuming input or publishing output. Test the actual client and transport. |
+| Bounded transfer | [Hyper’s HTTP/1 buffer](https://docs.rs/hyper/1.13.0/hyper/client/conn/http1/struct.Builder.html#method.max_buf_size) limits buffered data. [Limited](https://docs.rs/http-body-util/latest/http_body_util/struct.Limited.html) bounds JSON requests to 4096 bytes and responses to 1 MiB. Media uses a separate streamed byte budget. [Intermediaries may discard trailers](https://www.rfc-editor.org/rfc/rfc9530.html#section-6.4), so require the initial digest header even for chunked input. |
 | Publication | [TempPath persistence](https://docs.rs/tempfile/latest/tempfile/struct.TempPath.html#method.persist_noclobber) can leave a staging link after successful publication. Verify recovery with both names present. [Linux rename](https://man7.org/linux/man-pages/man2/rename.2.html) can replace an existing destination. A prior identity check alone cannot exclude a racing external writer. Document the supported filesystem assumptions. |
 
 ## Capability boundaries and acceptance experiments

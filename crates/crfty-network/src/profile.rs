@@ -99,6 +99,10 @@ impl Profile {
         })
     }
 
+    pub fn load_worker(name: &str) -> Result<Self, String> {
+        Self::load(&root()?.join("workers").join(client_filename(name)?))
+    }
+
     pub fn load_client(name: &str) -> Result<Self, String> {
         let filename = client_filename(name)?;
         Self::load(&root()?.join("connections").join(filename))
