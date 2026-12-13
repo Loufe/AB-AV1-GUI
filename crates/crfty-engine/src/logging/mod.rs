@@ -4,14 +4,15 @@
 //! Initialized by the shell before any durable-state work. The
 //! subscriber layers never change after [`init`]; everything a settings
 //! change can alter — the anonymization toggle, the configured-folder
-//! placeholders, the log folder — lives behind one shared [`LogControl`]
-//! that [`reconfigure`] swaps atomically. Scrubbing happens inside the
-//! write path itself, so there is no window where a sink exists without its
-//! privacy filter, and a folder switch that fails keeps the old sink.
+//! placeholders, the log folder — lives behind one shared [`LogControl`].
+//! [`reconfigure`] applies privacy changes before attempting a folder
+//! switch. Scrubbing happens inside the write path, and a failed folder
+//! switch keeps the old sink.
 //!
-//! Nothing in this module calls `tracing` while holding the sink lock: the
-//! sink is what tracing writes into, and re-entry would deadlock. Internal
-//! sink failures report through stderr directly, once.
+//! A separate file-operation gate serializes scrubbing with appends, rotation,
+//! pruning, and folder switches. Stderr only needs the sink state lock.
+//! Tracing re-enters this sink, so report internal failures directly to
+//! stderr or emit events after releasing both locks.
 
 mod privacy;
 mod rolling;
@@ -46,6 +47,8 @@ pub struct ScrubOutcome {
 }
 
 struct LogControl {
+    /// Acquire before `state` whenever an operation touches log files.
+    file_operations: Mutex<()>,
     state: Mutex<SinkState>,
 }
 
@@ -55,9 +58,6 @@ struct SinkState {
     /// `<data_dir>/logs`, used whenever no custom folder is configured or
     /// the custom folder is unusable.
     default_dir: PathBuf,
-    /// The `Settings::log_folder` value last applied, so [`reconfigure`]
-    /// only re-opens the sink when it actually changes.
-    configured_dir: Option<PathBuf>,
     active_dir: PathBuf,
     base_name: String,
     file: Option<fs::File>,
@@ -66,6 +66,12 @@ struct SinkState {
 }
 
 impl LogControl {
+    fn lock_file_operations(&self) -> MutexGuard<'_, ()> {
+        self.file_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn lock(&self) -> MutexGuard<'_, SinkState> {
         match self.state.lock() {
             Ok(guard) => guard,
@@ -75,18 +81,55 @@ impl LogControl {
 
     /// Scrubs (when enabled) and writes one line to the target sink.
     fn write_line(&self, target: SinkTarget, line: &str) {
-        let mut state = self.lock();
-        let rendered = if state.scrub_enabled {
-            state.scrubber.scrub_line(line)
-        } else {
-            line.to_owned()
-        };
         match target {
             SinkTarget::Stderr => {
+                let rendered = self.lock().render_line(line);
                 let mut stderr = io::stderr().lock();
                 let _ = writeln!(stderr, "{rendered}");
             }
-            SinkTarget::File => write_file_line(&mut state, &rendered),
+            SinkTarget::File => {
+                let _files = self.lock_file_operations();
+                let mut state = self.lock();
+                let rendered = state.render_line(line);
+                write_file_line(&mut state, &rendered);
+            }
+        }
+    }
+
+    fn reconfigure(&self, settings: &Settings) -> io::Result<Option<PathBuf>> {
+        let target = {
+            let mut state = self.lock();
+            state.scrub_enabled = settings.privacy.anonymize_logs;
+            state.scrubber.set_configured_folders(
+                settings.last_input_folder.as_deref(),
+                settings.output.separate_folder.as_deref(),
+            );
+            let target = settings.log_folder.as_deref().unwrap_or(&state.default_dir);
+            if state.active_dir == target {
+                return Ok(None);
+            }
+            target.to_path_buf()
+        };
+        let _files = self.lock_file_operations();
+        let base_name = launch_file_name(unix_now_seconds());
+        fs::create_dir_all(&target)?;
+        let (file, written) = open_append(&target.join(&base_name))?;
+        let mut state = self.lock();
+        let previous = std::mem::replace(&mut state.active_dir, target);
+        state.base_name = base_name;
+        state.file = Some(file);
+        state.written = written;
+        state.write_error_reported = false;
+        Ok(Some(previous))
+    }
+}
+
+impl SinkState {
+    fn render_line(&self, line: &str) -> String {
+        if self.scrub_enabled {
+            self.scrubber.scrub_line(line)
+        } else {
+            line.to_owned()
         }
     }
 }
@@ -239,11 +282,11 @@ pub(crate) fn init(default_log_dir: &Path, settings: &Settings) {
         }
     };
     let control = Arc::new(LogControl {
+        file_operations: Mutex::new(()),
         state: Mutex::new(SinkState {
             scrub_enabled: settings.privacy.anonymize_logs,
             scrubber,
             default_dir: default_log_dir.to_path_buf(),
-            configured_dir: settings.log_folder.clone(),
             active_dir: active_dir.clone(),
             base_name,
             file,
@@ -257,7 +300,18 @@ pub(crate) fn init(default_log_dir: &Path, settings: &Settings) {
     let file_targets = Targets::new()
         .with_default(LevelFilter::INFO)
         .with_target("crfty", LevelFilter::DEBUG);
+    // Layers emit in registration order. Write to stderr before a file
+    // operation can make the emitting thread wait.
     let subscriber = tracing_subscriber::registry()
+        .with(
+            fmt::layer()
+                .with_ansi(false)
+                .with_writer(SinkMakeWriter {
+                    control: Arc::clone(&control),
+                    target: SinkTarget::Stderr,
+                })
+                .with_filter(LevelFilter::INFO),
+        )
         .with(
             fmt::layer()
                 .with_ansi(false)
@@ -266,15 +320,6 @@ pub(crate) fn init(default_log_dir: &Path, settings: &Settings) {
                     target: SinkTarget::File,
                 })
                 .with_filter(file_targets),
-        )
-        .with(
-            fmt::layer()
-                .with_ansi(false)
-                .with_writer(SinkMakeWriter {
-                    control,
-                    target: SinkTarget::Stderr,
-                })
-                .with_filter(LevelFilter::INFO),
         );
     // A pre-installed subscriber (tests) keeps ownership; the sink still
     // serves reconfigure and scrub.
@@ -287,7 +332,7 @@ pub(crate) fn init(default_log_dir: &Path, settings: &Settings) {
         directory = ?active_dir,
         "logging started"
     );
-    prune_old_launches(&active_dir);
+    prune_old_launches(&control, &active_dir);
 }
 
 /// Applies changed privacy/log-folder settings to the live sink. A folder
@@ -297,43 +342,11 @@ pub(crate) fn reconfigure(settings: &Settings) {
     let Some(control) = CONTROL.get() else {
         return;
     };
-    let mut state = control.lock();
-    state.scrub_enabled = settings.privacy.anonymize_logs;
-    state.scrubber.set_configured_folders(
-        settings.last_input_folder.as_deref(),
-        settings.output.separate_folder.as_deref(),
-    );
-    if state.configured_dir == settings.log_folder {
-        return;
-    }
-    state.configured_dir = settings.log_folder.clone();
-    let target = settings
-        .log_folder
-        .clone()
-        .unwrap_or_else(|| state.default_dir.clone());
-    if target == state.active_dir {
-        return;
-    }
-    let base_name = launch_file_name(unix_now_seconds());
-    let opened = fs::create_dir_all(&target)
-        .map_err(|error| error.to_string())
-        .and_then(|()| open_append(&target.join(&base_name)).map_err(|error| error.to_string()));
-    let message = match opened {
-        Ok((file, written)) => {
-            let previous = std::mem::replace(&mut state.active_dir, target);
-            state.base_name = base_name;
-            state.file = Some(file);
-            state.written = written;
-            state.write_error_reported = false;
-            Ok(previous)
-        }
-        Err(error) => Err(error),
-    };
-    drop(state);
-    match message {
-        Ok(previous) => {
+    match control.reconfigure(settings) {
+        Ok(Some(previous)) => {
             tracing::info!(previous = ?previous, "log folder switched");
         }
+        Ok(None) => {}
         Err(error) => {
             tracing::error!("failed to switch log folder; keeping the current one: {error}");
         }
@@ -341,8 +354,8 @@ pub(crate) fn reconfigure(settings: &Settings) {
 }
 
 /// Masks recognized paths in CRFty logs in the active log folder, regardless
-/// of the live toggle. The sink lock pauses writes until the atomic rewrites
-/// finish and the active file reopens.
+/// of the live toggle. File writes wait until the atomic rewrites finish and
+/// the active file reopens.
 pub fn scrub_log_files() -> Result<ScrubOutcome, String> {
     let Some(control) = CONTROL.get() else {
         return Err("logging is not initialized".to_owned());
@@ -351,11 +364,25 @@ pub fn scrub_log_files() -> Result<ScrubOutcome, String> {
 }
 
 fn scrub_logs(control: &LogControl) -> Result<ScrubOutcome, String> {
-    let mut state = control.lock();
-    let paths = log_files_in(&state.active_dir)
+    scrub_logs_with(control, scrub_one_file)
+}
+
+fn scrub_logs_with(
+    control: &LogControl,
+    mut scrub_file: impl FnMut(&Path, &PathScrubber) -> io::Result<bool>,
+) -> Result<ScrubOutcome, String> {
+    let files = control.lock_file_operations();
+    let (active_dir, active_path, scrubber) = {
+        let state = control.lock();
+        (
+            state.active_dir.clone(),
+            state.active_dir.join(&state.base_name),
+            state.scrubber.clone(),
+        )
+    };
+    let paths = log_files_in(&active_dir)
         .map_err(|error| format!("Could not list the log folder: {error}"))?;
-    let active_path = state.active_dir.join(&state.base_name);
-    state.file = None;
+    control.lock().file = None;
     let mut outcome = ScrubOutcome {
         total: 0,
         modified: 0,
@@ -364,7 +391,7 @@ fn scrub_logs(control: &LogControl) -> Result<ScrubOutcome, String> {
     let mut first_failure = None;
     for path in paths {
         outcome.total += 1;
-        match scrub_one_file(&path, &state.scrubber) {
+        match scrub_file(&path, &scrubber) {
             Ok(true) => outcome.modified += 1,
             Ok(false) => {}
             Err(error) => {
@@ -376,6 +403,7 @@ fn scrub_logs(control: &LogControl) -> Result<ScrubOutcome, String> {
     }
     let reopened = match open_append(&active_path) {
         Ok((file, written)) => {
+            let mut state = control.lock();
             state.file = Some(file);
             state.written = written;
             state.write_error_reported = false;
@@ -383,7 +411,7 @@ fn scrub_logs(control: &LogControl) -> Result<ScrubOutcome, String> {
         }
         Err(error) => Err(format!("Could not reopen the active log: {error}")),
     };
-    drop(state);
+    drop(files);
     if let Some((name, error)) = first_failure {
         tracing::warn!(failed = outcome.failed, first_file = ?name, %error, "Could not scrub log files");
     }
@@ -467,10 +495,12 @@ fn log_files_in(directory: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn prune_old_launches(directory: &Path) {
+fn prune_old_launches(control: &LogControl, directory: &Path) {
+    let files = control.lock_file_operations();
     let paths = match log_files_in(directory) {
         Ok(paths) => paths,
         Err(error) => {
+            drop(files);
             tracing::warn!(%error, "Could not list older log files for pruning");
             return;
         }
@@ -485,11 +515,16 @@ fn prune_old_launches(directory: &Path) {
         return;
     }
     let mut removed = 0u32;
+    let mut failures = Vec::new();
     for name in &deletions {
         match fs::remove_file(directory.join(name)) {
             Ok(()) => removed += 1,
-            Err(error) => tracing::warn!("failed to prune old log file: {error}"),
+            Err(error) => failures.push(error),
         }
+    }
+    drop(files);
+    for error in failures {
+        tracing::warn!("failed to prune old log file: {error}");
     }
     tracing::debug!(removed, "pruned old launch logs");
 }
@@ -510,25 +545,31 @@ pub fn init_worker(directory: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path, sync::Arc};
+    use std::{
+        fs, io,
+        path::Path,
+        sync::{Arc, Mutex, mpsc},
+        thread,
+        time::Duration,
+    };
 
     use tempfile::tempdir;
 
     use super::{
-        LogControl, ScrubOutcome, SinkMakeWriter, SinkState, SinkTarget, launch_file_name,
-        open_append, privacy::PathScrubber, rolling::rolled_file_name, scrub_logs, scrub_one_file,
-        scrub_text,
+        LogControl, ScrubOutcome, Settings, SinkMakeWriter, SinkState, SinkTarget,
+        launch_file_name, open_append, privacy::PathScrubber, rolling::rolled_file_name,
+        scrub_logs, scrub_logs_with, scrub_one_file, scrub_text,
     };
 
     fn log_control(directory: &Path) -> std::io::Result<LogControl> {
         let base_name = launch_file_name(0);
         let (file, written) = open_append(&directory.join(&base_name))?;
         Ok(LogControl {
-            state: std::sync::Mutex::new(SinkState {
+            file_operations: Mutex::new(()),
+            state: Mutex::new(SinkState {
                 scrub_enabled: true,
                 scrubber: PathScrubber::new(false),
                 default_dir: directory.to_path_buf(),
-                configured_dir: None,
                 active_dir: directory.to_path_buf(),
                 base_name,
                 file: Some(file),
@@ -536,6 +577,42 @@ mod tests {
                 write_error_reported: false,
             }),
         })
+    }
+
+    #[test]
+    fn failed_folder_switch_keeps_appending_with_the_new_privacy_setting() -> io::Result<()> {
+        let root = tempdir()?;
+        let control = log_control(root.path())?;
+        let original_active = root.path().join(launch_file_name(0));
+        let blocked = root.path().join("blocked");
+        fs::write(&blocked, b"not a directory")?;
+        control.lock().scrub_enabled = false;
+        control.write_line(SinkTarget::File, "initial line");
+
+        let mut settings = Settings {
+            log_folder: Some(blocked.clone()),
+            ..Settings::default()
+        };
+        settings.privacy.anonymize_logs = true;
+        assert!(control.reconfigure(&settings).is_err());
+        control.write_line(SinkTarget::File, "queued /mnt/media/sample.mkv");
+
+        fs::remove_file(&blocked)?;
+        assert_eq!(
+            control.reconfigure(&settings)?,
+            Some(root.path().to_path_buf())
+        );
+        control.write_line(SinkTarget::File, "after switch");
+
+        assert_eq!(
+            fs::read_to_string(original_active)?,
+            "initial line\nqueued folder_d5127c96b35c/file_8d5a8c8c9e18.mkv\n"
+        );
+        assert_eq!(
+            fs::read_to_string(blocked.join(&control.lock().base_name))?,
+            "after switch\n"
+        );
+        Ok(())
     }
 
     #[test]
@@ -638,6 +715,82 @@ mod tests {
         );
         assert_eq!(fs::read(damaged)?, b"invalid UTF-8: \xff");
         assert_eq!(fs::read_to_string(unrelated)?, line);
+        Ok(())
+    }
+
+    #[test]
+    fn scrub_keeps_stderr_live_and_appends_waiting_lines_after_reopening() -> io::Result<()> {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+
+        let directory = tempdir()?;
+        let control = &log_control(directory.path())?;
+        let active = directory.path().join(launch_file_name(0));
+        control.lock().scrub_enabled = false;
+        control.write_line(SinkTarget::File, "before scrub /mnt/media/sample.mkv");
+
+        thread::scope(|scope| -> io::Result<()> {
+            let (scrub_started, started) = mpsc::channel();
+            let (resume, scrub_resume) = mpsc::channel();
+            let scrub = scope.spawn(move || {
+                scrub_logs_with(control, |path, scrubber| {
+                    scrub_started.send(()).map_err(io::Error::other)?;
+                    scrub_resume
+                        .recv_timeout(TIMEOUT)
+                        .map_err(io::Error::other)?;
+                    scrub_one_file(path, scrubber)
+                })
+                .map_err(io::Error::other)
+            });
+            started.recv_timeout(TIMEOUT).map_err(io::Error::other)?;
+
+            let (stderr_finished, stderr_done) = mpsc::channel();
+            scope.spawn(move || {
+                let mut settings = Settings::default();
+                settings.privacy.anonymize_logs = true;
+                let reconfigured = control.reconfigure(&settings);
+                control.write_line(
+                    SinkTarget::Stderr,
+                    "concurrent stderr event /mnt/media/sample.mkv",
+                );
+                let _ = stderr_finished.send(reconfigured);
+            });
+            let stderr_ready = stderr_done.recv_timeout(TIMEOUT);
+            let (write_started, writing) = mpsc::channel();
+            let file_write = scope.spawn(move || {
+                let _ = write_started.send(());
+                control.write_line(SinkTarget::File, "during scrub /mnt/media/sample.mkv");
+            });
+            let writer_ready = writing.recv_timeout(TIMEOUT);
+            let files_paused = control.file_operations.try_lock().is_err();
+            resume.send(()).map_err(io::Error::other)?;
+
+            let outcome = scrub
+                .join()
+                .map_err(|_| io::Error::other("scrub test thread panicked"))??;
+            file_write
+                .join()
+                .map_err(|_| io::Error::other("write test thread panicked"))?;
+            assert_eq!(stderr_ready.map_err(io::Error::other)??, None);
+            writer_ready.map_err(io::Error::other)?;
+            assert!(files_paused);
+            assert_eq!(
+                outcome,
+                ScrubOutcome {
+                    total: 1,
+                    modified: 1,
+                    failed: 0,
+                }
+            );
+            Ok(())
+        })?;
+
+        assert_eq!(
+            fs::read_to_string(active)?,
+            concat!(
+                "before scrub folder_d5127c96b35c/file_8d5a8c8c9e18.mkv\n",
+                "during scrub folder_d5127c96b35c/file_8d5a8c8c9e18.mkv\n",
+            )
+        );
         Ok(())
     }
 

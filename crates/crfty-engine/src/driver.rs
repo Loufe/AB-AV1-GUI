@@ -899,11 +899,7 @@ trait ConfigSink {
 
 impl ConfigSink for ConfigStore {
     fn write(&mut self, settings: &Settings) -> Result<(), String> {
-        ConfigStore::write(self, settings).map_err(|error| error.to_string())?;
-        // Only durably persisted settings reach the live sink: a rejected
-        // write must not change what the logs anonymize or where they land.
-        crate::logging::reconfigure(settings);
-        Ok(())
+        ConfigStore::write(self, settings).map_err(|error| error.to_string())
     }
 }
 
@@ -942,11 +938,6 @@ fn persist_settings(
         return;
     };
     let write_result = config.write(&final_settings);
-    let final_change =
-        (settings_before != &final_settings).then_some(ConfigDelta::SettingsChanged {
-            settings: final_settings,
-        });
-    let mut final_change = final_change;
     for (_reply, outcome) in applied_batch.iter_mut() {
         let Ok(applied) = outcome else {
             continue;
@@ -970,10 +961,13 @@ fn persist_settings(
     }
     match write_result {
         Ok(()) => {
-            if let Some(delta) = final_change.take()
+            crate::logging::reconfigure(&final_settings);
+            if settings_before != &final_settings
                 && let Some((_reply, Ok(applied))) = applied_batch.get_mut(final_write_index)
             {
-                applied.config.push(delta);
+                applied.config.push(ConfigDelta::SettingsChanged {
+                    settings: final_settings,
+                });
             }
         }
         Err(reason) => {
