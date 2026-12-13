@@ -71,6 +71,8 @@ jobs:
       # variables locate the originals of the tools copied into the test directory.
       - name: Run native tool contract
         run: cargo test -p crfty-engine --all-features --locked --test tools_native -- --ignored --nocapture
+      - name: Verify mapped streams and reject truncated replacement candidates
+        run: cargo test -p crfty-engine --all-features --locked --lib media::conversion -- --ignored --nocapture
       - name: Run headless worker against a synthetic receiver
         run: cargo test -p crfty-desktop --all-features --locked --test worker -- --ignored --nocapture
       - name: Publish separate whole videos from the server and a worker

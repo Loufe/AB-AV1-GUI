@@ -34,6 +34,8 @@ The [Windows contribution harness](../.github/scripts/accept-worker-windows.ps1)
 
 ### Validate replacement on the target storage
 
+Run `cargo test -p crfty-engine --all-features --locked --lib media::conversion -- --ignored` with the three media tool overrides. The synthetic fixtures exercise missing streams, truncated candidates with intact duration headers, and preservation of the original during in-place replacement and separate retirement.
+
 Keep remote replacement disabled until this rehearsal passes on the target volume. Use a private disposable folder containing only synthetic files. Record filesystem type, mount options, archive checksums, tool versions, and host slot settings. The service needs exclusive write access during publication and recovery. Verify that the mount supports same-directory atomic rename, stable file identities, file sync and directory sync. Do not infer these guarantees from a run on a different mount.
 
 1. Include an MKV, a file requiring conversion to MKV, two inputs with the same stem, and clips containing audio, subtitles, chapters and attachments. Record source checksums. Use a separate test data directory for each run.
