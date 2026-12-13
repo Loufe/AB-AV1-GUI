@@ -46,8 +46,10 @@ pub fn capabilities(tools: &MediaTools, cancel: &Cancellation) -> Result<Capabil
             return Err("Worker media tools failed verification.".into());
         }
     };
-    let ffmpeg = executable_revision(&tools.ffmpeg)
-        .map_err(|error| format!("Cannot identify the worker FFmpeg executable. {error}"))?;
+    let ffmpeg = executable_revision(&tools.ffmpeg).map_err(|error| {
+        tracing::warn!(%error, "could not identify worker FFmpeg executable");
+        "Cannot identify the worker FFmpeg executable."
+    })?;
     let digest = |revision: &str| {
         revision
             .strip_prefix("blake2b:")
@@ -69,6 +71,7 @@ pub fn execute(
     operation: Operation,
     profile: &AnalysisProfile,
     cancel: &Cancellation,
+    progress: impl FnMut(&Telemetry),
 ) -> Result<Outcome, String> {
     if cancel.is_cancelled() {
         return Ok(Outcome::Cancelled);
@@ -81,6 +84,7 @@ pub fn execute(
                 job,
                 cancel,
                 Some(profile.metric),
+                progress,
                 |result| match measurement(result, profile.metric) {
                     Ok(measured) if measured.predicted_size > 0 => Outcome::Searched(measured),
                     _ => {
@@ -102,7 +106,7 @@ pub fn execute(
                     decode_mode: profile.decode_mode,
                 },
             );
-            settle(job, cancel, None, |()| {
+            settle(job, cancel, None, progress, |()| {
                 match workspace.candidate().symlink_metadata() {
                     Ok(info) if info.is_file() && info.len() > 0 => {
                         Outcome::Encoded { bytes: info.len() }
@@ -121,6 +125,7 @@ fn settle<T: Send + 'static>(
     job: Result<JobHandle<JobTerminal<T>, Telemetry>, StartJobError>,
     cancel: &Cancellation,
     search_metric: Option<QualityMetric>,
+    mut progress: impl FnMut(&Telemetry),
     completed: impl FnOnce(T) -> Outcome,
 ) -> Result<Outcome, String> {
     let mut job = match job {
@@ -131,6 +136,7 @@ fn settle<T: Send + 'static>(
             return Ok(Outcome::Failed);
         }
     };
+    let mut previous = None;
     loop {
         if cancel.is_cancelled() {
             job.cancel();
@@ -139,8 +145,20 @@ fn settle<T: Send + 'static>(
             .recv_report(CANCEL_POLL)
             .map_err(|error| error.to_string())?
         else {
+            let latest = job.latest_telemetry();
+            if latest != previous {
+                if let Some(telemetry) = &latest {
+                    progress(telemetry);
+                }
+                previous = latest;
+            }
             continue;
         };
+        if let Some(telemetry) = &report.final_telemetry
+            && previous.as_ref() != Some(telemetry)
+        {
+            progress(telemetry);
+        }
         return match report.terminal {
             JobTerminal::Panicked { .. } => Err("Worker media supervisor panicked.".into()),
             JobTerminal::Failed(failure) if failure.kind.cleanup_failed() => {
@@ -195,10 +213,28 @@ mod tests {
         ] {
             let (handle, task) = JobHandle::prepare(source.clone(), move |_, _| terminal);
             task();
-            assert!(settle(Ok(handle), &source.token(), None, |()| Outcome::Failed).is_err());
+            assert!(
+                settle(
+                    Ok(handle),
+                    &source.token(),
+                    None,
+                    |_| {},
+                    |()| Outcome::Failed
+                )
+                .is_err()
+            );
         }
         let (handle, task) = JobHandle::prepare(source.clone(), |_, _| JobTerminal::Completed(()));
         drop(task);
-        assert!(settle(Ok(handle), &source.token(), None, |()| Outcome::Failed).is_err());
+        assert!(
+            settle(
+                Ok(handle),
+                &source.token(),
+                None,
+                |_| {},
+                |()| Outcome::Failed
+            )
+            .is_err()
+        );
     }
 }

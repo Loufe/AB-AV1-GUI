@@ -123,12 +123,12 @@ const INPUT_HEADER_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
 pub(super) async fn bounded<T>(
     cancel: &Cancellation,
-    progress: &AtomicU64,
+    progress: impl Fn() -> (bool, u64),
     initial: Duration,
     work: impl Future<Output = T>,
 ) -> Result<T, &'static str> {
     let mut work = pin!(work);
-    let mut previous = 0;
+    let mut previous = (false, 0);
     let mut last = Instant::now();
     loop {
         if cancel.is_cancelled() {
@@ -137,13 +137,30 @@ pub(super) async fn bounded<T>(
         if let Ok(result) = timeout(STOP_POLL, &mut work).await {
             return Ok(result);
         }
-        let current = progress.load(Ordering::Relaxed);
+        let current = progress();
         if current != previous {
             previous = current;
             last = Instant::now();
-        } else if last.elapsed() >= if current == 0 { initial } else { STALL } {
+        } else if last.elapsed() >= if current.0 { STALL } else { initial } {
             return Err("Media transfer stalled.");
         }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TransferProgress {
+    bytes: Arc<AtomicU64>,
+    total: AtomicU64,
+}
+
+impl TransferProgress {
+    pub(super) fn latest(&self) -> Option<(u64, u64)> {
+        let total = self.total.load(Ordering::Acquire);
+        (total > 0).then(|| (self.bytes.load(Ordering::Relaxed), total))
+    }
+
+    fn observation(&self) -> (bool, u64) {
+        self.latest().map_or((false, 0), |(bytes, _)| (true, bytes))
     }
 }
 
@@ -153,64 +170,71 @@ pub(crate) fn download(
     step: Step,
     scratch: &Scratch,
     cancel: &Cancellation,
+    progress: &TransferProgress,
 ) -> Result<RunWorkspace, String> {
     let message = request(profile, session, step, "/worker/v1/input")?
         .body(Empty::<Bytes>::new())
         .map_err(|_| INVALID)?;
-    let progress = AtomicU64::new(0);
-    runtime()?.block_on(bounded(cancel, &progress, INPUT_HEADER_DEADLINE, async {
-        let response = send(profile, message).await?;
-        if response.status() != StatusCode::OK
-            || response
-                .headers()
-                .get(CONTENT_TYPE)
-                .is_none_or(|value| value != BINARY)
-        {
-            return Err("The coordinator refused the input transfer.".into());
-        }
-        let media = Media::read(response.headers())?;
-        progress.store(1, Ordering::Relaxed);
-        let mut body = response.into_body();
-        if body
-            .size_hint()
-            .exact()
-            .is_some_and(|length| length != media.bytes)
-        {
-            return Err(MISMATCH.into());
-        }
-        let workspace = scratch
-            .create(media.extension, media.bytes)
-            .map_err(|_| "Cannot reserve worker scratch space.")?;
-        let mut input = File::options()
-            .write(true)
-            .open(workspace.input())
-            .map_err(|_| "Cannot open the reserved worker input.")?;
-        let mut digest = Blake2b512::new();
-        let mut remaining = media.bytes;
-        while let Some(frame) = body.frame().await {
+    runtime()?.block_on(bounded(
+        cancel,
+        || progress.observation(),
+        INPUT_HEADER_DEADLINE,
+        async {
+            let response = send(profile, message).await?;
+            if response.status() != StatusCode::OK
+                || response
+                    .headers()
+                    .get(CONTENT_TYPE)
+                    .is_none_or(|value| value != BINARY)
+            {
+                return Err("The coordinator refused the input transfer.".into());
+            }
+            let media = Media::read(response.headers())?;
+            progress.total.store(media.bytes, Ordering::Release);
+            let mut body = response.into_body();
+            if body
+                .size_hint()
+                .exact()
+                .is_some_and(|length| length != media.bytes)
+            {
+                return Err(MISMATCH.into());
+            }
+            let workspace = scratch
+                .create(media.extension, media.bytes)
+                .map_err(|_| "Cannot reserve worker scratch space.")?;
+            let mut input = File::options()
+                .write(true)
+                .open(workspace.input())
+                .map_err(|_| "Cannot open the reserved worker input.")?;
+            let mut digest = Blake2b512::new();
+            let mut remaining = media.bytes;
+            while let Some(frame) = body.frame().await {
+                if cancel.is_cancelled() {
+                    return Err(CANCELLED.into());
+                }
+                let data = frame
+                    .map_err(|_| INTERRUPTED)?
+                    .into_data()
+                    .map_err(|_| INVALID)?;
+                remaining = remaining.checked_sub(data.len() as u64).ok_or(MISMATCH)?;
+                input
+                    .write_all(&data)
+                    .map_err(|_| "Cannot write worker input.")?;
+                digest.update(&data);
+                progress
+                    .bytes
+                    .store(media.bytes - remaining, Ordering::Relaxed);
+            }
+            if remaining != 0 || format!("{:x}", digest.finalize()) != media.blake2b {
+                return Err(MISMATCH.into());
+            }
+            input.sync_all().map_err(|_| "Cannot sync worker input.")?;
             if cancel.is_cancelled() {
                 return Err(CANCELLED.into());
             }
-            let data = frame
-                .map_err(|_| INTERRUPTED)?
-                .into_data()
-                .map_err(|_| INVALID)?;
-            remaining = remaining.checked_sub(data.len() as u64).ok_or(MISMATCH)?;
-            input
-                .write_all(&data)
-                .map_err(|_| "Cannot write worker input.")?;
-            digest.update(&data);
-            progress.store(media.bytes - remaining, Ordering::Relaxed);
-        }
-        if remaining != 0 || format!("{:x}", digest.finalize()) != media.blake2b {
-            return Err(MISMATCH.into());
-        }
-        input.sync_all().map_err(|_| "Cannot sync worker input.")?;
-        if cancel.is_cancelled() {
-            return Err(CANCELLED.into());
-        }
-        Ok(workspace)
-    }))?
+            Ok(workspace)
+        },
+    ))?
 }
 
 struct FileBody {
@@ -269,7 +293,9 @@ pub(crate) fn upload(
     workspace: &RunWorkspace,
     bytes: u64,
     cancel: &Cancellation,
+    progress: &TransferProgress,
 ) -> Result<(), String> {
+    progress.total.store(bytes, Ordering::Release);
     let mut file =
         File::open(workspace.candidate()).map_err(|_| "Cannot open worker candidate.")?;
     let media = Media {
@@ -278,24 +304,23 @@ pub(crate) fn upload(
         blake2b: file_digest(&mut file, bytes, || !cancel.is_cancelled())
             .map_err(|_| "Cannot verify worker candidate.")?,
     };
-    let progress = Arc::new(AtomicU64::new(0));
     let message = request(profile, session, step, "/worker/v1/candidate")?
         .header(CONTENT_TYPE, BINARY)
         .header(CONTENT_LENGTH, bytes)
         .header(MEDIA, serde_json::to_string(&media).map_err(|_| INVALID)?)
         .body(FileBody {
             file: file.take(bytes),
-            progress: Arc::clone(&progress),
+            progress: Arc::clone(&progress.bytes),
             authorized: Box::new({
                 let token = cancel.clone();
                 move || !token.is_cancelled()
             }),
         })
         .map_err(|_| INVALID)?;
-    runtime()?.block_on(bounded(cancel, &progress, STALL, async {
+    runtime()?.block_on(bounded(cancel, || progress.observation(), STALL, async {
         let response = send(profile, message).await?;
         if response.status() != StatusCode::NO_CONTENT
-            || progress.load(Ordering::Relaxed) != bytes
+            || progress.bytes.load(Ordering::Relaxed) != bytes
             || Media::read(response.headers())? != media
         {
             return Err("Candidate receipt unconfirmed.".into());
@@ -442,7 +467,14 @@ mod tests {
                     )
                 },
                 |profile| {
-                    let result = download(profile, session()?, STEP, &scratch, &cancel);
+                    let result = download(
+                        profile,
+                        session()?,
+                        STEP,
+                        &scratch,
+                        &cancel,
+                        &TransferProgress::default(),
+                    );
                     assert_eq!(result.err().as_deref(), Some(expected));
                     Ok(())
                 },
@@ -472,7 +504,14 @@ mod tests {
                 Ok(())
             },
             |profile| {
-                let result = download(profile, session()?, STEP, &scratch, &cancel.token());
+                let result = download(
+                    profile,
+                    session()?,
+                    STEP,
+                    &scratch,
+                    &cancel.token(),
+                    &TransferProgress::default(),
+                );
                 assert_eq!(result.err().as_deref(), Some(CANCELLED));
                 Ok(())
             },
@@ -498,7 +537,12 @@ mod tests {
                 stream.write_all(&payload)
             },
             |profile| {
-                let workspace = download(profile, session()?, STEP, &scratch, &cancel)?;
+                let progress = TransferProgress::default();
+                let workspace = download(profile, session()?, STEP, &scratch, &cancel, &progress)?;
+                assert_eq!(
+                    progress.latest(),
+                    Some((payload.len() as u64, payload.len() as u64))
+                );
                 assert_eq!(fs::read(workspace.input())?, payload);
                 fs::write(workspace.candidate(), &payload)?;
                 for valid in [false, true] {
@@ -523,6 +567,7 @@ mod tests {
                             )
                         },
                         |profile| {
+                            let progress = TransferProgress::default();
                             let result = upload(
                                 profile,
                                 session()?,
@@ -530,8 +575,13 @@ mod tests {
                                 &workspace,
                                 payload.len() as u64,
                                 &cancel,
+                                &progress,
                             );
                             assert_eq!(result.is_ok(), valid);
+                            assert_eq!(
+                                progress.latest(),
+                                Some((payload.len() as u64, payload.len() as u64))
+                            );
                             Ok(())
                         },
                     )?;

@@ -11,7 +11,11 @@ use std::{
 use crfty_core::VideoExtension;
 
 use super::RunWorkspace;
-use crate::{filesystem::sync_parent, lock::DataLock, scan::is_link_or_reparse};
+use crate::{
+    filesystem::sync_parent,
+    lock::{DataLock, DataLockError},
+    scan::is_link_or_reparse,
+};
 
 const ROOT: &str = ".crfty-worker";
 pub(super) const RUN_PREFIX: &str = "crfty-run-";
@@ -51,7 +55,10 @@ impl Scratch {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
         }
-        let lock = Arc::new(DataLock::acquire(&root).map_err(io::Error::other)?);
+        let lock = Arc::new(DataLock::acquire(&root).map_err(|error| match error {
+            DataLockError::AlreadyHeld { .. } => io::Error::new(io::ErrorKind::WouldBlock, error),
+            DataLockError::Io { .. } => io::Error::other(error),
+        })?);
         for entry in fs::read_dir(&root)? {
             let entry = entry?;
             if entry.file_name().to_string_lossy().starts_with(RUN_PREFIX)

@@ -85,7 +85,7 @@ impl ActiveCancellation {
         RunScope {
             cancellation: self,
             run_id,
-            probes: probes.token(),
+            probes,
         }
     }
 
@@ -170,7 +170,7 @@ impl ActiveCancellation {
 pub(super) struct RunScope<'a> {
     cancellation: &'a ActiveCancellation,
     run_id: RunId,
-    probes: Cancellation,
+    probes: CancellationSource,
 }
 
 impl RunScope<'_> {
@@ -179,8 +179,12 @@ impl RunScope<'_> {
     }
 
     /// The cancellation every supervised probe in this run must be given.
-    pub(super) fn probes(&self) -> &Cancellation {
-        &self.probes
+    pub(super) fn probes(&self) -> Cancellation {
+        self.probes.token()
+    }
+
+    pub(super) fn remote_cancellation(&self) -> CancellationSource {
+        self.probes.clone()
     }
 
     /// Registers the in-flight adapter job; the registration lasts until

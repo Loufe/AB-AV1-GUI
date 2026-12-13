@@ -2210,8 +2210,17 @@ fn worker_attempt(config: EngineConfig) -> Result<(), Box<dyn Error>> {
     };
     let token = source.token();
     thread::scope(|scope| -> Result<(), Box<dyn Error>> {
-        let running = scope
-            .spawn(|| executor::execute(&runtime, &tools, &workspace, search, &profile, &token));
+        let running = scope.spawn(|| {
+            executor::execute(
+                &runtime,
+                &tools,
+                &workspace,
+                search,
+                &profile,
+                &token,
+                |_| {},
+            )
+        });
         let ready = wait_for_file(&heartbeat);
         source.cancel();
         let report = running.join().map_err(|_| "attempt panicked")??;
@@ -2232,6 +2241,7 @@ fn worker_attempt(config: EngineConfig) -> Result<(), Box<dyn Error>> {
             },
             &profile,
             &source.token(),
+            |_| {},
         )?,
         Outcome::Cancelled
     );
@@ -2250,6 +2260,7 @@ fn worker_attempt(config: EngineConfig) -> Result<(), Box<dyn Error>> {
             },
             &profile,
             &next.token(),
+            |_| {},
         )
     };
     assert_eq!(encode(70_001)?, Outcome::Failed);

@@ -194,7 +194,7 @@ pub(super) fn process_job(
     let output_manager = || {
         OutputManager::for_media(
             Some(tools.ffprobe.clone()),
-            run.probes().clone(),
+            run.probes(),
             commands.libraries.clone(),
         )
     };

@@ -9,5 +9,8 @@ mod profile;
 pub mod projection;
 pub mod wire;
 
-pub use http::{Client, RequestError, run_worker, serve};
+pub use http::{
+    Client, RequestError, WorkerFailure, WorkerLifecycle, WorkerPhase, WorkerProgress,
+    WorkerShutdown, WorkerSnapshot, run_worker, serve,
+};
 pub use profile::Profile;

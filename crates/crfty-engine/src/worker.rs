@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     driver::{CommandSender, SubmitError},
-    job::Cancellation,
+    job::{Cancellation, CancellationSource},
     output::VerifiedStage,
 };
 
@@ -108,6 +108,13 @@ pub struct Report {
     pub outcome: Outcome,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Shutdown {
+    Drain,
+    Stop,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -118,8 +125,16 @@ pub enum Request {
     Poll {
         session: Session,
     },
+    Ready {
+        session: Session,
+        after: Option<RunId>,
+    },
     Renew {
         session: Session,
+    },
+    Shutdown {
+        session: Session,
+        action: Shutdown,
     },
     Report {
         session: Session,
@@ -149,6 +164,8 @@ pub enum Response {
         lease_seconds: u64,
     },
     Idle,
+    Closing,
+    Closed,
     Waiting {
         previous: Step,
     },
@@ -202,24 +219,56 @@ struct Worker {
     nonce: [u8; 32],
     capabilities: Capabilities,
     expires: Instant,
-    reserved: bool,
+    reservation: Reservation,
+    ready: bool,
+    last_ready: Option<Option<RunId>>,
+    shutdown: Option<Shutdown>,
     active: Option<Arc<Attempt>>,
-    cancellation: Option<Cancellation>,
     last: Option<Report>,
     source: Option<Arc<Source>>,
     last_upload: Option<Arc<Attempt>>,
     previous_upload: Option<Step>,
 }
 
+enum Reservation {
+    Available,
+    Reserved,
+    Preparing,
+    Bound {
+        run: RunId,
+        cancel: CancellationSource,
+    },
+}
+
 impl Worker {
     fn available(&self) -> bool {
-        !self.reserved
-            && self.last_upload.as_ref().is_none_or(|attempt| {
-                attempt.upload.as_ref().is_none_or(|upload| {
-                    upload.settlement.get() != Some(&Settlement::Accepted)
-                        || upload.acknowledged.get().is_some()
+        self.ready && self.shutdown.is_none() && self.settled()
+    }
+
+    fn settled(&self) -> bool {
+        matches!(self.reservation, Reservation::Available)
+            && !self.last_upload.as_ref().is_some_and(|attempt| {
+                attempt.upload.as_ref().is_some_and(|upload| {
+                    upload.settlement.get() == Some(&Settlement::Accepted)
+                        && upload.acknowledged.get().is_none()
                 })
             })
+    }
+
+    fn closed(&self) -> bool {
+        self.shutdown.is_some() && self.settled()
+    }
+
+    fn shutdown(&mut self, action: Shutdown, now: Instant) {
+        if self.shutdown.is_none() || action == Shutdown::Stop {
+            self.shutdown = Some(action);
+        }
+        if let Reservation::Bound { cancel, .. } = &self.reservation
+            && self.shutdown == Some(Shutdown::Stop)
+        {
+            cancel.cancel();
+            self.live(now);
+        }
     }
 
     fn live(&self, now: Instant) -> bool {
@@ -229,10 +278,7 @@ impl Worker {
         let Some(attempt) = &self.active else {
             return true;
         };
-        if self
-            .cancellation
-            .as_ref()
-            .is_some_and(Cancellation::is_cancelled)
+        if matches!(&self.reservation, Reservation::Bound { cancel, .. } if cancel.token().is_cancelled())
             || attempt
                 .upload
                 .as_ref()
@@ -270,17 +316,23 @@ impl Worker {
             self.last = Some(report);
             return Response::Accepted;
         }
+        if self.closed() {
+            return Response::Closed;
+        }
         let Some(attempt) = &self.active else {
             if matches!(request, Request::Renew { .. }) {
                 return Response::Accepted;
             }
-            if self.reserved
-                && self.cancellation.is_some()
+            if let Reservation::Bound { run, .. } = self.reservation
                 && let Some(report) = self.last
+                && report.step.run == run
             {
                 return Response::Waiting {
                     previous: report.step,
                 };
+            }
+            if self.shutdown.is_some() {
+                return Response::Closing;
             }
             return Response::Idle;
         };
@@ -339,7 +391,9 @@ impl Registry {
                     });
                 }
                 if self.sessions.len() >= MAX_SESSIONS {
-                    return None;
+                    let closed = self.sessions.iter().find(|(_, worker)| worker.closed());
+                    let (&closed, _) = closed?;
+                    self.sessions.remove(&closed);
                 }
                 let mut id = [0; 32];
                 if let Err(error) = getrandom::fill(&mut id) {
@@ -356,18 +410,17 @@ impl Registry {
                         capabilities,
                         slot,
                         expires: now + LEASE,
-                        reserved: false,
+                        reservation: Reservation::Available,
+                        ready: false,
+                        last_ready: None,
+                        shutdown: None,
                         active: None,
                         last: None,
-                        cancellation: None,
                         source: None,
                         last_upload: None,
                         previous_upload: None,
                     },
                 );
-                if let Some(ready) = &self.ready {
-                    ready();
-                }
                 return Some(Response::Registered {
                     session,
                     slot,
@@ -377,6 +430,41 @@ impl Registry {
             Request::Renew { session }
             | Request::Poll { session }
             | Request::Report { session, .. } => session,
+            Request::Ready { session, after } => {
+                let worker = self.sessions.get_mut(&session)?;
+                if worker.shutdown.is_some() {
+                    return None;
+                }
+                worker.expires = now + LEASE;
+                if worker.last_ready == Some(after) {
+                    return Some(Response::Accepted);
+                }
+                if !worker.settled() || worker.last.map(|report| report.step.run) != after {
+                    return None;
+                }
+                worker.ready = true;
+                worker.last_ready = Some(after);
+                if let Some(ready) = &self.ready {
+                    ready();
+                }
+                return Some(Response::Accepted);
+            }
+            Request::Shutdown { session, action } => {
+                let worker = self.sessions.get_mut(&session)?;
+                worker.expires = now + LEASE;
+                let previous = worker.shutdown;
+                worker.shutdown(action, now);
+                if worker.shutdown != previous
+                    && let Some(ready) = &self.ready
+                {
+                    ready();
+                }
+                return Some(if worker.closed() {
+                    Response::Closed
+                } else {
+                    Response::Accepted
+                });
+            }
             Request::Settlement { session, step } => {
                 return Some(Response::Settlement(self.settlement(session, step, now)));
             }
@@ -495,7 +583,7 @@ impl WorkerPool {
         let mut registry = self.0.lock().ok()?;
         registry.expire();
         let (&session, worker) = registry.sessions.iter_mut().find(|(_, w)| w.available())?;
-        worker.reserved = true;
+        worker.reservation = Reservation::Reserved;
         Some(RemoteSlot {
             pool: self.clone(),
             session,
@@ -591,10 +679,21 @@ impl RemoteSlot {
         commands: &CommandSender,
         job: &ReservedJob,
         observation: Box<MediaObservation>,
-        cancellation: Cancellation,
+        cancellation: CancellationSource,
     ) -> Result<Reply, String> {
-        if self.binding.is_some() || cancellation.is_cancelled() || !self.connected() {
+        if self.binding.is_some() || cancellation.token().is_cancelled() {
             return Ok(Reply::RequiresLocal);
+        }
+        {
+            let mut registry = self.pool.0.lock().map_err(|_| "worker registry failed")?;
+            registry.expire();
+            let Some(worker) = registry.sessions.get_mut(&self.session) else {
+                return Ok(Reply::RequiresLocal);
+            };
+            if worker.shutdown.is_some() || !matches!(worker.reservation, Reservation::Reserved) {
+                return Ok(Reply::RequiresLocal);
+            }
+            worker.reservation = Reservation::Preparing;
         }
         let reply = commands.admit(
             job,
@@ -610,6 +709,16 @@ impl RemoteSlot {
             },
         )?;
         if let Reply::Claimed(Some(claim)) = &reply {
+            let mut registry = self.pool.0.lock().map_err(|_| "worker registry failed")?;
+            if let Some(worker) = registry.sessions.get_mut(&self.session) {
+                if worker.shutdown == Some(Shutdown::Stop) {
+                    cancellation.cancel();
+                }
+                worker.reservation = Reservation::Bound {
+                    run: job.run_id,
+                    cancel: cancellation.clone(),
+                };
+            }
             self.binding = Some(Binding {
                 step: Step {
                     slot: self.slot,
@@ -624,7 +733,7 @@ impl RemoteSlot {
                     .action
                     .selected_analysis()
                     .map_or(Analysis::Searching, Analysis::recorded),
-                cancellation,
+                cancellation: cancellation.token(),
                 writer: commands.clone(),
             });
         }
@@ -690,7 +799,6 @@ impl RemoteSlot {
             .ok_or("attempt sequence exhausted")?;
         let mut profile = execution.profile.clone();
         profile.decode_mode = decoder;
-        worker.cancellation = Some(cancellation.clone());
         let attempt = Arc::new(Attempt {
             step: *step,
             operation,
@@ -712,6 +820,7 @@ impl RemoteSlot {
             worker.last_upload = Some(Arc::clone(&attempt));
         }
         worker.active = Some(Arc::clone(&attempt));
+        worker.ready = false;
         self.awaiting = Some(attempt);
         Ok(*step)
     }
@@ -840,8 +949,7 @@ impl Drop for RemoteSlot {
             if self.awaiting.is_some() {
                 registry.sessions.remove(&self.session);
             } else if let Some(worker) = registry.sessions.get_mut(&self.session) {
-                worker.reserved = false;
-                worker.cancellation = None;
+                worker.reservation = Reservation::Available;
                 worker.source = None;
             }
         }

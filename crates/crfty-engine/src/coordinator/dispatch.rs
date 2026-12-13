@@ -276,7 +276,8 @@ impl<'a> Dispatcher<'a> {
                 commands.workers.reserve(),
             ) {
                 let slot = owner.id();
-                let reply = owner.prepare(commands, reserved, observed, run.probes().clone())?;
+                let reply =
+                    owner.prepare(commands, reserved, observed, run.remote_cancellation())?;
                 (slot, Runner::Remote(Box::new(owner)), reply)
             } else {
                 self.wait()?;

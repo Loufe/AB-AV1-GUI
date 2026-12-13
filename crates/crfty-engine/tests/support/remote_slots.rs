@@ -12,7 +12,8 @@ use crfty_core::{
     QualityScore, SearchMeasurement, WorkerArchitecture, WorkerOs, WorkerPlatform,
 };
 use crfty_engine::worker::{
-    Capabilities, Outcome, Report, Request, Response, Session, Settlement, Step, WorkerPool,
+    Capabilities, Outcome, Report, Request, Response, Session, Settlement, Shutdown, Step,
+    WorkerPool,
 };
 use crfty_engine::{
     ab_av1::{AbAv1Runtime, Scratch},
@@ -44,6 +45,12 @@ impl Peer {
         }) else {
             return Err("worker registration failed".into());
         };
+        assert!(
+            pool.handle(Request::Ready {
+                session,
+                after: None
+            }) == Response::Accepted
+        );
         Ok(Self {
             pool,
             session,
@@ -141,8 +148,7 @@ fn digest(bytes: &[u8]) -> [u8; 64] {
 }
 
 #[test]
-fn one_queue_assigns_whole_files_to_distinct_slots_and_settles_the_remote_candidate_once()
--> TestResult<()> {
+fn draining_worker_finishes_its_unpolled_file_and_settles_the_candidate_once() -> TestResult<()> {
     let _gate = ENGINE_TEST_GATE.lock()?;
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "slot-held-original.mkv", 13)?;
@@ -167,6 +173,12 @@ fn one_queue_assigns_whole_files_to_distinct_slots_and_settles_the_remote_candid
     trace.add_with_target(&[(&b, Operation::Convert)], separate(dir.clone()))?;
     let job = trace.prepared(&b)?;
     assert_eq!(job.slot, peer.slot);
+    assert!(
+        peer.pool.handle(Request::Shutdown {
+            session: peer.session,
+            action: Shutdown::Drain
+        }) == Response::Accepted
+    );
     let remote_machine = tempfile::tempdir()?;
     let tools = MediaTools {
         ab_av1: copy_as_tool(remote_machine.path(), "ab-av1"),
@@ -197,6 +209,7 @@ fn one_queue_assigns_whole_files_to_distinct_slots_and_settles_the_remote_candid
         operation,
         &profile,
         &cancellation,
+        |_| {},
     )?;
     assert!(matches!(outcome, Outcome::Searched(_)));
     assert!(peer.report(search, outcome) == Response::Accepted);
@@ -218,6 +231,7 @@ fn one_queue_assigns_whole_files_to_distinct_slots_and_settles_the_remote_candid
         operation,
         &profile,
         &cancellation,
+        |_| {},
     )?;
     assert_eq!(outcome, Outcome::Encoded { bytes: 4096 });
     let expected = fs::read(workspace.candidate())?;
@@ -271,6 +285,20 @@ fn one_queue_assigns_whole_files_to_distinct_slots_and_settles_the_remote_candid
     }
     trace.assert_running(&local);
     assert!(!b.with_extension("search-started").exists());
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    while peer.poll() != Response::Closed {
+        if Instant::now() >= deadline {
+            return Err("drained worker did not close after settlement".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        peer.pool.handle(Request::Ready {
+            session: peer.session,
+            after: Some(job.run_id)
+        }) == Response::Rejected
+    );
+    assert!(peer.pool.reserve().is_none());
     fs::write(a.with_extension("search-release"), b"continue")?;
     assert!(matches!(
         trace.finished(local.run_id)?,
