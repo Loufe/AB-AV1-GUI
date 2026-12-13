@@ -8,7 +8,9 @@ use std::{
 };
 
 use crfty_core::{FileSystemId, VideoExtension};
-use rustix::fs::{Access, AtFlags, CWD, Mode, OFlags, ResolveFlags, accessat, mkdirat, openat2};
+use rustix::fs::{
+    Access, AtFlags, CWD, Mode, OFlags, ResolveFlags, StatxFlags, accessat, mkdirat, openat2, statx,
+};
 
 use super::{Libraries, PinnedPath};
 use crate::{
@@ -45,6 +47,15 @@ fn denied() -> io::Error {
 
 fn identity(metadata: &Metadata) -> FileSystemId {
     media::unix_observation(metadata).destructive.file_id
+}
+
+fn mount(file: &File) -> io::Result<u64> {
+    let flags = StatxFlags::MNT_ID;
+    let stat = statx(file, "", AtFlags::EMPTY_PATH, flags)?;
+    if stat.stx_mask & flags.bits() == 0 {
+        return Err(io::Error::other("cannot establish library mount identity"));
+    }
+    Ok(stat.stx_mnt_id)
 }
 
 fn open_root(path: &Path) -> io::Result<File> {
@@ -85,6 +96,9 @@ fn descriptor(file: &File) -> PathBuf {
 fn directory_access(directory: &File, write: bool) -> io::Result<()> {
     let mut mode = Access::READ_OK | Access::EXEC_OK;
     if write {
+        if directory.metadata()?.mode() & 0o222 == 0 {
+            return Err(denied());
+        }
         mode |= Access::WRITE_OK;
     }
     accessat(directory, ".", mode, AtFlags::EACCESS)?;
@@ -113,7 +127,9 @@ impl Root {
     fn open(&self, path: &Path) -> io::Result<File> {
         let relative = path.strip_prefix(&self.path).map_err(|_| denied())?;
         let root = open_root(&self.path)?;
-        if identity(&root.metadata()?) != identity(&self.directory.metadata()?) {
+        if identity(&root.metadata()?) != identity(&self.directory.metadata()?)
+            || mount(&root)? != mount(&self.directory)?
+        {
             return Err(denied());
         }
         beneath(&root, relative)
@@ -137,10 +153,16 @@ impl Libraries {
                     return Err(denied());
                 }
                 let directory = open_root(&path)?;
-                // A bind mount can spell an existing library or its ancestor
-                // without a common lexical prefix.
+                // A bind mount may expose a subtree without naming the
+                // source's ancestors. Distinct mounts of one device cannot
+                // prove disjointness using paths or root inode equality.
+                let id = mount(&directory)?;
                 for other in &roots {
-                    if contains(&other.directory, &path)? || contains(&directory, &other.path)? {
+                    if (directory.metadata()?.dev() == other.directory.metadata()?.dev()
+                        && id != mount(&other.directory)?)
+                        || contains(&other.directory, &path)?
+                        || contains(&directory, &other.path)?
+                    {
                         return Err(denied());
                     }
                 }
@@ -222,7 +244,23 @@ impl Libraries {
         })
     }
 
-    pub(super) fn prepare_directory(&self, path: &Path) -> io::Result<bool> {
+    pub(crate) fn resource(&self, path: &Path) -> io::Result<crfty_core::ResourceIdentity> {
+        let root = self.root(path, None)?;
+        let parent = root.open(path.parent().ok_or_else(denied)?)?;
+        let name = path.file_name().ok_or_else(denied)?;
+        let object = match beneath(&parent, Path::new(name)) {
+            Ok(file) => Some(identity(&file.metadata()?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        Ok(crfty_core::ResourceIdentity {
+            parent: identity(&parent.metadata()?),
+            name: name.to_owned(),
+            object,
+        })
+    }
+
+    pub(crate) fn check_output(&self, path: &Path, create: bool) -> io::Result<bool> {
         let parent = path.parent().ok_or_else(denied)?;
         let root = self.root(parent, Some(LibraryRole::Output))?;
         let mut dir = root.open(&root.path)?;
@@ -238,6 +276,10 @@ impl Libraries {
             current.push(name);
             dir = match root.open(&current) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    directory_access(&dir, true)?;
+                    if !create {
+                        return Ok(false);
+                    }
                     mkdirat(&dir, name, Mode::RWXU)?;
                     root.open(&current)?
                 }
@@ -360,4 +402,107 @@ fn contains(root: &File, path: &Path) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{job::CancellationSource, output::OutputManager};
+    use crfty_core::{OutputState, Replacement, RunId};
+    use std::{os::unix::fs::symlink, process::Command};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn reject_aliases_and_escape_before_creating_directories() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let input = root.path().join("input");
+        let output = root.path().join("output");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(input.join("nested"))?;
+        fs::create_dir(&output)?;
+        fs::create_dir(&outside)?;
+        symlink(&outside, output.join("link"))?;
+        let make = |target| {
+            Libraries::restricted(
+                [("Input".into(), input.clone())].into(),
+                [("Output".into(), target)].into(),
+            )
+        };
+        for alias in [
+            input.clone(),
+            input.join("nested"),
+            root.path().to_owned(),
+            output.join("link"),
+        ] {
+            assert!(make(alias).is_err());
+        }
+        let restricted = make(output.clone())?;
+        assert!(restricted.prepare_output(&input.join("bad.mkv")).is_err());
+        assert!(
+            restricted
+                .prepare_output(&output.join("../outside/bad.mkv"))
+                .is_err()
+        );
+        let escape = output.join("link/new/bad.mkv");
+        assert!(restricted.check_output(&escape, false).is_err());
+        assert!(restricted.prepare_output(&escape).is_err());
+        assert_eq!(fs::read_dir(outside)?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn tool_reopens_pinned_files_after_directory_swaps_and_recovery_refuses_links() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let input = root.path().join("source");
+        let output = root.path().join("destination");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(input.join("folder"))?;
+        fs::create_dir(&output)?;
+        fs::create_dir(&outside)?;
+        let source = input.join("folder/movie.mp4");
+        let final_path = output.join("folder/movie.mkv");
+        fs::write(&source, b"chosen movie")?;
+        fs::write(outside.join("movie.mp4"), b"wrong input")?;
+        let libraries = Libraries::restricted(
+            [("Input".into(), input.clone())].into(),
+            [("Output".into(), output.clone())].into(),
+        )?;
+        assert!(!libraries.check_output(&final_path, false)?);
+        assert!(!output.join("folder").exists());
+        assert!(!libraries.prepare_output(&final_path)?);
+        let manager =
+            OutputManager::for_media(None, CancellationSource::new().token(), libraries.clone());
+        let mut transaction = manager.plan(
+            RunId(1),
+            &source,
+            &final_path,
+            Replacement::KeepOriginal,
+            false,
+        )?;
+        transaction.state = OutputState::StagingCreated {
+            initial: manager.create_staging(&transaction)?,
+        };
+        let stage = transaction.staging.file_name().ok_or("staging name")?;
+        fs::write(outside.join(stage), b"unrelated")?;
+        let pinned_input = libraries.tool_input(&source)?;
+        let pinned_stage = libraries.tool_output(&transaction)?;
+        for tree in [&input, &output] {
+            fs::rename(tree.join("folder"), tree.join("moved"))?;
+            symlink(&outside, tree.join("folder"))?;
+        }
+        let status = Command::new("sh")
+            .args(["-c", r#"cat "$1" > "$2""#, "fixture"])
+            .arg(&pinned_input.path)
+            .arg(&pinned_stage.path)
+            .status()?;
+        assert!(status.success());
+        assert_eq!(fs::read(output.join("moved").join(stage))?, b"chosen movie");
+        assert_eq!(fs::read(outside.join(stage))?, b"unrelated");
+        assert!(libraries.tool_input(&source).is_err());
+        assert!(libraries.tool_output(&transaction).is_err());
+        assert!(manager.recover_once(&transaction).is_err());
+        assert!(libraries.resource(&source).is_err());
+        Ok(())
+    }
 }

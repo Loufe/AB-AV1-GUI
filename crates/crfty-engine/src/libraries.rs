@@ -149,11 +149,11 @@ impl Libraries {
     pub(crate) fn prepare_output(&self, path: &Path) -> io::Result<bool> {
         #[cfg(target_os = "linux")]
         if self.roots.is_some() {
-            return self.prepare_directory(path);
+            return self.check_output(path, true);
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        path.try_exists()
+        Ok(path.exists())
     }
 }

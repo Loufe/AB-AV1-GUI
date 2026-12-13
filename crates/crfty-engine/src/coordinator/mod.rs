@@ -642,6 +642,17 @@ impl UserCommandSender {
             self.inner
                 .libraries
                 .expand(source, destination, &settings.scan_extensions)?;
+        // Reject an existing symlink or read-only subtree before the queue
+        // write. Never create a directory until an encode needs one.
+        for file in &files {
+            let target = crfty_core::OutputTarget::SeparateFolder {
+                directory: directory.clone(),
+                source_root: file.source_root.clone(),
+            };
+            let (output, _) = output_path::resolve_output_for(&file.path, &target)
+                .map_err(std::io::Error::other)?;
+            self.inner.libraries.check_output(&output, false)?;
+        }
         Ok(self
             .inner
             .enqueue_paths(

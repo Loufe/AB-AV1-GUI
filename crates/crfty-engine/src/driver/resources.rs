@@ -83,7 +83,15 @@ impl CommandSender {
         let mut facts = ResourceFacts::new();
         let mut parents = BTreeMap::new();
         for path in paths {
-            match identify(&path, &mut parents) {
+            #[cfg(target_os = "linux")]
+            let resource = if self.libraries.restricted_mode() {
+                self.libraries.resource(&path)
+            } else {
+                identify(&path, &mut parents)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let resource = identify(&path, &mut parents);
+            match resource {
                 Ok(resource) => {
                     facts.insert(path, resource);
                 }

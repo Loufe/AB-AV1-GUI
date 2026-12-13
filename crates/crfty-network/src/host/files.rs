@@ -128,3 +128,6 @@ fn file_error(error: io::Error) -> FileError {
         _ => FileError::Unavailable,
     }
 }
+
+#[cfg(test)]
+mod tests;
