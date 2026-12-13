@@ -629,6 +629,7 @@ mod tests {
             return Err("Both active jobs should be present on every queue page".into());
         };
         assert_eq!(a.row.name, "clip-1.mkv");
+        assert_eq!((a.run_id, b.run_id), (RunId(2), RunId(4)));
         assert_eq!(a.row.status, Status::Active);
         assert_eq!(a.slot, Some(ExecutionSlotId::LOCAL));
         assert!(matches!(
@@ -647,7 +648,7 @@ mod tests {
         assert!(!json.contains("private-directory"));
         assert!(!json.contains("engine-secret"));
         assert!(!json.contains("claim_id"));
-        assert!(!json.contains("run_id"));
+        assert_eq!(json.matches("\"run_id\"").count(), 2);
 
         model.apply(DriverEvent::Ephemeral(EphemeralDelta::TelemetryCleared {
             run_id: RunId(4),
