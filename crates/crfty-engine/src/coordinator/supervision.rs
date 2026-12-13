@@ -347,6 +347,8 @@ pub(super) fn supervise(
             Effect::StopWorkers | Effect::StopDriver => break,
         }
     }
+    session.cancellation.force();
+    commands.workers.invalidate_sessions();
     session.stop_and_join().map_err(|error| {
         report_worker_crash(&commands, error);
         error.to_owned()

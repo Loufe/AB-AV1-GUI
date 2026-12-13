@@ -19,7 +19,7 @@ use crate::{
 use super::job::SuccessfulJob;
 use super::output_path::resolve_output;
 use super::require_accepted;
-use super::session::{JobServices, PhaseTracker, map_progress, publish_phase, terminal};
+use super::session::{PhaseTracker, map_progress, publish_phase, terminal};
 use super::source::{assess_source, source_failure};
 
 pub(super) type MediaOutputManager = OutputManager<MediaArtifactInspector>;
@@ -50,73 +50,40 @@ pub(super) fn abandon_output(
 pub(super) fn resolve_output_destination(
     commands: &CommandSender,
     job: &ClaimedJob,
-    tracker: &mut PhaseTracker,
-) -> Result<Option<OutputDestination>, String> {
-    let (final_path, replacement) = match resolve_output(job) {
-        Ok(resolved) => resolved,
-        Err(message) => {
-            terminal(
-                commands,
-                job,
-                tracker,
-                ItemOutcome::Failed(FailureFacts::new(FailureKind::OutputPrepare, message)),
-                None,
-            )?;
-            return Ok(None);
-        }
-    };
-    let exists = match commands.libraries.prepare_output(&final_path) {
-        Ok(exists) => exists,
-        Err(error) => {
-            terminal(
-                commands,
-                job,
-                tracker,
-                ItemOutcome::Failed(FailureFacts::new(
-                    FailureKind::OutputPrepare,
-                    format!("failed to create output directory: {error}"),
-                )),
-                None,
-            )?;
-            return Ok(None);
-        }
-    };
+) -> Result<OutputDestination, ItemOutcome> {
+    let (final_path, replacement) = resolve_output(job).map_err(output_prepare_failure)?;
+    let exists = commands
+        .libraries
+        .prepare_output(&final_path)
+        .map_err(|error| {
+            output_prepare_failure(format!("failed to create output directory: {error}"))
+        })?;
     if exists && !job.spec.execution.overwrite_existing && final_path != job.spec.input {
-        terminal(
-            commands,
-            job,
-            tracker,
-            ItemOutcome::Skipped {
-                reason: SkipReason::OutputExists,
-            },
-            None,
-        )?;
-        return Ok(None);
+        return Err(ItemOutcome::Skipped {
+            reason: SkipReason::OutputExists,
+        });
     }
-    Ok(Some(OutputDestination {
+    Ok(OutputDestination {
         final_path,
         replacement,
-    }))
+    })
+}
+
+fn output_prepare_failure(reason: String) -> ItemOutcome {
+    ItemOutcome::Failed(FailureFacts::new(FailureKind::OutputPrepare, reason))
 }
 
 pub(super) fn begin_output(
-    services: JobServices<'_>,
+    commands: &CommandSender,
+    manager: MediaOutputManager,
     job: &ClaimedJob,
     destination: OutputDestination,
-    tracker: &mut PhaseTracker,
-) -> Result<Option<PreparedOutput>, String> {
-    let commands = services.commands;
-    let manager = OutputManager::for_media(
-        Some(services.tools.ffprobe.clone()),
-        services.run.probes().clone(),
-        commands.libraries.clone(),
-    );
+) -> Result<Result<PreparedOutput, ItemOutcome>, String> {
     if let Some(failure) = source_failure(
         assess_source(&commands.libraries, job),
         "before output planning",
     ) {
-        terminal(commands, job, tracker, ItemOutcome::Failed(failure), None)?;
-        return Ok(None);
+        return Ok(Err(ItemOutcome::Failed(failure)));
     }
     let mut transaction = match manager.plan(
         job.spec.run_id,
@@ -127,29 +94,12 @@ pub(super) fn begin_output(
     ) {
         Ok(transaction) => transaction,
         Err(OutputError::DestinationExists) => {
-            terminal(
-                commands,
-                job,
-                tracker,
-                ItemOutcome::Skipped {
-                    reason: SkipReason::OutputExists,
-                },
-                None,
-            )?;
-            return Ok(None);
+            return Ok(Err(ItemOutcome::Skipped {
+                reason: SkipReason::OutputExists,
+            }));
         }
         Err(error) => {
-            terminal(
-                commands,
-                job,
-                tracker,
-                ItemOutcome::Failed(FailureFacts::new(
-                    FailureKind::OutputPrepare,
-                    error.to_string(),
-                )),
-                None,
-            )?;
-            return Ok(None);
+            return Ok(Err(output_prepare_failure(error.to_string())));
         }
     };
     let assessment = job
@@ -160,8 +110,7 @@ pub(super) fn begin_output(
             source.identity.assess_source(&transaction.input_identity)
         });
     if let Some(failure) = source_failure(assessment, "before output planning") {
-        terminal(commands, job, tracker, ItemOutcome::Failed(failure), None)?;
-        return Ok(None);
+        return Ok(Err(ItemOutcome::Failed(failure)));
     }
     // The intent must be durable before the staging file exists: a crash
     // after this submit is recovered from the journal (staging absent →
@@ -173,14 +122,7 @@ pub(super) fn begin_output(
         },
     ))) {
         Ok(crfty_core::Reply::Rejected { reason }) => {
-            terminal(
-                commands,
-                job,
-                tracker,
-                ItemOutcome::Failed(FailureFacts::new(FailureKind::OutputPrepare, reason)),
-                None,
-            )?;
-            return Ok(None);
+            return Ok(Err(output_prepare_failure(reason)));
         }
         reply => require_accepted("begin output transaction", reply)?,
     }
@@ -193,17 +135,7 @@ pub(super) fn begin_output(
                     run_id: job.spec.run_id,
                 },
             )?;
-            terminal(
-                commands,
-                job,
-                tracker,
-                ItemOutcome::Failed(FailureFacts::new(
-                    FailureKind::OutputPrepare,
-                    error.to_string(),
-                )),
-                None,
-            )?;
-            return Ok(None);
+            return Ok(Err(output_prepare_failure(error.to_string())));
         }
     };
     let created = OutputDelta::StagingCreated {
@@ -219,7 +151,7 @@ pub(super) fn begin_output(
         };
     }
     transaction.fold_delta(&created);
-    Ok(Some(PreparedOutput {
+    Ok(Ok(PreparedOutput {
         manager,
         transaction,
     }))
@@ -236,7 +168,13 @@ pub(super) fn finish_successful_output(
 ) -> Result<(), String> {
     let mut assessment = assess_source(&commands.libraries, job);
     publish_phase(commands, job.spec.run_id, tracker, JobPhase::Verifying);
-    let staging_identity = match manager.verify_staging(&transaction) {
+    let verified = match &success {
+        SuccessfulJob::RemoteEncode { candidate, .. } => {
+            manager.verify_received(&transaction, candidate)
+        }
+        _ => manager.verify_staging(&transaction),
+    };
+    let staging_identity = match verified {
         Ok(identity) => identity,
         Err(error) => {
             let final_telemetry = map_progress(
@@ -387,7 +325,8 @@ fn settled_outcome(
 ) -> Result<ItemOutcome, String> {
     if let Some(final_identity) = transaction.settled_identity() {
         return Ok(match success {
-            SuccessfulJob::Encode { decode_mode } => {
+            SuccessfulJob::Encode { decode_mode }
+            | SuccessfulJob::RemoteEncode { decode_mode, .. } => {
                 ItemOutcome::Converted(EncodeCompletion::LiveEncode {
                     input_size: transaction.input_identity.size,
                     output_size: final_identity.destructive.size,

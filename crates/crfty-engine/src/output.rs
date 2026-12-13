@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     fmt,
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io,
     path::{Path, PathBuf},
 };
@@ -20,7 +20,7 @@ use crate::{
     filesystem::sync_parent as sync_parent_directory,
     job::Cancellation,
     libraries::{Libraries, PinnedPath},
-    media::{MediaError, MediaInspector, destructive_identity},
+    media::{MediaError, MediaInspector, destructive_identity, observe_open_file},
     process_supervisor::BoundedOutput,
 };
 
@@ -121,6 +121,57 @@ pub struct OutputManager<I> {
     libraries: Libraries,
 }
 
+/// A single open descriptor to the empty, journal-owned stage. The path is
+/// retained only to detect a change in directory ownership or leaf identity.
+pub(crate) struct VerifiedStage {
+    file: File,
+    entry: PinnedPath,
+    initial: DestructiveIdentity,
+}
+
+impl VerifiedStage {
+    fn identity(&self) -> io::Result<DestructiveIdentity> {
+        let actual = observe_open_file(&self.file)?.destructive;
+        if actual.file_id != self.initial.file_id
+            || !self.entry.path.symlink_metadata()?.is_file()
+            || destructive_identity(&self.entry.path)? != actual
+        {
+            return Err(io::Error::other("staging ownership changed"));
+        }
+        Ok(actual)
+    }
+
+    pub(crate) fn begin(&self, bytes: u64) -> io::Result<()> {
+        if self.identity()? != self.initial || self.initial.size != 0 || bytes == 0 {
+            return Err(io::Error::other("staging is no longer empty"));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let volume = rustix::fs::fstatvfs(&self.file)?;
+            if volume.f_bavail.saturating_mul(volume.f_frsize) < bytes {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_chunk(&mut self, chunk: &[u8]) -> io::Result<()> {
+        use io::Write as _;
+        self.file.write_all(chunk)
+    }
+
+    pub(crate) fn finish(&self, bytes: u64) -> io::Result<DestructiveIdentity> {
+        self.file.sync_all()?;
+        let actual = self.identity()?;
+        if actual.size != bytes {
+            return Err(io::Error::other(
+                "staging size differs from the transferred candidate",
+            ));
+        }
+        Ok(actual)
+    }
+}
+
 impl<I: ArtifactInspector> OutputManager<I> {
     pub fn new(inspector: I) -> Self {
         Self {
@@ -189,6 +240,7 @@ impl<I: ArtifactInspector> OutputManager<I> {
         }
         let entry = self.entry(&transaction.staging)?;
         let staging_file = OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             .open(&entry.path)
@@ -198,17 +250,46 @@ impl<I: ArtifactInspector> OutputManager<I> {
         staging_file
             .sync_all()
             .map_err(|error| OutputError::new("failed to synchronize new staging file", error))?;
+        observe_open_file(&staging_file)
+            .map(|observation| observation.destructive)
+            .map_err(|error| OutputError::new("failed to inspect opened staging file", error))
+    }
+
+    pub(crate) fn open_upload_stage(
+        &self,
+        transaction: &OutputTransaction,
+    ) -> Result<VerifiedStage, OutputError> {
+        let OutputState::StagingCreated { initial } = &transaction.state else {
+            return Err(OutputError::IdentityMismatch(
+                "staging has no journaled identity",
+            ));
+        };
+        let entry = self.entry(&transaction.staging)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
         #[cfg(target_os = "linux")]
-        if self.libraries.restricted_mode() {
-            let metadata = staging_file.metadata().map_err(|error| {
-                OutputError::new("failed to inspect opened staging file", error)
-            })?;
-            return Ok(crate::media::unix_observation(&metadata).destructive);
+        {
+            use rustix::fs::OFlags;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
         }
-        drop(staging_file);
-        self.inspector
-            .inspect_file(&transaction.staging)
-            .map_err(|error| OutputError::new("failed to inspect new staging file", error))
+        let file = options
+            .open(&entry.path)
+            .map_err(|error| OutputError::new("failed to open remote staging file", error))?;
+        let stage = VerifiedStage {
+            file,
+            entry,
+            initial: initial.clone(),
+        };
+        let current = stage.identity().map_err(|error| {
+            OutputError::new("failed to verify remote staging ownership", error)
+        })?;
+        if current != *initial || current.size != 0 {
+            return Err(OutputError::IdentityMismatch(
+                "remote staging is no longer empty",
+            ));
+        }
+        Ok(stage)
     }
 
     pub fn verify_staging(
@@ -236,6 +317,26 @@ impl<I: ArtifactInspector> OutputManager<I> {
         self.inspector
             .verify_output(&transaction.staging)
             .map_err(|error| OutputError::new("staging output verification failed", error))
+    }
+
+    pub(crate) fn verify_received(
+        &self,
+        transaction: &OutputTransaction,
+        received: &DestructiveIdentity,
+    ) -> Result<ArtifactIdentity, OutputError> {
+        require_identity(
+            &self.inspector,
+            &transaction.staging,
+            received,
+            "received staging changed before verification",
+        )?;
+        let identity = self.verify_staging(transaction)?;
+        if identity.destructive != *received {
+            return Err(OutputError::IdentityMismatch(
+                "received staging changed during verification",
+            ));
+        }
+        Ok(identity)
     }
 
     pub fn retry_intent(

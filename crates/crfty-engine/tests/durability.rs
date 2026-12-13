@@ -1636,10 +1636,12 @@ struct OutputRecoveryFixture {
     staging: PathBuf,
     ffprobe: PathBuf,
     libraries: Libraries,
+    remote: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutputCrashCut {
+    Receiving,
     Ready,
     Renamed,
     RetirementIntent,
@@ -1652,6 +1654,7 @@ fn seed_output_recovery(
     directory: &TestDirectory,
     replacement: Replacement,
     cut: OutputCrashCut,
+    remote: bool,
 ) -> OutputRecoveryFixture {
     let data_dir = directory.path();
     let separate = replacement == Replacement::KeepOriginal && cut != OutputCrashCut::Settled;
@@ -1696,7 +1699,11 @@ fn seed_output_recovery(
     let initial = manager
         .create_staging(&transaction)
         .expect("create staging");
-    fs::write(&transaction.staging, vec![0_u8; 4096]).expect("staging bytes");
+    if cut == OutputCrashCut::Receiving {
+        fs::write(&transaction.staging, b"partial candidate").expect("partial staging bytes");
+    } else {
+        fs::write(&transaction.staging, vec![0_u8; 4096]).expect("staging bytes");
+    }
     let (ffprobe, staging_identity) = if cut == OutputCrashCut::Settled {
         (
             std::env::current_exe().expect("test executable"),
@@ -1717,6 +1724,30 @@ fn seed_output_recovery(
     let settings = execution();
     let mut state = AppState::default();
     let mut durable = Vec::new();
+    let observation = Box::new(observe_transaction_input(&transaction));
+    let prepare = if remote {
+        WorkerCommand::PrepareRemote {
+            slot: crfty_core::ExecutionSlotId::FIRST_REMOTE,
+            platform: crfty_core::WorkerPlatform {
+                os: crfty_core::WorkerOs::Windows,
+                architecture: crfty_core::WorkerArchitecture::X86_64,
+            },
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
+            run_id: RunId(2),
+            observation,
+            revisions: fixture_revisions(),
+            hardware_decoders: BTreeSet::new(),
+        }
+    } else {
+        WorkerCommand::PrepareReserved {
+            slot: crfty_core::ExecutionSlotId::LOCAL,
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
+            run_id: RunId(2),
+            observation: Some(observation),
+        }
+    };
     let mut commands = vec![
         Command::Queue(QueueCommand::AddMany {
             requests: vec![QueueAddRequest {
@@ -1735,13 +1766,7 @@ fn seed_output_recovery(
         }),
         Command::Session(SessionCommand::Start),
         Command::Worker(WorkerCommand::ReserveNext),
-        Command::Worker(WorkerCommand::PrepareReserved {
-            slot: crfty_core::ExecutionSlotId::LOCAL,
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
-            observation: Some(Box::new(observe_transaction_input(&transaction))),
-        }),
+        Command::Worker(prepare),
         Command::Worker(WorkerCommand::Started {
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -1762,16 +1787,28 @@ fn seed_output_recovery(
             run_id: RunId(2),
             initial,
         })),
-        Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
-            assessment: crfty_core::SourceAssessment::Matched,
-            run_id: RunId(2),
-            staging_identity: staging_identity.clone(),
-        })),
     ];
-    if cut != OutputCrashCut::Ready {
+    if cut != OutputCrashCut::Receiving {
+        if remote {
+            commands.push(Command::Worker(WorkerCommand::RemoteSettled {
+                run_id: RunId(2),
+            }));
+        }
+        commands.push(Command::Worker(WorkerCommand::Output(
+            OutputDelta::OutputReady {
+                assessment: crfty_core::SourceAssessment::Matched,
+                run_id: RunId(2),
+                staging_identity: staging_identity.clone(),
+            },
+        )));
+    }
+    if !matches!(cut, OutputCrashCut::Receiving | OutputCrashCut::Ready) {
         fs::rename(&transaction.staging, &final_path).expect("promote staging");
     }
-    if !matches!(cut, OutputCrashCut::Ready | OutputCrashCut::Renamed) {
+    if !matches!(
+        cut,
+        OutputCrashCut::Receiving | OutputCrashCut::Ready | OutputCrashCut::Renamed
+    ) {
         commands.push(Command::Worker(WorkerCommand::Output(
             OutputDelta::OutputCommitted {
                 run_id: RunId(2),
@@ -1819,12 +1856,20 @@ fn seed_output_recovery(
         staging: transaction.staging,
         ffprobe,
         libraries: Libraries::default(),
+        remote,
     }
 }
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
-fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFixture) {
-    let executable = std::env::current_exe().expect("test executable");
+fn restart_output_fixture(
+    directory: &TestDirectory,
+    fixture: &OutputRecoveryFixture,
+) -> EngineRuntime {
+    let executable = directory
+        .path()
+        .join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_crfty-contract-fixture"), &executable)
+        .expect("copy encoder fixture");
     let config = EngineConfig {
         data_dir: fixture.data_dir.clone(),
         config_path: directory.path().join("config.json"),
@@ -1835,7 +1880,7 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
         }),
         execution: ExecutionSettings::default(),
     };
-    let engine = EngineRuntime::start_with_options(
+    EngineRuntime::start_with_options(
         config,
         None,
         SleepPolicy::Allow,
@@ -1845,7 +1890,12 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
         },
         || {},
     )
-    .expect("engine startup recovery");
+    .expect("engine startup recovery")
+}
+
+#[expect(clippy::expect_used, reason = "fixture setup")]
+fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFixture) {
+    let engine = restart_output_fixture(directory, fixture);
     let DriverEvent::Snapshot(snapshot) = engine.events.recv().expect("recovered snapshot") else {
         panic!("expected recovered snapshot");
     };
@@ -1907,6 +1957,7 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
         crfty_core::ObservedOutcome::Converted { .. }
     ));
     assert_eq!(observation.run_id, RunId(2));
+    assert_eq!(observation.remote.is_some(), fixture.remote);
     assert_eq!(entry.seq, 1);
     engine.shutdown().expect("engine shutdown");
 }
@@ -1916,13 +1967,19 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
 fn startup_recovers_linked_separate_output_once_across_restarts()
 -> Result<(), Box<dyn std::error::Error>> {
     let _serial = ENGINE_GUARD.lock().map_err(|_| "engine guard poisoned")?;
-    let directory = TestDirectory::new("linked-separate-output");
-    let fixture =
-        seed_output_recovery(&directory, Replacement::KeepOriginal, OutputCrashCut::Ready);
-    // The destination link reached disk before the staging unlink and
-    // OutputCommitted. Both paths refer to the same verified file.
-    fs::hard_link(&fixture.staging, &fixture.final_path)?;
-    verify_repeated_recovery(&directory, &fixture)
+    for remote in [false, true] {
+        let directory = TestDirectory::new("linked-separate-output");
+        let fixture = seed_output_recovery(
+            &directory,
+            Replacement::KeepOriginal,
+            OutputCrashCut::Ready,
+            remote,
+        );
+        // The destination reached disk before staging unlink and OutputCommitted.
+        fs::hard_link(&fixture.staging, &fixture.final_path)?;
+        verify_repeated_recovery(&directory, &fixture)?;
+    }
+    Ok(())
 }
 
 #[cfg(all(target_os = "linux", feature = "contract-test-fixture"))]
@@ -1930,19 +1987,22 @@ fn startup_recovers_linked_separate_output_once_across_restarts()
 fn restricted_startup_recovers_atomic_separate_output_once_across_restarts()
 -> Result<(), Box<dyn std::error::Error>> {
     let _serial = ENGINE_GUARD.lock().map_err(|_| "engine guard poisoned")?;
-    let directory = TestDirectory::new("restricted-atomic-output");
-    // Restricted libraries disallow multiply-linked media and atomically
-    // rename without replacement. A crash can leave just the final name.
-    let mut fixture = seed_output_recovery(
-        &directory,
-        Replacement::KeepOriginal,
-        OutputCrashCut::Renamed,
-    );
-    fixture.libraries = Libraries::restricted(
-        [("source".into(), directory.path().join("source"))].into(),
-        [("output".into(), directory.path().join("output"))].into(),
-    )?;
-    verify_repeated_recovery(&directory, &fixture)
+    for remote in [false, true] {
+        let directory = TestDirectory::new("restricted-atomic-output");
+        // The atomic rename leaves just the final name if it precedes OutputCommitted.
+        let mut fixture = seed_output_recovery(
+            &directory,
+            Replacement::KeepOriginal,
+            OutputCrashCut::Renamed,
+            remote,
+        );
+        fixture.libraries = Libraries::restricted(
+            [("source".into(), directory.path().join("source"))].into(),
+            [("output".into(), directory.path().join("output"))].into(),
+        )?;
+        verify_repeated_recovery(&directory, &fixture)?;
+    }
+    Ok(())
 }
 
 #[cfg(feature = "contract-test-fixture")]
@@ -1971,6 +2031,7 @@ fn startup_recovery_labels_settled_keep_original_success_converted() {
         &directory,
         Replacement::KeepOriginal,
         OutputCrashCut::Settled,
+        false,
     );
     recover_output_success(&directory, &fixture);
     assert!(fixture.input.exists());
@@ -1985,6 +2046,7 @@ fn startup_recovery_labels_settled_retired_original_success_converted() {
         &directory,
         Replacement::RetireOriginal,
         OutputCrashCut::Settled,
+        false,
     );
     recover_output_success(&directory, &fixture);
     assert!(!fixture.input.exists());
@@ -2002,7 +2064,7 @@ fn startup_recovery_completes_replacement_from_each_output_crash_cut() {
         OutputCrashCut::OriginalRemoved,
     ] {
         let directory = TestDirectory::new("retire-original-recovery");
-        let fixture = seed_output_recovery(&directory, Replacement::RetireOriginal, cut);
+        let fixture = seed_output_recovery(&directory, Replacement::RetireOriginal, cut, false);
         recover_output_success(&directory, &fixture);
         assert!(
             !fixture.input.exists(),
@@ -2014,8 +2076,74 @@ fn startup_recovery_completes_replacement_from_each_output_crash_cut() {
         &directory,
         Replacement::ReplaceInPlace,
         OutputCrashCut::Renamed,
+        false,
     );
     recover_output_success(&directory, &fixture);
+}
+
+#[test]
+fn startup_abandons_partial_remote_candidate_and_waits_for_explicit_retry()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _serial = ENGINE_GUARD.lock().map_err(|_| "engine guard poisoned")?;
+    let directory = TestDirectory::new("partial-remote-output");
+    let fixture = seed_output_recovery(
+        &directory,
+        Replacement::KeepOriginal,
+        OutputCrashCut::Receiving,
+        true,
+    );
+    let engine = restart_output_fixture(&directory, &fixture);
+    let DriverEvent::Snapshot(snapshot) = engine.events.recv_timeout(Duration::from_secs(10))?
+    else {
+        return Err("missing recovery snapshot".into());
+    };
+    let Some(item) = snapshot.durable.queue.first() else {
+        return Err("missing interrupted item".into());
+    };
+    assert_eq!(
+        item.state,
+        crfty_core::QueueItemState::Finished(ItemOutcome::Incomplete)
+    );
+    assert_eq!(snapshot.durable.remote_holds, [RunId(2)].into());
+    assert!(!fixture.staging.exists());
+    assert!(!fixture.final_path.exists());
+    assert_eq!(fs::read(&fixture.input)?, b"input bytes");
+    assert_eq!(
+        engine
+            .commands
+            .submit_session(SessionCommand::ConfirmWorkerStopped { run_id: RunId(2) })?,
+        Reply::Accepted
+    );
+    assert_eq!(
+        engine.commands.submit_queue(QueueCommand::Retry {
+            item_id: item.id,
+            patch: None
+        })?,
+        Reply::Accepted
+    );
+    assert_eq!(
+        engine.commands.submit_session(SessionCommand::Start)?,
+        Reply::Accepted
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let event = engine
+            .events
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
+        match event {
+            DriverEvent::Durable(DurableDelta::ItemPrepared { spec }) => {
+                assert_eq!(
+                    (spec.item_id, spec.claim_id, spec.run_id),
+                    (item.id, ClaimId(3), RunId(4))
+                );
+                break;
+            }
+            DriverEvent::Fatal { message } => return Err(message.into()),
+            _ => {}
+        }
+    }
+    engine.shutdown()?;
+    Ok(())
 }
 
 fn fixture_analysis(settings: &ExecutionSettings) -> AnalysisResult {

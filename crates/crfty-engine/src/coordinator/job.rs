@@ -1,9 +1,9 @@
 //! Coordinator policy for search fallback, decoder retry and output settlement.
 
 use crfty_core::{
-    AnalysisAttempt, AnalysisResult, ClaimedJob, DecodeMode, FailureFacts, FailureKind,
-    ItemOutcome, JobPhase, OutputDelta, OutputTransaction, QualityTarget, SourceAssessment,
-    UnqualifiedSearch,
+    AnalysisAttempt, AnalysisResult, ClaimedJob, DecodeMode, DestructiveIdentity,
+    ExecutionSettings, FailureFacts, FailureKind, ItemOutcome, JobPhase, OutputDelta,
+    OutputTransaction, QualityTarget, SourceAssessment, UnqualifiedSearch,
 };
 
 use crate::{
@@ -28,7 +28,13 @@ use super::telemetry::{encode_progress, measurement, remux_progress};
 /// Which adapter completed before settlement. The terminal outcome is built
 /// only after the output transaction settles.
 pub(super) enum SuccessfulJob {
-    Encode { decode_mode: DecodeMode },
+    Encode {
+        decode_mode: DecodeMode,
+    },
+    RemoteEncode {
+        decode_mode: DecodeMode,
+        candidate: DestructiveIdentity,
+    },
     Remux,
 }
 
@@ -545,21 +551,28 @@ pub(super) fn search_with_fallback(
                 return Err(ItemOutcome::Failed(facts));
             }
         }
-        let next = QualityTarget(target.0.saturating_sub(execution.fallback_step));
-        if target <= execution.fallback_floor
-            || execution.fallback_step == 0
-            || next < execution.fallback_floor
-        {
+        let Some(next) = fallback_target(execution, target) else {
             return Err(ItemOutcome::NotWorthwhile {
                 attempts: failed_attempts,
                 assessment: SourceAssessment::Matched,
             });
-        }
+        };
         target = next;
     }
 }
 
-fn unqualified_search(
+pub(super) fn fallback_target(
+    execution: &ExecutionSettings,
+    target: QualityTarget,
+) -> Option<QualityTarget> {
+    let next = QualityTarget(target.0.saturating_sub(execution.fallback_step));
+    (target > execution.fallback_floor
+        && execution.fallback_step > 0
+        && next >= execution.fallback_floor)
+        .then_some(next)
+}
+
+pub(super) fn unqualified_search(
     mut failure: FailureFacts,
     profile: &crfty_core::AnalysisProfile,
     attempts: Vec<AnalysisAttempt>,

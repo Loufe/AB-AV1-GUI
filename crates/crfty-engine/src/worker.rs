@@ -3,6 +3,10 @@
 //! Losing a lease revokes that authority but cannot prove process settlement.
 
 pub mod executor;
+mod transfer;
+
+pub(crate) use transfer::Source;
+pub use transfer::{CandidateUpload, WorkerInput};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -13,17 +17,21 @@ use std::{
 use crfty_core::{
     AnalysisAttempt, AnalysisProfile, AnalysisResult, CRF_FIXED_SCALE, ClaimId, Command, Crf,
     DecodeMode, ExecutionSettings, ExecutionSlotId, HardwareDecoder, MediaObservation,
-    QualityScore, QualityTarget, QueueItemId, Reply, ReservedJob, RunId, SearchMeasurement,
-    SourceAssessment, ToolRevisions, WorkerCommand,
+    QualityTarget, QueueItemId, Reply, ReservedJob, RunId, SearchMeasurement, SourceAssessment,
+    ToolRevisions, WorkerCommand,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     driver::{CommandSender, SubmitError},
     job::Cancellation,
+    output::VerifiedStage,
 };
 
+use self::transfer::{Upload, UploadProgress};
+
 const LEASE: Duration = Duration::from_secs(30);
+const TRANSFER_STALL: Duration = Duration::from_secs(30);
 const MAX_SESSIONS: usize = 16;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,18 +93,9 @@ pub enum Operation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
-    Searched {
-        crf: Crf,
-        score: QualityScore,
-        predicted_size: u64,
-        predicted_percent_basis_points: u32,
-        predicted_duration_ms: u64,
-        from_cache: bool,
-    },
-    Encoded {
-        bytes: u64,
-    },
-    NoMatch,
+    Searched(SearchMeasurement),
+    Encoded { bytes: u64 },
+    NoMatch { last: Option<SearchMeasurement> },
     Failed,
     Cancelled,
 }
@@ -126,6 +125,19 @@ pub enum Request {
         session: Session,
         report: Report,
     },
+    Settlement {
+        session: Session,
+        step: Step,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Settlement {
+    Pending,
+    Accepted,
+    Rejected,
+    Unknown,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -150,6 +162,7 @@ pub enum Response {
     },
     Accepted,
     Rejected,
+    Settlement(Settlement),
 }
 
 struct Attempt {
@@ -159,30 +172,28 @@ struct Attempt {
     // A report accepted under a live lease survives expiry while the
     // coordinator is still processing the preceding exchange.
     report: OnceLock<Report>,
+    revoked_at: OnceLock<Instant>,
+    upload: Option<Upload>,
 }
 
 impl Attempt {
     fn accepts(&self, report: Report) -> bool {
         self.step == report.step
             && match (self.operation, report.outcome) {
-                (
-                    Operation::Search { .. },
-                    Outcome::Searched {
-                        score,
-                        crf,
-                        predicted_size,
-                        ..
-                    },
-                ) => {
-                    self.profile.metric.validate_score(score).is_ok()
-                        && crf.0 <= crate::ab_av1::MAX_CRF * CRF_FIXED_SCALE
-                        && predicted_size > 0
+                (Operation::Search { .. }, Outcome::Searched(measurement)) => {
+                    measurement.predicted_size > 0 && self.valid_measurement(measurement)
                 }
-                (Operation::Search { .. }, Outcome::NoMatch) => true,
-                (Operation::Encode { .. }, Outcome::Encoded { bytes }) => bytes > 0,
+                (Operation::Search { .. }, Outcome::NoMatch { last }) => {
+                    last.is_none_or(|measurement| self.valid_measurement(measurement))
+                }
                 (_, Outcome::Failed | Outcome::Cancelled) => true,
                 _ => false,
             }
+    }
+
+    fn valid_measurement(&self, measurement: SearchMeasurement) -> bool {
+        measurement.validate(self.profile.metric).is_ok()
+            && measurement.crf.0 <= crate::ab_av1::MAX_CRF * CRF_FIXED_SCALE
     }
 }
 
@@ -195,14 +206,50 @@ struct Worker {
     active: Option<Arc<Attempt>>,
     cancellation: Option<Cancellation>,
     last: Option<Report>,
+    source: Option<Arc<Source>>,
+    last_upload: Option<Arc<Attempt>>,
+    previous_upload: Option<Step>,
 }
 
 impl Worker {
-    fn exchange(&mut self, request: Request) -> Response {
-        let cancelled = self
+    fn available(&self) -> bool {
+        !self.reserved
+            && self.last_upload.as_ref().is_none_or(|attempt| {
+                attempt.upload.as_ref().is_none_or(|upload| {
+                    upload.settlement.get() != Some(&Settlement::Accepted)
+                        || upload.acknowledged.get().is_some()
+                })
+            })
+    }
+
+    fn live(&self, now: Instant) -> bool {
+        if self.expires <= now {
+            return false;
+        }
+        let Some(attempt) = &self.active else {
+            return true;
+        };
+        if self
             .cancellation
             .as_ref()
-            .is_some_and(Cancellation::is_cancelled);
+            .is_some_and(Cancellation::is_cancelled)
+            || attempt
+                .upload
+                .as_ref()
+                .is_some_and(|upload| upload.stalled(now))
+        {
+            attempt.revoked_at.get_or_init(|| now);
+            if let Some(upload) = &attempt.upload {
+                upload.close_unused_stage();
+            }
+        }
+        attempt
+            .revoked_at
+            .get()
+            .is_none_or(|revoked| *revoked + LEASE > now)
+    }
+
+    fn exchange(&mut self, request: Request) -> Response {
         if let Request::Report { report, .. } = request {
             if self.last == Some(report) {
                 return Response::Accepted;
@@ -211,16 +258,22 @@ impl Worker {
                 return Response::Rejected;
             };
             if !active.accepts(report)
-                || (cancelled && report.outcome != Outcome::Cancelled)
+                || (active.revoked_at.get().is_some() && report.outcome != Outcome::Cancelled)
                 || active.report.set(report).is_err()
             {
                 return Response::Rejected;
+            }
+            if let Some(upload) = &active.upload {
+                upload.close_unused_stage();
             }
             self.active = None;
             self.last = Some(report);
             return Response::Accepted;
         }
         let Some(attempt) = &self.active else {
+            if matches!(request, Request::Renew { .. }) {
+                return Response::Accepted;
+            }
             if self.reserved
                 && self.cancellation.is_some()
                 && let Some(report) = self.last
@@ -231,7 +284,7 @@ impl Worker {
             }
             return Response::Idle;
         };
-        if cancelled {
+        if attempt.revoked_at.get().is_some() {
             return Response::Cancel { step: attempt.step };
         }
         if matches!(request, Request::Renew { .. }) {
@@ -249,12 +302,13 @@ struct Registry {
     sessions: BTreeMap<Session, Worker>,
     next_slot: ExecutionSlotId,
     now: Box<dyn Fn() -> Instant + Send + Sync>,
+    ready: Option<Box<dyn Fn() + Send>>,
 }
 
 impl Registry {
     fn expire(&mut self) -> Instant {
         let now = (self.now)();
-        self.sessions.retain(|_, worker| worker.expires > now);
+        self.sessions.retain(|_, worker| worker.live(now));
         now
     }
 
@@ -306,8 +360,14 @@ impl Registry {
                         active: None,
                         last: None,
                         cancellation: None,
+                        source: None,
+                        last_upload: None,
+                        previous_upload: None,
                     },
                 );
+                if let Some(ready) = &self.ready {
+                    ready();
+                }
                 return Some(Response::Registered {
                     session,
                     slot,
@@ -317,6 +377,9 @@ impl Registry {
             Request::Renew { session }
             | Request::Poll { session }
             | Request::Report { session, .. } => session,
+            Request::Settlement { session, step } => {
+                return Some(Response::Settlement(self.settlement(session, step, now)));
+            }
         };
         let worker = self.sessions.get_mut(&session)?;
         let response = worker.exchange(request);
@@ -324,6 +387,47 @@ impl Registry {
             worker.expires = now + LEASE;
         }
         Some(response)
+    }
+
+    fn settlement(&mut self, session: Session, step: Step, now: Instant) -> Settlement {
+        let Some(worker) = self.sessions.get_mut(&session) else {
+            return Settlement::Unknown;
+        };
+        if worker.previous_upload == Some(step) {
+            return Settlement::Accepted;
+        }
+        let Some(attempt) = worker
+            .last_upload
+            .as_ref()
+            .filter(|attempt| attempt.step == step)
+        else {
+            return Settlement::Unknown;
+        };
+        let Some(upload) = &attempt.upload else {
+            return Settlement::Unknown;
+        };
+        if let Some(result) = upload.settlement.get() {
+            if upload.acknowledged.set(()).is_ok()
+                && let Some(ready) = &self.ready
+            {
+                ready();
+            }
+            worker.expires = now + LEASE;
+            return *result;
+        }
+        if attempt.revoked_at.get().is_some()
+            || attempt
+                .report
+                .get()
+                .is_some_and(|report| !matches!(report.outcome, Outcome::Encoded { .. }))
+        {
+            Settlement::Rejected
+        } else if upload.progress().is_some() {
+            worker.expires = now + LEASE;
+            Settlement::Pending
+        } else {
+            Settlement::Unknown
+        }
     }
 }
 
@@ -342,6 +446,7 @@ impl WorkerPool {
             sessions: BTreeMap::new(),
             next_slot: ExecutionSlotId::FIRST_REMOTE,
             now: Box::new(now),
+            ready: None,
         })))
     }
 
@@ -353,11 +458,43 @@ impl WorkerPool {
             .unwrap_or(Response::Rejected)
     }
 
+    pub fn settlement(&self, session: Session, step: Step) -> Settlement {
+        self.0.lock().map_or(Settlement::Unknown, |mut registry| {
+            let now = registry.expire();
+            registry.settlement(session, step, now)
+        })
+    }
+
+    pub(crate) fn subscribe(&self, wake: impl Fn() + Send + 'static) {
+        if let Ok(mut registry) = self.0.lock() {
+            registry.ready = Some(Box::new(wake));
+        }
+    }
+
+    pub(crate) fn unsubscribe(&self) {
+        if let Ok(mut registry) = self.0.lock() {
+            registry.ready = None;
+        }
+    }
+
+    pub(crate) fn invalidate_sessions(&self) {
+        if let Ok(mut registry) = self.0.lock() {
+            registry.sessions.clear();
+        }
+    }
+
+    pub(crate) fn has_capacity(&self) -> bool {
+        self.0.lock().is_ok_and(|mut registry| {
+            registry.expire();
+            registry.sessions.values().any(Worker::available)
+        })
+    }
+
     /// Called by the coordinator only. HTTP handlers never choose an item.
     pub fn reserve(&self) -> Option<RemoteSlot> {
         let mut registry = self.0.lock().ok()?;
         registry.expire();
-        let (&session, worker) = registry.sessions.iter_mut().find(|(_, w)| !w.reserved)?;
+        let (&session, worker) = registry.sessions.iter_mut().find(|(_, w)| w.available())?;
         worker.reserved = true;
         Some(RemoteSlot {
             pool: self.clone(),
@@ -366,6 +503,7 @@ impl WorkerPool {
             capabilities: worker.capabilities.clone(),
             binding: None,
             awaiting: None,
+            candidate: None,
         })
     }
 }
@@ -426,9 +564,28 @@ pub struct RemoteSlot {
     capabilities: Capabilities,
     binding: Option<Binding>,
     awaiting: Option<Arc<Attempt>>,
+    candidate: Option<Arc<Attempt>>,
 }
 
 impl RemoteSlot {
+    pub(crate) fn id(&self) -> ExecutionSlotId {
+        self.slot
+    }
+
+    pub(crate) fn bind_input(&mut self, source: Source) -> Result<(), &'static str> {
+        if self.binding.is_none() {
+            return Err("no committed remote assignment");
+        }
+        let mut registry = self.pool.0.lock().map_err(|_| "worker registry failed")?;
+        registry.expire();
+        let worker = registry
+            .sessions
+            .get_mut(&self.session)
+            .ok_or("worker expired")?;
+        worker.source = Some(Arc::new(source));
+        Ok(())
+    }
+
     pub fn prepare(
         &mut self,
         commands: &CommandSender,
@@ -437,9 +594,7 @@ impl RemoteSlot {
         cancellation: Cancellation,
     ) -> Result<Reply, String> {
         if self.binding.is_some() || cancellation.is_cancelled() || !self.connected() {
-            return Ok(Reply::Rejected {
-                reason: "worker slot unavailable".into(),
-            });
+            return Ok(Reply::RequiresLocal);
         }
         let reply = commands.admit(
             job,
@@ -488,6 +643,24 @@ impl RemoteSlot {
         operation: Operation,
         decoder: DecodeMode,
     ) -> Result<Step, &'static str> {
+        self.authorize_step(operation, decoder, None)
+    }
+
+    pub(crate) fn authorize_encode(
+        &mut self,
+        crf: Crf,
+        decoder: DecodeMode,
+        stage: VerifiedStage,
+    ) -> Result<Step, &'static str> {
+        self.authorize_step(Operation::Encode { crf }, decoder, Some(stage))
+    }
+
+    fn authorize_step(
+        &mut self,
+        operation: Operation,
+        decoder: DecodeMode,
+        stage: Option<VerifiedStage>,
+    ) -> Result<Step, &'static str> {
         let Binding {
             step,
             execution,
@@ -506,6 +679,7 @@ impl RemoteSlot {
             .ok_or("worker expired")?;
         if self.awaiting.is_some()
             || cancellation.is_cancelled()
+            || matches!(operation, Operation::Encode { .. }) != stage.is_some()
             || !analysis.permits(operation, decoder, execution)
         {
             return Err("attempt is not authorized");
@@ -522,7 +696,21 @@ impl RemoteSlot {
             operation,
             profile,
             report: OnceLock::new(),
+            revoked_at: OnceLock::new(),
+            upload: stage.map(Upload::new),
         });
+        if attempt.upload.is_some() {
+            worker.previous_upload = worker
+                .last_upload
+                .as_ref()
+                .filter(|prior| {
+                    prior.upload.as_ref().is_some_and(|upload| {
+                        upload.settlement.get() == Some(&Settlement::Accepted)
+                    })
+                })
+                .map(|prior| prior.step);
+            worker.last_upload = Some(Arc::clone(&attempt));
+        }
         worker.active = Some(Arc::clone(&attempt));
         self.awaiting = Some(attempt);
         Ok(*step)
@@ -533,20 +721,14 @@ impl RemoteSlot {
         let Some(attempt) = &self.awaiting else {
             return Ok(None);
         };
+        if attempt.upload.as_ref().is_some_and(Upload::writing) {
+            return Ok(None);
+        }
         let Some(&report) = attempt.report.get() else {
             return connected.then_some(None).ok_or("worker expired");
         };
-        if let (
-            Operation::Search { target },
-            Outcome::Searched {
-                crf,
-                score,
-                predicted_size,
-                predicted_percent_basis_points,
-                predicted_duration_ms,
-                from_cache,
-            },
-        ) = (attempt.operation, report.outcome)
+        if let (Operation::Search { target }, Outcome::Searched(measurement)) =
+            (attempt.operation, report.outcome)
         {
             let binding = self
                 .binding
@@ -558,19 +740,37 @@ impl RemoteSlot {
                 fallback_floor: binding.execution.fallback_floor,
                 fallback_step: binding.execution.fallback_step,
                 failed_attempts: Vec::new(),
-                measurement: SearchMeasurement {
-                    crf,
-                    score,
-                    predicted_size,
-                    predicted_percent_basis_points,
-                    predicted_duration_ms,
-                    from_cache,
-                },
+                measurement,
                 profile: attempt.profile.clone(),
             }));
         }
+        if matches!(report.outcome, Outcome::Encoded { .. }) {
+            self.candidate = Some(Arc::clone(attempt));
+        }
         self.awaiting = None;
         Ok(Some(report))
+    }
+
+    pub(crate) fn upload_progress(&self) -> Option<UploadProgress> {
+        self.awaiting.as_ref()?.upload.as_ref()?.progress()
+    }
+
+    pub(crate) fn candidate_identity(&self) -> Option<crfty_core::DestructiveIdentity> {
+        self.candidate
+            .as_ref()?
+            .upload
+            .as_ref()?
+            .candidate_identity()
+    }
+
+    pub(crate) fn confirm_candidate(&self) {
+        if let Some(upload) = self
+            .candidate
+            .as_ref()
+            .and_then(|attempt| attempt.upload.as_ref())
+        {
+            upload.settlement.get_or_init(|| Settlement::Accepted);
+        }
     }
 
     /// The coordinator supplies source continuity and retry history. Only the
@@ -610,19 +810,27 @@ impl RemoteSlot {
     }
 
     pub fn settle(mut self) -> Result<Reply, SubmitError> {
-        let Some(Binding { step, writer, .. }) = self.binding.take() else {
-            return Ok(Reply::Rejected {
-                reason: "no committed remote assignment".into(),
-            });
-        };
+        self.release_source()
+    }
+
+    pub(crate) fn release_source(&mut self) -> Result<Reply, SubmitError> {
         if self.awaiting.is_some() {
             return Ok(Reply::Rejected {
                 reason: "worker termination is unconfirmed".into(),
             });
         }
+        let Some(Binding { step, writer, .. }) = self.binding.take() else {
+            return Ok(Reply::Rejected {
+                reason: "no committed remote assignment".into(),
+            });
+        };
         writer.submit(Command::Worker(WorkerCommand::RemoteSettled {
             run_id: step.run,
         }))
+    }
+
+    pub(crate) fn can_release_source(&self) -> bool {
+        self.awaiting.is_none()
     }
 }
 
@@ -634,6 +842,7 @@ impl Drop for RemoteSlot {
             } else if let Some(worker) = registry.sessions.get_mut(&self.session) {
                 worker.reserved = false;
                 worker.cancellation = None;
+                worker.source = None;
             }
         }
     }

@@ -218,7 +218,7 @@ fn search_assessment_controls_analysis_reuse_and_not_worthwhile() -> Result<(), 
     let result = analysis();
     let attempts = vec![AnalysisAttempt {
         target: result.requested_target,
-        last_measurement: Some(result.measurement.clone()),
+        last_measurement: Some(result.measurement),
     }];
     for (target, input, _, _) in modes() {
         let prepared = active(target, input, &source);

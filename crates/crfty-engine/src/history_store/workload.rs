@@ -157,11 +157,11 @@ impl Corpus {
             } => {
                 *requested = QualityTarget(100);
                 *floor = QualityTarget(90);
-                let measurement = attempts.first().and_then(|a| a.last_measurement.clone());
+                let measurement = attempts.first().and_then(|a| a.last_measurement);
                 *attempts = (0..=(index % 11) as u8)
                     .map(|offset| AnalysisAttempt {
                         target: QualityTarget(100 - offset),
-                        last_measurement: measurement.clone(),
+                        last_measurement: measurement,
                     })
                     .collect();
                 false
@@ -214,11 +214,11 @@ fn vary_search(search: &mut SearchEvidence, index: u64, input: u64) {
     search.analysis.measurement.score =
         QualityScore(u16::from(95 - fallback_count) * 100 + (index % 100) as u16);
     search.analysis.measurement.predicted_size = input * (30 + index % 60) / 100;
-    let measurement = search.analysis.measurement.clone();
+    let measurement = search.analysis.measurement;
     search.analysis.failed_attempts = (0..fallback_count)
         .map(|offset| AnalysisAttempt {
             target: QualityTarget(95 - offset),
-            last_measurement: Some(measurement.clone()),
+            last_measurement: Some(measurement),
         })
         .collect();
     search.assessment = (index / 100 % 5 < 3).then_some(SourceAssessment::Matched);
