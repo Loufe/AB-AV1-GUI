@@ -198,21 +198,17 @@ function Get-WorkflowFolderDialog {
 function Select-WorkflowFolder([string] $Path, [string] $Capture) {
     Wait-Until { Get-WorkflowFolderDialog } 15 "the native Analysis folder picker"
     $dialog = Get-WorkflowFolderDialog
-    Set-PathClipboard $Path
     if ($IsWindows) {
+        Set-PathClipboard $Path
         $null = [DesktopInput]::SetForegroundWindow($dialog)
         $keyboard.SendKeys('%d')
         $keyboard.SendKeys('^v')
         $keyboard.SendKeys('{ENTER}')
         Click-DesktopText $dialog 'Select Folder' $Capture
     } else {
-        xdotool windowfocus $dialog key --clearmodifiers ctrl+l
-        $null = Wait-DesktopText $dialog 'Location:' $Capture
-        xdotool key --clearmodifiers ctrl+v
-        $null = Wait-DesktopText $dialog 'workflow media' $Capture
-        xdotool key --clearmodifiers Return
-        Start-Sleep -Milliseconds 500
-        if (Get-WorkflowFolderDialog) { Click-DesktopText $dialog '^Open$' $Capture }
+        Click-DesktopText $dialog 'Alpha media' $Capture
+        Click-DesktopText $dialog ([regex]::Escape((Split-Path -Leaf $Path))) $Capture
+        Click-DesktopText $dialog '\bOpen\b' $Capture
     }
     Wait-Until { !(Get-WorkflowFolderDialog) } 10 "the native folder picker to accept the selection"
 }
