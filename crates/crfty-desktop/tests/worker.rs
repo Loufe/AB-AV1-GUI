@@ -5,6 +5,7 @@ use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
+    path::Path,
     process::{Child, Command},
     thread,
     time::{Duration, Instant},
@@ -98,6 +99,95 @@ fn metadata(bytes: &[u8]) -> Value {
     json!({"extension":"mkv","bytes":bytes.len(),"blake2b":format!("{:x}",Blake2b512::digest(bytes))})
 }
 
+fn worker_profile(root: &Path, port: u16, token: &str) -> Result<()> {
+    let config = root.join("workers/home.json");
+    fs::create_dir(root.join("workers"))?;
+    fs::write(&config, json!({"port":port,"token":token}).to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn worker_command(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crfty"));
+    command
+        .args(["--worker", "home"])
+        .env_remove("DISPLAY")
+        .env("CRFTY_PROFILE_DIR", root)
+        .env("CRFTY_WORKER_SCRATCH", root)
+        .env("XDG_CACHE_HOME", root)
+        .env("LOCALAPPDATA", root);
+    command
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn incompatible_launch_modes_fail_before_opening_scratch_or_controller_logs() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    worker_profile(root, 1, &"ab".repeat(32))?;
+    for args in [
+        &["--worker", "home", "--contribute"][..],
+        &["--connect", "home", "--contribute", "--serve"],
+        &["--contribute"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_crfty"))
+            .args(args)
+            .env("CRFTY_PROFILE_DIR", root)
+            .env("CRFTY_DATA_DIR", root.join("data"))
+            .env("CRFTY_CONTROLLER_LOG_DIR", root.join("controller-logs"))
+            .env("CRFTY_WORKER_SCRATCH", root.join("scratch"))
+            .output()?;
+        assert!(!output.status.success());
+        assert!(String::from_utf8(output.stderr)?.contains("Usage: crfty"));
+        assert_eq!(fs::read_dir(root)?.count(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn headless_launch_cannot_take_another_workers_scratch() -> Result<()> {
+    use crfty_engine::ab_av1::Scratch;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    worker_profile(root, 1, &"ab".repeat(32))?;
+    let scratch = Scratch::open(root)?;
+    let output = worker_command(root).output()?;
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr)?;
+    assert!(error.contains("scratch"));
+    assert!(!error.contains(root.to_string_lossy().as_ref()));
+    assert!(Scratch::open(root).is_err());
+    drop(scratch);
+    Scratch::open(root)?;
+    Ok(())
+}
+
+#[test]
+fn worker_with_missing_tools_releases_scratch_and_reports_the_required_tools() -> Result<()> {
+    use crfty_engine::ab_av1::Scratch;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    worker_profile(root, 1, &"ab".repeat(32))?;
+    let absent = root.join("missing-tool");
+    let output = worker_command(root)
+        .env("CRFTY_AB_AV1", &absent)
+        .env("CRFTY_FFMPEG", &absent)
+        .env("CRFTY_FFPROBE", &absent)
+        .output()?;
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr)?;
+    assert!(error.contains("ab-av1, FFmpeg and ffprobe"));
+    assert!(!error.contains(root.to_string_lossy().as_ref()));
+    Scratch::open(root)?;
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires the native media toolchain"]
 fn headless_search_retry_encode_and_expiry() -> Result<()> {
@@ -125,28 +215,8 @@ fn headless_search_retry_encode_and_expiry() -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let token = "ac".repeat(32);
-    let config = root.join("workers/home.json");
-    fs::create_dir(root.join("workers"))?;
-    fs::write(
-        &config,
-        json!({"port":listener.local_addr()?.port(),"token":token}).to_string(),
-    )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
-    }
-    let mut worker = Worker(
-        Command::new(env!("CARGO_BIN_EXE_crfty"))
-            .args(["--worker", "home"])
-            .env_remove("DISPLAY")
-            .env("CRFTY_PROFILE_DIR", root)
-            .env("CRFTY_DATA_DIR", &data)
-            .env("XDG_CACHE_HOME", root)
-            .env("LOCALAPPDATA", root)
-            .env("CRFTY_WORKER_SCRATCH", root)
-            .spawn()?,
-    );
+    worker_profile(root, listener.local_addr()?.port(), &token)?;
+    let mut worker = Worker(worker_command(root).env("CRFTY_DATA_DIR", &data).spawn()?);
     let session: Session = serde_json::from_value(json!(vec![1u8; 32]))?;
     let mut profile = AnalysisProfile {
         preset: 12,
@@ -170,6 +240,7 @@ fn headless_search_retry_encode_and_expiry() -> Result<()> {
     let mut retry = None;
     let mut waiting = None;
     let mut expired = false;
+    let mut admitted = None;
     let started = Instant::now();
     loop {
         if let Some(status) = worker.0.try_wait()? {
@@ -243,8 +314,15 @@ fn headless_search_retry_encode_and_expiry() -> Result<()> {
                 }
                 Response::Accepted
             }
+            Request::Ready { session: id, after } if id == session => {
+                assert_eq!(after, (step.run == RunId(2)).then_some(RunId(1)));
+                admitted = Some(step.run);
+                Response::Accepted
+            }
             Request::Poll { session: id } if id == session => {
-                if let Some(previous) = waiting.take() {
+                if admitted != Some(step.run) {
+                    Response::Idle
+                } else if let Some(previous) = waiting.take() {
                     Response::Waiting { previous }
                 } else if downloads == 2 {
                     expired = true;

@@ -2,25 +2,49 @@ use crfty_core::Operation;
 use crfty_network::wire::{Health, PAGE_SIZE, QueueEdit, Request, Session, Status, Tools};
 use eframe::egui;
 use fastframe_ui::Table;
+use std::sync::Arc;
 
-use super::{Controller, Notice};
+use super::{Controller, Notice, contribution::Contribution};
 use crate::{
     app::{View, chrome},
+    display::phase,
     queue::{
         DRAIN_HINT, DRAIN_LABEL, DRAIN_STATUS, progress,
         rows::{self, Rows},
     },
-    ui::{Density, keys, palette, primary, secondary, section, table},
+    ui::{Density, inspector, keys, palette, primary, secondary, section, table},
 };
 
 pub(crate) struct Window {
+    contribution: Contribution,
     controller: Controller,
+    show_worker: bool,
 }
 
 impl Window {
-    pub(crate) fn new(ctx: &egui::Context, controller: Controller) -> Self {
+    pub(crate) fn new(
+        ctx: &egui::Context,
+        controller: Controller,
+        name: String,
+        contribute: bool,
+    ) -> Self {
         Density::default().apply(ctx);
-        Self { controller }
+        let mut contribution = Contribution::new(name);
+        if contribute {
+            contribution.start(ctx, Arc::clone(&controller.client));
+        }
+        Self {
+            contribution,
+            controller,
+            show_worker: contribute,
+        }
+    }
+
+    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        self.contribution.poll(ctx);
+        let quit = ctx.input_mut(|input| input.consume_shortcut(&keys::QUIT));
+        self.contribution.request_close(ctx, quit);
+        self.controller.poll(ctx);
     }
 
     pub(super) fn render(&mut self, ui: &mut egui::Ui) {
@@ -41,8 +65,22 @@ impl Window {
                         ui.spinner();
                     }
                 });
+                ui.horizontal_wrapped(|ui| {
+                    if self.contribution.controls(ui, &controller.client) {
+                        self.show_worker = true;
+                    }
+                    if self.contribution.has_details() {
+                        if controller.workspace.view == View::Queue {
+                            ui.toggle_value(&mut self.show_worker, "Worker details");
+                        } else if ui.button("Worker details").clicked() {
+                            self.show_worker = true;
+                            controller.workspace.navigate(View::Queue);
+                        }
+                    }
+                });
             });
         }
+        self.contribution.close_dialog(ui.ctx());
         let frame = egui::Frame::central_panel(ui.style())
             .inner_margin(Density::current(ui.ctx()).margin());
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
@@ -92,7 +130,7 @@ impl Window {
             }
             let ready = controller.available() && controller.page.health == Health::Ready;
             let request = match controller.workspace.view {
-                View::Queue => queue(ui, controller, ready),
+                View::Queue => queue(ui, controller, ready, &self.contribution, self.show_worker),
                 View::Analysis => controller.workspace.analysis.show(
                     ui,
                     ready,
@@ -118,7 +156,13 @@ impl Window {
     }
 }
 
-fn queue(ui: &mut egui::Ui, controller: &mut Controller, ready: bool) -> Option<Request> {
+fn queue(
+    ui: &mut egui::Ui,
+    controller: &mut Controller,
+    ready: bool,
+    contribution: &Contribution,
+    show_worker: bool,
+) -> Option<Request> {
     let colors = palette(ui);
     let can_start = ready && controller.allows(&Request::Start);
     let can_drain = ready && controller.allows(&Request::Drain);
@@ -179,7 +223,7 @@ fn queue(ui: &mut egui::Ui, controller: &mut Controller, ready: bool) -> Option<
     if let Some(message) = message {
         ui.colored_label(colors.warning, message);
     }
-    progress::show(ui, &view.active, "Server");
+    progress::show(ui, &view.active, "Server", contribution.active_run());
     if view.total == 0 {
         ui.label("Choose Add from server to queue a video or folder.");
     } else {
@@ -195,7 +239,44 @@ fn queue(ui: &mut egui::Ui, controller: &mut Controller, ready: bool) -> Option<
                 request = Some(Request::Edit(edit));
             }
         });
-        let view = &controller.page;
+    }
+    let view = &controller.page;
+    let selected = controller
+        .workspace
+        .queue
+        .selection
+        .cursor()
+        .and_then(|id| view.rows.iter().find(|row| row.id == id))
+        .filter(|row| row.status == Status::Active || row.blocked_by.is_some());
+    let show_worker = show_worker && contribution.has_details();
+    if selected.is_some() || show_worker {
+        inspector::show(ui, "remote-queue-details", 540., 6., |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if show_worker {
+                    contribution.details(ui, view, controller.disconnected.is_some());
+                }
+                if let Some(row) = selected {
+                    if show_worker {
+                        ui.separator();
+                    }
+                    ui.heading(&row.name);
+                    if let Some(active) = view.active.iter().find(|active| active.row.id == row.id) {
+                        ui.label(format!("Run {} · {}", active.run_id.0, phase(active.progress.phase)));
+                    }
+                    if let Some(run) = row.blocked_by {
+                        ui.colored_label(
+                            palette(ui).warning,
+                            format!(
+                                "Before retrying, confirm on the server that worker run {} has stopped.",
+                                run.0
+                            ),
+                        );
+                    }
+                }
+            });
+        });
+    }
+    if view.total > 0 {
         let columns = rows::columns();
         let response = table(ui, Table::new(&mut controller.workspace.queue, &columns))
             .id_salt("remote-queue")
@@ -297,15 +378,6 @@ fn queue_edit(
     }
     let id = workspace.queue.selection.cursor()?;
     let row = view.rows.iter().find(|row| row.id == id)?;
-    if let Some(run) = row.blocked_by {
-        ui.colored_label(
-            palette(ui).warning,
-            format!(
-                "Before retrying, confirm on the server that worker run {} has stopped.",
-                run.0
-            ),
-        );
-    }
     let focused = workspace
         .queue_id
         .is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
@@ -362,10 +434,7 @@ fn queue_edit(
 
 impl eframe::App for Window {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if ctx.input_mut(|input| input.consume_shortcut(&keys::QUIT)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        self.controller.poll(ctx);
+        self.poll(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

@@ -10,8 +10,10 @@ use crfty_engine::{
     coordinator::{
         EngineConfig, EngineOptions, EngineRuntime, LocalSlots, SleepPolicy, ToolsConfig,
     },
+    job::CancellationSource,
     tools::discovery::DiscoveryEnvironment,
 };
+use crfty_network::{Client, Profile, WorkerLifecycle};
 
 pub(crate) fn start_engine(
     sleep: SleepPolicy,
@@ -104,22 +106,35 @@ pub(crate) fn service_options(
     ))
 }
 
-pub(crate) fn worker(name: &str) -> Result<(), String> {
-    use crfty_engine::job::CancellationSource;
-    let base = directories::BaseDirs::new()
-        .ok_or("No user cache directory")?
-        .cache_dir()
-        .join(crate::APP_ID)
-        .join("worker");
-    crfty_engine::logging::init_masked(&base.join("logs"));
-    let profile = crfty_network::Profile::load_worker(name)?;
+fn worker_cache() -> Result<PathBuf, String> {
+    directories::BaseDirs::new()
+        .map(|base| base.cache_dir().join(crate::APP_ID).join("worker"))
+        .ok_or_else(|| "No user cache directory".into())
+}
+
+pub(crate) fn run_contribution(
+    name: &str,
+    controller: Option<&Client>,
+    lifecycle: WorkerLifecycle,
+) -> Result<(), String> {
+    let profile = Profile::load_worker(name)
+        .map_err(|error| format!("Check the matching profile in the workers folder. {error}"))?;
+    if controller.is_some_and(|client| !client.accepts_worker(&profile)) {
+        return Err("Use the controller’s local tunnel port and a separate worker token.".into());
+    }
     let scratch = match std::env::var_os("CRFTY_WORKER_SCRATCH") {
         Some(path) => PathBuf::from(path),
         None => {
+            let base = worker_cache()?;
             std::fs::create_dir_all(&base).map_err(|_| "Cannot create worker cache")?;
             base
         }
     };
+    crfty_network::run_worker(profile, &scratch, lifecycle)
+}
+
+pub(crate) fn worker(name: &str) -> Result<(), String> {
+    crfty_engine::logging::init_masked(&worker_cache()?.join("logs"));
     #[cfg(target_os = "linux")]
     let stop = {
         use signal_hook::consts::{SIGINT, SIGTERM};
@@ -132,7 +147,7 @@ pub(crate) fn worker(name: &str) -> Result<(), String> {
     };
     #[cfg(not(target_os = "linux"))]
     let stop = CancellationSource::new();
-    crfty_network::run_worker(profile, &scratch, stop.token())
+    run_contribution(name, None, WorkerLifecycle::with_stop(stop))
 }
 
 #[cfg(test)]

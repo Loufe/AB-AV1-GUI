@@ -19,7 +19,9 @@ use eframe::egui;
 
 const APP_ID: &str = "io.github.loufe.crfty";
 
-fn desktop(controller: Option<remote::Controller>) -> Result<std::process::ExitCode, String> {
+fn desktop(
+    controller: Option<(remote::Controller, String, bool)>,
+) -> Result<std::process::ExitCode, String> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("CRFty")
         .with_app_id(APP_ID)
@@ -38,9 +40,11 @@ fn desktop(controller: Option<remote::Controller>) -> Result<std::process::ExitC
             ..Default::default()
         },
         Box::new(move |creation| match controller {
-            Some(controller) => Ok(Box::new(remote::Window::new(
+            Some((controller, name, contribute)) => Ok(Box::new(remote::Window::new(
                 &creation.egui_ctx,
                 controller,
+                name,
+                contribute,
             ))),
             None => Ok(Box::new(app::Desktop::new(&creation.egui_ctx))),
         }),
@@ -52,7 +56,10 @@ fn desktop(controller: Option<remote::Controller>) -> Result<std::process::ExitC
 #[derive(Debug, PartialEq, Eq)]
 enum LaunchMode {
     Desktop,
-    Connect(String),
+    Connect {
+        name: String,
+        contribute: bool,
+    },
     Worker(String),
     #[cfg(target_os = "linux")]
     Serve,
@@ -65,26 +72,34 @@ enum LaunchMode {
 fn launch_mode(
     mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<LaunchMode, &'static str> {
-    match (args.next(), args.next(), args.next()) {
-        (None, None, None) => Ok(LaunchMode::Desktop),
-        #[cfg(target_os = "linux")]
-        (Some(flag), None, None) if flag == "--serve" => Ok(LaunchMode::Serve),
-        (Some(flag), Some(name), None) if flag == "--connect" || flag == "--worker" => name
-            .into_string()
+    let profile = |name: std::ffi::OsString| {
+        name.into_string()
             .ok()
             .filter(|name| !name.is_empty() && !name.starts_with('-'))
-            .map(|name| {
-                if flag == "--worker" {
-                    LaunchMode::Worker(name)
-                } else {
-                    LaunchMode::Connect(name)
-                }
+            .ok_or("Expected a connection name")
+    };
+    match (args.next(), args.next(), args.next(), args.next()) {
+        (None, None, None, None) => Ok(LaunchMode::Desktop),
+        #[cfg(target_os = "linux")]
+        (Some(flag), None, None, None) if flag == "--serve" => Ok(LaunchMode::Serve),
+        (Some(flag), Some(name), None, None) if flag == "--worker" => {
+            profile(name).map(LaunchMode::Worker)
+        }
+        (Some(flag), Some(name), option, None)
+            if flag == "--connect"
+                && option
+                    .as_deref()
+                    .is_none_or(|value| value == "--contribute") =>
+        {
+            profile(name).map(|name| LaunchMode::Connect {
+                name,
+                contribute: option.is_some(),
             })
-            .ok_or("Expected a connection name"),
+        }
         #[cfg(target_os = "linux")]
-        (Some(flag), None, None) if flag == "--headless" => Ok(LaunchMode::Headless),
+        (Some(flag), None, None, None) if flag == "--headless" => Ok(LaunchMode::Headless),
         #[cfg(target_os = "linux")]
-        (Some(flag), Some(run), None) if flag == "--confirm-worker-stopped" => run
+        (Some(flag), Some(run), None, None) if flag == "--confirm-worker-stopped" => run
             .to_str()
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|id| *id > 0)
@@ -92,10 +107,10 @@ fn launch_mode(
             .ok_or("Expected a positive run ID"),
         #[cfg(target_os = "linux")]
         _ => Err(
-            "Usage: crfty [--headless | --serve | --worker PROFILE | --connect PROFILE | --confirm-worker-stopped RUN]",
+            "Usage: crfty [--headless | --serve | --worker PROFILE | --connect PROFILE [--contribute] | --confirm-worker-stopped RUN]",
         ),
         #[cfg(not(target_os = "linux"))]
-        _ => Err("Usage: crfty [--worker PROFILE | --connect PROFILE]"),
+        _ => Err("Usage: crfty [--worker PROFILE | --connect PROFILE [--contribute]]"),
     }
 }
 
@@ -118,11 +133,11 @@ fn main() -> std::process::ExitCode {
                 }
             };
         }
-        Ok(LaunchMode::Connect(name)) => {
+        Ok(LaunchMode::Connect { name, contribute }) => {
             startup::init_controller_logging();
             remote::Controller::connect(&name)
                 .inspect_err(|error| tracing::warn!(%error, "Controller connection failed"))
-                .and_then(|client| desktop(Some(client)))
+                .and_then(|client| desktop(Some((client, name, contribute))))
         }
         Err(usage) => Err(usage.to_owned()),
     };
@@ -166,7 +181,17 @@ mod tests {
         let parse = |args: &[&str]| launch_mode(args.iter().map(std::ffi::OsString::from));
         assert_eq!(
             parse(&["--connect", "home"]),
-            Ok(LaunchMode::Connect("home".into()))
+            Ok(LaunchMode::Connect {
+                name: "home".into(),
+                contribute: false,
+            })
+        );
+        assert_eq!(
+            parse(&["--connect", "home", "--contribute"]),
+            Ok(LaunchMode::Connect {
+                name: "home".into(),
+                contribute: true,
+            })
         );
         assert_eq!(
             parse(&["--worker", "home"]),
@@ -182,6 +207,11 @@ mod tests {
             &["--serve", "home"],
             &["--serve", "--headless"],
             &["--connect", "home", "--serve"],
+            &["--contribute"],
+            &["--connect", "--contribute"],
+            &["--worker", "home", "--contribute"],
+            &["--connect", "home", "--contribute", "--serve"],
+            &["--connect", "home", "--contribute", "--contribute"],
         ] {
             assert!(parse(args).is_err());
         }
