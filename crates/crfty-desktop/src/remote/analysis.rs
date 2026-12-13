@@ -144,6 +144,28 @@ impl Analysis {
                 "Configure the media tools on the server to scan and process files.",
             );
         }
+        ui.horizontal_wrapped(|ui| {
+            filter_field(
+                ui,
+                ui.make_persistent_id("analysis-filter"),
+                &mut self.filter,
+                "Filter this page",
+                "Filter this page",
+            );
+            if let Some(offset) = paging(ui, page.offset, page.total, ready) {
+                request = Some(Request::Analysis { offset });
+            }
+        });
+        let needle = self.filter.trim().to_lowercase();
+        let visible: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|row| {
+                needle.is_empty() || row.display_path.text.to_lowercase().contains(&needle)
+            })
+            .collect();
+        let filtered_files =
+            (!needle.is_empty()).then(|| visible.iter().map(|row| row.id).collect::<Vec<_>>());
         let selected: Vec<_> = page
             .rows
             .iter()
@@ -152,6 +174,7 @@ impl Analysis {
             .collect();
         let scope = Scope {
             selected: &selected,
+            filtered_files: filtered_files.as_deref(),
             total: usize::try_from(page.total).unwrap_or(usize::MAX),
             has_selection: !selected.is_empty(),
         };
@@ -212,40 +235,31 @@ impl Analysis {
             ) {
                 *browser = Some(Browser::convert(generation.clone(), selection(target)));
             }
-            if scope.has_selection && ui.link("Clear selection").clicked() {
-                self.table.selection.clear();
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            filter_field(
-                ui,
-                ui.make_persistent_id("analysis-filter"),
-                &mut self.filter,
-                "Filter this page",
-                "Filter this page",
-            );
-            if let Some(offset) = paging(ui, page.offset, page.total, ready) {
-                request = Some(Request::Analysis { offset });
-            }
-            if !self.filter.trim().is_empty() {
-                let needle = self.filter.trim().to_lowercase();
-                let hidden = page
-                    .rows
-                    .iter()
-                    .filter(|r| {
-                        selected.contains(&r.id)
-                            && !r.display_path.text.to_lowercase().contains(&needle)
-                    })
-                    .count();
+            if let Some(ids) = &filtered_files {
+                ui.end_row();
+                let hidden = selected.len()
+                    - ids
+                        .iter()
+                        .filter(|id| self.table.selection.contains(id.0))
+                        .count();
+                ui.label(format!("{} visible on this page", ids.len()));
                 if hidden > 0 {
                     ui.colored_label(
                         palette(ui).warning,
                         format!("{hidden} selected hidden by filter"),
                     );
+                } else if !scope.has_selection && ids.len() < scope.total {
+                    ui.colored_label(
+                        palette(ui).warning,
+                        "All includes files outside this filter",
+                    );
                 }
             }
+            if scope.has_selection && ui.link("Clear selection").clicked() {
+                self.table.selection.clear();
+            }
         });
-        analysis::remote_table(ui, &mut self.table, page, &self.filter);
+        analysis::remote_table(ui, &mut self.table, page, &visible, !needle.is_empty());
         request
     }
 }

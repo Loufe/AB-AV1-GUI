@@ -159,7 +159,7 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
         harness.query_by_label("Imported V2 History").is_some()
     })?;
     harness.get_by_label("Analyzed");
-    harness.get_by_label("Sizes available for 0 of 1 conversions");
+    harness.get_by_label("Sizes recorded for 0 of 1");
     assert!(harness.query_by_label("Recorded runs").is_none());
     Ok(())
 }

@@ -34,6 +34,11 @@ struct Row<'a> {
 }
 
 impl Row<'_> {
+    fn output(&self) -> Option<String> {
+        let item = self.local?;
+        (item.operation == Operation::Convert).then(|| output(&item.output_target))
+    }
+
     fn label(&self) -> &'static str {
         match self.status {
             Status::Queued => "Pending",
@@ -109,12 +114,17 @@ impl TableDelegate for Rows<'_> {
     }
     fn row_label(&self, row: usize) -> Option<String> {
         let item = self.row(row)?;
-        Some(format!(
+        let mut label = format!(
             "{}, {}, {}",
             item.name,
             operation(item.operation),
             item.label()
-        ))
+        );
+        if let Some(output) = item.output() {
+            label.push_str(", ");
+            label.push_str(&output);
+        }
+        Some(label)
     }
     fn row_drag_payload(&mut self, _context: &egui::Context, rows: &TableRows) -> bool {
         let Self::Local { queue, .. } = self else {
@@ -167,9 +177,9 @@ impl TableDelegate for Rows<'_> {
                 };
                 cell.label(ui, styled);
             }
-            "output" if item.operation == Operation::Convert => {
-                if let Some(local) = item.local {
-                    cell.label(ui, output(&local.output_target));
+            "output" => {
+                if let Some(output) = item.output() {
+                    cell.label(ui, output);
                 }
             }
             _ => {}

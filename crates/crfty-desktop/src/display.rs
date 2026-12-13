@@ -16,6 +16,10 @@ pub(crate) fn basename(path: &Path) -> String {
 }
 
 pub(crate) fn bytes(value: u64) -> String {
+    format_bytes(u128::from(value))
+}
+
+fn format_bytes(value: u128) -> String {
     let size = value as f64;
     if value >= 1_000_000_000_000 {
         format!("{:.2} TB", size / 1e12)
@@ -30,8 +34,9 @@ pub(crate) fn bytes(value: u64) -> String {
     }
 }
 
-pub(crate) fn signed_bytes(value: i64) -> String {
-    let amount = bytes(value.unsigned_abs());
+pub(crate) fn signed_bytes(value: impl Into<i128>) -> String {
+    let value = value.into();
+    let amount = format_bytes(value.unsigned_abs());
     if value < 0 {
         format!("−{amount}")
     } else {
@@ -53,15 +58,35 @@ pub(crate) fn duration(milliseconds: u64) -> String {
 
 pub(crate) fn show_prediction(ui: &mut egui::Ui, prediction: &SearchPrediction) {
     let metric = match prediction.metric {
-        QualityMetric::Vmaf => "VMAF",
+        QualityMetric::Vmaf => "Search VMAF",
     };
-    ui.label(format!(
-        "Predicted output {} · Predicted encode time {} · CRF {:.2} · Search {metric} {:.2}",
-        bytes(prediction.predicted_size),
-        duration(prediction.predicted_duration_ms),
-        f64::from(prediction.crf.0) / f64::from(CRF_FIXED_SCALE),
-        prediction.metric.normalize(prediction.score),
-    ));
+    let size = bytes(prediction.predicted_size);
+    let time = duration(prediction.predicted_duration_ms);
+    let crf = f64::from(prediction.crf.0) / f64::from(CRF_FIXED_SCALE);
+    let score = prediction.metric.normalize(prediction.score);
+    let line = format!(
+        "Predicted output {size} · Predicted encode time {time} · CRF {crf:.2} · {metric} {score:.2}"
+    );
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(line, font, ui.visuals().text_color());
+    if galley.size().x <= ui.available_size_before_wrap().x {
+        ui.label(galley);
+        return;
+    }
+    egui::Grid::new("prediction").show(ui, |ui| {
+        for (label, value) in [
+            ("Predicted output", size),
+            ("Predicted encode time", time),
+            ("CRF", format!("{crf:.2}")),
+            (metric, format!("{score:.2}")),
+        ] {
+            ui.colored_label(crate::ui::palette(ui).muted, label);
+            ui.label(value);
+            ui.end_row();
+        }
+    });
 }
 
 pub(crate) fn show_native_run_evidence(ui: &mut egui::Ui, outcome: &ObservedOutcome) {

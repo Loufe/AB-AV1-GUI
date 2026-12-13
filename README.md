@@ -43,7 +43,11 @@ Install [ab-av1 0.11.7](https://github.com/alexheretic/ab-av1/releases/tag/v0.11
 
 Put the executables on PATH or set their absolute paths in Settings. Choose a file, press Enter after typing a path, or move focus to another field to apply the path and recheck the tools in the current session. Use **Recheck tools** in Queue after installing a previously missing executable. The `CRFTY_AB_AV1`, `CRFTY_FFMPEG`, and `CRFTY_FFPROBE` environment overrides take precedence. CRFty opens with the queue and settings available when tools are missing. Starting the queue verifies capabilities before it claims an item.
 
-Open folders in Analysis to discover files without probing them. Scan reads media metadata. Scan, Analyze and Convert target the selection, including hidden rows. Use the arrow for all files. Without a selection, each action targets all files. Use Queue to run, monitor, stop, edit, and retry items. History displays recorded outcomes and imports V2 data through [the History converter](docs/HISTORY_IMPORT.md).
+Open folders in Analysis to discover files without probing them. Scan reads media metadata. Sort by **Saved** to compare how much space each conversion saves. A negative value means the output is larger.
+
+Scan, Analyze and Convert target selected files, including those hidden by a filter. With no selection, they target all files. Use the arrow beside an action to choose all files or just the files matching the filter for one operation. Your selection stays intact. In remote Analysis, the filter covers the current page. **Scan all**, **Analyze all** and **Convert all** include every page.
+
+Use Queue to run, monitor, stop, edit and retry items. If pending conversions replace originals, choose **Review files** in the local Queue to check the affected files before starting. History displays recorded outcomes and imports V2 data through [the History converter](docs/HISTORY_IMPORT.md).
 
 ## Build from source
 

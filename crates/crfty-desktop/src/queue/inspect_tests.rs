@@ -99,7 +99,10 @@ fn queue_inspects_prediction_and_measurement_only_for_the_completed_attempt()
             density.apply(&harness.ctx);
             harness.run();
             harness
-                .get_by_role_and_label(egui::Role::Row, "synthetic-video.mkv, Convert, Converted")
+                .get_by_role_and_label(
+                    egui::Role::Row,
+                    "synthetic-video.mkv, Convert, Converted, Suffix -av1",
+                )
                 .click();
             harness.run();
             for label in [predicted, measured, "Edit and retry…"] {
@@ -117,7 +120,10 @@ fn queue_inspects_prediction_and_measurement_only_for_the_completed_attempt()
                 .ok_or("missing item")?;
             item.state = QueueItemState::Queued;
             harness.run();
-            harness.get_by_role_and_label(egui::Role::Row, "synthetic-video.mkv, Convert, Pending");
+            harness.get_by_role_and_label(
+                egui::Role::Row,
+                "synthetic-video.mkv, Convert, Pending, Suffix -av1",
+            );
             assert!(harness.query_by_label(predicted).is_none());
             assert!(harness.query_by_label(measured).is_none());
         }
@@ -224,6 +230,123 @@ fn queue_offers_cancellation_for_an_assigned_run_and_dismisses_a_stale_confirmat
             harness.run_steps(3);
             assert!(harness.query_by_label("Cancel this file?").is_none());
             assert!(harness.query_by_label("Cancel this file…").is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
+-> Result<(), &'static str> {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        for density in [Density::Standard, Density::Compact] {
+            let mut model = Model::default();
+            model.snapshot.durable.queue = (1..=5)
+                .map(|id| QueueItem {
+                    id: QueueItemId(id),
+                    input: PathBuf::from(format!("batch/synthetic-{id}.mkv")),
+                    operation: if id == 2 {
+                        Operation::Analyze
+                    } else {
+                        Operation::Convert
+                    },
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: if id == 3 {
+                        OutputTarget::Suffix {
+                            suffix: "-av1".to_owned(),
+                        }
+                    } else {
+                        OutputTarget::Replace
+                    },
+                    overwrite: OverwriteDecision::FollowSettings,
+                    state: if id == 1 {
+                        QueueItemState::Finished(ItemOutcome::Incomplete)
+                    } else {
+                        QueueItemState::Queued
+                    },
+                })
+                .collect();
+            let mut view = QueueView::default();
+            view.table.selection.set([2]);
+            let mut actions = Actions::default();
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(780.0, 520.0))
+                .build_ui_state(
+                    |ui, (view, model): &mut (QueueView, Model)| view.show(ui, model, &mut actions),
+                    (view, model),
+                );
+            harness.ctx.set_theme(theme);
+            density.apply(&harness.ctx);
+            harness.run();
+            for label in [
+                "2 pending conversions replace original files.",
+                "Review files",
+                "Start queue",
+            ] {
+                let rect = harness.get_by_label(label).rect();
+                assert!(rect.left() >= 0.0 && rect.right() <= 780.0);
+                assert!(rect.top() >= 0.0 && rect.bottom() <= 520.0);
+            }
+            harness.get_by_label("Review files").click();
+            harness.run_steps(4);
+            harness.key_press(egui::Key::End);
+            harness.run_steps(2);
+            assert_eq!(
+                harness
+                    .state()
+                    .0
+                    .review
+                    .as_ref()
+                    .and_then(|table| table.selection.cursor()),
+                Some(5)
+            );
+            harness
+                .get_by_role_and_label(egui::Role::Row, "batch/synthetic-4.mkv")
+                .click();
+            harness.run_steps(4);
+            harness.get_by_role_and_label(egui::Role::Row, "batch/synthetic-5.mkv");
+            assert_eq!(harness.state().0.table.selection.cursor(), Some(2));
+            let queue = &mut harness.state_mut().1.snapshot.durable.queue;
+            queue.pop();
+            harness.run_steps(3);
+            assert!(harness.query_by_label("batch/synthetic-5.mkv").is_none());
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(3);
+            assert!(harness.state().0.review.is_none());
+            harness.get_by_label("1 pending conversion replaces the original file.");
+            let item = harness
+                .state_mut()
+                .1
+                .snapshot
+                .durable
+                .queue
+                .last_mut()
+                .ok_or("missing replacement")?;
+            item.operation = Operation::Analyze;
+            harness.run();
+            assert!(harness.query_by_label("Review files").is_none());
+
+            let queue = &mut harness.state_mut().1.snapshot.durable.queue;
+            queue.rotate_left(1);
+            queue.last_mut().ok_or("missing finished job")?.state = QueueItemState::Queued;
+            harness.run();
+            harness.get_by_label("Review files").click();
+            harness.run_steps(3);
+            harness.get_by_role_and_label(egui::Role::Row, "batch/synthetic-1.mkv");
+            let item = harness
+                .state_mut()
+                .1
+                .snapshot
+                .durable
+                .queue
+                .last_mut()
+                .ok_or("missing retry")?;
+            item.output_target = OutputTarget::Suffix {
+                suffix: "-av1".to_owned(),
+            };
+            harness.run_steps(3);
+            assert!(harness.query_by_label("Review files").is_none());
+            assert!(harness.query_by_label("Pending replacements").is_none());
         }
     }
     Ok(())

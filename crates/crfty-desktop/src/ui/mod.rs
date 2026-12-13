@@ -1,9 +1,11 @@
+pub(crate) mod controls;
+pub(crate) mod inspector;
 pub(crate) mod keys;
 mod theme;
 
 use eframe::egui::{self, Button, Response, RichText, Ui};
 use fastframe_ui::Table;
-pub(crate) use theme::{Density, metric_size, palette, report_style};
+pub(crate) use theme::{Density, palette};
 
 pub(crate) fn primary(ui: &mut Ui, enabled: bool, label: impl Into<String>, tip: &str) -> Response {
     let button =
@@ -24,6 +26,10 @@ pub(crate) fn secondary(
         .on_disabled_hover_text(tip)
 }
 
+pub(crate) fn filter_width(ui: &Ui) -> f32 {
+    ui.spacing().interact_size.y * 8.5
+}
+
 pub(crate) fn filter_field(
     ui: &mut Ui,
     id: egui::Id,
@@ -36,7 +42,7 @@ pub(crate) fn filter_field(
         .add(
             egui::TextEdit::singleline(text)
                 .id(id)
-                .desired_width(ui.spacing().interact_size.y * 8.5)
+                .desired_width(filter_width(ui))
                 .hint_text(keys::hint(ui, keys::FIND, hint)),
         )
         .accessible_name(name)
@@ -73,7 +79,7 @@ pub(crate) fn table<'a>(ui: &Ui, table: Table<'a>) -> Table<'a> {
 }
 
 #[cfg(debug_assertions)]
-pub(crate) fn gallery(ui: &mut Ui) {
+pub(crate) fn gallery(ui: &mut Ui, state: &mut fastframe_ui::TableState) {
     let p = palette(ui);
     ui.horizontal_wrapped(|ui| {
         section(
@@ -82,30 +88,75 @@ pub(crate) fn gallery(ui: &mut Ui) {
             "Use Theme to compare palettes and densities.",
         )
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         primary(ui, true, "Start queue", "Primary action");
         secondary(ui, true, "Add files…", "Secondary action");
         secondary(ui, false, "Retry", "Select a failed job to retry");
+        controls::SplitButton {
+            label: "Scan selected (2)",
+            tip: "Scan selected files",
+            primary: true,
+            enabled: true,
+            main_enabled: true,
+            menu_label: "Scan options",
+            menu_tip: "Choose scope",
+        }
+        .show(ui, |menu| {
+            menu.item("Scan all (12)");
+        });
     });
-    for (color, label) in [
+    let mut rows = GalleryRows([
         (p.muted, "Pending"),
         (p.active, "Encoding"),
         (p.success, "Completed"),
         (p.warning, "Stale"),
         (p.danger, "Failed"),
-    ] {
-        ui.colored_label(color, label);
-    }
+    ]);
+    let columns = [fastframe_ui::Column::new("status", "Job status").fill()];
+    table(ui, Table::new(state, &columns))
+        .id_salt("gallery-status")
+        .accessibility_label("Sample job states")
+        .max_height(Density::current(ui.ctx()).row_height() * 6. + 2.)
+        .show(ui, &mut rows);
     ui.add(
         eframe::egui::ProgressBar::new(0.62)
             .fill(p.active)
             .show_percentage(),
     );
 }
+
+#[cfg(debug_assertions)]
+struct GalleryRows([(egui::Color32, &'static str); 5]);
+
+#[cfg(debug_assertions)]
+impl fastframe_ui::TableDelegate for GalleryRows {
+    fn row_count(&self) -> usize {
+        self.0.len()
+    }
+    fn row_key(&self, row: usize) -> u64 {
+        row as u64
+    }
+    fn row_label(&self, row: usize) -> Option<String> {
+        self.0.get(row).map(|(_, label)| (*label).to_owned())
+    }
+    fn cell(&mut self, ui: &mut Ui, cell: &fastframe_ui::TableCell<'_>) {
+        if let Some((color, label)) = self.0.get(cell.row) {
+            cell.label(ui, RichText::new(*label).color(*color));
+        }
+    }
+}
+
 pub(crate) fn icon(icon: fastframe_ui::Icon) -> egui::Atom<'static> {
-    egui::Atom::paint(egui::Vec2::splat(16.), move |ui, args| {
+    egui::Atom::paint(egui::Vec2::splat(theme::ICON_SIZE), move |ui, args| {
         icon.paint(ui.painter(), args.rect, args.fallback_text_color);
     })
+}
+
+pub(crate) fn tool_width(ui: &Ui) -> f32 {
+    ui.spacing()
+        .interact_size
+        .y
+        .max(theme::ICON_SIZE + 2. * ui.spacing().button_padding.x)
 }
 
 pub(crate) fn tool(
@@ -142,13 +193,4 @@ pub(crate) fn empty(ui: &mut Ui, symbol: fastframe_ui::Icon, title: &str, detail
         ui.colored_label(p.muted, detail);
         ui.add_space(ui.spacing().item_spacing.y);
     });
-}
-
-pub(crate) fn inspector(ui: &Ui) -> egui::Frame {
-    egui::Frame::group(ui.style())
-        .fill(palette(ui).surface)
-        .outer_margin(egui::Margin {
-            top: 4,
-            ..Default::default()
-        })
 }

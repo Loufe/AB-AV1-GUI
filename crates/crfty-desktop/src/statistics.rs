@@ -107,7 +107,6 @@ impl StatisticsView {
             }
         };
         let bottom = ui.available_rect_before_wrap().bottom();
-        crate::ui::report_style(ui);
         egui::ScrollArea::vertical()
             .id_salt(("statistics", is_imported))
             .show(ui, |ui| {
@@ -441,94 +440,69 @@ fn summary(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool) {
         std::cmp::Ordering::Greater => p.success,
         std::cmp::Ordering::Equal => p.text,
     };
-    let measured = |s: String| {
-        if data.sized_converted_files > 0 {
-            s
-        } else {
-            MISSING.to_owned()
-        }
+    let (saved, sizes) = if data.sized_converted_files > 0 {
+        let amount = signed_bytes(data.total_reduction_bytes);
+        let overall = overall_reduction(data.total_input_bytes, data.total_reduction_bytes);
+        let value = match overall {
+            Some(pct) => format!("{amount}  ({pct:.1}%)"),
+            None => amount,
+        };
+        let sizes = format!(
+            "{} to {}",
+            bytes(data.total_input_bytes),
+            bytes(data.total_output_bytes)
+        );
+        (value, sizes)
+    } else {
+        (MISSING.to_owned(), "No sizes recorded".to_owned())
     };
-    let metrics = [
-        (
-            "Net savings",
-            measured(signed_bytes(data.total_reduction_bytes)),
-            color,
-            "Total input minus output. Larger outputs reduce the savings.",
-        ),
-        (
-            "Overall saved",
-            overall_reduction(data.total_input_bytes, data.total_reduction_bytes)
-                .map_or_else(|| MISSING.to_owned(), |pct| format!("{pct:.1}%")),
-            color,
-            "Net savings divided by total input size. Larger files carry more weight.",
-        ),
-        (
-            "Converted",
-            data.converted_files.to_string(),
-            p.text,
-            "Converted files, including those without recorded sizes.",
-        ),
-        (
-            "Input",
-            measured(bytes(data.total_input_bytes)),
-            p.text,
-            "Original size of conversions with both sizes recorded.",
-        ),
-        (
-            "Output",
-            measured(bytes(data.total_output_bytes)),
-            p.text,
-            "Resulting size for the same conversions as Input.",
-        ),
-        (
-            if imported {
-                "Encode time"
-            } else {
-                "Processing"
-            },
-            if data.total_time_ms > 0 {
+    panel(ui, |ui| {
+        ui.columns(3, |cells| {
+            let [storage, files, time] = cells else { return };
+            metric(
+                storage,
+                "Net savings",
+                egui::RichText::new(saved).color(color),
+                sizes,
+                "Input minus output for conversions with both sizes. The percentage uses total input size.",
+            );
+            metric(
+                files,
+                "Files converted",
+                egui::RichText::new(data.converted_files.to_string()),
+                format!(
+                    "Sizes recorded for {} of {}",
+                    data.sized_converted_files, data.converted_files
+                ),
+                "Includes conversions without recorded sizes.",
+            );
+            let elapsed = if data.total_time_ms > 0 {
                 duration(data.total_time_ms)
             } else {
                 MISSING.to_owned()
-            },
-            p.text,
-            if imported {
-                "Recorded encoding time. V2 exports omit quality search time."
-            } else {
-                "Recorded quality search and encoding time for converted files."
-            },
-        ),
-        (
-            "Throughput",
-            data.gigabytes_per_hour
-                .map_or_else(|| MISSING.to_owned(), |rate| format!("{rate:.2} GB/h")),
-            p.text,
-            if imported {
-                "Input GB per encoding hour for conversions with sizes and encoding time."
-            } else {
-                "Input GB per processing hour for conversions with sizes and encoding time."
-            },
-        ),
-    ];
-    panel(ui, |ui| {
-        let size = crate::ui::metric_size(ui, metrics.len());
-        ui.columns(metrics.len(), |cells| {
-            for (cell, (title, value, color, tip)) in cells.iter_mut().zip(metrics) {
-                cell.colored_label(p.muted, title).on_hover_text(tip);
-                let number = egui::RichText::new(value).color(color);
-                cell.label(number.size(size)).on_hover_text(tip);
-            }
-        });
-        if data.sized_converted_files < data.converted_files {
-            ui.colored_label(
-                p.muted,
-                format!(
-                    "Sizes available for {} of {} conversions",
-                    data.sized_converted_files, data.converted_files
-                ),
+            };
+            let rate = data.gigabytes_per_hour
+                .map_or_else(|| MISSING.to_owned(), |rate| format!("{rate:.2} GB/h"));
+            metric(
+                time,
+                if imported { "Encoding time" } else { "Processing time" },
+                egui::RichText::new(elapsed),
+                format!("Throughput  {rate}"),
+                if imported {
+                    "Input GB per encoding hour. Imported records omit quality search time."
+                } else {
+                    "Input GB per processing hour. Processing includes recorded quality searches and encoding."
+                },
             );
-        }
+        });
     });
+}
+
+fn metric(ui: &mut egui::Ui, title: &str, value: egui::RichText, detail: String, tip: &str) {
+    let muted = palette(ui).muted;
+    ui.colored_label(muted, title).on_hover_text(tip);
+    ui.label(value.heading()).on_hover_text(tip);
+    ui.colored_label(muted, detail).on_hover_text(tip);
 }
 
 fn grid_step(minimum: f64) -> f64 {
@@ -759,14 +733,13 @@ fn distribution(ui: &mut egui::Ui, statistics: &StatisticsPayload, height: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
 
-    #[test]
-    fn switching_sources_keeps_run_and_file_counts_separate() -> Result<(), &'static str> {
+    fn unsized_conversion() -> Result<StatisticsPayload, &'static str> {
         use crfty_core::{
             ImportedFact, ImportedKind, ImportedStatistics, QualityMetric, TranslatedQuality,
             TranslatedSource,
         };
-        use egui_kittest::{Harness, kittest::Queryable};
         let mut totals = ImportedStatistics::new(0);
         totals.add(&ImportedFact {
             source: TranslatedSource {
@@ -788,7 +761,51 @@ mod tests {
                 encode_duration: None,
             },
         });
-        let imported = totals.finish().ok_or("missing statistics")?;
+        totals.finish().ok_or("missing statistics")
+    }
+
+    #[test]
+    fn summary_keeps_savings_and_coverage_aligned_across_resizes() -> Result<(), &'static str> {
+        let mut native = unsized_conversion()?;
+        native.converted_files = 148;
+        native.sized_converted_files = 143;
+        native.total_input_bytes = 120_000_000_000;
+        native.total_output_bytes = 72_000_000_000;
+        native.total_reduction_bytes = 48_000_000_000;
+        native.total_time_ms = 72_000_000;
+        native.gigabytes_per_hour = Some(6.0);
+        let mut view = StatisticsView::default();
+        let data = Statistics {
+            native: Box::new(native),
+            imported: None,
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(780., 520.))
+            .build_ui(|ui| {
+                view.dashboard(ui, Some(&data), true);
+            });
+        for density in [crate::ui::Density::Standard, crate::ui::Density::Compact] {
+            density.apply(&harness.ctx);
+            let mut height = None;
+            for size in [egui::vec2(780., 520.), egui::vec2(3840., 2160.)] {
+                harness.set_size(size).run_steps(3);
+                let savings = harness.get_by_label("48.00 GB  (40.0%)").rect();
+                assert_eq!(*height.get_or_insert(savings.height()), savings.height());
+                let storage = harness.get_by_label("120.00 GB to 72.00 GB").rect();
+                let files = harness.get_by_label("Sizes recorded for 143 of 148").rect();
+                let time = harness.get_by_label("Throughput  6.00 GB/h").rect();
+                assert!(storage.right() < files.left() && files.right() < time.left());
+                assert!(time.right() <= size.x);
+                assert_eq!(storage.top(), files.top());
+                assert_eq!(files.top(), time.top());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn switching_sources_keeps_run_and_file_counts_separate() -> Result<(), &'static str> {
+        let imported = unsized_conversion()?;
         let mut native = imported.clone();
         native.runs.converted = 3;
         let model = Model {
@@ -805,9 +822,13 @@ mod tests {
                 view.show(ui, &model, &mut Actions::default());
             });
         harness.get_by_label("Converted  3");
+        harness.get_by_label("Processing time");
+        harness.get_by_label("No sizes recorded");
         harness.get_by_label("Imported V2 History").click();
         harness.run_steps(3);
         harness.get_by_label("Imported V2 History");
+        harness.get_by_label("Encoding time");
+        harness.get_by_label("Sizes recorded for 0 of 1");
         assert!(harness.query_by_label("Other files").is_none());
         assert!(harness.query_by_label("Recorded runs").is_none());
         harness.get_by_label("Native").click();

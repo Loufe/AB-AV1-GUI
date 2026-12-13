@@ -2,7 +2,7 @@ use crate::{
     app::{Actions, Completion, View, file_dialog},
     display::skip_reason,
     runtime::Model,
-    ui::{palette, primary, secondary},
+    ui::{controls::SplitButton, palette, primary, secondary},
 };
 use crfty_core::{
     AnalysisActivity, AnalysisGeneration, AnalysisQueueExclusion, AnalysisQueueRequest,
@@ -49,6 +49,7 @@ pub(super) fn choose(ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
 
 pub(crate) struct Scope<'a> {
     pub selected: &'a [AnalysisRowId],
+    pub filtered_files: Option<&'a [AnalysisRowId]>,
     pub total: usize,
     pub has_selection: bool,
 }
@@ -69,40 +70,46 @@ impl Scope<'_> {
             all.clone()
         };
         let enabled = enabled && self.total > 0;
-        let can_default = enabled && (!self.has_selection || !self.selected.is_empty());
+        let visible = self.filtered_files.filter(|ids| !ids.is_empty());
         let mut result = None;
-        ui.push_id(verb, |ui| {
-            let gap = ui.spacing().item_spacing.x;
-            ui.spacing_mut().item_spacing.x = gap / 4.0;
-            let button = if primary_action {
-                primary(ui, can_default, label, tip)
-            } else {
-                secondary(ui, can_default, label, tip)
-            };
-            if button.clicked() {
-                result = Some(if self.has_selection {
-                    AnalysisSelection::Selected {
-                        row_ids: self.selected.to_vec(),
-                    }
-                } else {
-                    AnalysisSelection::AllFiles
-                });
+        let clicked = if self.has_selection || visible.is_some() {
+            SplitButton {
+                label: &label,
+                tip,
+                primary: primary_action,
+                enabled,
+                main_enabled: !self.has_selection || !self.selected.is_empty(),
+                menu_label: &format!("{verb} options"),
+                menu_tip: "Choose files for this action only.",
             }
-            if self.has_selection {
-                let menu = ui
-                    .add_enabled(enabled, egui::Button::new(crate::ui::chevron()))
-                    .accessible_name(format!("{verb} options"))
-                    .on_hover_text("Include every file, even those hidden by the filter.");
-                if enabled {
-                    egui::Popup::menu(&menu).show(|ui| {
-                        if ui.button(all).clicked() {
-                            result = Some(AnalysisSelection::AllFiles);
-                            ui.close();
-                        }
+            .show(ui, |menu| {
+                if let Some(ids) = visible
+                    && menu
+                        .item(format!("{verb} visible ({})", ids.len()))
+                        .clicked()
+                {
+                    result = Some(AnalysisSelection::Selected {
+                        row_ids: ids.to_vec(),
                     });
                 }
-            }
-        });
+                if self.has_selection && menu.item(all).clicked() {
+                    result = Some(AnalysisSelection::AllFiles);
+                }
+            })
+        } else if primary_action {
+            primary(ui, enabled, label, tip).clicked()
+        } else {
+            secondary(ui, enabled, label, tip).clicked()
+        };
+        if clicked {
+            return Some(if self.has_selection {
+                AnalysisSelection::Selected {
+                    row_ids: self.selected.to_vec(),
+                }
+            } else {
+                AnalysisSelection::AllFiles
+            });
+        }
         result
     }
 }
@@ -221,12 +228,45 @@ fn enqueue(ui: &egui::Ui, actions: &mut Actions, request: AnalysisQueueRequest) 
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
     #[test]
-    fn all_files_is_a_one_off_override_for_the_current_selection() {
+    fn visible_override_preserves_all_files_default_without_selection() {
+        let mut harness = Harness::builder().build_ui_state(
+            |ui, result: &mut Option<AnalysisSelection>| {
+                let scope = Scope {
+                    selected: &[],
+                    filtered_files: Some(&[AnalysisRowId(9)]),
+                    total: 42,
+                    has_selection: false,
+                };
+                if let Some(selection) = scope.action(ui, "Convert", true, true, "Queue files") {
+                    *result = Some(selection);
+                }
+            },
+            None,
+        );
+        harness.get_by_label("Convert options").click();
+        harness.run_steps(3);
+        harness.get_by_label("Convert visible (1)").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state(),
+            &Some(AnalysisSelection::Selected {
+                row_ids: vec![AnalysisRowId(9)]
+            })
+        );
+        harness.get_by_label("Convert all (42)").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state(), &Some(AnalysisSelection::AllFiles));
+    }
+
+    #[test]
+    fn all_and_visible_apply_once_without_changing_the_selection() {
         let mut harness = Harness::builder().build_ui_state(
             |ui, result: &mut Option<AnalysisSelection>| {
                 let scope = Scope {
                     selected: &[AnalysisRowId(3)],
+                    filtered_files: Some(&[AnalysisRowId(7), AnalysisRowId(9)]),
                     total: 42,
                     has_selection: true,
                 };
@@ -243,6 +283,16 @@ mod tests {
         harness.get_by_label("Scan all (42)").click();
         harness.run_steps(3);
         assert_eq!(harness.state(), &Some(AnalysisSelection::AllFiles));
+        harness.get_by_label("Scan options").click();
+        harness.run_steps(3);
+        harness.get_by_label("Scan visible (2)").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state(),
+            &Some(AnalysisSelection::Selected {
+                row_ids: vec![AnalysisRowId(7), AnalysisRowId(9)]
+            })
+        );
         harness.get_by_label("Scan selected (1)").click();
         harness.run_steps(3);
         assert_eq!(

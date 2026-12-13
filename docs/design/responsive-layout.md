@@ -1,6 +1,6 @@
 # Responsive layout
 
-**Proposal.** Use extra space to show useful comparisons and details. The [design guide](../../DESIGN.md) covers current conventions.
+Queue, Analysis and History use the [shared inspector](../../crates/crfty-desktop/src/ui/inspector.rs) to place details beside or below the table. The sketches also include proposed layouts for the other views. The [design guide](../../DESIGN.md) covers current conventions.
 
 ## Layout rules
 
@@ -24,7 +24,7 @@ Keep the table wide enough to identify files and compare results before opening 
 
 ## Statistics
 
-Lead with net savings, quality and processing time. Give the savings trend a full row when height permits. On wider windows, place related comparisons beside it. Keep dates informational.
+Group net savings, file counts and timing in the summary. Keep quality results and codec shares available as text. Give the savings trend a full row when height permits. On wider windows, place related comparisons beside it. Keep dates informational.
 
 The [statistics payload](../../crates/crfty-core/src/projection.rs) already supplies run totals, codec counts and reduction bins. VMAF and CRF histograms need distributions from the engine. Savings by codec or resolution need paired input and output sizes grouped by source. Show the number of qualifying files for each comparison.
 
