@@ -30,7 +30,11 @@ pub(crate) fn serve() -> Result<ExitCode, String> {
     let result = Host::start(connection).and_then(|host| {
         let host = Arc::new(host);
         let handler = Arc::clone(&host);
-        let serving = crfty_network::serve(profile, &stop, move |request| handler.handle(request));
+        let serving = crfty_network::serve(
+            profile,
+            || stop.load(Ordering::Relaxed) != 0 || host.is_finished(),
+            move |request| handler.handle(request),
+        );
         let shutdown = Arc::try_unwrap(host)
             .map_err(|_| "Controller requests still active at shutdown".to_owned())
             .and_then(Host::shutdown);

@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener as Listener, TcpStream as Stream},
@@ -27,13 +28,18 @@ fn authenticate_and_bound_requests_before_dispatch() -> TestResult {
         thread::spawn(move || {
             runtime()?.block_on(async {
                 let listener = TcpListener::from_std(listener).map_err(|e| e.to_string())?;
-                listen(listener, profile.authorization, &stop, move |request| {
-                    calls.fetch_add(1, Ordering::Relaxed);
-                    match request {
-                        wire::Request::Drain => wire::Response::Accepted,
-                        _ => wire::Response::Rejected,
-                    }
-                })
+                listen(
+                    listener,
+                    profile.authorization,
+                    || stop.load(Ordering::Relaxed) != 0,
+                    move |request| {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        match request {
+                            wire::Request::Drain => wire::Response::Accepted,
+                            _ => wire::Response::Rejected,
+                        }
+                    },
+                )
                 .await
             })
         })

@@ -36,7 +36,7 @@ struct Call {
 pub struct Host {
     requests: mpsc::SyncSender<Call>,
     stopping: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<Result<(), String>>>,
 }
 
 impl Host {
@@ -63,6 +63,10 @@ impl Host {
         received.recv().unwrap_or(Response::Unknown)
     }
 
+    pub fn is_finished(&self) -> bool {
+        self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     pub fn shutdown(mut self) -> Result<(), String> {
         self.stop_and_join()
     }
@@ -72,7 +76,7 @@ impl Host {
         if let Some(worker) = self.worker.take() {
             worker
                 .join()
-                .map_err(|_| "Server queue view panicked".to_owned())?;
+                .map_err(|_| "Server queue view panicked".to_owned())??;
         }
         Ok(())
     }
@@ -86,10 +90,17 @@ impl Drop for Host {
     }
 }
 
-fn serve(mut connection: EngineConnection, calls: mpsc::Receiver<Call>, stopping: &AtomicBool) {
+fn serve(
+    mut connection: EngineConnection,
+    calls: mpsc::Receiver<Call>,
+    stopping: &AtomicBool,
+) -> Result<(), String> {
     let mut model = ReadModel::default();
     while !stopping.load(Ordering::Relaxed) {
         model.pump(&mut connection);
+        if model.health == Health::Unavailable {
+            return Err("Server lost the engine connection".to_owned());
+        }
         match calls.recv_timeout(POLL_INTERVAL) {
             Ok(call) => {
                 model.pump(&mut connection);
@@ -106,6 +117,7 @@ fn serve(mut connection: EngineConnection, calls: mpsc::Receiver<Call>, stopping
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+    Ok(())
 }
 
 struct ReadModel {
@@ -420,6 +432,28 @@ mod tests {
         assert!(!json.contains("engine-secret"));
         assert!(!json.contains("claim_id"));
         assert!(!json.contains("run_id"));
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_engine_loss_stops_the_service() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let (owner, connection) = EngineRuntime::start(EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+            execution: ExecutionSettings::default(),
+        })?
+        .into_parts();
+        let host = Host::start(connection)?;
+        await_view(&host, |page| page.health == Health::Ready)?;
+        owner.shutdown()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !host.is_finished() && Instant::now() < deadline {
+            thread::sleep(POLL_INTERVAL);
+        }
+        assert!(host.is_finished());
+        assert!(host.shutdown().is_err());
         Ok(())
     }
 

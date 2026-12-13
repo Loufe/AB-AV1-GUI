@@ -156,13 +156,7 @@ fn identify(
     if parent.as_os_str().is_empty() {
         parent = Path::new(".");
     }
-    let name = path.file_name().ok_or_else(invalid)?;
-    #[cfg(windows)]
-    let name = name
-        .to_str()
-        .ok_or_else(invalid)?
-        .trim_end_matches(['.', ' '])
-        .to_uppercase();
+    let mut name = PathBuf::from(path.file_name().ok_or_else(invalid)?);
     let object = match destructive_identity(path) {
         Ok(identity) => Some(identity.file_id),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -175,13 +169,38 @@ fn identify(
         }
         Err(error) => return Err(error),
     };
-    let parent = if let Some(id) = parents.get(parent) {
-        id.clone()
-    } else {
-        let id = destructive_identity(parent)?.file_id;
-        parents.insert(parent.to_owned(), id.clone());
-        id
+    // A queued library can be offline. Anchor a demonstrably absent
+    // subtree at its nearest existing ancestor, preserving directory aliases.
+    let parent = loop {
+        if let Some(id) = parents.get(parent) {
+            break id.clone();
+        }
+        match destructive_identity(parent) {
+            Ok(identity) => {
+                parents.insert(parent.to_owned(), identity.file_id.clone());
+                break identity.file_id;
+            }
+            Err(error) if object.is_none() && error.kind() == io::ErrorKind::NotFound => {
+                match std::fs::symlink_metadata(parent) {
+                    Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+                    Err(other) => return Err(other),
+                    Ok(_) => return Err(error),
+                }
+                name = Path::new(parent.file_name().ok_or_else(invalid)?).join(name);
+                parent = parent.parent().ok_or_else(invalid)?;
+                if parent.as_os_str().is_empty() {
+                    parent = Path::new(".");
+                }
+            }
+            Err(error) => return Err(error),
+        }
     };
+    #[cfg(windows)]
+    let name = name
+        .to_str()
+        .ok_or_else(invalid)?
+        .trim_end_matches(['.', ' '])
+        .to_uppercase();
     Ok(ResourceIdentity {
         parent,
         name: name.into(),
@@ -214,6 +233,17 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn offline_subtree_has_a_distinct_identity_from_a_sibling_output() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let missing = identify(&folder.path().join("offline/series/episode.mkv"))?;
+        let sibling = identify(&folder.path().join("episode.mkv"))?;
+        assert_eq!(missing.parent, sibling.parent);
+        assert_ne!(missing.name, sibling.name);
+        assert!(missing.object.is_none());
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn directory_symlink_identifies_one_vacant_entry_and_dangling_links_fail_closed()
@@ -226,6 +256,11 @@ mod tests {
         assert_eq!(identify(&target)?, identify(&alias.join("output.mkv"))?);
         symlink(folder.path().join("missing.mkv"), &target)?;
         assert!(identify(&target).is_err());
+        assert!(identify(&target.join("nested/input.mkv")).is_err());
+        assert_eq!(
+            identify(&alias.join("missing/input.mkv"))?,
+            identify(&folder.path().join("missing/input.mkv"))?
+        );
         Ok(())
     }
 }

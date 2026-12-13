@@ -97,6 +97,12 @@ fn main() -> std::process::ExitCode {
         Ok(status) => status,
         Err(error) => {
             eprintln!("CRFty: {error}");
+            #[cfg(all(windows, not(debug_assertions)))]
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("CRFty could not start")
+                .set_description(error)
+                .show();
             std::process::ExitCode::FAILURE
         }
     }

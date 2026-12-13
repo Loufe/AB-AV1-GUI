@@ -1,15 +1,7 @@
 //! Each HTTP/1 connection carries one controller exchange. There is no
 //! connection pool, environment proxy, redirect or automatic request retry.
 
-use std::{
-    convert::Infallible,
-    fmt,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+use std::{convert::Infallible, fmt, sync::Arc, time::Duration};
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -181,7 +173,7 @@ async fn read_response(
 /// engine state. The runtime joins blocking callbacks before releasing it.
 pub fn serve(
     profile: Profile,
-    stop: &AtomicUsize,
+    stop: impl Fn() -> bool,
     handle: impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static,
 ) -> Result<(), String> {
     runtime()?.block_on(async {
@@ -195,12 +187,12 @@ pub fn serve(
 async fn listen(
     listener: TcpListener,
     authorization: HeaderValue,
-    stop: &AtomicUsize,
+    stop: impl Fn() -> bool,
     handle: impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static,
 ) -> Result<(), String> {
     let handle = Arc::new(handle);
     let mut connections = JoinSet::new();
-    while stop.load(Ordering::Relaxed) == 0 {
+    while !stop() {
         while let Some(result) = connections.try_join_next() {
             if result.is_err() {
                 tracing::warn!("Controller connection task failed");
