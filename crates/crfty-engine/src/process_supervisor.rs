@@ -7,6 +7,7 @@
 
 use std::{
     collections::VecDeque,
+    ffi::OsStr,
     io::Read,
     process::{Command, ExitStatus, Stdio},
     thread,
@@ -51,7 +52,7 @@ impl ProcessLimits {
     }
 }
 
-/// A bounded capture with the total number of bytes observed on its pipe.
+/// A bounded capture with the total number of bytes available after redaction.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BoundedOutput {
     bytes: Vec<u8>,
@@ -75,28 +76,46 @@ impl BoundedOutput {
     }
 }
 
-pub(crate) struct BoundedTail {
+struct BoundedTail {
     bytes: VecDeque<u8>,
     limit: usize,
+    total_bytes: usize,
 }
 
 impl BoundedTail {
-    pub(crate) fn new(limit: usize) -> Self {
+    fn new(limit: usize) -> Self {
         Self {
             bytes: VecDeque::with_capacity(limit.min(READ_BUFFER_BYTES)),
             limit,
+            total_bytes: 0,
         }
     }
 
-    pub(crate) fn extend(&mut self, bytes: &[u8]) {
+    fn extend(&mut self, bytes: &[u8]) {
+        self.total_bytes = self.total_bytes.saturating_add(bytes.len());
         let retained = bytes.len().min(self.limit);
         let discard = self.bytes.len().saturating_sub(self.limit - retained);
         self.bytes.drain(..discard);
         self.bytes.extend(bytes.iter().skip(bytes.len() - retained));
     }
 
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.bytes.into()
+    fn finish(self) -> BoundedOutput {
+        BoundedOutput {
+            bytes: self.bytes.into(),
+            total_bytes: self.total_bytes,
+        }
+    }
+}
+
+pub(crate) fn native_diagnostic_bytes(value: &OsStr) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        value.as_bytes().to_vec()
+    }
+    #[cfg(windows)]
+    {
+        value.to_string_lossy().as_bytes().to_vec()
     }
 }
 
@@ -501,13 +520,11 @@ fn read_tail_redacted(
 ) -> ReaderResult {
     let mut redactor = redact::Redactor::new(redactions);
     let mut output = BoundedTail::new(limit);
-    let mut total_bytes = 0_usize;
     let mut buffer = [0_u8; READ_BUFFER_BYTES];
     loop {
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(count) => {
-                total_bytes = total_bytes.saturating_add(count);
                 if let Some(chunk) = buffer.get(..count) {
                     output.extend(&redactor.push(chunk, false));
                 }
@@ -515,10 +532,7 @@ fn read_tail_redacted(
             Err(error) => {
                 stop.cancel();
                 return ReaderResult {
-                    output: BoundedOutput {
-                        bytes: output.into_bytes(),
-                        total_bytes,
-                    },
+                    output: output.finish(),
                     failure: Some(failure(ProcessFailureStage::ReadStderr, error)),
                 };
             }
@@ -526,10 +540,7 @@ fn read_tail_redacted(
     }
     output.extend(&redactor.push(&[], true));
     ReaderResult {
-        output: BoundedOutput {
-            bytes: output.into_bytes(),
-            total_bytes,
-        },
+        output: output.finish(),
         failure: None,
     }
 }

@@ -324,6 +324,9 @@ impl Libraries {
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<crate::scan::VideoDirectory>, crate::scan::DirectoryReadError> {
         use crate::scan::{DirectoryReadError::Unreadable, VideoDirectory, VideoEntry};
+        if cancelled() {
+            return Ok(None);
+        }
         let role = LibraryRole::Input;
         let handle = self
             .root(path, Some(role))
@@ -331,7 +334,10 @@ impl Libraries {
             .map_err(Unreadable)?;
         directory_access(&handle, false).map_err(Unreadable)?;
         let children =
-            Self::children(&handle, path, role, extensions, cancelled).map_err(Unreadable)?;
+            Self::children(&handle, path, role, extensions, &cancelled).map_err(Unreadable)?;
+        if cancelled() {
+            return Ok(None);
+        }
         let mut entries: Vec<_> = children
             .into_iter()
             .map(|entry| VideoEntry {
@@ -340,7 +346,7 @@ impl Libraries {
             })
             .collect();
         entries.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(Some(VideoDirectory {
+        Ok((!cancelled()).then_some(VideoDirectory {
             entries,
             errors: None,
         }))
@@ -479,6 +485,29 @@ mod tests {
     use std::{os::unix::fs::symlink, process::Command};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn cancelled_library_discovery_discards_the_directory_snapshot() -> TestResult {
+        use std::cell::Cell;
+
+        let fixture = tempfile::tempdir()?;
+        let input = fixture.path().join("input");
+        let output = fixture.path().join("output");
+        fs::create_dir(&input)?;
+        fs::create_dir(&output)?;
+        fs::write(input.join("movie.mkv"), b"fixture")?;
+        let libraries = Libraries::restricted(
+            [("Input".into(), input.clone())].into(),
+            [("Output".into(), output)].into(),
+        )?;
+        let extensions = [VideoExtension::Mkv].into();
+        let checked = Cell::new(false);
+        let cancelled = libraries.analysis_directory(&input, &extensions, || checked.replace(true));
+        assert!(matches!(cancelled, Ok(None)));
+        let cancelled = libraries.analysis_directory(&input.join("missing"), &extensions, || true);
+        assert!(matches!(cancelled, Ok(None)));
+        Ok(())
+    }
 
     #[test]
     fn reject_aliases_and_escape_before_creating_directories() -> TestResult {

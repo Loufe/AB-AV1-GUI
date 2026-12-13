@@ -31,6 +31,35 @@ const MINIMUM_OUTPUT_BYTES: u64 = 1024;
 static ENGINE_TEST_GATE: Mutex<()> = Mutex::new(());
 
 #[test]
+fn a_size_change_during_probe_rejects_the_observation() -> std::io::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let inspector = MediaInspector::new(copy_as_tool(fixture.path(), "ffprobe"));
+    let input = fixture.path().join("grow-during-probe.mkv");
+    fs::write(&input, b"video")?;
+    assert!(matches!(
+        inspector.observe(&input, &CancellationSource::new().token()),
+        Err(MediaError::ChangedAfterProbe)
+    ));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_hard_link_during_probe_preserves_the_observation() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = tempfile::tempdir()?;
+    let inspector = MediaInspector::new(copy_as_tool(fixture.path(), "ffprobe"));
+    let input = fixture.path().join("link-during-probe.mkv");
+    fs::write(&input, b"video")?;
+    let observed = inspector.observe(&input, &CancellationSource::new().token())?;
+    assert!(input.with_extension("link").try_exists()?);
+    let current = crfty_engine::media::source_observation(&input)?;
+    assert_eq!(observed.binding.identity, current.destructive);
+    assert_eq!(observed.changed_ns, current.changed_ns);
+    Ok(())
+}
+
+#[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn hung_probe_ends_at_the_deadline_with_its_descendants_dead() {
     let fixture = tempfile::tempdir().expect("fixture directory");
@@ -148,10 +177,10 @@ fn rejected_probe_carries_the_tool_diagnostic() {
     let MediaError::Rejected { diagnostic } = &error else {
         panic!("expected a typed rejection: {error}");
     };
-    assert!(
-        String::from_utf8_lossy(diagnostic.as_bytes()).contains("fixture rejected"),
-        "diagnostic must carry the tool's stderr"
-    );
+    let text = String::from_utf8_lossy(diagnostic.as_bytes());
+    assert!(text.contains("fixture rejected [input]"));
+    assert!(!text.contains("reject-secret.mkv"));
+    assert!(!diagnostic.was_truncated());
     assert!(error.diagnostic().is_some());
     assert!(!error.is_cancelled());
 }

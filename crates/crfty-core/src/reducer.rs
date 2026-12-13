@@ -13,9 +13,9 @@ use crate::{
     OutputTarget, OverwriteDecision, PathHash, PhaseSpan, QueueItem, QueueItemId, QueueItemState,
     ReservedJob, RunId, ScanFacts, SessionAggregates, SessionState, Settings, SkipReason,
     StatisticsPayload, Telemetry, ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis,
-    VideoMeta, apply_analysis_mutation, begin_analysis_generation, compose_execution,
-    decide_freshness, evaluate_enqueue, fold_config, project_row_status, refresh_analysis_rows,
-    refresh_scope, select_job_action, statistics, validate_analysis_mutation,
+    VideoMeta, begin_analysis_generation, compose_execution, decide_freshness, evaluate_enqueue,
+    fold_analysis, fold_config, project_row_status, refresh_analysis_rows, refresh_scope,
+    select_job_action, statistics, validate_analysis_mutation,
 };
 
 /// Sanity bound for a requester-supplied UTC offset: one day in minutes.
@@ -100,6 +100,24 @@ pub struct QueueItemEdit {
     pub intent: Option<AnalysisIntent>,
     pub output_target: Option<OutputTarget>,
     pub overwrite: Option<OverwriteDecision>,
+}
+
+impl QueueItemEdit {
+    fn resolve(
+        self,
+        item: &QueueItem,
+    ) -> Result<(Operation, AnalysisIntent, OutputTarget, OverwriteDecision), &'static str> {
+        let output_target = self
+            .output_target
+            .unwrap_or_else(|| item.output_target.clone());
+        output_target.validate()?;
+        Ok((
+            self.operation.unwrap_or(item.operation),
+            self.intent.unwrap_or(item.intent),
+            output_target,
+            self.overwrite.unwrap_or(item.overwrite),
+        ))
+    }
 }
 
 /// One add request inside [`QueueCommand::AddMany`]. The enqueue facts
@@ -573,10 +591,7 @@ pub fn apply_with_resources(
     }
     for delta in &applied.ephemeral {
         match delta {
-            EphemeralDelta::Analysis(delta) => {
-                let result = apply_analysis_mutation(&mut state.analysis, delta);
-                debug_assert!(result.is_ok());
-            }
+            EphemeralDelta::Analysis(delta) => fold_analysis(&mut state.analysis, delta),
             EphemeralDelta::SessionChanged(session) => state.session = session.clone(),
             EphemeralDelta::SessionAggregates(aggregates) => state.aggregates = *aggregates,
             EphemeralDelta::Telemetry(telemetry) => {
@@ -644,7 +659,7 @@ fn apply_analysis_command(
             generation,
             row_id,
             observation,
-        } => observe_analysis_file(state, generation, row_id, *observation),
+        } => observe_analysis_file(state, generation, row_id, observation),
         other => apply_analysis_state_command(state, other),
     }
 }
@@ -703,14 +718,22 @@ fn apply_analysis_state_command(
             row_id,
             failure,
         } => {
-            let row = match analysis_file_with_failure(state, generation, row_id, failure) {
-                Ok(row) => row,
-                Err(reason) => return rejected(reason),
-            };
-            AnalysisDelta::RowsUpserted {
-                generation,
-                rows: vec![row],
+            let (row, scan) = basic_scan_file(state, generation, row_id)?;
+            let mut scan = scan.clone();
+            match &mut scan {
+                AnalysisFileScan::Scanned {
+                    refresh_failure, ..
+                }
+                | AnalysisFileScan::SettledOutput {
+                    refresh_failure, ..
+                } => {
+                    *refresh_failure = Some(Box::new(failure));
+                }
+                AnalysisFileScan::Discovered | AnalysisFileScan::Failed { .. } => {
+                    scan = AnalysisFileScan::Failed { failure };
+                }
             }
+            scan_row_delta(generation, row, scan)
         }
         AnalysisCommand::Enqueue { .. }
         | AnalysisCommand::InspectFile { .. }
@@ -733,9 +756,7 @@ fn inspect_analysis_file(
     current: CurrentFileIdentity,
     timestamp_reliability: crate::TimestampReliability,
 ) -> Result<Applied, Rejection> {
-    if let Err(reason) = validate_analysis_file(state, generation, row_id) {
-        return rejected(reason);
-    }
+    let (row, _) = basic_scan_file(state, generation, row_id)?;
     let settled = match &current {
         CurrentFileIdentity::Present(identity) => {
             settled_output_match(state, |artifact| artifact.destructive == *identity)
@@ -764,13 +785,11 @@ fn inspect_analysis_file(
                 .records
                 .get(&output_content_key)
                 .map(|record| record.metadata.clone());
-            upsert_scanned_row(
-                state,
+            Ok(complete_scan(
                 generation,
-                row_id,
+                row,
                 settled_output_scan(state, source_content_key, output_content_key, metadata),
-                Vec::new(),
-            )
+            ))
         }
         FreshnessDecision::ReuseObservation => {
             let Some(binding) = binding else {
@@ -779,13 +798,11 @@ fn inspect_analysis_file(
             let Some(record) = state.durable.records.get(&binding.content_key) else {
                 return Ok(basic_scan_reply(BasicScanDisposition::Observe));
             };
-            upsert_scanned_row(
-                state,
+            Ok(complete_scan(
                 generation,
-                row_id,
+                row,
                 scanned_scan(state, binding.content_key.clone(), record.metadata.clone()),
-                Vec::new(),
-            )
+            ))
         }
     }
 }
@@ -794,31 +811,13 @@ fn observe_analysis_file(
     state: &AppState,
     generation: crate::AnalysisGenerationId,
     row_id: crate::AnalysisRowId,
-    observation: MediaObservation,
+    observation: Box<MediaObservation>,
 ) -> Result<Applied, Rejection> {
-    if let Err(reason) = validate_analysis_file(state, generation, row_id) {
-        return rejected(reason);
-    }
+    let (row, _) = basic_scan_file(state, generation, row_id)?;
     let settled = settled_output_match(state, |artifact| {
         artifact.content_key == observation.binding.content_key
             && artifact.destructive == observation.binding.identity
     });
-    let path_changed = state
-        .durable
-        .paths
-        .get(&observation.path_hash)
-        .is_none_or(|binding| binding != &observation.binding);
-    let record_changed = state
-        .durable
-        .records
-        .get(&observation.binding.content_key)
-        .is_none_or(|record| record.metadata != observation.metadata);
-    let mut durable = Vec::new();
-    if path_changed || record_changed {
-        durable.push(DurableDelta::MediaObserved {
-            observation: Box::new(observation.clone()),
-        });
-    }
     let scan = settled.map_or_else(
         || {
             scanned_scan(
@@ -836,7 +835,25 @@ fn observe_analysis_file(
             )
         },
     );
-    upsert_scanned_row(state, generation, row_id, scan, durable)
+    let mut applied = complete_scan(generation, row, scan);
+    applied
+        .durable
+        .extend(media_observation_delta(state, observation));
+    Ok(applied)
+}
+
+fn media_observation_delta(
+    state: &AppState,
+    observation: Box<MediaObservation>,
+) -> Option<DurableDelta> {
+    let path_changed =
+        state.durable.paths.get(&observation.path_hash) != Some(&observation.binding);
+    let metadata_changed = state
+        .durable
+        .records
+        .get(&observation.binding.content_key)
+        .is_none_or(|record| record.metadata != observation.metadata);
+    (path_changed || metadata_changed).then_some(DurableDelta::MediaObserved { observation })
 }
 
 /// The status projected here reads the state before this command's durable
@@ -891,132 +908,57 @@ fn basic_scan_reply(disposition: BasicScanDisposition) -> Applied {
     applied
 }
 
-fn upsert_scanned_row(
-    state: &AppState,
+fn complete_scan(
     generation: crate::AnalysisGenerationId,
-    row_id: crate::AnalysisRowId,
+    row: &AnalysisRow,
     scan: AnalysisFileScan,
-    durable: Vec<DurableDelta>,
-) -> Result<Applied, Rejection> {
-    let row = match analysis_file_with_scan(state, generation, row_id, scan) {
-        Ok(row) => row,
-        Err(reason) => return rejected(reason),
-    };
-    let delta = AnalysisDelta::RowsUpserted {
-        generation,
-        rows: vec![row],
-    };
-    if let Err(error) = validate_analysis_mutation(&state.analysis, &delta) {
-        return rejected(format!("Analysis mutation rejected: {error:?}"));
-    }
+) -> Applied {
     let mut applied = basic_scan_reply(BasicScanDisposition::Complete);
-    applied.durable = durable;
-    applied.ephemeral.push(EphemeralDelta::Analysis(delta));
-    Ok(applied)
+    applied
+        .ephemeral
+        .push(EphemeralDelta::Analysis(scan_row_delta(
+            generation, row, scan,
+        )));
+    applied
 }
 
-fn validate_analysis_file(
+fn scan_row_delta(
+    generation: crate::AnalysisGenerationId,
+    row: &AnalysisRow,
+    scan: AnalysisFileScan,
+) -> AnalysisDelta {
+    AnalysisDelta::RowsUpserted {
+        generation,
+        rows: vec![row.with_scan(scan)],
+    }
+}
+
+fn basic_scan_file(
     state: &AppState,
     generation: crate::AnalysisGenerationId,
     row_id: crate::AnalysisRowId,
-) -> Result<(), &'static str> {
+) -> Result<(&AnalysisRow, &AnalysisFileScan), Rejection> {
     let current = state
         .analysis
         .current
         .as_ref()
-        .ok_or("no Analysis generation exists")?;
+        .ok_or_else(|| Rejection::new("no Analysis generation exists"))?;
     if current.id != generation {
-        return Err("Basic Scan names a stale Analysis generation");
+        return Err(Rejection::new(
+            "Basic Scan names a stale Analysis generation",
+        ));
     }
     if current.activity != AnalysisActivity::BasicScanning {
-        return Err("Analysis generation is not Basic Scanning");
+        return Err(Rejection::new("Analysis generation is not Basic Scanning"));
     }
     let row = current
         .rows
         .get(&row_id)
-        .ok_or("Basic Scan row does not exist")?;
-    if !matches!(row.entry, AnalysisRowEntry::File { .. }) {
-        return Err("Basic Scan row is not a file");
-    }
-    Ok(())
-}
-
-fn analysis_file_with_scan(
-    state: &AppState,
-    generation: crate::AnalysisGenerationId,
-    row_id: crate::AnalysisRowId,
-    scan: AnalysisFileScan,
-) -> Result<AnalysisRow, &'static str> {
-    validate_analysis_file(state, generation, row_id)?;
-    let current = state
-        .analysis
-        .current
-        .as_ref()
-        .ok_or("no Analysis generation exists")?;
-    let mut row = current
-        .rows
-        .get(&row_id)
-        .cloned()
-        .ok_or("Basic Scan row does not exist")?;
-    row.entry = AnalysisRowEntry::File { scan };
-    Ok(row)
-}
-
-fn analysis_file_with_failure(
-    state: &AppState,
-    generation: crate::AnalysisGenerationId,
-    row_id: crate::AnalysisRowId,
-    failure: crate::AnalysisScanFailure,
-) -> Result<AnalysisRow, &'static str> {
-    validate_analysis_file(state, generation, row_id)?;
-    let current = state
-        .analysis
-        .current
-        .as_ref()
-        .ok_or("no Analysis generation exists")?;
-    let mut row = current
-        .rows
-        .get(&row_id)
-        .cloned()
-        .ok_or("Basic Scan row does not exist")?;
-    let scan = match row.entry {
-        AnalysisRowEntry::File {
-            scan:
-                AnalysisFileScan::Scanned {
-                    content_key,
-                    metadata,
-                    status,
-                    ..
-                },
-        } => AnalysisFileScan::Scanned {
-            content_key,
-            metadata,
-            refresh_failure: Some(Box::new(failure)),
-            status,
-        },
-        AnalysisRowEntry::File {
-            scan:
-                AnalysisFileScan::SettledOutput {
-                    source_content_key,
-                    output_content_key,
-                    metadata,
-                    status,
-                    ..
-                },
-        } => AnalysisFileScan::SettledOutput {
-            source_content_key,
-            output_content_key,
-            metadata,
-            refresh_failure: Some(Box::new(failure)),
-            status,
-        },
-        AnalysisRowEntry::File {
-            scan: AnalysisFileScan::Discovered | AnalysisFileScan::Failed { .. },
-        } => AnalysisFileScan::Failed { failure },
-        AnalysisRowEntry::Folder { .. } => return Err("Basic Scan row is not a file"),
+        .ok_or_else(|| Rejection::new("Basic Scan row does not exist"))?;
+    let AnalysisRowEntry::File { scan } = &row.entry else {
+        return Err(Rejection::new("Basic Scan row is not a file"));
     };
-    row.entry = AnalysisRowEntry::File { scan };
-    Ok(row)
+    Ok((row, scan))
 }
 
 fn settled_output_match(
@@ -1209,16 +1151,10 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             if !matches!(item.state, QueueItemState::Finished(_)) {
                 return rejected("only finished items can be retried");
             }
-            let patch = patch.unwrap_or_default();
-            let operation = patch.operation.unwrap_or(item.operation);
-            let intent = patch.intent.unwrap_or(item.intent);
-            let output_target = patch
-                .output_target
-                .unwrap_or_else(|| item.output_target.clone());
-            if let Err(reason) = output_target.validate() {
-                return rejected(reason);
-            }
-            let overwrite = patch.overwrite.unwrap_or(item.overwrite);
+            let (operation, intent, output_target, overwrite) = patch
+                .unwrap_or_default()
+                .resolve(item)
+                .map_err(Rejection::new)?;
             let mut applied = Applied::accepted();
             applied.durable.push(DurableDelta::QueueRetried {
                 item_id,
@@ -1239,15 +1175,8 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             if !matches!(item.state, QueueItemState::Queued) {
                 return rejected("only queued items can be edited");
             }
-            let operation = patch.operation.unwrap_or(item.operation);
-            let intent = patch.intent.unwrap_or(item.intent);
-            let output_target = patch
-                .output_target
-                .unwrap_or_else(|| item.output_target.clone());
-            if let Err(reason) = output_target.validate() {
-                return rejected(reason);
-            }
-            let overwrite = patch.overwrite.unwrap_or(item.overwrite);
+            let (operation, intent, output_target, overwrite) =
+                patch.resolve(item).map_err(Rejection::new)?;
             if operation == item.operation
                 && intent == item.intent
                 && output_target == item.output_target
@@ -1530,23 +1459,9 @@ fn prepare_reserved(
         });
     }
     let mut applied = Applied::accepted();
-    if let Some(observation) = observation {
-        let path_changed = state
-            .durable
-            .paths
-            .get(&observation.path_hash)
-            .is_none_or(|binding| binding != &observation.binding);
-        let record_changed = state
-            .durable
-            .records
-            .get(&observation.binding.content_key)
-            .is_none_or(|record| record.metadata != observation.metadata);
-        if path_changed || record_changed {
-            applied
-                .durable
-                .push(DurableDelta::MediaObserved { observation });
-        }
-    }
+    applied
+        .durable
+        .extend(observation.and_then(|observation| media_observation_delta(state, observation)));
     applied.durable.push(DurableDelta::ItemPrepared {
         spec: Box::new(spec.clone()),
     });

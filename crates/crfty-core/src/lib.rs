@@ -32,8 +32,7 @@ pub use analysis::{
     AnalysisDirectoryFailure, AnalysisDisplayText, AnalysisFileScan, AnalysisGeneration,
     AnalysisGenerationId, AnalysisRow, AnalysisRowEntry, AnalysisRowId, AnalysisRowRef,
     AnalysisScanFailure, AnalysisSelection, AnalysisSnapshot, BasicScanDisposition,
-    CurrentFileIdentity, FreshnessReason, ObservationStability, TimestampReliability,
-    fold_analysis, observation_stability,
+    CurrentFileIdentity, FreshnessReason, TimestampReliability, fold_analysis,
 };
 pub(crate) use analysis::{
     AnalysisMutationError, FreshnessDecision, apply_analysis_mutation, begin_analysis_generation,

@@ -22,8 +22,8 @@ use blake2::{
 };
 use crfty_core::{
     ArtifactIdentity, AudioCodec, AudioStreamMeta, ContentKey, DestructiveIdentity, FileSystemId,
-    FileTimeNs, HardwareDecoder, MediaContainer, MediaObservation, ObservationStability,
-    PathBinding, PathHash, TimestampReliability, VideoCodec, VideoMeta, observation_stability,
+    FileTimeNs, HardwareDecoder, MediaContainer, MediaObservation, PathBinding, PathHash,
+    TimestampReliability, VideoCodec, VideoMeta,
 };
 use serde::Deserialize;
 
@@ -63,8 +63,8 @@ pub struct SourceObservation {
 }
 
 /// Why a media inspection produced no observation. Process-side failures
-/// carry the bounded stderr tail so the caller can journal a scrubbed
-/// diagnostic; `Io` covers the filesystem reads around the probe.
+/// carry the bounded stderr tail with the probed path and file name
+/// scrubbed. `Io` covers the filesystem reads around the probe.
 #[derive(Debug)]
 pub enum MediaError {
     Cancelled,
@@ -104,7 +104,6 @@ impl MediaError {
     }
 
     /// The bounded stderr tail of the failed tool run, when there was one.
-    /// Unscrubbed: it may quote the probed path.
     #[must_use]
     pub fn diagnostic(&self) -> Option<&BoundedOutput> {
         match self {
@@ -247,18 +246,13 @@ impl MediaInspector {
         path: &Path,
         cancellation: &Cancellation,
     ) -> Result<(VideoMeta, ArtifactIdentity, Option<FileTimeNs>), MediaError> {
-        let before_probe = source_observation(path)?;
-        let metadata = self.probe(path, before_probe.destructive.size, cancellation)?;
-        let after_probe = source_observation(path)?;
-        if before_probe != after_probe {
+        let expected = destructive_identity(path)?;
+        let metadata = self.probe(path, expected.size, cancellation)?;
+        if destructive_identity(path)? != expected {
             return Err(MediaError::ChangedAfterProbe);
         }
-        let (identity, after_sampling) = sampled_identity(path, &metadata, cancellation)?;
-        match observation_stability(&before_probe, &after_probe, &after_sampling) {
-            ObservationStability::Stable => Ok((metadata, identity, after_sampling.changed_ns)),
-            ObservationStability::ChangedAfterProbe => Err(MediaError::ChangedAfterProbe),
-            ObservationStability::ChangedDuringSampling => Err(MediaError::ChangedDuringSampling),
-        }
+        let (identity, changed_ns) = sampled_identity(path, &expected, &metadata, cancellation)?;
+        Ok((metadata, identity, changed_ns))
     }
 
     fn probe(
@@ -278,7 +272,21 @@ impl MediaInspector {
                 "json",
             ])
             .arg(path);
-        let report = process_supervisor::run(
+        // Scrub before retaining the tail so its leading edge cannot cut
+        // through a path and leave a recognizable fragment.
+        let mut redactions = Vec::new();
+        for value in [Some(path.as_os_str()), path.file_name()]
+            .into_iter()
+            .flatten()
+        {
+            let native = process_supervisor::native_diagnostic_bytes(value);
+            let display = value.to_string_lossy();
+            if native != display.as_bytes() {
+                redactions.push((display.as_bytes().to_vec(), b"[input]".to_vec()));
+            }
+            redactions.push((native, b"[input]".to_vec()));
+        }
+        let report = process_supervisor::run_streaming(
             &mut command,
             cancellation,
             ProcessLimits::new(
@@ -286,6 +294,8 @@ impl MediaInspector {
                 PROBE_STDOUT_BYTES,
                 DIAGNOSTIC_STDERR_BYTES,
             ),
+            redactions,
+            |_| Ok(()),
         );
         match report.terminal {
             ProcessTerminal::Success(_) if report.stdout.was_truncated() => {
@@ -473,15 +483,18 @@ pub(crate) fn timestamp_reliability(
 
 fn sampled_identity(
     path: &Path,
+    expected: &DestructiveIdentity,
     header: &VideoMeta,
     cancellation: &Cancellation,
-) -> Result<(ArtifactIdentity, SourceObservation), MediaError> {
+) -> Result<(ArtifactIdentity, Option<FileTimeNs>), MediaError> {
     if cancellation.is_cancelled() {
         return Err(MediaError::Cancelled);
     }
     let mut file = std::fs::File::open(path)?;
-    let before = observe_open_file(&file)?;
-    let size = before.destructive.size;
+    if &observe_open_file(&file)?.destructive != expected {
+        return Err(MediaError::ChangedDuringSampling);
+    }
+    let size = expected.size;
     let mut digest = Blake2bVar::new(DIGEST_BYTES)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
     digest.update(CONTENT_KEY_SCHEMA);
@@ -524,14 +537,14 @@ fn sampled_identity(
     }
     let after_handle = observe_open_file(&file)?;
     let after_path = source_observation(path)?;
-    if before != after_handle || before != after_path {
+    if &after_handle.destructive != expected || &after_path.destructive != expected {
         return Err(MediaError::ChangedDuringSampling);
     }
     let artifact = ArtifactIdentity {
         content_key: ContentKey(finalize_hex(digest, CONTENT_KEY_TEXT_PREFIX)?),
-        destructive: after_path.destructive.clone(),
+        destructive: after_path.destructive,
     };
-    Ok((artifact, after_path))
+    Ok((artifact, after_path.changed_ns))
 }
 
 fn codec_header(codec: &VideoCodec) -> &str {
@@ -881,6 +894,30 @@ mod tests {
     }
 
     #[test]
+    fn sampling_rejects_a_different_file_at_the_probed_path() -> std::io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("video.mkv");
+        fs::write(&path, b"video")?;
+        let expected = super::destructive_identity(&path)?;
+        fs::rename(&path, directory.path().join("original.mkv"))?;
+        fs::write(&path, b"other")?;
+        let header = super::parse_probe_document(
+            &path, expected.size,
+            br#"{"streams":[{"codec_type":"video","codec_name":"av1","width":16,"height":9}],"format":{"duration":"1"}}"#,
+        )?;
+        assert!(matches!(
+            sampled_identity(
+                &path,
+                &expected,
+                &header,
+                &CancellationSource::new().token()
+            ),
+            Err(super::MediaError::ChangedDuringSampling)
+        ));
+        Ok(())
+    }
+
+    #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn ck1_matches_independent_golden_fixtures() {
         let directory = test_directory("ck1-golden");
@@ -888,6 +925,7 @@ mod tests {
         fs::write(&small, b"test").expect("small fixture");
         let (small_identity, _) = sampled_identity(
             &small,
+            &super::destructive_identity(&small).expect("fixture identity"),
             &VideoMeta {
                 codec: VideoCodec::Av1,
                 container: MediaContainer::Other(String::new()),
@@ -914,6 +952,7 @@ mod tests {
         fs::write(&large, bytes).expect("large fixture");
         let (large_identity, _) = sampled_identity(
             &large,
+            &super::destructive_identity(&large).expect("fixture identity"),
             &VideoMeta {
                 codec: VideoCodec::H264,
                 container: MediaContainer::Other(String::new()),

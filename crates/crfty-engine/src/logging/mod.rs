@@ -539,6 +539,27 @@ mod tests {
     }
 
     #[test]
+    fn reopened_log_rotates_only_when_the_next_line_exceeds_the_cap() -> std::io::Result<()> {
+        let directory = tempdir()?;
+        let base_name = launch_file_name(0);
+        let active = directory.path().join(&base_name);
+        let rolled = directory.path().join(rolled_file_name(&base_name, 1));
+        let last_line = "é";
+        let remaining = last_line.len() as u64 + 1;
+        fs::File::create(&active)?.set_len(super::FILE_CAP_BYTES - remaining)?;
+
+        let control = log_control(directory.path())?;
+        control.write_line(SinkTarget::File, last_line);
+        assert_eq!(fs::metadata(&active)?.len(), super::FILE_CAP_BYTES);
+        assert!(!rolled.try_exists()?);
+
+        control.write_line(SinkTarget::File, "next");
+        assert_eq!(fs::metadata(rolled)?.len(), super::FILE_CAP_BYTES);
+        assert_eq!(fs::read(active)?, b"next\n");
+        Ok(())
+    }
+
+    #[test]
     fn formatted_path_is_masked_in_live_writes_and_existing_log_scrubs() -> std::io::Result<()> {
         let directory = tempdir()?;
         let control = Arc::new(log_control(directory.path())?);

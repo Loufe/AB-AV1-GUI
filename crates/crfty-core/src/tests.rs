@@ -1235,6 +1235,146 @@ fn observe_row(
 }
 
 #[test]
+fn basic_scan_and_claim_record_the_same_observation_changes() {
+    let initial = media_observation("content");
+    let mut new_binding = initial.clone();
+    new_binding.binding.identity.modified_ns = Some(FileTimeNs(2));
+    let mut new_metadata = initial.clone();
+    new_metadata.metadata.duration_ms += 1;
+    let mut new_change_time = initial.clone();
+    new_change_time.changed_ns = Some(FileTimeNs(2));
+
+    for (previous, emits_observation) in [
+        (None, true),
+        (Some(initial.clone()), false),
+        (Some(new_binding), true),
+        (Some(new_metadata), true),
+        (Some(new_change_time), false),
+    ] {
+        let mut scan_state = basic_scan_state();
+        if let Some(previous) = previous {
+            observe_row(&mut scan_state, 1, &previous);
+        }
+        let mut worker_state = scan_state.clone();
+        let scanned = observe_row(&mut scan_state, 1, &initial);
+        let _ = apply_ok(&mut worker_state, add_command("movie.mkv"));
+        let _ = start_session(&mut worker_state);
+        let prepared = reserve_and_prepare_observed(&mut worker_state, Some(initial.clone()));
+        assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
+
+        let expected = emits_observation.then(|| DurableDelta::MediaObserved {
+            observation: Box::new(initial.clone()),
+        });
+        assert_eq!(scanned.durable, expected.into_iter().collect::<Vec<_>>());
+        let Some((DurableDelta::ItemPrepared { .. }, observations)) = prepared.durable.split_last()
+        else {
+            panic!("prepare must follow any media observation");
+        };
+        assert_eq!(observations, scanned.durable);
+        assert_eq!(worker_state.durable.paths, scan_state.durable.paths);
+        assert_eq!(worker_state.durable.records, scan_state.durable.records);
+    }
+}
+
+#[test]
+fn basic_scan_commands_reject_a_folder_without_mutating_state() -> Result<(), &'static str> {
+    let mut state = basic_scan_state();
+    let generation = AnalysisGenerationId(1);
+    let (row_id, file) = state
+        .analysis
+        .current
+        .as_ref()
+        .and_then(|current| current.rows.first_key_value())
+        .ok_or("Basic Scan fixture requires a file row")?;
+    let row_id = *row_id;
+    let mut folder = file.clone();
+    folder.entry = AnalysisRowEntry::Folder { failure: None };
+    let _ = apply_ok(
+        &mut state,
+        Command::Analysis(AnalysisCommand::UpsertRows {
+            generation,
+            rows: vec![folder],
+        }),
+    );
+    let before = state.clone();
+    let observation = media_observation("content");
+    for command in [
+        AnalysisCommand::InspectFile {
+            generation,
+            row_id,
+            path_hash: observation.path_hash.clone(),
+            current: CurrentFileIdentity::Present(observation.binding.identity.clone()),
+            timestamp_reliability: crate::TimestampReliability::Reliable,
+        },
+        AnalysisCommand::ObserveFile {
+            generation,
+            row_id,
+            observation: Box::new(observation),
+        },
+        AnalysisCommand::FailFile {
+            generation,
+            row_id,
+            failure: AnalysisScanFailure::Missing,
+        },
+    ] {
+        let rejection = apply_rejected(&mut state, Command::Analysis(command));
+        assert_eq!(rejection.reason, "Basic Scan row is not a file");
+        assert_eq!(state, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn analysis_refresh_publishes_one_final_row_for_each_changed_row() -> Result<(), &'static str> {
+    let mut state = basic_scan_state();
+    let observation = media_observation("content");
+    let mut published = observe_row(&mut state, 1, &observation);
+    let [EphemeralDelta::Analysis(crate::AnalysisDelta::RowsUpserted { rows, .. })] =
+        published.ephemeral.as_slice()
+    else {
+        return Err("expected one scanned row delta");
+    };
+    let mut second = rows.first().ok_or("expected a scanned row")?.clone();
+    second.id = AnalysisRowId(2);
+    let _ = apply_ok(
+        &mut state,
+        Command::Analysis(AnalysisCommand::UpsertRows {
+            generation: AnalysisGenerationId(1),
+            rows: vec![second],
+        }),
+    );
+    let mut mirrored = state.analysis.clone();
+    state
+        .durable
+        .records
+        .get_mut(&observation.binding.content_key)
+        .ok_or("expected a content record")?
+        .record_analysis(analysis());
+
+    let scope = crate::refresh_scope(&state, &published, false);
+    crate::refresh_analysis_rows(&mut state, &mut published, &scope);
+    let published_ids: Vec<_> = analysis_rows_in(&published)
+        .into_iter()
+        .flatten()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(published_ids, [AnalysisRowId(1), AnalysisRowId(2)]);
+    for delta in &published.ephemeral {
+        if let EphemeralDelta::Analysis(delta) = delta {
+            crate::fold_analysis(&mut mirrored, delta);
+        }
+    }
+    assert_eq!(mirrored, state.analysis);
+    for row_id in [1, 2] {
+        assert!(matches!(
+            row_status(&state, row_id).map(|status| status.applicable),
+            Some(crate::ApplicableLevel::Analyzed { .. })
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn scanned_rows_refresh_when_the_toolchain_is_verified() {
     let mut state = basic_scan_state();
     state.tools = ToolAvailability::Located {

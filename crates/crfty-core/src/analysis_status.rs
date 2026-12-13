@@ -12,8 +12,7 @@ use crate::{
     AppState, Applied, ContentKey, Crf, DurableDelta, DurationMs, EphemeralDelta,
     ExecutionUnavailable, FileRecord, JobAction, Operation, OverwriteDecision, QualityMetric,
     QualityScore, QualityTarget, RunId, SkipReason, UnixMillis, Verdict, VerdictKind, VideoMeta,
-    compose_execution, fold_analysis, observation::recovered_sizes, select_job_action,
-    validate_analysis_mutation,
+    apply_analysis_mutation, compose_execution, observation::recovered_sizes, select_job_action,
 };
 
 /// Rows refreshed by one command are published in batches of this size, the
@@ -445,12 +444,7 @@ pub(crate) fn refresh_analysis_rows(
                     return None;
                 }
                 let status = project_row_status(state, facts);
-                (scan.status() != Some(&status)).then(|| AnalysisRow {
-                    entry: AnalysisRowEntry::File {
-                        scan: scan.with_status(status),
-                    },
-                    ..row.clone()
-                })
+                (scan.status() != Some(&status)).then(|| row.with_scan(scan.with_status(status)))
             })
             .collect();
         (current.id, updates)
@@ -480,7 +474,8 @@ pub(crate) fn refresh_analysis_rows(
             }
         }
         if patched {
-            fold_analysis(&mut state.analysis, delta);
+            let refreshed = apply_analysis_mutation(&mut state.analysis, delta);
+            debug_assert!(refreshed.is_ok());
         }
     }
     let mut pending = updates.into_iter();
@@ -490,8 +485,8 @@ pub(crate) fn refresh_analysis_rows(
             break;
         }
         let delta = AnalysisDelta::RowsUpserted { generation, rows };
-        debug_assert!(validate_analysis_mutation(&state.analysis, &delta).is_ok());
-        fold_analysis(&mut state.analysis, &delta);
+        let refreshed = apply_analysis_mutation(&mut state.analysis, &delta);
+        debug_assert!(refreshed.is_ok());
         applied.ephemeral.push(EphemeralDelta::Analysis(delta));
     }
 }
