@@ -90,7 +90,7 @@ pub(super) fn process_remote(
         &job.spec.input,
         &source_identity,
         destination.av1_verification(),
-        run.probes(),
+        &run.probes(),
     ) {
         Ok(expected) => expected,
         Err(error) => {
