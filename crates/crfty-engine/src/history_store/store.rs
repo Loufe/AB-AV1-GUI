@@ -631,3 +631,7 @@ pub(super) fn decode_windows_units(bytes: &[u8]) -> Result<Vec<u16>> {
     }
     Ok(pairs.iter().copied().map(u16::from_le_bytes).collect())
 }
+
+#[cfg(test)]
+#[path = "estimation.rs"]
+mod estimation;
