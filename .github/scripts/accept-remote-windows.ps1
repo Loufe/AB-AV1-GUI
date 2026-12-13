@@ -158,7 +158,15 @@ try {
     Invoke-Guest touch "$serverData/resume"
     Wait-Until { (Get-ControllerLogs) -match 'Controller reconnected' } 30 "the same Windows window to reconnect"
 
-    foreach ($pattern in 'Add from server', 'Films', 'Season\s+1', 'Controller\s+clip',
+    # A queue refresh can disable the button during the click. Retry only
+    # navigation while the queue is still visible, never the add command.
+    Wait-Until {
+        $target = Wait-DesktopText $window 'Add from server(?!\s+to\b)|\bFilms\b' $image
+        if ($target.Text -eq 'Films') { return $true }
+        Click-DesktopPoint $window $target.X $target.Y
+        return $false
+    } 20 "the server file browser"
+    foreach ($pattern in 'Films', 'Season\s+1', 'Controller\s+clip',
         'Converted', 'Selected') {
         Click-DesktopText $window $pattern $image
     }

@@ -117,6 +117,7 @@ function Wait-DesktopText($Window, [string] $Pattern, [string] $Path, [int] $Sec
             $first = $matched | Select-Object -First 1
             $last = $matched | Select-Object -Last 1
             return @{
+                Text = $match.Value
                 X = [int](([int]$first.left + [int]$last.left + [int]$last.width) / 2)
                 Y = [int]([int]$first.top + [int]$first.height / 2)
             }
