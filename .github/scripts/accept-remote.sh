@@ -5,7 +5,7 @@ app=$1 fixture=$2 root=$3
 data="$root/server"
 config="$root/profiles"
 client_logs="$root/synthetic controller logs"
-mkdir -p "$data" "$config/connections" "$root/empty"
+mkdir -p "$data" "$config/connections" "$config/workers" "$root/empty" "$root/scratch"
 "$fixture" installed-desktop seed-headless "$data" "$4" "$5" "$6"
 
 port=$(shuf -i 32768-60999 -n 1)
@@ -13,12 +13,15 @@ token=$(openssl rand -hex 32)
 wrong=$(openssl rand -hex 32)
 printf '{"port":%d,"token":"%s"}\n' "$port" "$token" > "$config/server.json"
 cp "$config/server.json" "$config/connections/home.json"
+printf '{"port":%d,"token":"%s"}\n' "$port" "$(openssl rand -hex 32)" > "$config/worker.json"
+cp "$config/worker.json" "$config/workers/home.json"
 printf '{"port":%d,"token":"%s"}\n' "$port" "$wrong" > "$config/connections/wrong.json"
 
 env -i "PATH=$root/empty" "CRFTY_PROFILE_DIR=$config" "CRFTY_DATA_DIR=$data" "CRFTY_AB_AV1=$fixture" \
     "$app" --serve 2>"$root/server.stderr" &
 server=$!
 cleanup() {
+    if [[ -n ${worker:-} ]]; then kill -TERM "$worker" 2>/dev/null || true; fi
     if [[ -n ${window_pid:-} ]]; then kill "$window_pid" 2>/dev/null || true; fi
     if [[ -n ${server:-} ]]; then kill -TERM "$server" 2>/dev/null || true; fi
 }
@@ -38,7 +41,7 @@ done
 request "$view" | jq -e '.view.pending == 2 and .view.health == "ready"' >/dev/null
 
 client=(env -u CRFTY_AB_AV1 -u CRFTY_FFMPEG -u CRFTY_FFPROBE "PATH=$root/empty" "CRFTY_PROFILE_DIR=$config"
-    "CRFTY_DATA_DIR=$root/unused" "CRFTY_CONTROLLER_LOG_DIR=$client_logs" "$app" --connect)
+    "CRFTY_WORKER_SCRATCH=$root/scratch" "CRFTY_DATA_DIR=$root/unused" "CRFTY_CONTROLLER_LOG_DIR=$client_logs" "$app" --connect)
 if timeout 15 "${client[@]}" wrong 2>"$root/rejected"; then exit 1; fi
 grep -q 'refused' "$root/rejected"
 bad_status=$(printf 'Authorization: Bearer %s\n' "$token" |
@@ -47,7 +50,7 @@ bad_status=$(printf 'Authorization: Bearer %s\n' "$token" |
         "http://127.0.0.1:$port/controller/v1")
 [[ $bad_status == 400 ]]
 open_window() {
-    "${client[@]}" home 2>>"$root/controller.stderr" &
+    "${client[@]}" home "$@" 2>>"$root/controller.stderr" &
     window_pid=$!
     window=$(timeout 20 xdotool search --sync --onlyvisible --limit 1 --pid "$window_pid" --name '^CRFty$')
     xdotool windowfocus "$window"
@@ -61,7 +64,8 @@ close_window() {
     [[ ! -e $root/unused ]]
 }
 
-open_window
+open_window --contribute
+timeout 15 bash -c 'until grep -Fq "The worker needs ab-av1" "$1/"*.log; do sleep 0.2; done' _ "$client_logs"
 xdotool key --clearmodifiers ctrl+Return
 heartbeat="$data/cancel-search-stop.heartbeat"
 timeout 60 bash -c 'until [[ -s $1 ]]; do kill -0 "$2" || exit 1; sleep 0.1; done' _ "$heartbeat" "$server"
@@ -177,7 +181,16 @@ wait_for_controller_log() {
 wait_for_controller_log "Controller connection interrupted"
 launch_library "$4" "$5" "$6"
 wait_for_controller_log "Controller reconnected"
+CRFTY_PROFILE_DIR="$config" CRFTY_WORKER_SCRATCH="$root/scratch" XDG_CACHE_HOME="$root/cache" \
+    CRFTY_AB_AV1="$4" CRFTY_FFMPEG="$5" CRFTY_FFPROBE="$6" "$app" --worker home 2>"$root/worker.stderr" &
+worker=$!
+timeout 60 bash -c 'until grep -qs "Worker registered" "$1"; do kill -0 "$2" || exit 1; sleep 0.2; done' _ "$root/worker.stderr" "$worker"
 close_window
+kill -0 "$worker"
+kill -TERM "$worker"
+timeout 20 tail --pid="$worker" --sleep-interval=0.1 -f /dev/null
+wait "$worker"
+worker=
 stop_library
 cmp "$root/server/synthetic clip.mkv" "$library/Season 1/$name"
 [[ $("$6" -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$output/Season 1/$name") == av1 ]]
