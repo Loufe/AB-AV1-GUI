@@ -131,6 +131,15 @@ pub(crate) struct VerifiedStage {
 
 impl VerifiedStage {
     fn identity(&self) -> io::Result<DestructiveIdentity> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if self.file.metadata()?.nlink() != 1 {
+                return Err(io::Error::other(
+                    "remote staging requires an exclusive file",
+                ));
+            }
+        }
         let actual = observe_open_file(&self.file)?.destructive;
         if actual.file_id != self.initial.file_id
             || !self.entry.path.symlink_metadata()?.is_file()
@@ -161,7 +170,15 @@ impl VerifiedStage {
     }
 
     pub(crate) fn finish(&self, bytes: u64) -> io::Result<DestructiveIdentity> {
-        self.file.sync_all()?;
+        self.finish_with(bytes, File::sync_all)
+    }
+
+    fn finish_with(
+        &self,
+        bytes: u64,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> io::Result<DestructiveIdentity> {
+        sync(&self.file)?;
         let actual = self.identity()?;
         if actual.size != bytes {
             return Err(io::Error::other(
@@ -917,3 +934,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod upload_tests;

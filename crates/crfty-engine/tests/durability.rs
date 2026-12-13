@@ -1644,6 +1644,7 @@ enum OutputCrashCut {
     Receiving,
     Ready,
     Renamed,
+    BeforeRetirementIntent,
     RetirementIntent,
     OriginalRemoved,
     Settled,
@@ -1815,7 +1816,9 @@ fn seed_output_recovery(
                 final_identity: staging_identity,
             },
         )));
-        if replacement == Replacement::RetireOriginal {
+        if replacement == Replacement::RetireOriginal
+            && cut != OutputCrashCut::BeforeRetirementIntent
+        {
             commands.push(Command::Worker(WorkerCommand::Output(
                 OutputDelta::RetireOriginalIntent { run_id: RunId(2) },
             )));
@@ -2060,6 +2063,7 @@ fn startup_recovery_completes_replacement_from_each_output_crash_cut() {
     for cut in [
         OutputCrashCut::Ready,
         OutputCrashCut::Renamed,
+        OutputCrashCut::BeforeRetirementIntent,
         OutputCrashCut::RetirementIntent,
         OutputCrashCut::OriginalRemoved,
     ] {
@@ -2071,14 +2075,16 @@ fn startup_recovery_completes_replacement_from_each_output_crash_cut() {
             "original should be absent at {cut:?}"
         );
     }
-    let directory = TestDirectory::new("replace-in-place-recovery");
-    let fixture = seed_output_recovery(
-        &directory,
-        Replacement::ReplaceInPlace,
+    for cut in [
+        OutputCrashCut::Ready,
         OutputCrashCut::Renamed,
-        false,
-    );
-    recover_output_success(&directory, &fixture);
+        OutputCrashCut::Settled,
+    ] {
+        let directory = TestDirectory::new("replace-in-place-recovery");
+        let fixture = seed_output_recovery(&directory, Replacement::ReplaceInPlace, cut, false);
+        recover_output_success(&directory, &fixture);
+        recover_output_success(&directory, &fixture);
+    }
 }
 
 #[test]
@@ -2106,6 +2112,17 @@ fn startup_abandons_partial_remote_candidate_and_waits_for_explicit_retry()
     );
     assert_eq!(snapshot.durable.remote_holds, [RunId(2)].into());
     assert!(!fixture.staging.exists());
+    // A retained stage from another transaction must stay invisible after restart.
+    let output = fixture.staging.parent().ok_or("missing output directory")?;
+    let retained = output.join(".other.crfty-17.part.mkv");
+    fs::write(&retained, b"other run")?;
+    let scan = engine.commands.queue_add_paths(
+        vec![output.to_owned(), retained.clone()],
+        Operation::Convert,
+        AnalysisIntent::ReuseIfFresh,
+    )?;
+    assert_eq!(scan.added, 0);
+    assert_eq!(fs::read(retained)?, b"other run");
     assert!(!fixture.final_path.exists());
     assert_eq!(fs::read(&fixture.input)?, b"input bytes");
     assert_eq!(

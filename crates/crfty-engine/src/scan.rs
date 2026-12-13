@@ -32,7 +32,7 @@ pub(crate) struct ScannedFile {
     pub source_root: Option<PathBuf>,
 }
 
-/// Expands each input into video files. Files pass through unfiltered — an
+/// Expands each input into video files. Ordinary files pass through unfiltered — an
 /// explicit selection outranks the extension filter — while folders are
 /// walked breadth-first with a case-insensitive extension filter. Traversal
 /// never follows symlinks (cycle safety; a symlinked file is another path's
@@ -46,9 +46,13 @@ pub(crate) fn expand_inputs(
 ) -> Vec<ScannedFile> {
     let mut files = Vec::new();
     for input in inputs {
-        match fs::metadata(input) {
+        match fs::symlink_metadata(input) {
+            Ok(metadata) if is_link_or_reparse(&metadata) => continue,
             Ok(metadata) if metadata.is_dir() => expand_folder(input, extensions, &mut files),
-            Ok(_) => files.push(scanned(input.clone(), None)),
+            Ok(metadata) if metadata.is_file() && !crate::output::is_staging_file(input) => {
+                files.push(scanned(input.clone(), None));
+            }
+            Ok(_) => continue,
             Err(error) => {
                 tracing::warn!(path = ?input, %error, "skipping unreadable input");
             }
@@ -385,6 +389,7 @@ mod tests {
         let files = expand_inputs(std::slice::from_ref(&root), &all_extensions());
         let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
         assert_eq!(paths, vec![root.join("kept.mkv")]);
+        assert!(expand_inputs(&[root.join("alias.mkv")], &all_extensions()).is_empty());
         assert!(expand_inputs(&[root.join("loop")], &all_extensions()).is_empty());
         fs::remove_dir_all(root).expect("remove fixture directory");
         fs::remove_dir_all(real).expect("remove target directory");
