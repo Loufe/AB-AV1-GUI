@@ -162,9 +162,10 @@ try {
         'Converted', 'Selected') {
         Click-DesktopText $window $pattern $image
     }
-    $null = Wait-DesktopText $window 'Converted\s*/\s*Selected' $image
-    # From cleared focus, the output browser tabs through Cancel, Change input, Up and Add to queue.
-    Send-ControllerKeys $controller.Process @('{ESC}', '{TAB}', '{TAB}', '{TAB}', '{TAB}', '{ENTER}')
+    $destination = Wait-DesktopText $window 'Converted\s*/\s*Selected' $image
+    $up = Wait-DesktopText $window '^Up\b' $image
+    # Text recognition can omit the filled primary button between Up and the destination.
+    Click-DesktopPoint $window ([int](($up.X + $destination.X) / 2)) $destination.Y
     $name = 'Controller clip: 01?.mkv'
     Wait-Until {
         $view = Get-QueueView
