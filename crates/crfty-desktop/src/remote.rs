@@ -3,6 +3,7 @@
 
 mod analysis;
 mod browser;
+mod contribution;
 mod history;
 mod view;
 mod workspace;

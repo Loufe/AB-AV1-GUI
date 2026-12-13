@@ -1,4 +1,4 @@
-use crfty_core::{CRF_FIXED_SCALE, QualityMetric};
+use crfty_core::{CRF_FIXED_SCALE, QualityMetric, RunId};
 use crfty_network::wire::{ActiveRow, Activity};
 use eframe::egui;
 
@@ -7,7 +7,12 @@ use crate::{
     ui::palette,
 };
 
-pub(crate) fn show(ui: &mut egui::Ui, active: &[ActiveRow], local_worker: &str) {
+pub(crate) fn show(
+    ui: &mut egui::Ui,
+    active: &[ActiveRow],
+    server_worker: &str,
+    this_device: Option<RunId>,
+) {
     if active.is_empty() {
         return;
     }
@@ -21,28 +26,27 @@ pub(crate) fn show(ui: &mut egui::Ui, active: &[ActiveRow], local_worker: &str) 
                     .fill(colors.raised)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        job(ui, row, local_worker);
+                        let worker = if this_device == Some(row.run_id) {
+                            "This device"
+                        } else if row.slot.is_some_and(|slot| slot.is_remote()) {
+                            "Remote worker"
+                        } else {
+                            server_worker
+                        };
+                        job(ui, row, worker);
                     });
             }
         });
 }
 
-fn job(ui: &mut egui::Ui, row: &ActiveRow, local_worker: &str) {
+fn job(ui: &mut egui::Ui, row: &ActiveRow, worker: &str) {
     let colors = palette(ui);
     let progress = &row.progress;
     ui.add(egui::Label::new(egui::RichText::new(&row.row.name).strong()).truncate());
     ui.horizontal_wrapped(|ui| {
         ui.colored_label(colors.active, phase(progress.phase));
         if let Some(slot) = row.slot {
-            ui.label(format!(
-                "{} · Slot {}",
-                if slot.is_remote() {
-                    "Remote worker"
-                } else {
-                    local_worker
-                },
-                slot.0.saturating_add(1)
-            ));
+            ui.label(format!("{worker} · Slot {}", slot.0.saturating_add(1)));
         }
         match progress.activity {
             Activity::Working => {

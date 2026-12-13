@@ -70,7 +70,7 @@ impl QueueView {
         self.confirm_action(ui, model, actions);
         let active = active_rows(&model.snapshot.durable, &model.telemetry).collect::<Vec<_>>();
         if !active.is_empty() {
-            progress::show(ui, &active, "Local worker");
+            progress::show(ui, &active, "Local worker", None);
             session_totals(ui, model);
             if active
                 .iter()
@@ -820,7 +820,7 @@ mod tests {
                 |ui, model: &mut Model| {
                     let active =
                         active_rows(&model.snapshot.durable, &model.telemetry).collect::<Vec<_>>();
-                    progress::show(ui, &active, "Local worker");
+                    progress::show(ui, &active, "Local worker", None);
                 },
                 model,
             );

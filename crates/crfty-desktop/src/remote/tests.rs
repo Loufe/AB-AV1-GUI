@@ -2,7 +2,10 @@ use super::*;
 use crate::ui::Density;
 use crfty_core::Operation;
 use crfty_network::wire::{QueueRow, Status};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use std::cell::RefCell;
 
 fn page() -> QueueView {
@@ -123,15 +126,51 @@ fn remote_queue_renders_without_local_controls() -> Result<(), String> {
                         }
                         state.render(ui);
                     },
-                    Window::new(&egui::Context::default(), controller()?),
+                    Window::new(
+                        &egui::Context::default(),
+                        controller()?,
+                        "home".into(),
+                        false,
+                    ),
                 );
             harness.run();
             harness.get_by_label("Start queue");
             harness.get_by_label("Add from server…");
+            harness.get_by_label("Contribute");
             harness.get_by_label("Episode 01.mkv, Convert, Pending");
             assert!(harness.query_by_label("Add files…").is_none());
+            assert!(harness.query_by_label("Verifying media tools").is_none());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_failed_contribution_start_keeps_server_controls_and_explains_retry() -> Result<(), String> {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(780., 520.))
+        .build_ui_state(
+            |ui, window: &mut Window| {
+                window.poll(ui.ctx());
+                window.render(ui);
+            },
+            Window::new(
+                &egui::Context::default(),
+                controller()?,
+                "invalid/name".into(),
+                true,
+            ),
+        );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while harness.query_by_label("Retry contribution").is_none() && Instant::now() < deadline {
+        std::thread::yield_now();
+        harness.step();
+    }
+    for label in ["Retry contribution", "Start queue", "Add from server…"] {
+        assert!(!harness.get_by_label(label).accesskit_node().is_disabled());
+    }
+    harness.get_by_label("Last failure · Starting contribution");
+    assert!(harness.query_by_label("invalid/name").is_none());
     Ok(())
 }
 
@@ -387,7 +426,7 @@ fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
                 .with_size(egui::vec2(780., 520.))
                 .build_ui_state(
                     |ui, window: &mut Window| window.render(ui),
-                    Window::new(&egui::Context::default(), client),
+                    Window::new(&egui::Context::default(), client, "home".into(), false),
                 );
             harness.ctx.set_theme(theme);
             density.apply(&harness.ctx);
@@ -420,6 +459,8 @@ fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
                             && rect.bottom() <= height,
                         "{label} {rect:?}"
                     );
+                    let contribute = harness.get_by_label("Contribute").rect();
+                    assert!(contribute.right() <= width && contribute.bottom() <= height);
                     for local in [
                         "Open source",
                         "Import V2 History…",
