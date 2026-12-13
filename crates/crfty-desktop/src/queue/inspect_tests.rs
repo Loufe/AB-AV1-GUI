@@ -1,5 +1,5 @@
 use crfty_core::{
-    AnalysisResult, ClaimId, CompletionEvidence, ConversionRun, Crf, DecodeMode, DurationMs,
+    AnalysisResult, ClaimId, ConversionRun, Crf, DecodeMode, DurationMs, EncodeCompletion,
     ExecutionSettings, JobAction, JobPhase, JobSpec, PhaseSpan, QualityScore, RunId,
     SearchMeasurement,
 };
@@ -13,7 +13,7 @@ fn converted() -> Model {
     let execution = ExecutionSettings::default();
     let run_id = RunId(1);
     let item_id = QueueItemId(1);
-    let outcome = ItemOutcome::Converted(CompletionEvidence::LiveEncode {
+    let outcome = ItemOutcome::Converted(EncodeCompletion::LiveEncode {
         input_size: 8_000,
         output_size: 3_000,
         encode_decode: DecodeMode::Software,

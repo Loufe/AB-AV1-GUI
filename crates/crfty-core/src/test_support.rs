@@ -5,10 +5,10 @@ use std::path::PathBuf;
 
 use crate::{
     AnalysisIntent, AnalysisProfile, AnalysisResult, AudioCodec, AudioStreamMeta, ClaimId,
-    CompletionEvidence, ContentKey, ConversionRun, Crf, DecodeMode, DestructiveIdentity,
-    DurationMs, ExecutionSettings, FileSystemId, ItemOutcome, JobAction, JobPhase, JobSpec,
-    MediaContainer, Operation, OutputTarget, PhaseSpan, QualityScore, QualityTarget, QueueItemId,
-    RunId, SearchMeasurement, UnixMillis, VideoCodec, VideoMeta,
+    ContentKey, ConversionRun, Crf, DecodeMode, DestructiveIdentity, DurationMs, EncodeCompletion,
+    ExecutionSettings, FileSystemId, ItemOutcome, JobAction, JobPhase, JobSpec, MediaContainer,
+    Operation, OutputTarget, PhaseSpan, QualityScore, QualityTarget, QueueItemId, RunId,
+    SearchMeasurement, UnixMillis, VideoCodec, VideoMeta,
 };
 
 pub(crate) fn key(name: &str) -> ContentKey {
@@ -120,8 +120,8 @@ pub(crate) fn finished_run(
     }
 }
 
-pub(crate) fn live(input_size: u64, output_size: u64) -> CompletionEvidence {
-    CompletionEvidence::LiveEncode {
+pub(crate) fn live(input_size: u64, output_size: u64) -> EncodeCompletion {
+    EncodeCompletion::LiveEncode {
         input_size,
         output_size,
         encode_decode: DecodeMode::Software,

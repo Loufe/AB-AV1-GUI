@@ -7,13 +7,13 @@ use crate::state::ConversionRun;
 use crate::{
     AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisFileScan, AnalysisIntent,
     AnalysisMutationError, AnalysisResult, AnalysisRow, AnalysisRowEntry, AppState,
-    BasicScanDisposition, ClaimId, ClaimedJob, CompletionEvidence, ConfigDelta, ContentKey,
-    CurrentFileIdentity, DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome,
-    JobAction, JobSpec, LocatedTools, MediaObservation, MediaTool, Operation, OutputDelta,
-    OutputTarget, OverwriteDecision, PathHash, PhaseSpan, QueueItem, QueueItemId, QueueItemState,
-    ReservedJob, RunId, ScanFacts, SessionAggregates, SessionState, Settings, SkipReason,
-    StatisticsPayload, Telemetry, ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis,
-    VideoMeta, begin_analysis_generation, compose_execution, decide_freshness, evaluate_enqueue,
+    BasicScanDisposition, ClaimId, ClaimedJob, ConfigDelta, ContentKey, CurrentFileIdentity,
+    DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome, JobAction, JobSpec,
+    LocatedTools, MeasuredSizes, MediaObservation, MediaTool, Operation, OutputDelta, OutputTarget,
+    OverwriteDecision, PathHash, PhaseSpan, QueueItem, QueueItemId, QueueItemState, ReservedJob,
+    RunId, ScanFacts, SessionAggregates, SessionState, Settings, SkipReason, StatisticsPayload,
+    Telemetry, ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis, VideoMeta,
+    begin_analysis_generation, compose_execution, decide_freshness, evaluate_enqueue,
     fold_analysis, fold_config, project_row_status, refresh_analysis_rows, refresh_scope,
     select_job_action, statistics, validate_analysis_mutation,
 };
@@ -1744,29 +1744,17 @@ pub(crate) fn validate_terminal_evidence(
                 return Err("analyzed outcome is incompatible with the run state");
             }
         }
-        ItemOutcome::Converted(evidence) => {
+        ItemOutcome::Converted(_) => {
             if !matches!(run.spec.action, JobAction::Encode { .. }) || run.analysis.is_none() {
                 return Err("converted outcome requires a converted run with durable analysis");
             }
-            if run.started_at.is_none() {
-                return Err("successful outcome requires a started run");
-            }
-            if matches!(evidence, CompletionEvidence::LiveRemux { .. }) {
-                return Err("converted outcome cannot carry remux evidence");
-            }
-            validate_completion_sizes(output, evidence)?;
+            validate_completion(run, output, outcome.live_sizes())?;
         }
-        ItemOutcome::Remuxed(evidence) => {
+        ItemOutcome::Remuxed(_) => {
             if !matches!(run.spec.action, JobAction::Remux) || run.analysis.is_some() {
                 return Err("remuxed outcome requires a remux run without analysis");
             }
-            if run.started_at.is_none() {
-                return Err("successful outcome requires a started run");
-            }
-            if matches!(evidence, CompletionEvidence::LiveEncode { .. }) {
-                return Err("remuxed outcome cannot carry encode evidence");
-            }
-            validate_completion_sizes(output, evidence)?;
+            validate_completion(run, output, outcome.live_sizes())?;
         }
         ItemOutcome::NotWorthwhile {
             attempts,
@@ -1846,27 +1834,21 @@ pub(crate) fn validate_terminal_evidence(
     Ok(())
 }
 
-fn validate_completion_sizes(
+fn validate_completion(
+    run: &ConversionRun,
     output: Option<&crate::OutputTransaction>,
-    evidence: &CompletionEvidence,
+    sizes: Option<MeasuredSizes>,
 ) -> Result<(), &'static str> {
+    if run.started_at.is_none() {
+        return Err("successful outcome requires a started run");
+    }
     let transaction = output.ok_or("successful outcome requires a settled output")?;
     let artifact = transaction
         .settled_identity()
         .ok_or("successful outcome requires a settled output")?;
-    let (input_size, output_size) = match evidence {
-        CompletionEvidence::LiveEncode {
-            input_size,
-            output_size,
-            ..
-        }
-        | CompletionEvidence::LiveRemux {
-            input_size,
-            output_size,
-        } => (*input_size, *output_size),
-        CompletionEvidence::RecoveredAtStartup => return Ok(()),
-    };
-    if input_size != transaction.input_identity.size || output_size != artifact.destructive.size {
+    if sizes.is_some_and(|sizes| {
+        sizes.input != transaction.input_identity.size || sizes.output != artifact.destructive.size
+    }) {
         return Err("completion measurements disagree with the settled output");
     }
     Ok(())

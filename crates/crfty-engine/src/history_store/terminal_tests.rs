@@ -1,12 +1,12 @@
 use std::{error::Error, path::PathBuf};
 
 use crfty_core::{
-    AnalysisAttempt, AnalysisResult, ArtifactIdentity, ClaimId, CompletionEvidence, ContentKey,
-    Crf, DecodeMode, DurableDelta, DurationMs, FailureFacts, FailureKind, FileSystemId,
+    AnalysisAttempt, AnalysisResult, ArtifactIdentity, ClaimId, ContentKey, Crf, DecodeMode,
+    DurableDelta, DurationMs, EncodeCompletion, FailureFacts, FailureKind, FileSystemId,
     ItemOutcome, JobAction, JobPhase, JournalSequence, MediaContainer, Observation, ObservationId,
     Operation, OutputDelta, OutputState, OutputTransaction, PhaseSpan, PreparedSource,
-    QualityScore, QueueItemId, Replacement, RetainedArtifact, RetainedLocation, RunId,
-    SearchMeasurement, SessionState, SkipReason, SourceAssessment, UnixMillis, Verdict,
+    QualityScore, QueueItemId, RemuxCompletion, Replacement, RetainedArtifact, RetainedLocation,
+    RunId, SearchMeasurement, SessionState, SkipReason, SourceAssessment, UnixMillis, Verdict,
     VerdictKind, VideoCodec,
 };
 use crfty_core::{encode_snapshot, fold};
@@ -172,7 +172,7 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
 fn native_terminals_commit_with_their_observations_through_restart_and_compaction() -> Result<()> {
     let scenarios = [
         (
-            ItemOutcome::Converted(CompletionEvidence::LiveEncode {
+            ItemOutcome::Converted(EncodeCompletion::LiveEncode {
                 input_size: INPUT_BYTES,
                 output_size: OUTPUT_BYTES,
                 encode_decode: DecodeMode::Software,
@@ -181,12 +181,12 @@ fn native_terminals_commit_with_their_observations_through_restart_and_compactio
             false,
         ),
         (
-            ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+            ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
             OutcomeClass::Converted,
             false,
         ),
         (
-            ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+            ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
                 input_size: INPUT_BYTES,
                 output_size: OUTPUT_BYTES,
             }),
@@ -231,7 +231,7 @@ fn native_terminals_commit_with_their_observations_through_restart_and_compactio
         let mut terminal = terminal(outcome.clone());
         if matches!(
             outcome,
-            ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup)
+            ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup)
         ) && let DurableDelta::ItemFinished { phase_spans, .. } = &mut terminal
         {
             phase_spans.clear();
@@ -311,7 +311,7 @@ fn native_terminals_commit_with_their_observations_through_restart_and_compactio
         let pairs = reopened.pairs(None, 10)?;
         if matches!(
             outcome,
-            ItemOutcome::Converted(CompletionEvidence::LiveEncode { .. })
+            ItemOutcome::Converted(EncodeCompletion::LiveEncode { .. })
         ) {
             assert_eq!(pairs.ids, [id]);
             let pair = entry

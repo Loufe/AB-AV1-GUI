@@ -196,7 +196,7 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     assert!(
         matches!(
             outcome,
-            crfty_core::ItemOutcome::Converted(crfty_core::CompletionEvidence::LiveEncode { .. })
+            crfty_core::ItemOutcome::Converted(crfty_core::EncodeCompletion::LiveEncode { .. })
         ),
         "unexpected outcome: {outcome:?}"
     );
