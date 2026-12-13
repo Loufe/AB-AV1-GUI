@@ -16,6 +16,10 @@ pub(crate) fn basename(path: &Path) -> String {
 }
 
 pub(crate) fn bytes(value: u64) -> String {
+    format_bytes(u128::from(value))
+}
+
+fn format_bytes(value: u128) -> String {
     let size = value as f64;
     if value >= 1_000_000_000_000 {
         format!("{:.2} TB", size / 1e12)
@@ -30,8 +34,9 @@ pub(crate) fn bytes(value: u64) -> String {
     }
 }
 
-pub(crate) fn signed_bytes(value: i64) -> String {
-    let amount = bytes(value.unsigned_abs());
+pub(crate) fn signed_bytes(value: impl Into<i128>) -> String {
+    let value = value.into();
+    let amount = format_bytes(value.unsigned_abs());
     if value < 0 {
         format!("−{amount}")
     } else {

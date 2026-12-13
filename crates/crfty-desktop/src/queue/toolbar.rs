@@ -24,7 +24,7 @@ impl QueueView {
             .flatten();
         let settling = idle && model.snapshot.durable.has_active_item();
 
-        if selectable && self.edit.is_none() && self.confirm.is_none() {
+        if selectable && self.edit.is_none() && self.confirm.is_none() && self.review.is_none() {
             let dropped: Vec<_> = ui.input(|input| {
                 input
                     .raw
@@ -78,6 +78,7 @@ impl QueueView {
                             || (enabled
                                 && self.edit.is_none()
                                 && self.confirm.is_none()
+                                && self.review.is_none()
                                 && keys::pressed(ui, keys::START))
                         {
                             session(ui, actions, SessionCommand::Start);
@@ -121,6 +122,7 @@ impl QueueView {
                 });
             });
         }
+        self.replacement_warning(ui, queue);
         if let Some(reason) = blocker {
             egui::Frame::group(ui.style())
                 .fill(palette(ui).surface)

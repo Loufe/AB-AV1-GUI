@@ -22,6 +22,7 @@ use crate::{
 #[cfg(test)]
 mod inspect_tests;
 pub(crate) mod progress;
+mod replacements;
 pub(crate) mod rows;
 mod toolbar;
 use crate::ui::{palette, secondary, table};
@@ -34,6 +35,7 @@ pub(crate) const DRAIN_HINT: &str = "Finish assigned jobs and leave unassigned f
 
 pub(crate) struct QueueView {
     table: TableState,
+    review: Option<TableState>,
     operation: Operation,
     intent: AnalysisIntent,
     edit: Option<Edit>,
@@ -46,6 +48,7 @@ impl Default for QueueView {
     fn default() -> Self {
         Self {
             table: TableState::default(),
+            review: None,
             operation: Operation::Convert,
             intent: AnalysisIntent::ReuseIfFresh,
             edit: None,
@@ -900,7 +903,10 @@ mod tests {
         harness.get_by_label("20.0 fps");
         harness.get_by_label("50.0 fps");
         harness
-            .get_by_role_and_label(egui::Role::Row, "first.mkv, Convert, Encoding")
+            .get_by_role_and_label(
+                egui::Role::Row,
+                "first.mkv, Convert, Encoding, Replace original",
+            )
             .click();
         harness.run_steps(3);
         assert_eq!(harness.state().0.table.selection.cursor(), Some(a.0));
@@ -920,7 +926,10 @@ mod tests {
         assert_eq!(harness.state().0.table.selection.cursor(), Some(a.0));
         assert!(harness.query_by_label("50.0 fps").is_none());
         harness.get_by_label("20.0 fps");
-        harness.get_by_role_and_label(egui::Role::Row, "second.mkv, Convert, Interrupted");
+        harness.get_by_role_and_label(
+            egui::Role::Row,
+            "second.mkv, Convert, Interrupted, Replace original",
+        );
 
         let order = pending_order(&harness.state().1.snapshot.durable.queue);
         let pending_order = reordered(&order, &[d].into_iter().collect(), 0)

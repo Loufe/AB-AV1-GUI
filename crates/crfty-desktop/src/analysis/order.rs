@@ -1,5 +1,7 @@
-use super::{input_bytes, output_bytes, reduction};
-use crfty_core::{AnalysisGeneration, AnalysisRow, AnalysisRowEntry, AnalysisRowId};
+use std::cmp::Ordering;
+
+use super::{input_bytes, output_bytes, reduction, saved_bytes};
+use crfty_core::{AnalysisGeneration, AnalysisRowEntry, AnalysisRowId};
 use eframe::egui;
 use fastframe_ui::{ColumnSort, TableSort};
 
@@ -8,6 +10,7 @@ pub(super) fn sort_menu(ui: &mut egui::Ui, sort: &mut Option<TableSort>) -> bool
         ("file", "File name", "File name Z–A"),
         ("input", "Smallest input first", "Largest input first"),
         ("output", "Smallest output first", "Largest output first"),
+        ("saved", "Least space saved", "Most space saved"),
         ("reduction", "Least reduction", "Most reduction"),
     ];
     let selected = sort
@@ -66,34 +69,40 @@ pub(super) fn visible_rows(
         .filter(|row| filter.is_empty() || row.display_path.text.to_lowercase().contains(&filter))
         .collect();
     if let Some(sort) = sort {
-        let value = |row: &AnalysisRow| -> Option<f64> {
-            match sort.column.as_str() {
-                "input" => input_bytes(row).map(|size| size as f64),
-                "output" => output_bytes(row).map(|size| size as f64),
-                "reduction" => reduction(row),
-                _ => None,
-            }
-        };
         rows.sort_by(|left, right| {
-            let ordered = |order: std::cmp::Ordering| {
-                if sort.sort == ColumnSort::Descending {
-                    order.reverse()
-                } else {
-                    order
+            let direction = sort.sort;
+            let order = match sort.column.as_str() {
+                "file" => compare(
+                    Some(&left.display_name.text),
+                    Some(&right.display_name.text),
+                    direction,
+                    Ord::cmp,
+                ),
+                "input" => compare(input_bytes(left), input_bytes(right), direction, Ord::cmp),
+                "output" => compare(output_bytes(left), output_bytes(right), direction, Ord::cmp),
+                "saved" => compare(saved_bytes(left), saved_bytes(right), direction, Ord::cmp),
+                "reduction" => {
+                    compare(reduction(left), reduction(right), direction, f64::total_cmp)
                 }
-            };
-            let order = if sort.column == "file" {
-                ordered(left.display_name.text.cmp(&right.display_name.text))
-            } else {
-                match (value(left), value(right)) {
-                    (Some(a), Some(b)) => ordered(a.total_cmp(&b)),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => std::cmp::Ordering::Equal,
-                }
+                _ => Ordering::Equal,
             };
             order.then_with(|| left.id.cmp(&right.id))
         });
     }
     rows.into_iter().map(|row| row.id).collect()
+}
+
+fn compare<T>(
+    left: Option<T>,
+    right: Option<T>,
+    direction: ColumnSort,
+    cmp: impl Fn(&T, &T) -> Ordering,
+) -> Ordering {
+    match (left, right) {
+        (Some(a), Some(b)) if direction == ColumnSort::Descending => cmp(&b, &a),
+        (Some(a), Some(b)) => cmp(&a, &b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
 }

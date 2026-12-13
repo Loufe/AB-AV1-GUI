@@ -49,6 +49,7 @@ pub(super) fn choose(ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
 
 pub(super) struct Scope<'a> {
     pub selected: &'a [AnalysisRowId],
+    pub filtered_files: Option<&'a [AnalysisRowId]>,
     pub total: usize,
     pub has_selection: bool,
 }
@@ -88,14 +89,25 @@ impl Scope<'_> {
                     AnalysisSelection::AllFiles
                 });
             }
-            if self.has_selection {
+            let visible = self.filtered_files.filter(|ids| !ids.is_empty());
+            if self.has_selection || visible.is_some() {
                 let menu = ui
                     .add_enabled(enabled, egui::Button::new(crate::ui::chevron()))
                     .accessible_name(format!("{verb} options"))
-                    .on_hover_text("Include every file, even those hidden by the filter.");
+                    .on_hover_text("Choose files for this action only.");
                 if enabled {
                     egui::Popup::menu(&menu).show(|ui| {
-                        if ui.button(all).clicked() {
+                        if let Some(ids) = visible
+                            && ui
+                                .button(format!("{verb} visible ({})", ids.len()))
+                                .clicked()
+                        {
+                            result = Some(AnalysisSelection::Selected {
+                                row_ids: ids.to_vec(),
+                            });
+                            ui.close();
+                        }
+                        if self.has_selection && ui.button(all).clicked() {
                             result = Some(AnalysisSelection::AllFiles);
                             ui.close();
                         }
@@ -221,12 +233,45 @@ fn enqueue(ui: &egui::Ui, actions: &mut Actions, request: AnalysisQueueRequest) 
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
     #[test]
-    fn all_files_is_a_one_off_override_for_the_current_selection() {
+    fn visible_override_preserves_all_files_default_without_selection() {
+        let mut harness = Harness::builder().build_ui_state(
+            |ui, result: &mut Option<AnalysisSelection>| {
+                let scope = Scope {
+                    selected: &[],
+                    filtered_files: Some(&[AnalysisRowId(9)]),
+                    total: 42,
+                    has_selection: false,
+                };
+                if let Some(selection) = scope.action(ui, "Convert", true, true, "Queue files") {
+                    *result = Some(selection);
+                }
+            },
+            None,
+        );
+        harness.get_by_label("Convert options").click();
+        harness.run_steps(3);
+        harness.get_by_label("Convert visible (1)").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state(),
+            &Some(AnalysisSelection::Selected {
+                row_ids: vec![AnalysisRowId(9)]
+            })
+        );
+        harness.get_by_label("Convert all (42)").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state(), &Some(AnalysisSelection::AllFiles));
+    }
+
+    #[test]
+    fn all_and_visible_apply_once_without_changing_the_selection() {
         let mut harness = Harness::builder().build_ui_state(
             |ui, result: &mut Option<AnalysisSelection>| {
                 let scope = Scope {
                     selected: &[AnalysisRowId(3)],
+                    filtered_files: Some(&[AnalysisRowId(7), AnalysisRowId(9)]),
                     total: 42,
                     has_selection: true,
                 };
@@ -243,6 +288,16 @@ mod tests {
         harness.get_by_label("Scan all (42)").click();
         harness.run_steps(3);
         assert_eq!(harness.state(), &Some(AnalysisSelection::AllFiles));
+        harness.get_by_label("Scan options").click();
+        harness.run_steps(3);
+        harness.get_by_label("Scan visible (2)").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state(),
+            &Some(AnalysisSelection::Selected {
+                row_ids: vec![AnalysisRowId(7), AnalysisRowId(9)]
+            })
+        );
         harness.get_by_label("Scan selected (1)").click();
         harness.run_steps(3);
         assert_eq!(
