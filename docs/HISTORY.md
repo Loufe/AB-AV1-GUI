@@ -69,7 +69,7 @@ Statistics count the latest decisive native observation per content in run order
 
 Input throughput pairs bytes and processing time from the same converted fact: both sizes and a positive qualified encode duration must be present. Its processing time includes any independently qualified search duration from that fact. Facts missing either side still contribute their known size or time totals, but never one side of the throughput ratio. Imported facts use the same pairing rule over their recorded sizes and encode duration.
 
-Statistics and estimation consume observation facts. A verdict alone contributes no native Statistics fact. Not-worthwhile attempts supply no rate sample. Rate samples carry the throttling flag. Statistics includes qualified measured time for throttled runs, and estimation gives that time zero weight in unthrottled cohorts. The current engine runs without deliberate throttling. A read worker aggregates translated observations separately in pages of 200, once per imported key. Imported durations never enter native estimation.
+Statistics and estimation consume observation facts. A verdict alone contributes no native Statistics fact. Not-worthwhile attempts supply no rate sample. Rate samples carry the throttling flag. Statistics includes qualified measured time for throttled runs, and estimation gives that time zero weight in unthrottled cohorts. The host can throttle [background analysis](ANALYSIS.md#background-analysis). A read worker aggregates translated observations separately in pages of 200, once per imported key. Imported durations never enter native estimation.
 
 ## Logical model
 

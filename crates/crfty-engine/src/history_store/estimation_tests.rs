@@ -30,6 +30,7 @@ fn pages_keep_eligible_facts_and_continue_across_sparse_records_and_writes()
     let ObservedOutcome::Analyzed { search } = &mut analyzed.outcome else {
         return Err("expected analyzed fixture".into());
     };
+    search.analysis.measurement.background_cores = None;
     search.assessment = Some(SourceAssessment::Matched);
     search.duration = Some(DurationMs(600_000));
     let analyzed = Observation::Native(Box::new(analyzed));

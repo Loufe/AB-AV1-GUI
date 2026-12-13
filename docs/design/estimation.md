@@ -20,7 +20,7 @@ Tune implementation choices on training or validation only. Commit the estimator
 
 ### Comparators
 
-Use identical stage inputs, training horizons and eligible labels. Compare analyze and encode time separately against the existing median ladder, using its three-sample cutoffs and codec-resolution, codec, and global tiers. Train the comparator from the same retrieved evidence and report each ladder tier's coverage. Compare pre-search size to the median video-stream ratio on the ladder's same tiers with the same carried-byte policy. Also report an absence-only size baseline because the current app has no pre-search size estimator. V2's constant or mixed whole-file and video-stream formula does not represent a supported baseline. Report the applicable search’s own predicted size and foreground encode time on retained pairs as a separately scored post-search reference. A background search prediction carries its throttle provenance and stays out of the foreground time comparison. It has data that neither pre-search candidate may use.
+Use identical stage inputs, training horizons and eligible labels. Compare analyze and encode time separately against the existing median ladder, using its three-sample cutoffs and codec-resolution, codec, and global tiers. Train the comparator from the same retrieved evidence and report each ladder tier's coverage. Compare pre-search size to the median video-stream ratio on the ladder's same tiers with the same carried-byte policy. Also report an absence-only size baseline because the current app has no pre-search size estimator. V2's constant or mixed whole-file and video-stream formula does not represent a supported baseline. Report the applicable search’s own predicted size and foreground encode time on retained pairs as a separately scored post-search reference. A background search prediction carries its throttle provenance and stays out of the foreground time comparison. Pre-search candidates cannot use any part of the target file’s search result.
 
 ### Metrics and acceptance
 
@@ -41,7 +41,7 @@ Per-file windows describe aggregate calibration across the evaluated population.
 
 ## Evidence available today
 
-The median-rate ladder in core has no operational consumer. The shipped values are ab-av1 predictions after an applicable search, and live ETA derived from an active phase's progress. Their availability is independent of the historical evaluation. The applicable encode-time projection uses the search's foreground duration accessor. A raw prediction from a background search remains in History alongside its provenance.
+Only tests compile the median-rate ladder in core. The shipped values are ab-av1 predictions after an applicable search, and live ETA derived from an active phase's progress. Their availability is independent of the historical evaluation. The applicable encode-time projection uses the search's foreground duration accessor. A raw prediction from a background search remains in History alongside its provenance.
 
 V2 estimated time from duration-scaled rates grouped by codec and resolution. Its size formula learned whole-file reduction and multiplied it by video-only bytes. The historical audio share then reduced the forecast again. V2 also inferred output audio metadata from an unused conversion setting while the encode copied audio. Its output audio codec is unavailable as a measured import fact.
 
@@ -55,12 +55,12 @@ Estimation reads a fixed recent horizon in descending recording-sequence order. 
 
 The [test-only probe](../../crates/crfty-engine/src/history_store/estimation.rs) ran against the shipped SQLite schema and writer. SQLite's query plan showed bounded indexed searches for observations and attempts. The correctness tests checked an empty page with a continuation, analyzed-only and translated evidence, throttle provenance, retention of search and encode facts, and a fixed horizon across an interleaved append and scrub.
 
-The release workload used 50,000 interleaved synthetic rows with the [History storage corpus](history-storage-workload.md), SQLite 3.54.1, and 21 warm trials on Linux x86-64, Ryzen 5 5600X, and tmpfs. It included connection setup, both evidence queries, and typed decoding and filtering. These timings cover database reading and reconstruction on one host. Model accuracy and desktop latency remain unmeasured.
+The release workload used 50,000 interleaved synthetic rows with the [History storage corpus](history-storage-workload.md), SQLite 3.54.1, schema 7, and 21 warm trials on Linux x86-64, Ryzen 5 5600X, and tmpfs. It included connection setup, both evidence queries, and typed decoding and filtering. These timings cover database reading and reconstruction on one host. Model accuracy and desktop latency remain unmeasured.
 
 | Read | Median | P95 |
 | --- | --- | --- |
-| First page of up to 500 records | 27.9 ms | 31.8 ms |
-| Full horizon of 10,000 records across 20 pages | 572.9 ms | 670.5 ms |
+| First page of up to 500 records | 26.1 ms | 27.4 ms |
+| Full horizon of 10,000 records across 20 pages | 523.4 ms | 552.1 ms |
 
 The full read belongs off the interaction path. The probe runs as a library test.
 

@@ -9,6 +9,7 @@ mod analysis;
 mod analysis_enqueue;
 mod analysis_status;
 mod constants;
+#[cfg(test)]
 mod estimation;
 mod execution;
 mod failure;
@@ -48,10 +49,6 @@ pub use analysis_status::{
 };
 pub(crate) use analysis_status::{
     ScanFacts, project_row_status, refresh_analysis_rows, refresh_scope,
-};
-pub use estimation::{
-    EstimateBasis, EstimateConfidence, EstimationModel, HistoricalTier, ResolutionBucket,
-    TimeEstimate,
 };
 pub use execution::{
     ExecutionUnavailable, VerifiedToolFacts, compose_execution, decoder_candidates,

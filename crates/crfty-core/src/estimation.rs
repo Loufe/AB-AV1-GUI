@@ -1,33 +1,11 @@
-//! Job-duration estimation from an analysis prediction or historical rates.
-//!
-//! Two sources, best first:
-//!
-//! - **Analysis prediction** — ab-av1's own encode-duration prediction from a
-//!   completed CRF search (`SearchMeasurement::predicted_duration_ms`). The
-//!   caller selects the qualifying analysis for the job's execution settings
-//!   via [`crate::select_analysis`]; estimation trusts that selection and
-//!   never re-derives freshness. Accurate and nearly free, so everything
-//!   below is only what to show before an analysis exists.
-//! - **Historical rates** — per-file rate = measured phase time / video
-//!   duration, grouped along a specificity ladder: (codec, resolution bucket)
-//!   → codec → global. The first group holding at least
-//!   [`MIN_GROUP_SAMPLES`] samples answers with its median rate scaled by the
-//!   video's duration.
-//!
-//! The fallback is deliberately a plain median, not the V2 Python estimator's
-//! type-6 exclusive quartiles: that method and its `n >= 5` threshold existed
-//! to stabilize an interpolated spread, and reproducing them digit for digit
-//! was parity with accidental semantics for what is an ETA label. One number
-//! is what the UI shows, so one number is what this computes.
-//!
-//! Convert estimates use encoding time, analyze estimates use CRF-search
-//! time. History admits samples through the observation rate accessor;
-//! estimation owns grouping and weighting. Translated import summaries have
-//! no assessed native rates and never enter this historical ladder.
+//! Evaluation comparator for the historical time model. The three-sample
+//! ladder answers from the first supported group in codec and resolution,
+//! codec alone, then all sources. Scaling a median rate by duration avoids
+//! carrying over V2's interpolated quartiles for a point comparison.
+//! Search predictions are a separate post-search reference. Pre-search
+//! scoring must pass no analysis to avoid leaking the outcome.
 
 use std::collections::BTreeMap;
-
-use serde::Serialize;
 
 use crate::{
     AnalysisResult, DurableState, Observation, Operation, VideoCodec, VideoMeta, observations,
@@ -45,8 +23,8 @@ const HD_720_MIN_PIXELS: u64 = 921_600;
 
 /// Resolution class by pixel count, so anamorphic and cropped variants group
 /// with the class they cost like. The product is rotation-invariant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum ResolutionBucket {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ResolutionBucket {
     Sd,
     Hd720,
     Hd1080,
@@ -59,7 +37,7 @@ impl ResolutionBucket {
     /// feed the codec and global tiers, they just never form a resolution
     /// group.
     #[must_use]
-    pub fn from_dimensions(width: u32, height: u32) -> Option<Self> {
+    fn from_dimensions(width: u32, height: u32) -> Option<Self> {
         let pixels = u64::from(width).saturating_mul(u64::from(height));
         if pixels == 0 {
             return None;
@@ -93,45 +71,25 @@ fn median(values: &[f64]) -> Option<f64> {
 }
 
 /// Which ladder tier answered a historical estimate, most specific first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum HistoricalTier {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoricalTier {
     CodecResolution,
     Codec,
     Global,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum EstimateBasis {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EstimateBasis {
     /// ab-av1's own prediction from a completed CRF search of this content.
     AnalysisPrediction,
     /// The median rate of the most specific group that could answer.
     Historical(HistoricalTier),
 }
 
-/// How an estimate is marked: `Precise` is analysis-backed and shown bare,
-/// `Estimated` is historical and shown with the tilde prefix. There is no
-/// third grade — the sample count behind a historical rate is a detail of
-/// how it was computed, not a distinction a user acts on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum EstimateConfidence {
-    Precise,
-    Estimated,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct TimeEstimate {
-    pub duration_ms: u64,
-    pub basis: EstimateBasis,
-}
-
-impl TimeEstimate {
-    #[must_use]
-    pub fn confidence(&self) -> EstimateConfidence {
-        match self.basis {
-            EstimateBasis::AnalysisPrediction => EstimateConfidence::Precise,
-            EstimateBasis::Historical(_) => EstimateConfidence::Estimated,
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TimeEstimate {
+    pub(crate) duration_ms: u64,
+    basis: EstimateBasis,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -185,14 +143,14 @@ impl GroupedRates {
 /// round from durable state. Cheap to rebuild — no caching until profiling
 /// says otherwise.
 #[derive(Debug, Clone, Default)]
-pub struct EstimationModel {
+pub(crate) struct EstimationModel {
     convert: GroupedRates,
     analyze: GroupedRates,
 }
 
 impl EstimationModel {
     #[must_use]
-    pub fn from_state(state: &DurableState) -> Self {
+    fn from_state(state: &DurableState) -> Self {
         let observations: Vec<_> = observations(state)
             .into_iter()
             .map(|observation| Observation::Native(Box::new(observation)))
@@ -201,7 +159,7 @@ impl EstimationModel {
     }
 
     #[must_use]
-    pub fn from_observations(observations: &[Observation]) -> Self {
+    pub(crate) fn from_observations(observations: &[Observation]) -> Self {
         let mut model = Self::default();
         for observation in observations {
             for (operation, rates) in [
@@ -228,7 +186,7 @@ impl EstimationModel {
     /// a caller-selected fresh analysis (Convert only — the prediction covers
     /// encoding), then the historical ladder, then `None`.
     #[must_use]
-    pub fn estimate(
+    pub(crate) fn estimate(
         &self,
         operation: Operation,
         metadata: &VideoMeta,
@@ -517,7 +475,6 @@ mod tests {
             .expect("fresh analysis produces an estimate");
         assert_eq!(estimate.basis, EstimateBasis::AnalysisPrediction);
         assert_eq!(estimate.duration_ms, 123_456);
-        assert_eq!(estimate.confidence(), EstimateConfidence::Precise);
     }
 
     #[test]
@@ -570,7 +527,6 @@ mod tests {
             estimate.basis,
             EstimateBasis::Historical(HistoricalTier::CodecResolution)
         );
-        assert_eq!(estimate.confidence(), EstimateConfidence::Estimated);
     }
 
     #[test]
@@ -629,7 +585,7 @@ mod tests {
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
-    fn every_historical_tier_is_estimated_however_many_samples_back_it() {
+    fn ten_samples_still_select_the_most_specific_supported_tier() {
         let mut state = DurableState::default();
         for step in 1..=10u64 {
             add_converted(
@@ -641,8 +597,6 @@ mod tests {
             );
         }
         let model = assessed_model(&state);
-        // Ten samples in the most specific group, and the same ten reached
-        // through the codec tier: neither earns a grade above estimated.
         for (width, height, tier) in [
             (1920, 1080, HistoricalTier::CodecResolution),
             (3840, 2160, HistoricalTier::Codec),
@@ -655,7 +609,6 @@ mod tests {
                 )
                 .expect("historical tier produces an estimate");
             assert_eq!(estimate.basis, EstimateBasis::Historical(tier));
-            assert_eq!(estimate.confidence(), EstimateConfidence::Estimated);
         }
     }
 

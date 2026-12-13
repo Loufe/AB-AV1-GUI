@@ -437,12 +437,13 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::estimation::EstimationModel;
     use crate::test_support::{assessed_observations, finished_run, key, live, meta};
     use crate::{
-        DurationMs, EstimationModel, FailureFacts, FailureKind, FileRecord, ImportOrigin,
-        ItemOutcome, Observation, ObservedOutcome, Operation, QualityScore, RecordKey,
-        RemuxCompletion, RunId, RunTotals, TranslatedObservation, TranslatedOutcome,
-        TranslatedQuality, TranslatedSource, Verdict, VerdictKind,
+        DurationMs, FailureFacts, FailureKind, FileRecord, ImportOrigin, ItemOutcome, Observation,
+        ObservedOutcome, Operation, QualityScore, RecordKey, RemuxCompletion, RunId, RunTotals,
+        TranslatedObservation, TranslatedOutcome, TranslatedQuality, TranslatedSource, Verdict,
+        VerdictKind,
     };
 
     const DAY_MS: u64 = 86_400_000;

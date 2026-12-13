@@ -4,7 +4,7 @@ Estimation predicts the time and output size of work that has yet to run. [Histo
 
 ## What users see
 
-A completed, applicable search supplies its own predicted size and encode time. The Analysis view labels these values as predictions. They remain available on a fresh installation and while historical estimates are unavailable. Encode time covers encoding, so it cannot stand for the time to search, encode, and settle an output.
+An applicable search supplies its own predicted size. The foreground timing projection also requires a positive encode-time prediction from an unrestricted search. The Analysis view labels these values as predictions. They remain available on a fresh installation and while historical estimates are unavailable. Encode time covers encoding, so it cannot stand for the time to search, encode, and settle an output.
 
 Historical estimates require the evidence and evaluation gates below. A supported estimate is a single point, rendered with the estimates treatment in the [design guide](../DESIGN.md#files-and-results). An unsupported value shows a dash. This includes cold starts and requests outside the supported cohorts. Historical points have no per-file accuracy guarantee. A folder estimate covers the named members with estimates and is absent for the full folder if any member lacks one. Queue totals also need estimates for the phases required by each job. Aggregating many files does not offset missing evidence.
 

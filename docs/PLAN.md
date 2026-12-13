@@ -35,12 +35,12 @@ The delivery target is the runnable alpha defined in [the alpha delivery scope](
 - Failed and stopped runs are browsable behind default-off History filters and excluded from Statistics aggregates; deliberately throttled runs carry a provenance flag and never enter unthrottled time cohorts
 - Export and the portable bundle ship post-3.0 while import stays in V3; pooled research over contributed bundles is the bundle's long-term consumer (`docs/design/history-bundle.md`)
 - Runnable alpha: the workflow and acceptance boundary in `docs/design/alpha.md`; 3.0-complete adds Statistics over first-class observations, the failed and stopped filters, wired scrub, and V2 import
-- Estimation verdicts: point uncertainty through the presentation ramp, the kernel-weighted quantile successor built first, imported V2 evidence as a down-weighted cold-start prior, and size estimation on a video-stream basis (`docs/design/estimation.md`)
+- [Historical estimation](ESTIMATION.md) uses History eligibility, kernel-weighted quantiles and point estimates subject to the evaluation gates in ADR-026. The median ladder is a test comparator.
 
 ## Open questions
 
 - Database repair and released History migration rehearsal on the selected SQLite schema
 - Release-upgrade policy for queue state, saved analyses, and pending output transactions; History reads remain available when an operational payload is unsupported
-- Estimation as a subsystem separate from History: sufficiency, promise level, evidence seam, evaluation (`docs/design/estimation.md`)
+- Which execution cohorts and video-stream measurements qualify for estimates on a held-out corpus under the [evaluation protocol](design/estimation.md#evaluation-protocol)?
 
 Issue conventions: AGENTS.md "GitHub issues". Milestone: `v3.0`.
