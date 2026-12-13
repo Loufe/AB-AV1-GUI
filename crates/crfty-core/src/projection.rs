@@ -439,10 +439,10 @@ mod tests {
     use super::*;
     use crate::test_support::{assessed_observations, finished_run, key, live, meta};
     use crate::{
-        CompletionEvidence, DurationMs, EstimationModel, FailureFacts, FailureKind, FileRecord,
-        ImportOrigin, ItemOutcome, Observation, ObservedOutcome, Operation, QualityScore,
-        RecordKey, RunId, RunTotals, TranslatedObservation, TranslatedOutcome, TranslatedQuality,
-        TranslatedSource, Verdict, VerdictKind,
+        DurationMs, EstimationModel, FailureFacts, FailureKind, FileRecord, ImportOrigin,
+        ItemOutcome, Observation, ObservedOutcome, Operation, QualityScore, RecordKey,
+        RemuxCompletion, RunId, RunTotals, TranslatedObservation, TranslatedOutcome,
+        TranslatedQuality, TranslatedSource, Verdict, VerdictKind,
     };
 
     const DAY_MS: u64 = 86_400_000;
@@ -851,7 +851,7 @@ mod tests {
         let mut run = finished_run(
             50,
             &content_key,
-            ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+            ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
                 input_size: 9_000,
                 output_size: 8_900,
             }),

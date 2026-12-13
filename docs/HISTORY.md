@@ -148,7 +148,7 @@ A reservation has no prepared run. Startup returns it to its original queue posi
 
 A quality search produces predictions. `SearchMeasurement` carries `predicted_size`, `predicted_percent_basis_points`, and `predicted_duration_ms` next to the CRF and VMAF score it settled on, and the observation holds it as search evidence.
 
-A finished encode produces measurements. `CompletionEvidence::LiveEncode` carries input and output sizes verified against the settled output transaction, and the observation holds them as encode evidence.
+A live encode records the input and output sizes verified against the settled output transaction in `EncodeCompletion::LiveEncode`. History carries both sizes as encode evidence.
 
 Both persist, and neither replaces the other. A prediction is never overwritten, nulled out, or reconciled when its outcome arrives, because holding the pair is the only way to learn what the prediction was worth.
 

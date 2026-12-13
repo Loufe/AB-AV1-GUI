@@ -4,8 +4,9 @@
 use std::path::PathBuf;
 
 use crfty_core::{
-    Command, CompletionEvidence, DurableDelta, DurableState, FailureFacts, FailureKind,
-    ItemOutcome, JobAction, OutputDelta, OutputState, QueueItemState, RunId, WorkerCommand, fold,
+    Command, DurableDelta, DurableState, EncodeCompletion, FailureFacts, FailureKind, ItemOutcome,
+    JobAction, OutputDelta, OutputState, QueueItemState, RemuxCompletion, RunId, WorkerCommand,
+    fold,
 };
 
 use crate::{driver::CommandSender, job::Cancellation, output::OutputManager};
@@ -177,10 +178,10 @@ fn recovered_outcome(state: &DurableState, run_id: RunId) -> Result<ItemOutcome,
     };
     if transaction.settled_identity().is_some() {
         return match &run.spec.action {
-            JobAction::Remux => Ok(ItemOutcome::Remuxed(CompletionEvidence::RecoveredAtStartup)),
-            JobAction::Encode { .. } => Ok(ItemOutcome::Converted(
-                CompletionEvidence::RecoveredAtStartup,
-            )),
+            JobAction::Remux => Ok(ItemOutcome::Remuxed(RemuxCompletion::RecoveredAtStartup)),
+            JobAction::Encode { .. } => {
+                Ok(ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup))
+            }
             _ => Err("successfully settled output belongs to a non-output action"),
         };
     }

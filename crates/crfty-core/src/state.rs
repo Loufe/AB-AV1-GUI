@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AnalysisAttempt, AnalysisIntent, AnalysisResult, AnalysisSnapshot, ContentKey, Crf, DecodeMode,
     DurationMs, ExecutionSettings, FailureFacts, FileRecord, HardwareDecoder, JobPhase, JobSpec,
-    MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision, PathBinding,
-    PathHash, QualityScore, QualityTarget, ReservedJob, Settings, SkipReason, ToolRevisions,
-    UnixMillis, Verdict, VerdictKind, phase_duration,
+    MeasuredSizes, MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision,
+    PathBinding, PathHash, QualityScore, QualityTarget, ReservedJob, Settings, SkipReason,
+    ToolRevisions, UnixMillis, Verdict, VerdictKind, phase_duration,
 };
 
 macro_rules! numeric_id {
@@ -86,8 +86,8 @@ impl QueueItemState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemOutcome {
     Analyzed,
-    Converted(CompletionEvidence),
-    Remuxed(CompletionEvidence),
+    Converted(EncodeCompletion),
+    Remuxed(RemuxCompletion),
     NotWorthwhile {
         attempts: Vec<AnalysisAttempt>,
         assessment: crate::SourceAssessment,
@@ -100,24 +100,75 @@ pub enum ItemOutcome {
     Failed(FailureFacts),
 }
 
-/// Where the facts backing a successful outcome came from. A live run carries
-/// sizes verified by the settled output transaction plus runtime facts; a
-/// crash-recovered success carries nothing because those transaction facts are
-/// already durable and fabricating runtime evidence would be dishonest.
+/// A live encode carries verified byte sizes and the decoder that completed
+/// the encode. Startup recovery establishes success from durable output facts.
+///
+/// ```compile_fail,E0308
+/// use crfty_core::{ItemOutcome, RemuxCompletion};
+///
+/// let outcome = ItemOutcome::Converted(RemuxCompletion::LiveRemux {
+///     input_size: 100,
+///     output_size: 70,
+/// });
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CompletionEvidence {
+#[serde(deny_unknown_fields)]
+pub enum EncodeCompletion {
     LiveEncode {
         input_size: u64,
         output_size: u64,
-        /// The decode mode the encode actually ran with; diverges from the
-        /// analysis profile once the hardware→software retry ladder exists.
+        /// The actual decoder can differ from the analysis profile after a
+        /// hardware-to-software retry.
         encode_decode: DecodeMode,
     },
-    LiveRemux {
-        input_size: u64,
-        output_size: u64,
-    },
     RecoveredAtStartup,
+}
+
+/// A live remux carries verified byte sizes. Startup recovery establishes
+/// success from durable output facts.
+///
+/// ```compile_fail,E0308
+/// use crfty_core::{DecodeMode, EncodeCompletion, ItemOutcome};
+///
+/// let outcome = ItemOutcome::Remuxed(EncodeCompletion::LiveEncode {
+///     input_size: 100,
+///     output_size: 70,
+///     encode_decode: DecodeMode::Software,
+/// });
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum RemuxCompletion {
+    LiveRemux { input_size: u64, output_size: u64 },
+    RecoveredAtStartup,
+}
+
+impl ItemOutcome {
+    /// The size pair reported by live completion.
+    pub(crate) fn live_sizes(&self) -> Option<MeasuredSizes> {
+        match self {
+            Self::Converted(EncodeCompletion::LiveEncode {
+                input_size,
+                output_size,
+                ..
+            })
+            | Self::Remuxed(RemuxCompletion::LiveRemux {
+                input_size,
+                output_size,
+            }) => Some(MeasuredSizes {
+                input: *input_size,
+                output: *output_size,
+            }),
+            Self::Converted(EncodeCompletion::RecoveredAtStartup)
+            | Self::Remuxed(RemuxCompletion::RecoveredAtStartup)
+            | Self::Analyzed
+            | Self::NotWorthwhile { .. }
+            | Self::Stopped
+            | Self::Incomplete
+            | Self::Skipped { .. }
+            | Self::Failed(_) => None,
+        }
+    }
 }
 
 /// How long one job phase ran, measured monotonically by the worker and
@@ -163,24 +214,11 @@ impl SessionAggregates {
             ItemOutcome::Failed(_) => &mut self.failed,
         };
         *counter = counter.saturating_add(1);
-        if let ItemOutcome::Converted(evidence) | ItemOutcome::Remuxed(evidence) = outcome {
-            match evidence {
-                CompletionEvidence::LiveEncode {
-                    input_size,
-                    output_size,
-                    ..
-                }
-                | CompletionEvidence::LiveRemux {
-                    input_size,
-                    output_size,
-                } => {
-                    self.input_bytes = self.input_bytes.saturating_add(*input_size);
-                    self.output_bytes = self.output_bytes.saturating_add(*output_size);
-                }
-                CompletionEvidence::RecoveredAtStartup => {}
-            }
+        if let Some(sizes) = outcome.live_sizes() {
+            self.input_bytes = self.input_bytes.saturating_add(sizes.input);
+            self.output_bytes = self.output_bytes.saturating_add(sizes.output);
         }
-        if let Some(encoding) = crate::phase_duration(phase_spans, JobPhase::Encoding) {
+        if let Some(encoding) = phase_duration(phase_spans, JobPhase::Encoding) {
             self.encode_duration_ms = self.encode_duration_ms.saturating_add(encoding.0);
         }
     }
@@ -235,10 +273,12 @@ impl ConversionRun {
     pub(crate) fn verdict(&self) -> Option<Verdict> {
         let outcome = self.outcome.as_ref()?;
         let decided_at = self.finished_at?;
+        let (input_size, output_size) = outcome.live_sizes().map_or((None, None), |sizes| {
+            (Some(sizes.input), Some(sizes.output))
+        });
         let kind = match outcome {
-            ItemOutcome::Converted(evidence) => {
+            ItemOutcome::Converted(_) => {
                 let output_content_key = self.output_content_key.clone()?;
-                let (input_size, output_size) = evidence_sizes(evidence);
                 VerdictKind::Converted {
                     output_content_key,
                     input_size,
@@ -250,9 +290,8 @@ impl ConversionRun {
                     target: self.analysis.as_ref().map(|found| found.successful_target),
                 }
             }
-            ItemOutcome::Remuxed(evidence) => {
+            ItemOutcome::Remuxed(_) => {
                 let output_content_key = self.output_content_key.clone()?;
-                let (input_size, output_size) = evidence_sizes(evidence);
                 VerdictKind::Remuxed {
                     output_content_key,
                     input_size,
@@ -933,23 +972,6 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
             }
         }
         DurableDelta::Output(delta) => delta.fold_into(&mut state.outputs),
-    }
-}
-
-/// Measured byte sizes from live evidence; a crash-recovered success carries
-/// none, and fabricating them would be dishonest.
-fn evidence_sizes(evidence: &CompletionEvidence) -> (Option<u64>, Option<u64>) {
-    match evidence {
-        CompletionEvidence::LiveEncode {
-            input_size,
-            output_size,
-            ..
-        }
-        | CompletionEvidence::LiveRemux {
-            input_size,
-            output_size,
-        } => (Some(*input_size), Some(*output_size)),
-        CompletionEvidence::RecoveredAtStartup => (None, None),
     }
 }
 

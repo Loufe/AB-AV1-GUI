@@ -31,11 +31,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnalysisAttempt, AnalysisResult, CompletionEvidence, ContentKey, ConversionRun, Crf,
-    DecodeMode, DurableState, DurationMs, FailureKind, ItemOutcome, JobPhase, MetricScore,
-    Operation, PhaseSpan, QualityMetric, QualityTarget, RunId, SearchMeasurement, ToolRevisions,
-    TranslatedId, TranslatedObservation, TranslatedOutcome, TranslatedQuality, TranslatedSource,
-    UnixMillis, UnqualifiedSearch, VideoCodec, VideoMeta,
+    AnalysisAttempt, AnalysisResult, ContentKey, ConversionRun, Crf, DecodeMode, DurableState,
+    DurationMs, EncodeCompletion, FailureKind, ItemOutcome, JobPhase, MetricScore, Operation,
+    PhaseSpan, QualityMetric, QualityTarget, RemuxCompletion, RunId, SearchMeasurement,
+    ToolRevisions, TranslatedId, TranslatedObservation, TranslatedOutcome, TranslatedQuality,
+    TranslatedSource, UnixMillis, UnqualifiedSearch, VideoCodec, VideoMeta,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -834,7 +834,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
             search: search_evidence(run)?,
             encode: EncodeEvidence {
                 measurement: match evidence {
-                    CompletionEvidence::LiveEncode {
+                    EncodeCompletion::LiveEncode {
                         input_size,
                         output_size,
                         encode_decode,
@@ -845,8 +845,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
                         },
                         decode: *encode_decode,
                     },
-                    CompletionEvidence::LiveRemux { .. } => return None,
-                    CompletionEvidence::RecoveredAtStartup => EncodeMeasurement::Recovered {
+                    EncodeCompletion::RecoveredAtStartup => EncodeMeasurement::Recovered {
                         sizes: recovered_sizes(state, run.spec.run_id),
                     },
                 },
@@ -858,7 +857,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
         ItemOutcome::Remuxed(evidence) => ObservedOutcome::Remuxed {
             remux: RemuxEvidence {
                 measurement: match evidence {
-                    CompletionEvidence::LiveRemux {
+                    RemuxCompletion::LiveRemux {
                         input_size,
                         output_size,
                     } => RemuxMeasurement::Live {
@@ -867,8 +866,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
                             output: *output_size,
                         },
                     },
-                    CompletionEvidence::LiveEncode { .. } => return None,
-                    CompletionEvidence::RecoveredAtStartup => RemuxMeasurement::Recovered {
+                    RemuxCompletion::RecoveredAtStartup => RemuxMeasurement::Recovered {
                         sizes: recovered_sizes(state, run.spec.run_id),
                     },
                 },
@@ -1060,7 +1058,7 @@ mod tests {
             run(
                 3,
                 "b",
-                ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+                ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
                     input_size: 8_000,
                     output_size: 7_900,
                 }),
@@ -1236,12 +1234,12 @@ mod tests {
             run(
                 1,
                 "a",
-                ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+                ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
             ),
             run(
                 2,
                 "b",
-                ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+                ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
             ),
         ]);
         state
@@ -1277,7 +1275,7 @@ mod tests {
         };
 
         let source = key("source");
-        let recovered = ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup);
+        let recovered = ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup);
         let mut durable = state_with(vec![run(1, "source", recovered.clone())]);
         durable
             .outputs
@@ -1692,7 +1690,7 @@ mod tests {
         let state = state_with(vec![run(
             1,
             "a",
-            ItemOutcome::Converted(CompletionEvidence::RecoveredAtStartup),
+            ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
         )]);
         let observation = assessed(only(&state), Some(SourceAssessment::Matched));
         assert!(observation.decisive_fact().is_some());
@@ -1712,7 +1710,7 @@ mod tests {
             run(
                 1,
                 "a",
-                ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+                ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
                     input_size: 8_000,
                     output_size: 7_900,
                 }),
@@ -1889,11 +1887,9 @@ mod tests {
             Just(ItemOutcome::Analyzed),
             (1u64..1_000_000, 1u64..1_000_000)
                 .prop_map(|(input, output)| ItemOutcome::Converted(live(input, output))),
-            Just(ItemOutcome::Converted(
-                CompletionEvidence::RecoveredAtStartup
-            )),
+            Just(ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup)),
             (1u64..1_000_000, 1u64..1_000_000).prop_map(|(input_size, output_size)| {
-                ItemOutcome::Remuxed(CompletionEvidence::LiveRemux {
+                ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
                     input_size,
                     output_size,
                 })

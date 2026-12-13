@@ -415,7 +415,7 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
                 assert!(matches!(
                     outcome,
                     crfty_core::ItemOutcome::Converted(
-                        crfty_core::CompletionEvidence::RecoveredAtStartup
+                        crfty_core::EncodeCompletion::RecoveredAtStartup
                     )
                 ));
                 break;

@@ -107,11 +107,12 @@ pub use settings::{
     DefaultOutputMode, PrivacySettings, Settings, ToolPathSettings, VideoExtension,
 };
 pub use state::{
-    AppSnapshot, AppState, ClaimId, CompletionEvidence, ConfigDelta, ConversionRun, DurableDelta,
-    DurableState, ExecutionSlotId, ItemOutcome, JobProgress, JournalSequence, LocatedTool,
+    AppSnapshot, AppState, ClaimId, ConfigDelta, ConversionRun, DurableDelta, DurableState,
+    EncodeCompletion, ExecutionSlotId, ItemOutcome, JobProgress, JournalSequence, LocatedTool,
     LocatedTools, MediaTool, PhaseSpan, ProbeFailure, QueueItem, QueueItemId, QueueItemState,
-    RunId, SearchTrial, SessionAggregates, SessionState, Telemetry, ToolAvailability,
-    ToolCapability, ToolLocationFailure, ToolSource, ToolVerification, fold, fold_config,
+    RemuxCompletion, RunId, SearchTrial, SessionAggregates, SessionState, Telemetry,
+    ToolAvailability, ToolCapability, ToolLocationFailure, ToolSource, ToolVerification, fold,
+    fold_config,
 };
 pub use time::{DurationMs, FileTimeNs, UnixMillis};
 pub use translated::{
