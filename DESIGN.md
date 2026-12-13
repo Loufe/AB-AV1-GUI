@@ -16,11 +16,13 @@ Make the next action, its scope and its consequences clear. Keep frequent tasks 
 - Use the [shared controls](crates/crfty-desktop/src/ui/mod.rs) and [desktop theme](crates/crfty-desktop/src/ui/theme.rs). The theme owns typography, spacing, density and colours for egui and Fastframe.
 - Reserve orange for the primary action and current view. Use blue for selection and activity, green for success, amber for warnings and red for failure. Pair colour with text.
 - Measure available space in logical points after display scaling. See the [responsive layout proposal](docs/design/responsive-layout.md) for alternatives by view.
+- Queue, Analysis and History share the [resizable inspector](crates/crfty-desktop/src/ui/inspector.rs). Place details beside the table when its comparison columns still fit. Otherwise place them below. Remember width and height separately.
+- Keep text sizes stable as the window grows. Use subtle alternating rows and check text contrast on selected and hovered rows in both themes.
 
 ## Actions and labels
 
 - Give each workspace one primary action. Use sentence case and a verb. Append an ellipsis when the action needs more input, as in **Choose folders…**.
-- Combine related actions in a split button. **Scan selected (12)** includes selected files hidden by filters. **Scan all** and **Scan visible** apply once and preserve the selection. Visible includes every file matching the filter, even outside the scroll area. Follow the same rule for Analyze and Convert.
+- Use the [shared split button](crates/crfty-desktop/src/ui/controls.rs) for a default action with alternatives. Keep its menu accessible when only the default action is unavailable. **Scan selected (12)** includes selected files hidden by filters. **Scan all** and **Scan visible** apply once and preserve the selection. Visible includes every file matching the filter, even outside the scroll area. Follow the same rule for Analyze and Convert.
 - Keep labels for first use, scope and destructive actions. Use `ui::tool` for familiar icons with accessible names and tooltips on hover and keyboard focus.
 - Use the same eligibility rules and command for buttons, menus and shortcuts. Keep essential information visible without hover.
 
@@ -34,7 +36,7 @@ Make the next action, its scope and its consequences clear. Keep frequent tasks 
 
 - **Queue** shows progress for each active job and moves selected pending items as one ordered block. Keep cleanup in the ellipsis menu and confirm force stop separately. See [queue behaviour](docs/QUEUE.md).
 - **Settings** groups related fields in a common label column. Save the validated draft together. Media tool paths apply when editing finishes and trigger a recheck.
-- **Statistics** shows one history source and its date span. Separate file totals from run outcomes. Distinguish overall savings by bytes from the mean per-file reduction. Show coverage when sizes are missing.
+- **Statistics** groups net savings, file counts and timing for one history source and its date span. Separate file totals from run outcomes. Distinguish overall savings by bytes from the mean per-file reduction. Show coverage when sizes are missing.
 - Use decimal GB and GB/h. Imported timing covers encoding only. Native processing includes recorded quality searches.
 - Align adjacent panels and keep chart values available as text. Show codec counts and shares, including unknowns. Use activity and success colours for the reduction histogram and flag larger outputs separately.
 

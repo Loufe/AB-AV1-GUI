@@ -429,3 +429,39 @@ fn a_terminal_between_history_and_queue_reads_refreshes_once() -> Result<(), Str
     assert!(!client.workspace.refresh);
     Ok(())
 }
+
+#[test]
+fn filtered_remote_action_targets_only_matches_on_the_current_page() {
+    let mut page = analysis_page("server-2");
+    page.total = 200;
+    let mut analysis = analysis::Analysis::default();
+    analysis.receive(Some(page));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(780., 520.))
+        .build_ui_state(
+            |ui, action: &mut Option<Request>| {
+                if let Some(request) = analysis.show(ui, true, true, &mut None) {
+                    *action = Some(request);
+                }
+            },
+            None,
+        );
+    harness
+        .get_by_role_and_label(egui::Role::TextInput, "Filter this page")
+        .click();
+    harness.run_steps(3);
+    harness.event(egui::Event::Text("clip".to_owned()));
+    harness.run_steps(3);
+    harness.get_by_label("Scan options").click();
+    harness.run_steps(3);
+    harness.get_by_label("Scan visible (1)").click();
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state_mut().take(),
+        Some(Request::BasicScan {
+            generation: "server-2".into(),
+            selection: crfty_network::wire::Selection::Rows(vec![12]),
+        })
+    );
+    harness.get_by_label("Scan all (200)");
+}

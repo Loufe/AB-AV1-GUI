@@ -120,19 +120,13 @@ impl QueueView {
         if let [item] = selected_rows.as_slice()
             && self.inspect
         {
-            egui::Panel::bottom("queue-inspector")
-                .resizable(true)
-                .default_size(ui.spacing().interact_size.y * 5.)
-                .min_size(76.0)
-                .max_size((ui.available_height() - MIN_TABLE_HEIGHT).max(76.0))
-                .frame(crate::ui::inspector(ui))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("inspect", item.id.0))
-                        .show(ui, |ui| {
-                            self.details(ui, actions, model, item);
-                        });
-                });
+            crate::ui::inspector::show(ui, "queue", 820., 5., |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("inspect", item.id.0))
+                    .show(ui, |ui| {
+                        self.details(ui, actions, model, item);
+                    });
+            });
         }
 
         let [file, operation, status] = rows::columns();
@@ -752,7 +746,28 @@ mod tests {
             .get_by_role_and_label(egui::Role::Row, "synthetic.mkv, Analyze, Pending")
             .click();
         harness.run_steps(3);
-        harness.get_by_label("Edit item…");
+        harness
+            .get_by_role_and_label(egui::Role::Table, "Conversion queue")
+            .focus();
+        for width in [1920., 1280., 780.] {
+            harness.set_size(egui::vec2(width, 520.));
+            harness.run_steps(3);
+            let view = &harness.state().0;
+            assert_eq!(view.table.selection.cursor(), Some(42));
+            assert!(
+                view.table_id
+                    .is_some_and(|id| harness.ctx.memory(|memory| memory.has_focus(id)))
+            );
+            let row = harness
+                .get_by_role_and_label(egui::Role::Row, "synthetic.mkv, Analyze, Pending")
+                .rect();
+            let edit = harness.get_by_label("Edit item…").rect();
+            if width == 780. {
+                assert!(row.bottom() <= edit.top());
+            } else {
+                assert!(row.right() <= edit.left());
+            }
+        }
         harness.get_by_label("Details").click();
         harness.run_steps(3);
         assert!(harness.query_by_label("Edit item…").is_none());

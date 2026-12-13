@@ -207,7 +207,9 @@ impl Desktop {
         if self.gallery_open {
             egui::Window::new("Component gallery")
                 .open(&mut self.gallery_open)
-                .show(ui.ctx(), crate::ui::gallery);
+                .show(ui.ctx(), |ui| {
+                    crate::ui::gallery(ui, &mut self.gallery_table)
+                });
         }
     }
 }

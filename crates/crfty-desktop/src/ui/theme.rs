@@ -5,6 +5,7 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+pub(super) const ICON_SIZE: f32 = 16.;
 pub(super) const BRAND: Color32 = rgb(0xe57539);
 pub(super) const ON_BRAND: Color32 = rgb(0x181d24);
 
@@ -21,6 +22,7 @@ pub(crate) struct Palette {
     pub(crate) success: Color32,
     pub(crate) warning: Color32,
     pub(crate) danger: Color32,
+    row_alternate: Color32,
     selected: Color32,
     hover: Color32,
 }
@@ -37,8 +39,9 @@ const DARK: Palette = Palette {
     success: rgb(0x62d4ad),
     warning: rgb(0xf5c56b),
     danger: rgb(0xff8585),
-    selected: rgb(0x334965),
-    hover: rgb(0x364051),
+    row_alternate: rgb(0x191e25),
+    selected: rgb(0x283e59),
+    hover: rgb(0x303a48),
 };
 const LIGHT: Palette = Palette {
     canvas: rgb(0xf3f5f7),
@@ -52,6 +55,7 @@ const LIGHT: Palette = Palette {
     success: rgb(0x007355),
     warning: rgb(0x895600),
     danger: rgb(0xba303d),
+    row_alternate: rgb(0xf9fafb),
     selected: rgb(0xd4e8fd),
     hover: rgb(0xe5ecf5),
 };
@@ -65,32 +69,6 @@ pub(crate) enum Density {
     #[default]
     Standard,
     Compact,
-}
-
-fn report_scale(size: egui::Vec2) -> f32 {
-    // Logical points already include system DPI. Grow more slowly than the window
-    // so manual zoom and Compact density still affect the report.
-    (size.x / 1440.).min(size.y / 800.).sqrt().clamp(1., 1.75)
-}
-
-pub(crate) fn report_style(ui: &mut egui::Ui) {
-    let scale = report_scale(ui.available_size());
-    if scale <= 1. {
-        return;
-    }
-    let style = ui.style_mut();
-    for font in style.text_styles.values_mut() {
-        font.size = (font.size * scale).round();
-    }
-    style.spacing.item_spacing *= scale;
-    style.spacing.interact_size.y *= scale;
-    style.spacing.window_margin *= scale;
-    style.spacing.icon_width *= scale;
-}
-
-pub(crate) fn metric_size(ui: &egui::Ui, count: usize) -> f32 {
-    let body = TextStyle::Body.resolve(ui.style()).size;
-    (ui.available_width() / count as f32 / 7.).clamp(body, body * 2.)
 }
 
 impl Density {
@@ -114,7 +92,7 @@ impl Density {
             Self::Standard => (14., 6., 28.),
             Self::Compact => (13., 4., 24.),
         };
-        table_theme(ctx, body);
+        apply_look(ctx, body, height, gap + 1.);
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(gap, gap - 2.);
             style.spacing.button_padding = egui::vec2(gap + 1., 3.);
@@ -167,7 +145,7 @@ impl Density {
     }
 }
 
-fn table_theme(ctx: &egui::Context, body: f32) {
+fn apply_look(ctx: &egui::Context, body: f32, height: f32, padding: f32) {
     use fastframe_ui::{Look, PerSize, Theme, metrics::Corner};
     let mut theme = Theme::neutral();
     for (colors, p) in [(&mut theme.dark, DARK), (&mut theme.light, LIGHT)] {
@@ -176,22 +154,41 @@ fn table_theme(ctx: &egui::Context, body: f32) {
         colors.muted_foreground = p.muted;
         colors.border = p.line;
         colors.ring = p.active;
+        colors.input = p.line;
+        colors.popover = p.surface;
+        colors.popover_foreground = p.text;
+        colors.accent = p.hover;
+        colors.accent_foreground = p.text;
         colors.primary.background = BRAND;
+        colors.primary.foreground = ON_BRAND;
+        colors.primary.hover = rgb(0xf88a4e);
+        colors.primary.active = rgb(0xd96a30);
+        colors.button.primary = colors.primary;
+        colors.button.default.background = p.raised;
+        colors.button.default.hover = p.hover;
+        colors.button.default.active = p.selected;
+        colors.button.default.foreground = p.text;
         colors.table.background = p.canvas;
         colors.table.hover = p.hover;
         colors.table.active = p.selected;
         colors.table.active_border = p.active;
-        colors.table.even = p.surface;
+        colors.table.even = p.row_alternate;
         colors.table.head = p.raised;
         colors.table.head_foreground = p.text;
         colors.table.row_border = p.line.gamma_multiply(0.4);
     }
-    let look = Look::fastframe().with_theme(theme).with_shape(|shape| {
-        shape.controls.text_sizes = PerSize::new(body, body, body, body);
-        shape.metrics.table.radius = Corner::Points(5.);
-        shape.focus_ring.width = 1.;
-        shape.focus_ring.offset = 0.;
-    });
+    let look = Look::new("crfty", fastframe_ui::Shape::default())
+        .with_theme(theme)
+        .with_shape(|shape| {
+            shape.controls.text_sizes = PerSize::all(body);
+            shape.controls.heights = PerSize::all(height);
+            shape.controls.paddings = PerSize::all(padding);
+            shape.controls.icon_sizes = PerSize::all(ICON_SIZE);
+            shape.radius = 5.;
+            shape.metrics.table.radius = Corner::Points(5.);
+            shape.focus_ring.width = 1.;
+            shape.focus_ring.offset = 0.;
+        });
     fastframe_ui::set_look(ctx, look);
 }
 
@@ -203,21 +200,12 @@ mod tests {
         0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
     }
     #[test]
-    fn report_typography_respects_logical_size() {
-        assert_eq!(report_scale(egui::vec2(780., 520.)), 1.);
-        assert_eq!(report_scale(egui::vec2(3440., 720.)), 1.);
-        let hd = report_scale(egui::vec2(1920., 1080.));
-        let uhd = report_scale(egui::vec2(3840., 2160.));
-        assert!(1. < hd && hd < uhd && uhd < hd * 2.);
-    }
-
-    #[test]
     fn text_contrast() {
         for p in [DARK, LIGHT] {
             for fg in [
                 p.text, p.muted, p.accent, p.active, p.success, p.warning, p.danger,
             ] {
-                for bg in [p.canvas, p.surface] {
+                for bg in [p.canvas, p.surface, p.row_alternate, p.selected, p.hover] {
                     let ratio = luminance(fg) / luminance(bg);
                     assert!(ratio.max(ratio.recip()) >= 4.5, "{fg:?} on {bg:?}");
                 }

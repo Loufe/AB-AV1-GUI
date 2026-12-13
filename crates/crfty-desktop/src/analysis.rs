@@ -1,6 +1,7 @@
 mod order;
+mod summary;
 pub(crate) mod toolbar;
-use order::{sort_menu, visible_rows};
+use order::visible_rows;
 
 use crfty_core::{
     AnalysisActivity, AnalysisDirectoryFailure, AnalysisFileScan, AnalysisGeneration,
@@ -14,8 +15,7 @@ use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
 use crate::{
     app::Actions,
     display::{
-        MISSING, bytes, codec, duration, opt_bytes, show_prediction, signed_bytes, skip_reason,
-        status,
+        MISSING, codec, duration, opt_bytes, show_prediction, signed_bytes, skip_reason, status,
     },
     runtime::Model,
     ui::{palette, section, table},
@@ -28,11 +28,9 @@ pub(crate) struct AnalysisView {
     table_id: Option<egui::Id>,
     visible: Vec<AnalysisRowId>,
     filtered_files: Option<Vec<AnalysisRowId>>,
-    prediction: Option<(String, String)>,
+    summary: summary::Summary,
     revision: Option<u64>,
     filter: String,
-    total_files: usize,
-    subtitle: String,
 }
 
 impl AnalysisView {
@@ -69,50 +67,7 @@ impl AnalysisView {
         };
         let changed = self.revision != Some(model.analysis_revision);
         if changed {
-            let mut files = 0;
-            let mut scanned = 0;
-            let mut predicted = 0;
-            let mut input_bytes = 0u64;
-            let mut output_bytes = 0u64;
-            for row in current.rows.values() {
-                if !matches!(row.entry, AnalysisRowEntry::File { .. }) {
-                    continue;
-                }
-                files += 1;
-                if let Some(status) = standing(row) {
-                    scanned += 1;
-                    if let ApplicableLevel::Analyzed { prediction } = &status.applicable
-                        && let Some(media) = metadata(row)
-                    {
-                        predicted += 1;
-                        input_bytes = input_bytes.saturating_add(media.size_bytes);
-                        output_bytes = output_bytes.saturating_add(prediction.predicted_size);
-                    }
-                }
-            }
-            self.total_files = files;
-            self.subtitle = format!(
-                "{}  ·  {scanned} of {files} scanned",
-                activity(&current.activity)
-            );
-            self.prediction = (predicted > 0).then(|| {
-                let change = if output_bytes > input_bytes {
-                    "growth"
-                } else {
-                    "savings"
-                };
-                (
-                    format!(
-                        "{} predicted {change}",
-                        bytes(input_bytes.abs_diff(output_bytes))
-                    ),
-                    format!(
-                        "{} to {}  ·  {predicted} of {files} files",
-                        bytes(input_bytes),
-                        bytes(output_bytes)
-                    ),
-                )
-            });
+            self.summary = summary::Summary::from_generation(current);
         }
         let is_file = |id: &AnalysisRowId| {
             current
@@ -121,32 +76,18 @@ impl AnalysisView {
                 .is_some_and(|row| matches!(row.entry, AnalysisRowEntry::File { .. }))
         };
         ui.horizontal_wrapped(|ui| {
-            section(ui, "Analysis", &self.subtitle);
-            let filter_changed = crate::ui::filter_field(
-                ui,
-                filter_id,
-                &mut self.filter,
-                "Filter",
-                "Filter files or folders",
-            );
-            let sort_changed = sort_menu(ui, &mut self.table.sort);
-            if changed || filter_changed || sort_changed {
+            section(ui, "Analysis", &self.summary.subtitle);
+            let tools_changed =
+                order::controls(ui, filter_id, &mut self.filter, &mut self.table.sort);
+            if changed || tools_changed {
                 self.revision = Some(model.analysis_revision);
                 self.visible = visible_rows(current, &self.filter, self.table.sort.as_ref());
                 self.filtered_files = (!self.filter.trim().is_empty())
                     .then(|| self.visible.iter().copied().filter(is_file).collect());
             }
         });
-        if let Some((savings, detail)) = &self.prediction {
-            ui.horizontal_wrapped(|ui| {
-                if self.filtered_files.is_some() {
-                    ui.colored_label(palette(ui).muted, "Overall");
-                }
-                ui.strong(savings);
-                ui.separator();
-                ui.colored_label(palette(ui).muted, detail);
-            });
-        }
+        self.summary
+            .show_prediction(ui, self.filtered_files.is_some());
         if let AnalysisActivity::Failed { detail } = &current.activity {
             status(ui, detail, true);
         }
@@ -167,7 +108,7 @@ impl AnalysisView {
                 &toolbar::Scope {
                     selected: &selected,
                     filtered_files: self.filtered_files.as_deref(),
-                    total: self.total_files,
+                    total: self.summary.files,
                     has_selection: !self.table.selection.is_empty(),
                 },
             );
@@ -195,7 +136,7 @@ impl AnalysisView {
                     },
                     count,
                 );
-                if self.total_files > visible.len() && self.table.selection.is_empty() {
+                if self.summary.files > visible.len() && self.table.selection.is_empty() {
                     ui.colored_label(colors.warning, "All includes filtered files");
                 }
             }
@@ -277,21 +218,17 @@ fn columns(sortable: bool) -> [Column<'static>; 8] {
 }
 
 fn details(ui: &mut egui::Ui, row: &AnalysisRow) {
-    egui::Panel::bottom("analysis-details")
-        .frame(crate::ui::inspector(ui))
-        .default_size(ui.spacing().interact_size.y * 4.0)
-        .size_range(52.0..=ui.available_height().max(104.0) * 0.5)
-        .resizable(true)
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| show_details(ui, row));
-        });
+    crate::ui::inspector::show(ui, "analysis", 1060., 4., |ui| {
+        egui::ScrollArea::vertical().show(ui, |ui| show_details(ui, row));
+    });
 }
 
 pub(crate) fn remote_table(
     ui: &mut egui::Ui,
     state: &mut TableState,
     page: &crfty_network::wire::AnalysisPage,
-    filter: &str,
+    visible: &[&AnalysisRow],
+    filtered: bool,
 ) {
     if let Some(row) = state
         .selection
@@ -300,14 +237,8 @@ pub(crate) fn remote_table(
     {
         details(ui, row);
     }
-    let needle = filter.trim().to_lowercase();
-    let visible: Vec<_> = page
-        .rows
-        .iter()
-        .filter(|row| needle.is_empty() || row.display_path.text.to_lowercase().contains(&needle))
-        .collect();
     if visible.is_empty() {
-        ui.label(if !needle.is_empty() {
+        ui.label(if filtered {
             "No matching files on this page."
         } else if page.activity == AnalysisActivity::Discovering {
             "Looking for videos…"
@@ -322,7 +253,7 @@ pub(crate) fn remote_table(
         .accessibility_label("Analysis files")
         .multi_select(true)
         .max_height(ui.available_height())
-        .show(ui, &mut Rows::Remote(&visible));
+        .show(ui, &mut Rows::Remote(visible));
 }
 
 pub(crate) fn activity(activity: &AnalysisActivity) -> &'static str {
@@ -457,7 +388,14 @@ fn directory_failure_description(failure: &AnalysisDirectoryFailure) -> &str {
 }
 
 fn show_details(ui: &mut egui::Ui, row: &AnalysisRow) {
-    ui.strong(&row.display_path.text);
+    if matches!(
+        standing(row).map(|s| &s.applicable),
+        Some(ApplicableLevel::Analyzed { .. })
+    ) {
+        ui.strong(format!("{}  ·  Analyzed", row.display_path.text));
+    } else {
+        ui.strong(&row.display_path.text);
+    }
     if row.display_path.lossy {
         ui.colored_label(
             palette(ui).warning,
@@ -499,10 +437,7 @@ fn show_details(ui: &mut egui::Ui, row: &AnalysisRow) {
     }
     if let Some(standing) = standing(row) {
         if let ApplicableLevel::Analyzed { prediction } = &standing.applicable {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("Analyzed");
-                show_prediction(ui, prediction);
-            });
+            show_prediction(ui, prediction);
         }
         ui.horizontal_wrapped(|ui| {
             if standing.analyze == standing.convert {

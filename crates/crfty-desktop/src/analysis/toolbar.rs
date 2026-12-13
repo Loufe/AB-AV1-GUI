@@ -2,7 +2,7 @@ use crate::{
     app::{Actions, Completion, View, file_dialog},
     display::skip_reason,
     runtime::Model,
-    ui::{palette, primary, secondary},
+    ui::{controls::SplitButton, palette, primary, secondary},
 };
 use crfty_core::{
     AnalysisActivity, AnalysisGeneration, AnalysisQueueExclusion, AnalysisQueueRequest,
@@ -70,51 +70,46 @@ impl Scope<'_> {
             all.clone()
         };
         let enabled = enabled && self.total > 0;
-        let can_default = enabled && (!self.has_selection || !self.selected.is_empty());
+        let visible = self.filtered_files.filter(|ids| !ids.is_empty());
         let mut result = None;
-        ui.push_id(verb, |ui| {
-            let gap = ui.spacing().item_spacing.x;
-            ui.spacing_mut().item_spacing.x = gap / 4.0;
-            let button = if primary_action {
-                primary(ui, can_default, label, tip)
-            } else {
-                secondary(ui, can_default, label, tip)
-            };
-            if button.clicked() {
-                result = Some(if self.has_selection {
-                    AnalysisSelection::Selected {
-                        row_ids: self.selected.to_vec(),
-                    }
-                } else {
-                    AnalysisSelection::AllFiles
-                });
+        let clicked = if self.has_selection || visible.is_some() {
+            SplitButton {
+                label: &label,
+                tip,
+                primary: primary_action,
+                enabled,
+                main_enabled: !self.has_selection || !self.selected.is_empty(),
+                menu_label: &format!("{verb} options"),
+                menu_tip: "Choose files for this action only.",
             }
-            let visible = self.filtered_files.filter(|ids| !ids.is_empty());
-            if self.has_selection || visible.is_some() {
-                let menu = ui
-                    .add_enabled(enabled, egui::Button::new(crate::ui::chevron()))
-                    .accessible_name(format!("{verb} options"))
-                    .on_hover_text("Choose files for this action only.");
-                if enabled {
-                    egui::Popup::menu(&menu).show(|ui| {
-                        if let Some(ids) = visible
-                            && ui
-                                .button(format!("{verb} visible ({})", ids.len()))
-                                .clicked()
-                        {
-                            result = Some(AnalysisSelection::Selected {
-                                row_ids: ids.to_vec(),
-                            });
-                            ui.close();
-                        }
-                        if self.has_selection && ui.button(all).clicked() {
-                            result = Some(AnalysisSelection::AllFiles);
-                            ui.close();
-                        }
+            .show(ui, |menu| {
+                if let Some(ids) = visible
+                    && menu
+                        .item(format!("{verb} visible ({})", ids.len()))
+                        .clicked()
+                {
+                    result = Some(AnalysisSelection::Selected {
+                        row_ids: ids.to_vec(),
                     });
                 }
-            }
-        });
+                if self.has_selection && menu.item(all).clicked() {
+                    result = Some(AnalysisSelection::AllFiles);
+                }
+            })
+        } else if primary_action {
+            primary(ui, enabled, label, tip).clicked()
+        } else {
+            secondary(ui, enabled, label, tip).clicked()
+        };
+        if clicked {
+            return Some(if self.has_selection {
+                AnalysisSelection::Selected {
+                    row_ids: self.selected.to_vec(),
+                }
+            } else {
+                AnalysisSelection::AllFiles
+            });
+        }
         result
     }
 }

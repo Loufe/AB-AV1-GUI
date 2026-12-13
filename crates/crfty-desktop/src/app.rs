@@ -359,6 +359,8 @@ pub(crate) struct Desktop {
     help_open: bool,
     #[cfg(debug_assertions)]
     gallery_open: bool,
+    #[cfg(debug_assertions)]
+    gallery_table: fastframe_ui::TableState,
     // History joins its page reader before actions release the local engine.
     actions: Actions,
 }

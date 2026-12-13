@@ -45,7 +45,7 @@ Put the executables on PATH or set their absolute paths in Settings. Choose a fi
 
 Open folders in Analysis to discover files without probing them. Scan reads media metadata. Sort by **Saved** to compare how much space each conversion saves. A negative value means the output is larger.
 
-Scan, Analyze and Convert target selected files, including those hidden by a filter. With no selection, they target all files. Use the arrow beside an action to choose all files or just the files matching the filter for one operation. Your selection stays intact.
+Scan, Analyze and Convert target selected files, including those hidden by a filter. With no selection, they target all files. Use the arrow beside an action to choose all files or just the files matching the filter for one operation. Your selection stays intact. In remote Analysis, the filter covers the current page. **Scan all**, **Analyze all** and **Convert all** include every page.
 
 Use Queue to run, monitor, stop, edit and retry items. If pending conversions replace originals, choose **Review files** in the local Queue to check the affected files before starting. History displays recorded outcomes and imports V2 data through [the History converter](docs/HISTORY_IMPORT.md).
 

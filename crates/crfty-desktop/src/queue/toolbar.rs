@@ -1,6 +1,7 @@
-use crate::ui::keys;
+use crate::ui::{controls::SplitButton, keys};
 use crfty_core::RunId;
 use eframe::egui::{self, RichText};
+use fastframe_ui::MenuItem;
 
 use super::{
     Add, AnalysisIntent, DRAIN_HINT, DRAIN_LABEL, DRAIN_STATUS, Operation, QueueCommand, QueueView,
@@ -169,35 +170,25 @@ impl QueueView {
         empty: bool,
     ) {
         let selectable = model.writable() && actions.can_use_files();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x *= 0.25;
-            let button = if empty { primary } else { secondary };
-            if button(
-                ui,
-                selectable,
-                "Add files…",
-                &keys::hint(ui, keys::FILES, "Add video files"),
-            )
-            .clicked()
+        let button = SplitButton {
+            label: "Add files…",
+            tip: &keys::hint(ui, keys::FILES, "Add video files"),
+            primary: empty,
+            enabled: selectable,
+            main_enabled: true,
+            menu_label: "Add options",
+            menu_tip: &keys::hint(ui, keys::FOLDERS, "Add folders"),
+        };
+        if button.show(ui, |menu| {
+            if menu
+                .add(MenuItem::new("Add folders…").shortcut(keys::FOLDERS))
+                .clicked()
             {
-                self.add(ui, actions, model, Add::Files);
+                self.add(menu.ui(), actions, model, Add::Folders);
             }
-            ui.add_enabled_ui(selectable, |ui| {
-                ui.menu_button(crate::ui::chevron(), |ui| {
-                    if ui
-                        .button("Add folders…")
-                        .on_hover_text(ui.ctx().format_shortcut(&keys::FOLDERS))
-                        .clicked()
-                    {
-                        self.add(ui, actions, model, Add::Folders);
-                        ui.close();
-                    }
-                })
-                .response
-                .accessible_name("Add options")
-                .on_hover_text(keys::hint(ui, keys::FOLDERS, "Add folders"));
-            });
-        });
+        }) {
+            self.add(ui, actions, model, Add::Files);
+        }
         let intent = match self.intent {
             AnalysisIntent::ReuseIfFresh => "reuse analysis",
             AnalysisIntent::Refresh => "search again",
@@ -242,31 +233,28 @@ impl QueueView {
             ui.label("Stopping");
             return;
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x *= 0.25;
-            let running = model.session == SessionState::Running;
-            let label = if running { DRAIN_LABEL } else { DRAIN_STATUS };
-            // The session controls flow from the right edge of the toolbar.
-            ui.add_enabled_ui(control, |ui| {
-                ui.menu_button(crate::ui::chevron(), |ui| {
-                    if ui
-                        .button(RichText::new("Force stop…").color(palette(ui).danger))
-                        .clicked()
-                    {
-                        self.confirm = Some(QueueCommandConfirmation::ForceStop(
-                            model.snapshot.durable.active_run_ids().collect(),
-                        ));
-                        ui.close();
-                    }
-                })
-                .response
-                .accessible_name("Stop options")
-                .on_hover_text("Interrupt active jobs");
-            });
-            if secondary(ui, control && running, label, DRAIN_HINT).clicked() {
-                session(ui, actions, SessionCommand::StopAfterCurrent);
+        let running = model.session == SessionState::Running;
+        let button = SplitButton {
+            label: if running { DRAIN_LABEL } else { DRAIN_STATUS },
+            tip: DRAIN_HINT,
+            primary: false,
+            enabled: control,
+            main_enabled: running,
+            menu_label: "Stop options",
+            menu_tip: "Interrupt active jobs",
+        };
+        if button.show(ui, |menu| {
+            if menu
+                .add(MenuItem::new("Force stop…").destructive())
+                .clicked()
+            {
+                self.confirm = Some(QueueCommandConfirmation::ForceStop(
+                    model.snapshot.durable.active_run_ids().collect(),
+                ));
             }
-        });
+        }) {
+            session(ui, actions, SessionCommand::StopAfterCurrent);
+        }
     }
 
     pub(super) fn confirm_action(&mut self, ui: &egui::Ui, model: &Model, actions: &mut Actions) {

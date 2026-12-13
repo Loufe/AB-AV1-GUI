@@ -325,37 +325,30 @@ pub(crate) fn show_page(
     ];
     let selected = state.selection.cursor();
     if let Some(entry) = selected.and_then(|key| entries.iter().find(|entry| entry.seq() == key)) {
-        let control = ui.spacing().interact_size.y;
-        let limit = (ui.available_height() / 2.0).max(control * 2.0);
-        egui::Panel::bottom("history-inspector")
-            .frame(crate::ui::inspector(ui))
-            .resizable(true)
-            .default_size((control * 6.0).min(limit))
-            .size_range(control * 2.0..=limit)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.strong(format!(
-                        "Record {}  ·  {}",
-                        entry.seq(),
-                        outcome_label(HistoryOutcome::of(entry.observation()))
-                    ));
-                    if crate::ui::tool(
-                        ui,
-                        fastframe_ui::Icon::X,
-                        "Close details",
-                        "Return to the full table.",
-                        true,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        state.selection.clear();
-                    }
-                });
-                egui::ScrollArea::vertical()
-                    .id_salt(("history-record", entry.seq()))
-                    .show(ui, |ui| show_detail(ui, entry, actions));
+        crate::ui::inspector::show(ui, "history", 910., 6., |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(format!(
+                    "Record {}  ·  {}",
+                    entry.seq(),
+                    outcome_label(HistoryOutcome::of(entry.observation()))
+                ));
+                if crate::ui::tool(
+                    ui,
+                    fastframe_ui::Icon::X,
+                    "Close details",
+                    "Return to the full table.",
+                    true,
+                    false,
+                )
+                .clicked()
+                {
+                    state.selection.clear();
+                }
             });
+            egui::ScrollArea::vertical()
+                .id_salt(("history-record", entry.seq()))
+                .show(ui, |ui| show_detail(ui, entry, actions));
+        });
     }
     let mut table = table(ui, Table::new(state, &columns))
         .id_salt("history-table")

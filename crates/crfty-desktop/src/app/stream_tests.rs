@@ -430,7 +430,7 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
         harness.step();
         harness.query_by_label("Imported V2 History").is_some()
     })?;
-    harness.get_by_label("Sizes available for 0 of 1 conversions");
+    harness.get_by_label("Sizes recorded for 0 of 1");
 
     let desktop = harness.state_mut();
     let revision = desktop.model.history_revision;
