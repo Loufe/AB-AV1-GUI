@@ -1049,7 +1049,7 @@ fn assert_session_probe_settles(directive: &str, cancel: bool) {
     );
     let heartbeat = path_dir.join("crfty-fixture-probe.heartbeat");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !heartbeat.exists() {
+    while !heartbeat.metadata().is_ok_and(|file| file.len() > 0) {
         assert!(std::time::Instant::now() < deadline, "probe did not start");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }

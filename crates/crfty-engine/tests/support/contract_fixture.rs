@@ -1533,10 +1533,10 @@ fn emit_progress() -> Result<(), Box<dyn Error>> {
 }
 
 fn heartbeat(path: &Path) -> Result<(), Box<dyn Error>> {
-    let mut counter = 0_u64;
+    // Termination can land between truncation and a write. Keep every completed beat.
+    let mut marker = fs::File::create(path)?;
     loop {
-        fs::write(path, counter.to_string())?;
-        counter = counter.wrapping_add(1);
+        marker.write_all(b".")?;
         thread::sleep(Duration::from_millis(20));
     }
 }
