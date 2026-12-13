@@ -187,20 +187,9 @@ impl EngineRuntime {
             })?;
             workers.runtimes.push(Arc::new(runtime));
         }
-        // Unbounded by design: effects form a cycle — the driver emits them,
-        // the supervisor turns them into commands submitted back into the
-        // driver's bounded command channel — so a bound here could deadlock
-        // the driver against its own supervisor. Depth is governed by the
-        // reducer, which serializes work through the session state and
-        // dedups effects per batch, never by event rate.
-        let (effect_tx, effect_rx) = mpsc::channel();
-        let driver = DriverHandle::start_with_effects(
-            &config.data_dir,
-            &config.config_path,
-            effect_tx,
-            log_directory,
-        )
-        .map_err(map_driver_start)?;
+        let driver =
+            DriverHandle::start_with_logging(&config.data_dir, &config.config_path, log_directory)
+                .map_err(map_driver_start)?;
         let driver = workers.driver.insert(driver);
         libraries
             .bind(&config.data_dir)
@@ -310,6 +299,9 @@ impl EngineRuntime {
                 EngineStartError::Failed(format!("failed to start event bridge: {error}"))
             })?;
         workers.event_forwarder = Some(event_forwarder);
+        let effect_rx = driver.take_effects().ok_or_else(|| {
+            EngineStartError::Failed("driver effect receiver is missing".to_owned())
+        })?;
         // Replaced whole by the supervisor on every rediscovery; a session
         // snapshots it once at start and a probe result names the tools it
         // was taken on, so a swap mid-session can never mislabel anything.

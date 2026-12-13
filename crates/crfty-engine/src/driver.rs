@@ -18,7 +18,7 @@ use crfty_core::{
 use crate::{
     config::ConfigStore,
     coordinator::{ImportFailure, ScrubFailure},
-    history_store::{DurabilityToken, HistoryStore, OperationalState, ScrubReport, StoreError},
+    history_store::{HistoryStore, OperationalState, ScrubReport, StoreError},
     lock::{DataLock, DataLockError},
     sentinel::CrashSentinel,
 };
@@ -37,7 +37,6 @@ pub enum DriverEvent {
     Durable(DurableDelta),
     Config(ConfigDelta),
     Ephemeral(EphemeralDelta),
-    Effect(Effect),
     Degraded(String),
     /// The previous run left the crash sentinel behind: it died without a
     /// clean driver shutdown. This report applies to the current boot.
@@ -190,6 +189,16 @@ impl From<Command> for DriverCommand {
 impl DriverCommand {
     fn is_settings(&self) -> bool {
         matches!(self, Self::Core(command) if matches!(**command, Command::Settings(_)))
+    }
+
+    fn requires_committed_state(&self) -> bool {
+        matches!(
+            self,
+            Self::History(_)
+                | Self::ReadResources { .. }
+                | Self::RecoverySnapshot { .. }
+                | Self::ReadSettings { .. }
+        )
     }
 
     fn into_core(self, state: &AppState) -> Result<Command, &'static str> {
@@ -406,6 +415,7 @@ impl CommandSender {
 pub struct DriverHandle {
     pub commands: CommandSender,
     events: Option<mpsc::Receiver<DriverEvent>>,
+    effects: Option<mpsc::Receiver<Effect>>,
     worker: Option<thread::JoinHandle<()>>,
     pub(crate) lock: Arc<DataLock>,
 }
@@ -415,25 +425,14 @@ impl DriverHandle {
         data_dir: impl AsRef<Path>,
         config_path: impl AsRef<Path>,
     ) -> Result<Self, DriverStartError> {
-        Self::start_inner(data_dir, config_path, None, None)
+        Self::start_with_logging(data_dir.as_ref(), config_path.as_ref(), None)
     }
 
-    pub(crate) fn start_with_effects(
-        data_dir: impl AsRef<Path>,
-        config_path: impl AsRef<Path>,
-        effects: mpsc::Sender<Effect>,
+    pub(crate) fn start_with_logging(
+        data_dir: &Path,
+        config_path: &Path,
         log_directory: Option<&Path>,
     ) -> Result<Self, DriverStartError> {
-        Self::start_inner(data_dir, config_path, Some(effects), log_directory)
-    }
-
-    fn start_inner(
-        data_dir: impl AsRef<Path>,
-        config_path: impl AsRef<Path>,
-        effect_sink: Option<mpsc::Sender<Effect>>,
-        log_directory: Option<&Path>,
-    ) -> Result<Self, DriverStartError> {
-        let data_dir = data_dir.as_ref();
         let lock = DataLock::acquire(data_dir)
             .map_err(|error| match error {
                 DataLockError::AlreadyHeld { path } => {
@@ -459,7 +458,7 @@ impl DriverHandle {
         // touched: whatever happens from here on, dying without a
         // clean shutdown leaves the sentinel for the next boot to report.
         let sentinel = CrashSentinel::arm(data_dir);
-        let config = ConfigStore::new(config_path.as_ref().to_path_buf());
+        let config = ConfigStore::new(config_path.to_path_buf());
         let loaded = config.load().map_err(|error| {
             DriverStartError::Failed(format!("failed to load settings: {error}"))
         })?;
@@ -493,6 +492,9 @@ impl DriverHandle {
         };
         let (command_tx, command_rx) = mpsc::sync_channel(DRIVER_CHANNEL_CAPACITY);
         let (event_tx, event_rx) = mpsc::channel();
+        // Effects turn into commands submitted back to the driver's bounded
+        // queue. Bounding the effect channel could deadlock that cycle.
+        let (effect_tx, effect_rx) = mpsc::channel();
         let telemetry = Arc::new(Mutex::new(BTreeMap::new()));
         let driver_telemetry = Arc::clone(&telemetry);
         let worker = thread::Builder::new()
@@ -509,7 +511,7 @@ impl DriverHandle {
                     command_rx,
                     event_tx,
                     driver_telemetry,
-                    effect_sink,
+                    effect_tx,
                 );
             })
             .map_err(|error| {
@@ -523,6 +525,7 @@ impl DriverHandle {
                 telemetry,
             },
             events: Some(event_rx),
+            effects: Some(effect_rx),
             worker: Some(worker),
             lock,
         })
@@ -534,6 +537,10 @@ impl DriverHandle {
 
     pub(crate) fn take_events(&mut self) -> Option<mpsc::Receiver<DriverEvent>> {
         self.events.take()
+    }
+
+    pub(crate) fn take_effects(&mut self) -> Option<mpsc::Receiver<Effect>> {
+        self.effects.take()
     }
 
     pub fn shutdown(mut self) -> Result<(), DriverStartError> {
@@ -576,7 +583,7 @@ fn run_driver(
     receiver: mpsc::Receiver<Envelope>,
     events: mpsc::Sender<DriverEvent>,
     telemetry: Arc<Mutex<BTreeMap<RunId, Telemetry>>>,
-    effect_sink: Option<mpsc::Sender<Effect>>,
+    effect_sink: mpsc::Sender<Effect>,
 ) {
     let _result = events.send(DriverEvent::Snapshot(AppSnapshot {
         durable: state.durable.clone(),
@@ -608,9 +615,9 @@ fn run_driver(
             Err(mpsc::RecvTimeoutError::Disconnected) => break 'running,
         };
         emit_latest_telemetry(&mut state, &events, &telemetry);
-        let mut batch = vec![first];
-        batch.extend(receiver.try_iter());
-        for mut batch in split_batches(batch) {
+        let mut pending = vec![first];
+        pending.extend(receiver.try_iter());
+        for mut batch in split_batches(pending) {
             // History writes own a transaction between operational batches.
             // Preceding privacy edits have already committed or rolled back.
             if matches!(
@@ -638,7 +645,7 @@ fn run_driver(
                 degraded.as_deref(),
                 batch,
                 &events,
-                effect_sink.as_ref(),
+                &effect_sink,
             );
 
             if outcome.should_stop {
@@ -771,17 +778,16 @@ fn split_batches(batch: Vec<Envelope>) -> Vec<Vec<Envelope>> {
     let mut groups: Vec<Vec<Envelope>> = Vec::new();
     for envelope in batch {
         let settings = envelope.command.is_settings();
-        let append = !matches!(envelope.command, DriverCommand::History(_))
-            && groups.last().is_some_and(|group| {
-                group.first().is_some_and(|first| {
-                    !matches!(first.command, DriverCommand::History(_))
+        // Reads and History transactions can observe only committed state.
+        let current_group = groups.last_mut().filter(|group| {
+            !envelope.command.requires_committed_state()
+                && group.first().is_some_and(|first| {
+                    !first.command.requires_committed_state()
                         && first.command.is_settings() == settings
                 })
-            });
-        if append {
-            if let Some(group) = groups.last_mut() {
-                group.push(envelope);
-            }
+        });
+        if let Some(group) = current_group {
+            group.push(envelope);
         } else {
             groups.push(vec![envelope]);
         }
@@ -802,7 +808,7 @@ fn process_batch(
     degraded: Option<&str>,
     batch: Vec<Envelope>,
     events: &mpsc::Sender<DriverEvent>,
-    effect_sink: Option<&mpsc::Sender<Effect>>,
+    effect_sink: &mpsc::Sender<Effect>,
 ) -> BatchOutcome {
     let settings_before = state.settings.clone();
     let analysis_before = batch
@@ -814,7 +820,7 @@ fn process_batch(
     let mut publish_view_snapshot = false;
     let mut explicit_shutdown = false;
     for envelope in batch {
-        let command = match envelope.command {
+        let core_candidate = match envelope.command {
             DriverCommand::ReadResources { inspection, reply } => {
                 if reply.send(inspection.paths(&state.durable)).is_err() {
                     tracing::warn!("resource inspection requester disconnected");
@@ -845,7 +851,7 @@ fn process_batch(
             }
             command => command,
         };
-        let command = match command.into_core(state) {
+        let command = match core_candidate.into_core(state) {
             Ok(command) => command,
             Err(reason) => {
                 applied_batch.push((envelope.reply, Err(Rejection::new(reason))));
@@ -863,21 +869,16 @@ fn process_batch(
         applied_batch.push((envelope.reply, applied));
     }
 
-    let durability = if durable.is_empty() {
-        None
-    } else {
-        match writer.append(&durable, !settings_before.privacy.anonymize_history) {
-            Ok(token) => Some(token),
-            Err(error) => {
-                fail_batch(applied_batch, events, error);
-                return BatchOutcome {
-                    should_stop: true,
-                    explicit_shutdown: false,
-                    publish_view_snapshot: false,
-                };
-            }
-        }
-    };
+    if !durable.is_empty()
+        && let Err(error) = writer.append(&durable, !settings_before.privacy.anonymize_history)
+    {
+        fail_batch(applied_batch, events, error);
+        return BatchOutcome {
+            should_stop: true,
+            explicit_shutdown: false,
+            publish_view_snapshot: false,
+        };
+    }
     persist_settings(
         state,
         config,
@@ -885,7 +886,7 @@ fn process_batch(
         analysis_before,
         &mut applied_batch,
     );
-    let should_stop = emit_batch(durability, applied_batch, state, events, effect_sink);
+    let should_stop = emit_batch(applied_batch, state, events, effect_sink);
     BatchOutcome {
         should_stop,
         explicit_shutdown,
@@ -987,19 +988,11 @@ fn persist_settings(
 }
 
 trait BatchStore {
-    fn append(
-        &mut self,
-        deltas: &[DurableDelta],
-        record_paths: bool,
-    ) -> Result<DurabilityToken, StoreError>;
+    fn append(&mut self, deltas: &[DurableDelta], record_paths: bool) -> Result<(), StoreError>;
 }
 
 impl BatchStore for HistoryStore {
-    fn append(
-        &mut self,
-        deltas: &[DurableDelta],
-        record_paths: bool,
-    ) -> Result<DurabilityToken, StoreError> {
+    fn append(&mut self, deltas: &[DurableDelta], record_paths: bool) -> Result<(), StoreError> {
         #[cfg(test)]
         if deltas
             .iter()
@@ -1025,14 +1018,12 @@ impl BatchStore for HistoryStore {
 /// both can summarize durable facts from the same command, so they publish
 /// after the durables and never lead their source. Discovery-only Analysis
 /// commands have no durable deltas, making the same ordering harmless there.
-/// Durable publication still requires the token minted by the SQLite commit,
-/// so nothing observable can outrun durability.
+/// The caller reaches publication only after any durable append commits.
 fn emit_batch(
-    durability: Option<DurabilityToken>,
     applied_batch: Vec<(mpsc::SyncSender<Reply>, Result<Applied, Rejection>)>,
     state: &AppState,
     events: &mpsc::Sender<DriverEvent>,
-    effect_sink: Option<&mpsc::Sender<Effect>>,
+    effect_sink: &mpsc::Sender<Effect>,
 ) -> bool {
     let mut effects = Vec::new();
     for (reply, outcome) in applied_batch {
@@ -1056,8 +1047,8 @@ fn emit_batch(
         for delta in ephemerals {
             let _result = events.send(DriverEvent::Ephemeral(delta));
         }
-        if let Some(token) = &durability {
-            emit_durable(token, &applied.durable, events);
+        for delta in applied.durable {
+            let _result = events.send(DriverEvent::Durable(delta));
         }
         for delta in post_durable {
             let _result = events.send(DriverEvent::Ephemeral(delta));
@@ -1065,22 +1056,14 @@ fn emit_batch(
         effects.extend(applied.effects);
         let _result = reply.send(applied.reply.into());
     }
-    let effects = reconcile_effects(effects, state);
-    let mut should_stop = effects.contains(&Effect::StopDriver);
-    for effect in effects {
-        match effect_sink {
-            Some(sink) => {
-                if sink.send(effect).is_err() {
-                    should_stop = true;
-                    let _result = events.send(DriverEvent::Fatal {
-                        message: "job supervisor effect channel disconnected".to_owned(),
-                    });
-                    break;
-                }
-            }
-            None => {
-                let _result = events.send(DriverEvent::Effect(effect));
-            }
+    let mut should_stop = false;
+    for effect in reconcile_effects(effects, state) {
+        should_stop |= effect == Effect::StopDriver;
+        if effect_sink.send(effect).is_err() {
+            let _result = events.send(DriverEvent::Fatal {
+                message: "job supervisor effect channel disconnected".to_owned(),
+            });
+            return true;
         }
     }
     should_stop
@@ -1095,16 +1078,6 @@ fn emit_rejection(
         reason: rejection.reason.clone(),
     }));
     let _result = reply.send(rejection.into());
-}
-
-fn emit_durable(
-    _token: &DurabilityToken,
-    deltas: &[DurableDelta],
-    events: &mpsc::Sender<DriverEvent>,
-) {
-    for delta in deltas {
-        let _result = events.send(DriverEvent::Durable(delta.clone()));
-    }
 }
 
 fn reconcile_effects(effects: Vec<Effect>, state: &AppState) -> Vec<Effect> {
@@ -1241,7 +1214,7 @@ mod tests {
     };
     use crate::{
         config::ConfigStore,
-        history_store::{DurabilityToken, HistoryStore, OperationalState, StoreError},
+        history_store::{HistoryStore, OperationalState, StoreError},
         sentinel::CrashSentinel,
     };
 
@@ -1503,6 +1476,19 @@ mod tests {
     }
 
     #[test]
+    fn standalone_driver_delivers_effects_to_the_supervisor_channel()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut driver =
+            super::DriverHandle::start(directory.path(), directory.path().join("config.json"))?;
+        let effects = driver.take_effects().ok_or("missing effects")?;
+        driver.shutdown()?;
+        assert_eq!(effects.recv()?, Effect::StopDriver);
+        assert_eq!(effects.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        Ok(())
+    }
+
+    #[test]
     fn pre_release_journal_is_preserved_and_requires_a_fresh_directory()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -1532,7 +1518,7 @@ mod tests {
             &mut self,
             _deltas: &[crfty_core::DurableDelta],
             _record_paths: bool,
-        ) -> Result<DurabilityToken, StoreError> {
+        ) -> Result<(), StoreError> {
             Err(StoreError::context(
                 "injected commit failure",
                 "sync failed",
@@ -1550,6 +1536,7 @@ mod tests {
             reply: reply_tx,
         };
         let (event_tx, event_rx) = mpsc::channel();
+        let (effect_tx, effect_rx) = mpsc::channel();
         let mut state = AppState::default();
         let stopped = process_batch(
             &mut state,
@@ -1558,7 +1545,7 @@ mod tests {
             None,
             vec![envelope],
             &event_tx,
-            None,
+            &effect_tx,
         )
         .should_stop;
         assert!(stopped);
@@ -1571,6 +1558,7 @@ mod tests {
             DriverEvent::Fatal { .. }
         ));
         assert!(event_rx.try_recv().is_err());
+        assert!(effect_rx.try_recv().is_err());
     }
 
     struct NoopStore;
@@ -1580,8 +1568,8 @@ mod tests {
             &mut self,
             _deltas: &[crfty_core::DurableDelta],
             _record_paths: bool,
-        ) -> Result<DurabilityToken, StoreError> {
-            Ok(DurabilityToken::new())
+        ) -> Result<(), StoreError> {
+            Ok(())
         }
     }
 
@@ -1599,13 +1587,13 @@ mod tests {
             }));
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let (event_tx, event_rx) = mpsc::channel();
+        let (effect_tx, _effect_rx) = mpsc::channel();
 
         assert!(!emit_batch(
-            Some(DurabilityToken::new()),
             vec![(reply_tx, Ok(applied))],
             &state,
             &event_tx,
-            None,
+            &effect_tx,
         ));
         assert!(matches!(
             reply_rx.recv().expect("reply"),
@@ -1694,6 +1682,7 @@ mod tests {
             reply: reply_tx,
         };
         let (event_tx, event_rx) = mpsc::channel();
+        let (effect_tx, _effect_rx) = mpsc::channel();
         assert!(
             !process_batch(
                 &mut state,
@@ -1702,7 +1691,7 @@ mod tests {
                 None,
                 vec![envelope],
                 &event_tx,
-                None,
+                &effect_tx,
             )
             .should_stop
         );
@@ -1745,6 +1734,7 @@ mod tests {
             let (snapshot_tx, snapshot_rx) = mpsc::sync_channel(1);
             let (add_tx, add_rx) = mpsc::sync_channel(1);
             let (events, _) = mpsc::channel();
+            let (effect_tx, _effect_rx) = mpsc::channel();
             let mut config = RecordingConfig {
                 writes: Vec::new(),
                 failure: persistence_fails.then(|| "settings sync failed".to_owned()),
@@ -1794,7 +1784,7 @@ mod tests {
                         None,
                         group,
                         &events,
-                        None,
+                        &effect_tx,
                     )
                     .should_stop
                 );
@@ -2021,7 +2011,7 @@ mod tests {
                 },
             ],
             &event_tx,
-            Some(&effect_tx),
+            &effect_tx,
         );
         assert!(!outcome.should_stop);
         assert_eq!(state, before);
@@ -2094,7 +2084,7 @@ mod tests {
                 },
             ],
             &event_tx,
-            Some(&effect_tx),
+            &effect_tx,
         );
         assert_eq!(outcome.should_stop, persistence_fails);
         for reply in [first_rx, last_rx] {
@@ -2182,6 +2172,7 @@ mod tests {
             },
         ];
         let (event_tx, event_rx) = mpsc::channel();
+        let (effect_tx, _effect_rx) = mpsc::channel();
         let mut state = AppState::default();
         let mut config = RecordingConfig {
             writes: Vec::new(),
@@ -2195,7 +2186,7 @@ mod tests {
                 None,
                 batch,
                 &event_tx,
-                None,
+                &effect_tx,
             )
             .should_stop
         );
@@ -2227,6 +2218,7 @@ mod tests {
             reply: reply_tx,
         };
         let (event_tx, event_rx) = mpsc::channel();
+        let (effect_tx, _effect_rx) = mpsc::channel();
         let mut state = AppState::default();
         let mut config = RecordingConfig {
             writes: Vec::new(),
@@ -2240,7 +2232,7 @@ mod tests {
                 None,
                 vec![envelope],
                 &event_tx,
-                None,
+                &effect_tx,
             )
             .should_stop
         );
@@ -2400,6 +2392,35 @@ mod tests {
         assert_eq!(groups.first().expect("first command group").len(), 1);
         assert_eq!(groups.get(1).expect("second command group").len(), 2);
         assert_eq!(groups.get(2).expect("third command group").len(), 1);
+    }
+
+    #[test]
+    fn reads_are_separated_from_provisional_operational_batches() {
+        use super::{DriverCommand, resources::Inspection};
+
+        let envelope = |command| {
+            let (reply, _receiver) = mpsc::sync_channel(1);
+            Envelope {
+                resources: Default::default(),
+                command,
+                reply,
+            }
+        };
+        let (resources, _paths) = mpsc::sync_channel(1);
+        let (recovery, _state) = mpsc::sync_channel(1);
+        let groups = split_batches(vec![
+            envelope(add_command("first.mkv").into()),
+            envelope(DriverCommand::ReadResources {
+                inspection: Inspection::Add,
+                reply: resources,
+            }),
+            envelope(add_command("second.mkv").into()),
+            envelope(DriverCommand::RecoverySnapshot { reply: recovery }),
+        ]);
+        assert_eq!(
+            groups.iter().map(Vec::len).collect::<Vec<_>>(),
+            [1, 1, 1, 1]
+        );
     }
 
     #[test]

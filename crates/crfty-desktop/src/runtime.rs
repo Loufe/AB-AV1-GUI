@@ -212,7 +212,6 @@ impl Model {
                 );
             }
             DriverEvent::Fatal { message } => self.health = Health::Fatal(message),
-            DriverEvent::Effect(_) => {}
         }
     }
 

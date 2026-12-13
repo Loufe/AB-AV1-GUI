@@ -6,20 +6,20 @@ use super::{
 
 const HISTORY_SCHEMA_VERSION: i64 = 6;
 
-pub(super) fn initialize(database: &mut Database) -> Result<()> {
-    let version = database.query("PRAGMA user_version", &[])?;
+pub(super) fn initialize(writer: &mut Database) -> Result<()> {
+    let version = writer.query("PRAGMA user_version", &[])?;
     match version.first().and_then(|row| row.first()) {
         Some(Value::Integer(version)) if *version == HISTORY_SCHEMA_VERSION => {
-            return database.configure_writer();
+            return writer.configure_writer();
         }
         Some(Value::Integer(0))
-            if database
+            if writer
                 .query("SELECT 1 FROM sqlite_schema LIMIT 1", &[])?
                 .is_empty() => {}
         _ => return Err(StoreError("unsupported History schema".to_owned())),
     }
-    database.configure_writer()?;
-    let transaction = database.transaction(true)?;
+    writer.configure_writer()?;
+    let transaction = writer.transaction(true)?;
     let database = transaction.database;
     let facts = columns(false);
     let attempts = columns(true);

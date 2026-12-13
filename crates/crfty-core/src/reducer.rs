@@ -568,8 +568,8 @@ pub fn apply_with_resources(
         for delta in &applied.durable {
             crate::resources::admit(&state.durable, delta, resources).map_err(Rejection::new)?;
         }
-        match crate::apply_durable_batch(&state.durable, &applied.durable) {
-            Ok(batch) => state.durable = batch.state,
+        match crate::journal::fold_durable_batch(&state.durable, &applied.durable) {
+            Ok(advanced) => state.durable = advanced,
             Err(reason) => return rejected(reason),
         }
         for delta in &applied.durable {

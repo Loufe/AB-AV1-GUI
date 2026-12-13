@@ -38,13 +38,3 @@ impl fmt::Display for StoreError {
 impl std::error::Error for StoreError {}
 
 type Result<T> = std::result::Result<T, StoreError>;
-
-/// Proof that a durable operational batch committed.
-#[derive(Debug)]
-pub struct DurabilityToken(());
-
-impl DurabilityToken {
-    pub(crate) fn new() -> Self {
-        Self(())
-    }
-}
