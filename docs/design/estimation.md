@@ -1,105 +1,69 @@
-# Estimation
+# Historical estimator evaluation
 
-Status: working design note; recorded verdicts are authoritative and survive, everything else is open
+[Estimation](../ESTIMATION.md) owns the evidence gates and user-facing contract. [ADR-026](../adr/026-evaluate-historical-estimators-before-serving.md) records the model decision. This document fixes the evaluation before looking at errors on a held-out corpus. Synthetic storage fixtures and process telemetry checks can establish correctness and collection cost. Predictive accuracy requires qualified measurements over independent source works.
 
-## Purpose and boundary
+## Recording and stages
 
-Estimation predicts work that has not happened: how long a job takes and how much smaller its output is. History records what happened and what each record claims; estimation is a model over that record. History's contract is truthfulness and provenance. Estimation's contract is calibration and honest uncertainty.
+- Record Basic Scan inputs and intended profile at the instant a pre-search estimate would be requested. For a post-search comparison, also capture the applicable search prediction at the time it becomes available. Persist the outcome separately. The [prediction and measurement pair](../HISTORY.md#predictions-and-measurements-are-separate-facts) survives independently of any model.
+- Score analyze and encode time separately, using positive qualifying phase durations as labels. Queue planning determines whether a search is required independently of the encode duration. Score size against positive measured output bytes and report byte error for any folder rollup. The audio correction is part of the candidate and gets checked on a production-equivalent stream basis.
+- Read target labels through the History accessors. For time, include analyzed-only successes, reused searches only when they have their own measured qualifying span, and encode-only eligibility where appropriate. For size, report excluded outcomes and missing stream evidence. A successful conversion corpus can evaluate error conditional on conversion. It cannot establish the conversion rate for all scanned files or a savings promise about them.
+- Capture pseudonymous source-work group IDs in the benchmark manifest before looking at outcomes. Assign the same group to every segment, rendition, resolution, repeat, and re-encode of one source work, across execution contexts. Content keys can link identical content but cannot determine whether different clips come from one title. Exclude or conservatively group ambiguous works. Never infer a group from a History path.
+- Keep deliberately throttled and known constrained timings out of the unthrottled population. Declare verified execution and tool cohorts before splitting. Missing comparability is an explicit absence. Report any separately qualified constrained cohorts independently.
 
-This document covers the model, its evidence seam, how uncertainty is expressed, and how an estimator is judged. Which observations exist, which collectors run, how records are stored, and how views render are all outside it.
+## Evaluation protocol
 
-## Evidence labels
+### Split and reproducibility
 
-Claims carry a label. Unlabeled prose is framing, not evidence.
+Freeze the corpus, allowed stage inputs, source-work mapping, executor and tool scope, import provenance, and evaluator revision in a manifest. Assign each source-work ID by the first byte of BLAKE2b-256 over the ASCII prefix `crfty-estimation-v1:` and the manifest's UTF-8 ID. Bytes 0 through 153 train, 154 through 204 validate, and 205 through 255 are held out. Freeze that assignment for all targets and execution conditions. Fit each model from at most the 10,000 most recent retained observations available when the target input was captured, excluding every validation or held-out work. The first capture of a target fixes its training horizon, including for later replays. Capture order comes from the manifest rather than a wall-clock sort of completion records. Exclude imports until there is a benchmark import set with independently established source-work groups disjoint from the held-out groups.
 
-- **read from source**: established by reading first-party or pinned code.
-- **measured**: produced by a recorded measurement run.
-- **derived**: computed from measured values, with the derivation stated.
-- **carried reasoning**: an argument that has not been tested.
-- **unverified**: carried from earlier investigation and not reproduced.
+Tune implementation choices on training or validation only. Commit the estimator, configuration, and scoring rules before opening the held-out result. Repeatedly evaluating against an opened holdout turns it into validation. Use a fresh holdout to evaluate a changed candidate or threshold. Publish the held-out results even on failure, along with corpus counts, exclusions, coverage and storage/configuration details needed to replay them without readable paths.
 
-## Recorded verdicts
+### Comparators
 
-Labels are stable and cited bare.
+Use identical stage inputs, training horizons and eligible labels. Compare analyze and encode time separately against the existing median ladder, using its three-sample cutoffs and codec-resolution, codec, and global tiers. Train the comparator from the same retrieved evidence and report each ladder tier's coverage. Compare pre-search size to the median video-stream ratio on the ladder's same tiers with the same carried-byte policy. Also report an absence-only size baseline because the current app has no pre-search size estimator. V2's constant or mixed whole-file and video-stream formula does not represent a supported baseline. Report the applicable search’s own predicted size and foreground encode time on retained pairs as a separately scored post-search reference. A background search prediction carries its throttle provenance and stays out of the foreground time comparison. It has data that neither pre-search candidate may use.
 
-**E1, no fabricated estimate.** An estimate is emitted only when evidence supports it. Where it does not, the value is absent, and absence is a display state rather than a failure. V2's terminal fallback to a hardcoded reduction constant is prohibited and must not reappear in any form, including as a seeded default, a placeholder, or a clamped floor. The boundary of this verdict is open; see sufficiency below.
+### Metrics and acceptance
 
-**E2, point uncertainty.** Show a point value when available. The [design guide](../../DESIGN.md#files-and-results) distinguishes predictions, estimates and missing data.
+Pre-register supported scopes by target and execution cohort. Give every source work equal total weight within a scope and distribute that weight equally among its rows. Derive weighted percentiles from the smallest value at which cumulative weight reaches the requested fraction. Define point error `e = ln(predicted / measured)` and use positive measured and predicted values. Report coverage over every held-out work with a qualifying target label, including input-stage or support abstentions. Also report how many labeled works and rows both methods cover, and give error and bias on both the candidate's returned predictions and the overlap. Evaluate predictive intervals offline even though users see a point.
 
-**E3, estimator family.** The estimator family is the kernel-weighted quantile successor recorded under Shipped position, built first rather than after a shipped median ladder. The ladder survives only as the evaluation comparator, and adoption still passes the evaluation contract below.
+| Check | Gate for each supported scope |
+| --- | --- |
+| Independent support | At least 40 held-out source works with qualifying labels and at least 30 represented in the overlap. |
+| Coverage | At least 75% of source-work-weighted rows with qualifying labels receive a candidate prediction. |
+| Point error | Candidate median absolute log error at most `ln(1.25)` and P90 absolute log error at most `ln(2)` on its returned predictions. |
+| Directional bias | Absolute median signed log error at most `ln(1.10)` on its returned predictions. |
+| Calibration | P10–P90 contains 70–90% of observed values among returned predictions, with a nominal target of 80%. Report median interval width as an upper/lower ratio. |
+| Improvement | On the overlap, candidate median absolute log error is at most 90% of the comparator's. The 95% bootstrap interval for the paired difference in median absolute log error must exclude zero in the candidate's favour. If both medians are zero, the improvement gate is unmet. |
 
-**E4, imported evidence.** Observations imported from the V2 history are admissible as a cold-start prior in a toolchain-unversioned quality class, down-weighted until native evidence dominates. They never gain native standing, because the producing toolchain, effective preset, and decode mode cannot be established after the fact.
+For the paired interval, resample source-work groups with replacement 10,000 times using a recorded seed and recompute the difference from each resample with equal group weight. Use the 2.5th and 97.5th percentiles of that distribution. For a size prior or new collector, lock a separate paired ablation with the same scopes, masks, error and calibration gates. Include every labeled work in the coverage denominator. Require the improvement gate against the base candidate, and require that coverage does not fall. The [collection budgets](history-collection-budgets.md) remain independent.
 
-**E5, video-stream basis.** A size estimate, wherever one exists under E1, is learned from and applied to video-stream bytes, with non-video bytes carried through unchanged. The encode copies them: the direct FFmpeg command copies all streams while encoding only the first video stream. The basis follows the output audio policy, so if a future encode re-encodes or downmixes audio, the carried bytes change with it. V2's audio-copy correction is kept as semantics and rejected as formula; the V2 baseline below records why. Realizing the basis requires per-stream audio bitrate and duration on both the historical record and the estimated file, and a derived audio size is estimator input, never a stored size measurement.
+Per-file windows describe aggregate calibration across the evaluated population. They make no per-file accuracy guarantee. A folder total is an arithmetic sum of supported estimates. A file evaluation cannot establish calibration for the sum. To measure folder error, define folders in the manifest before fitting, preserve source-work grouping across all splits, score complete rollups, and report full-folder coverage separately.
 
-## The seam with History
+## Evidence available today
 
-Estimation reads History as evidence and never writes to it. History now owns eligibility at the accessor boundary; the final read shape remains open.
+The median-rate ladder in core has no operational consumer. The shipped values are ab-av1 predictions after an applicable search, and live ETA derived from an active phase's progress. Their availability is independent of the historical evaluation. The applicable encode-time projection uses the search's foreground duration accessor. A raw prediction from a background search remains in History alongside its provenance.
 
-**Read shape.** `EstimationModel::from_state` derives terminal observations from the operational ledgers, then delegates to `from_observations` (read from source). It never joins current content metadata or harvests phase spans itself. Every qualified native run can supply a sample, including analyzed-only observations and earlier conversions of the same content; Statistics file counts instead deduplicate decisive facts. This in-memory walk is unproven against an indexed store holding a large history. The alternative is estimation describing a cohort and the store answering a query. The alpha storage workload proves access to retained prediction and measurement facts; the final cohort strategy is resolved when the historical estimator is implemented and does not block that workload (`alpha.md`).
+V2 estimated time from duration-scaled rates grouped by codec and resolution. Its size formula learned whole-file reduction and multiplied it by video-only bytes. The historical audio share then reduced the forecast again. V2 also inferred output audio metadata from an unused conversion setting while the encode copied audio. Its output audio codec is unavailable as a measured import fact.
 
-**Admissibility authority.** The estimator reads both operations through `Observation::rate_sample` (read from source). History requires an analyzed or converted outcome, positive source and phase durations, and a matching assessment for the sampled phase. A matched search can yield an analyze rate independently of encode evidence. Failed, stopped, incomplete, and not-worthwhile observations supply no rates. The source-continuity checks establish the assessments for completed work. Estimation gives zero weight to admitted rates marked as deliberately throttled when populating the unthrottled cohorts. Translated imports supply only imported facts, so V2 durations never enter this native ladder. E4's down-weighted imported prior belongs to the successor model.
+[Content research](history-content-evidence-research.md) reports sevenfold and fourteenfold spreads in search-predicted size among segments of a single work that share codec, dimensions, and frame rate. These are differences in search predictions, with no demonstrated relationship to the held-out error bounds above. The corpus confirms the need to group by source work and to gate pre-search size estimates on measured settled encodes.
 
-**The prediction and measurement pair.** `docs/HISTORY.md` requires that a prediction is never overwritten or reconciled when its outcome arrives. That recording rule belongs to History. The backtest consuming those pairs belongs here, and it is the substrate every evaluation claim below depends on.
+[Runtime research](history-environment-runtime-research.md) documents why tools, profiles, host capacity, and stage availability matter. The current History shape leaves execution comparability and the video-stream basis unresolved for production estimation. No accuracy data is claimed from deterministic fixtures.
 
-## Consumers
+## Bounded storage reads
 
-Read from source, across `main` and the current tree.
+Estimation reads a fixed recent horizon in descending recording-sequence order. The first read captures the high-water mark. Each page advances over up to 500 raw observation rows even when none qualify. An indexed range for the associated attempt rows restores each observation before the typed accessors admit evidence. Native time, size and prediction-pair facts and translated facts can all appear in the same pass. Profile compatibility and weighting happen after admission. Path rows and operational ledgers lie outside these queries. Appends beyond the high-water mark and path scrubs leave the remaining observations unchanged.
 
-| Estimate | Stage | Decision it supports | V2 | V3 today |
-| --- | --- | --- | --- | --- |
-| Per-file savings | after basic scan | convert this file | peer mean, then global mean, then constant | absent |
-| Folder savings rollup | after basic scan | convert this folder | aggregate of the above | absent |
-| Per-file time | after basic scan | scheduling | P50 with a P25 to P75 range | implemented, unwired |
-| Per-file time | after analyze | scheduling | ab-av1 prediction | implemented, unwired |
-| Queue total time | queued | when work finishes | present | absent |
-| Predicted output size | after analyze | expectation setting | ab-av1 prediction | recorded; surfaced only after the fact |
-| Live ETA | during a run | when work finishes | progress velocity | shipped |
+The [test-only probe](../../crates/crfty-engine/src/history_store/estimation.rs) ran against the shipped SQLite schema and writer. SQLite's query plan showed bounded indexed searches for observations and attempts. The correctness tests checked an empty page with a continuation, analyzed-only and translated evidence, throttle provenance, retention of search and encode facts, and a fixed horizon across an interleaved append and scrub.
 
-The live ETA runs a different mechanism on different evidence yet answers the same user question as the pre-run estimate. Whether the two may disagree, and by how much, is unsettled.
+The release workload used 50,000 interleaved synthetic rows with the [History storage corpus](history-storage-workload.md), SQLite 3.54.1, and 21 warm trials on Linux x86-64, Ryzen 5 5600X, and tmpfs. It included connection setup, both evidence queries, and typed decoding and filtering. These timings cover database reading and reconstruction on one host. Model accuracy and desktop latency remain unmeasured.
 
-The native Analysis view shows the applicable search’s predicted size and duration. Its row details also show the measured CRF and score from that search. The highest-saving attempt explains a not-worthwhile verdict. These observations describe the specific search profile and content, while the historical estimators in this design address files before a search.
+| Read | Median | P95 |
+| --- | --- | --- |
+| First page of up to 500 records | 27.9 ms | 31.8 ms |
+| Full horizon of 10,000 records across 20 pages | 572.9 ms | 670.5 ms |
 
-## Shipped position
+The full read belongs off the interaction path. The probe runs as a library test.
 
-Read from source.
-
-- `EstimationModel`, `TimeEstimate`, `EstimateBasis`, and `HistoricalTier` are re-exported from `crfty-core` and consumed by no caller. No History-backed estimate reaches a user.
-- The only forward-looking value a user sees is the active job's ETA from `crfty-engine/src/rate.rs`: a sliding-window progress velocity that stays absent through a warm-up period rather than reporting early and wrong. E1 is already the shipped behaviour there.
-- No size estimator exists in any crate.
-- The Analysis view's empty state tells the user that estimates appear after a basic scan. Nothing delivers them.
-- The historical ladder is `(codec, resolution bucket)`, then codec, then a global pool, answering from the first tier holding three rate samples, as the median of phase time over video duration, graded `Precise` or `Estimated`.
-
-V2 baseline, read from source on `main`.
-
-- Time: the same rate quantity, grouped `(codec, resolution bucket)`, reported as P50 with a P25 to P75 range, over four fallback tiers with sample thresholds of ten and five, graded high, medium, low, or none. The grade reached the user as a prefix on the rendered value: no prefix for high, one tilde for medium, two tildes for low, and the absent-value placeholder when the grade was none. Uncertainty was therefore presentation, never a number, and the P25 to P75 range it was computed from was never shown.
-- Size: the mean reduction percent of peers matched on codec and width, then the mean over all converted records, then a hardcoded constant. Applied to file size less an audio size derived from audio bitrate and duration, on the premise that audio is copied unchanged. The premise is true at runtime and entirely accidental: the encode command carries no audio argument, and V2's audio-conversion settings are accepted by `process_video` and never reach an encode. Their one consumer is the record writer, which infers `output_audio_codec` from the dead setting instead of probing the artifact, so records claim opus for every input whose audio is neither aac nor opus while the actual output carries copied input audio. The V3 import does not carry that field; no V2 record of it may be projected as fact.
-- Size, derived bias: the ratio V2 learns is whole-file reduction, one minus output size over input size, while the base it multiplies is video-only bytes. The historical corpus's audio share is therefore charged twice, and savings are under-predicted by that share on every estimate. It follows that the correction is worse than the uncorrected whole-file estimate unless the estimated file's audio share is roughly double the historical average, so the formula must not be ported.
-
-A successor estimator was recorded when the projections were designed, and this document is its only surviving record. It is a kernel-weighted quantile estimator that weights samples by codec and resolution similarity instead of partitioning them into hard buckets. Backtesting predicted durations against actual durations is required before it replaces the ladder. Its claimed advantage is that a dissimilar sample approaches zero weight rather than gaining authority at a sample-count cliff, which is the ladder's structural defect (carried reasoning; never implemented or measured). The V2 quartile math and its sample threshold were deliberately not ported because reproducing them would have frozen accidental behaviour as specification.
-
-## Stage leakage
-
-A fact may train or adjust a prediction only if the same fact is available at the prediction stage in production. Terminal counters may filter, weight, or explain historical samples without becoming features of a same-run basic-scan estimate. Analysis results may improve convert estimates only once analysis has completed. This rule is what keeps an evaluation honest: violating it yields a model that scores well and cannot run.
-
-## Evaluation
-
-An estimator is admissible when it is measured against the one it would replace, not when it is argued for. That requires an error and bias measure, a calibration measure for whatever uncertainty it reports, a held-out split grouping by source work so segments of one title cannot land on both sides, and a threshold fixed before results are seen. Retained prediction and measurement pairs are the substrate. Collection overhead is measured separately from predictive value, because a collector that improves nothing still costs its stage.
-
-## Open decisions
-
-**Sufficiency.** What makes evidence admissible under E1: sample count, dispersion, relevance to the file being estimated, or a combination. The current global tier answers any file from any three conversions; that is measured on this machine and describes nothing about the file in front of it. The answer determines whether the tier survives.
-
-**Promise level.** Whether accuracy is promised per file, per folder aggregate, or only as a bounded range. Measured evidence in `docs/design/history-content-evidence-research.md` records three files agreeing on every predictor either estimator uses whose outcomes span a factor of seven in predicted output size. That is the headroom a per-file promise must cover.
-
-**Size estimation.** Whether a pre-analysis size estimate can exist at all under E1. The basis and the fate of V2's correction are settled by E5.
-
-**Read shape.** As above; admissibility authority is settled at the History accessor boundary.
-
-**Live ETA consistency.** Whether the pre-run estimate and the in-run ETA are required to agree, and what happens when they do not.
-
-**Cold start.** What a new installation shows before any local evidence exists, given that E1 forbids inventing a starting value. E4 covers installations holding imported evidence; the evidence-free case remains open.
-
-## Distillation
-
-Settled rules move to `docs/ESTIMATION.md`, decisions become ADRs, and the verdict register survives until its content is recorded elsewhere.
+```bash
+cargo test --release --locked -p crfty-engine --lib --features contract-test-fixture measure_estimation_horizon -- --ignored --test-threads=1 --nocapture
+```
