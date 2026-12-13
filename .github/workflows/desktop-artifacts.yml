@@ -184,6 +184,9 @@ jobs:
             $env:XDG_CONFIG_HOME = Join-Path $env:RUNNER_TEMP "desktop-portal-config"
             $portal = New-Item -ItemType Directory -Path "$env:XDG_CONFIG_HOME/xdg-desktop-portal"
             "[preferred]`ndefault=gtk" | Set-Content (Join-Path $portal.FullName "portals.conf")
+            $gtk = New-Item -ItemType Directory -Path "$env:XDG_CONFIG_HOME/gtk-3.0"
+            $fixtureLocation = [Uri]::new((Join-Path $root "interactive data")).AbsoluteUri
+            "$fixtureLocation Alpha media" | Set-Content (Join-Path $gtk.FullName "bookmarks")
             xvfb-run -a --server-args="-screen 0 1280x1024x24 -nolisten tcp -noreset" dbus-run-session -- pwsh -NoProfile -File desktop-harness/accept-desktop.ps1 `
               -Archive "$env:RUNNER_TEMP/desktop-archive/CRFty-linux-x86_64.tar.gz" -Root $root
           }
