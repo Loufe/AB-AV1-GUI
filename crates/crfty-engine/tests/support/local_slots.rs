@@ -8,6 +8,9 @@ use crfty_engine::coordinator::{EngineOptions, LocalSlots, SleepPolicy};
 
 use super::*;
 
+#[path = "remote_slots.rs"]
+mod remote_slots;
+
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 const DISPATCH_QUIET_WINDOW: Duration = Duration::from_millis(500);
@@ -213,16 +216,23 @@ struct Trace {
 
 impl Trace {
     fn start(directory: &Path) -> TestResult<Self> {
+        Self::start_with(
+            directory,
+            EngineOptions {
+                local_slots: LocalSlots::Two,
+                ..EngineOptions::default()
+            },
+        )
+    }
+
+    fn start_with(directory: &Path, options: EngineOptions) -> TestResult<Self> {
         let ffprobe = copy_as_tool(directory, "ffprobe");
         let ffmpeg = copy_as_tool(directory, "ffmpeg");
         let engine = EngineRuntime::start_with_options(
             config(directory, ffmpeg, ffprobe),
             None,
             SleepPolicy::Allow,
-            EngineOptions {
-                local_slots: LocalSlots::Two,
-                ..EngineOptions::default()
-            },
+            options,
             || {},
         )?;
         let DriverEvent::Snapshot(snapshot) = engine.events.recv_timeout(EVENT_TIMEOUT)? else {
@@ -235,6 +245,19 @@ impl Trace {
     }
 
     fn add(&self, files: &[(&Path, Operation)]) -> TestResult<()> {
+        self.add_with_target(
+            files,
+            OutputTarget::Suffix {
+                suffix: "_converted".to_owned(),
+            },
+        )
+    }
+
+    fn add_with_target(
+        &self,
+        files: &[(&Path, Operation)],
+        target: OutputTarget,
+    ) -> TestResult<()> {
         let requests = files
             .iter()
             .map(|(input, operation)| QueueAddRequest {
@@ -244,9 +267,7 @@ impl Trace {
                 timestamp_reliability: TimestampReliability::Unknown,
                 operation: *operation,
                 intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Suffix {
-                    suffix: "_converted".to_owned(),
-                },
+                output_target: target.clone(),
                 overwrite: OverwriteDecision::FollowSettings,
             })
             .collect();

@@ -789,6 +789,10 @@ pub enum JobProgress {
         last_trial: Option<SearchTrial>,
     },
     OutputPositionMs(u64),
+    Transfer {
+        received_bytes: u64,
+        total_bytes: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

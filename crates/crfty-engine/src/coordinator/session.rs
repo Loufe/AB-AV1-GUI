@@ -16,6 +16,7 @@ use crate::{
     ab_av1::{AbAv1Runtime, attempt::MediaRun},
     driver::CommandSender,
     job::CancellationSource,
+    output::OutputManager,
     tools::{
         MediaTools,
         probe::{ProbeOutcome, probe_capabilities},
@@ -51,7 +52,7 @@ pub(super) struct PhaseTracker {
 }
 
 impl PhaseTracker {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             sequence: 0,
             current: None,
@@ -190,6 +191,13 @@ pub(super) fn process_job(
         input_duration_ms,
     };
     publish_phase(commands, job.spec.run_id, &mut tracker, JobPhase::Preparing);
+    let output_manager = || {
+        OutputManager::for_media(
+            Some(tools.ffprobe.clone()),
+            run.probes().clone(),
+            commands.libraries.clone(),
+        )
+    };
     match &job.spec.action {
         JobAction::Skip { reason } => {
             terminal(
@@ -204,11 +212,13 @@ pub(super) fn process_job(
             return Ok(());
         }
         JobAction::Remux => {
-            let Some(destination) = resolve_output_destination(commands, job, &mut tracker)? else {
-                return Ok(());
+            let destination = match resolve_output_destination(commands, job) {
+                Ok(destination) => destination,
+                Err(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
             };
-            let Some(output) = begin_output(services, job, destination, &mut tracker)? else {
-                return Ok(());
+            let output = match begin_output(commands, output_manager(), job, destination)? {
+                Ok(output) => output,
+                Err(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
             };
             return run_remux(services, job, output, &mut tracker);
         }
@@ -216,8 +226,9 @@ pub(super) fn process_job(
     }
 
     let destination = if matches!(job.spec.action, JobAction::Encode { .. }) {
-        let Some(destination) = resolve_output_destination(commands, job, &mut tracker)? else {
-            return Ok(());
+        let destination = match resolve_output_destination(commands, job) {
+            Ok(destination) => destination,
+            Err(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
         };
         Some(destination)
     } else {
@@ -259,8 +270,9 @@ pub(super) fn process_job(
     let Some(destination) = destination else {
         return Err("encode job has no resolved output destination".to_owned());
     };
-    let Some(output) = begin_output(services, job, destination, &mut tracker)? else {
-        return Ok(());
+    let output = match begin_output(commands, output_manager(), job, destination)? {
+        Ok(output) => output,
+        Err(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
     };
     run_encode(services, job, output, analysis, &mut tracker)
 }

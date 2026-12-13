@@ -280,6 +280,7 @@ struct DriverPersistence {
 #[derive(Clone)]
 pub struct CommandSender {
     pub(crate) libraries: crate::libraries::Libraries,
+    pub(crate) workers: crate::worker::WorkerPool,
     sender: mpsc::SyncSender<Envelope>,
     admission: Arc<Mutex<()>>,
     telemetry: Arc<Mutex<BTreeMap<RunId, Telemetry>>>,
@@ -520,6 +521,7 @@ impl DriverHandle {
         Ok(Self {
             commands: CommandSender {
                 libraries: Default::default(),
+                workers: Default::default(),
                 sender: command_tx,
                 admission: Arc::default(),
                 telemetry,

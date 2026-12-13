@@ -344,7 +344,7 @@ impl ExecutionSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchMeasurement {
     pub crf: Crf,
     pub score: QualityScore,
@@ -631,6 +631,7 @@ pub enum JobPhase {
     Preparing,
     Analyzing,
     Encoding,
+    Receiving,
     Remuxing,
     Verifying,
     Finalizing,

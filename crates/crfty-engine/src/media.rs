@@ -640,7 +640,7 @@ fn modified_ns(metadata: &Metadata) -> Option<FileTimeNs> {
 }
 
 #[cfg(unix)]
-fn observe_open_file(file: &File) -> io::Result<SourceObservation> {
+pub(crate) fn observe_open_file(file: &File) -> io::Result<SourceObservation> {
     Ok(unix_observation(&file.metadata()?))
 }
 
@@ -662,7 +662,7 @@ pub(crate) fn unix_observation(metadata: &Metadata) -> SourceObservation {
 }
 
 #[cfg(windows)]
-fn observe_open_file(file: &File) -> io::Result<SourceObservation> {
+pub(crate) fn observe_open_file(file: &File) -> io::Result<SourceObservation> {
     let metadata = file.metadata()?;
     Ok(SourceObservation {
         destructive: DestructiveIdentity {

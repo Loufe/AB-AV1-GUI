@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crfty_core::{AnalysisProfile, WorkerArchitecture, WorkerOs, WorkerPlatform};
+use crfty_core::{AnalysisProfile, QualityMetric, WorkerArchitecture, WorkerOs, WorkerPlatform};
 
 use super::{Capabilities, Operation, Outcome};
 use crate::{
@@ -77,22 +77,18 @@ pub fn execute(
     match operation {
         Operation::Search { target } => {
             let job = media.search(SearchAttempt { target, profile });
-            settle(job, cancel, |result| {
-                match measurement(result, profile.metric) {
-                    Ok(m) if m.predicted_size > 0 => Outcome::Searched {
-                        crf: m.crf,
-                        score: m.score,
-                        predicted_size: m.predicted_size,
-                        predicted_percent_basis_points: m.predicted_percent_basis_points,
-                        predicted_duration_ms: m.predicted_duration_ms,
-                        from_cache: m.from_cache,
-                    },
+            settle(
+                job,
+                cancel,
+                Some(profile.metric),
+                |result| match measurement(result, profile.metric) {
+                    Ok(measured) if measured.predicted_size > 0 => Outcome::Searched(measured),
                     _ => {
                         tracing::warn!("worker search returned an invalid measurement");
                         Outcome::Failed
                     }
-                }
-            })
+                },
+            )
         }
         Operation::Encode { crf } => {
             if crf.0 > crate::ab_av1::MAX_CRF * crfty_core::CRF_FIXED_SCALE {
@@ -106,7 +102,7 @@ pub fn execute(
                     decode_mode: profile.decode_mode,
                 },
             );
-            settle(job, cancel, |()| {
+            settle(job, cancel, None, |()| {
                 match workspace.candidate().symlink_metadata() {
                     Ok(info) if info.is_file() && info.len() > 0 => {
                         Outcome::Encoded { bytes: info.len() }
@@ -124,6 +120,7 @@ pub fn execute(
 fn settle<T: Send + 'static>(
     job: Result<JobHandle<JobTerminal<T>, Telemetry>, StartJobError>,
     cancel: &Cancellation,
+    search_metric: Option<QualityMetric>,
     completed: impl FnOnce(T) -> Outcome,
 ) -> Result<Outcome, String> {
     let mut job = match job {
@@ -153,7 +150,18 @@ fn settle<T: Send + 'static>(
             JobTerminal::Cancelled => Ok(Outcome::Cancelled),
             JobTerminal::Completed(value) => Ok(completed(value)),
             JobTerminal::Failed(failure) => match failure.kind {
-                JobFailureKind::NoGoodCrf { .. } => Ok(Outcome::NoMatch),
+                JobFailureKind::NoGoodCrf { last } => match search_metric {
+                    Some(metric) => match measurement(last, metric) {
+                        Ok(measured) => Ok(Outcome::NoMatch {
+                            last: Some(measured),
+                        }),
+                        Err(error) => {
+                            tracing::warn!(%error, "worker could not retain a failed search measurement");
+                            Ok(Outcome::NoMatch { last: None })
+                        }
+                    },
+                    None => Ok(Outcome::Failed),
+                },
                 kind => {
                     tracing::warn!(?kind, "worker media attempt failed");
                     Ok(Outcome::Failed)
@@ -187,10 +195,10 @@ mod tests {
         ] {
             let (handle, task) = JobHandle::prepare(source.clone(), move |_, _| terminal);
             task();
-            assert!(settle(Ok(handle), &source.token(), |()| Outcome::Failed).is_err());
+            assert!(settle(Ok(handle), &source.token(), None, |()| Outcome::Failed).is_err());
         }
         let (handle, task) = JobHandle::prepare(source.clone(), |_, _| JobTerminal::Completed(()));
         drop(task);
-        assert!(settle(Ok(handle), &source.token(), |()| Outcome::Failed).is_err());
+        assert!(settle(Ok(handle), &source.token(), None, |()| Outcome::Failed).is_err());
     }
 }

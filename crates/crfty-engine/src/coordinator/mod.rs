@@ -10,6 +10,7 @@ mod job;
 mod output_flow;
 mod output_path;
 mod recovery;
+mod remote;
 mod session;
 mod source;
 mod supervision;
@@ -139,6 +140,7 @@ pub struct EngineOptions {
     pub local_slots: LocalSlots,
     pub libraries: crate::libraries::Libraries,
     pub recovery: crate::job::CancellationSource,
+    pub workers: crate::worker::WorkerPool,
 }
 
 impl EngineRuntime {
@@ -175,6 +177,7 @@ impl EngineRuntime {
             local_slots,
             libraries,
             recovery,
+            workers: worker_pool,
         } = options;
         workers.recovery = recovery;
         let count = match local_slots {
@@ -195,6 +198,7 @@ impl EngineRuntime {
             .bind(&config.data_dir)
             .map_err(|error| EngineStartError::Failed(error.to_string()))?;
         driver.commands.libraries = libraries;
+        driver.commands.workers = worker_pool;
         let driver_events = driver.take_events().ok_or_else(|| {
             EngineStartError::Failed("driver event receiver is missing".to_owned())
         })?;
