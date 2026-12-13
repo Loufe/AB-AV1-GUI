@@ -130,6 +130,7 @@ function Send-AppKey($Process, [string] $Windows, [string] $Linux) {
     if ($IsWindows) {
         Wait-Until { $keyboard.AppActivate($Process.Id) } 5 "CRFty keyboard focus"
         $keyboard.SendKeys($Windows)
+        Start-Sleep -Milliseconds 150
     } else {
         xdotool windowfocus (Get-AppWindow $Process) key --clearmodifiers $Linux
     }
@@ -196,32 +197,42 @@ function Select-WorkflowFolder([string] $Path, [string] $Capture) {
         Set-PathClipboard $Path
         $null = [DesktopInput]::SetForegroundWindow($dialog)
         $keyboard.SendKeys('%d')
-        $keyboard.SendKeys('^v')
+        Start-Sleep -Milliseconds 200
+        [DesktopInput]::Paste()
         $keyboard.SendKeys('{ENTER}')
-        Click-DesktopText $dialog 'Select Folder' $Capture
+        Start-Sleep -Milliseconds 750
+        $null = Wait-DesktopText $dialog 'workflow media' $Capture
+        $keyboard.SendKeys('{ENTER}')
     } else {
         Click-DesktopText $dialog 'Alpha media' $Capture
-        Click-DesktopText $dialog ([regex]::Escape((Split-Path -Leaf $Path))) $Capture
-        Click-DesktopText $dialog '\bOpen\b' $Capture
+        $null = Wait-DesktopText $dialog "Conversion\.mkv" $Capture
+        xdotool windowfocus $dialog key --clearmodifiers alt+o
     }
     Wait-Until { !(Get-WorkflowFolderDialog) } 10 "the native folder picker to accept the selection"
 }
 
 function Complete-InteractiveWorkflow($Process, [string] $DataDirectory, $Tools) {
     $window = Get-AppWindow $Process
+    # Fit the entire action bar on the hosted Windows display.
+    if ($IsWindows) { $null = [DesktopInput]::ShowWindow($window, 3) }
     $capture = Join-Path $results "interactive-last.png"
     $config = Join-Path $DataDirectory "config.json"
     Send-AppKey $Process '^5' 'ctrl+5'
     foreach ($missing in 'ab-av1', 'ffmpeg', 'probe') {
         $null = Wait-DesktopText $window "$missing was not found on the search path" (Join-Path $results "interactive-missing-tools.png")
     }
-    $null = Wait-DesktopText $window 'Installation guide' (Join-Path $results "interactive-missing-tools.png")
+    $null = Wait-DesktopText $window 'Installation [gq]uide' (Join-Path $results "interactive-missing-tools.png")
 
     foreach ($tool in "ab_av1", "ffmpeg", "ffprobe") {
-        Click-DesktopText $window 'Search PATH' $capture
+        $label = $tool.Replace('_', '-')
+        $row = Wait-DesktopText $window "$label executable" $capture
+        $field = Wait-DesktopText $window 'Search PATH' $capture
+        Click-DesktopPoint $window $field.X $row.Y
         Set-PathClipboard $Tools[$tool]
-        Send-AppKey $Process '^v' 'ctrl+v'
+        if ($IsWindows) { [DesktopInput]::Paste() } else { xdotool windowfocus $window key --clearmodifiers ctrl+v }
+        Save-DesktopImage $window (Join-Path $results "interactive-$tool.png")
         Send-AppKey $Process '{ENTER}' 'Return'
+        Click-DesktopText $window '^Discovery' $capture
         Wait-Until {
             (Test-Path -LiteralPath $config) -and
             (Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).tools.$tool -eq $Tools[$tool]

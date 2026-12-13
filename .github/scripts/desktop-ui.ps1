@@ -25,6 +25,8 @@ public static class DesktopInput {
     public static extern IntPtr FindWindow(string className, string title);
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr window, int command);
 
     public static Rect ClientBounds(IntPtr window) {
         Point origin = new Point();
@@ -39,10 +41,29 @@ public static class DesktopInput {
         return rect;
     }
 
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+
+    // Deliver the modifier across event frames so the editor receives Paste.
+    public static void Paste() {
+        keybd_event(0x11, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(120);
+        keybd_event(0x56, 0, 0, UIntPtr.Zero);
+        keybd_event(0x56, 0, 2, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(120);
+        keybd_event(0x11, 0, 2, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(200);
+    }
+
     public static void Click(int x, int y) {
         if (!SetCursorPos(x, y)) { throw new Win32Exception(); }
+        // Allow the native event loop to deliver the new pointer location before the press.
+        System.Threading.Thread.Sleep(180);
         mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(80);
         mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(200);
+        SetCursorPos(0, 0);
     }
 }
 '@
@@ -68,7 +89,7 @@ function Save-DesktopImage($Window, [string] $Path) {
 }
 
 function Wait-DesktopText($Window, [string] $Pattern, [string] $Path, [int] $Seconds = 15) {
-    $engine = (Get-Command tesseract -CommandType Application -ErrorAction SilentlyContinue).Source
+    $engine = (Get-Command tesseract -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if (!$engine -and $IsWindows) { $engine = Join-Path $env:ProgramFiles "Tesseract-OCR/tesseract.exe" }
     if (!$engine) { throw "Tesseract is required for desktop acceptance" }
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -125,7 +146,7 @@ function Click-DesktopPoint($Window, [int] $X, [int] $Y) {
 
 function Click-DesktopPrimary($Window, [string] $Path) {
     if ($IsWindows) {
-        $magick = (Get-Command magick -CommandType Application -ErrorAction SilentlyContinue).Source
+        $magick = (Get-Command magick -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
         if (!$magick) {
             $magick = (Get-Item "$env:ProgramFiles/ImageMagick-*/magick.exe" | Select-Object -First 1).FullName
         }
@@ -134,7 +155,7 @@ function Click-DesktopPrimary($Window, [string] $Path) {
     # Sparse OCR misses dark text in the orange button on a dark canvas.
     # Match its fill bounds and require exactly one possible button.
     Save-DesktopImage $Window $Path
-    $components = & $magick $Path -fuzz '6%' -fill black -opaque '#E57539' +fuzz -fill white '+opaque' black `
+    $components = & $magick $Path -alpha off -fuzz '6%' -fill black -opaque '#E57539' +fuzz -fill white '+opaque' black `
         -define connected-components:verbose=true -connected-components 4 null:
     $buttons = @(foreach ($component in $components) {
         if ($component -match '^\s*\d+:\s+(\d+)x(\d+)\+(\d+)\+(\d+)\s+.*(?:srgb\(0,0,0\)|gray\(0\))$' -and
