@@ -13,6 +13,7 @@ use crfty_core::{
 use crate::{
     driver::CommandSender,
     failure::scrub_tail,
+    media::Av1Verification,
     output::{MediaArtifactInspector, OutputError, OutputManager},
 };
 
@@ -27,6 +28,15 @@ pub(super) type MediaOutputManager = OutputManager<MediaArtifactInspector>;
 pub(super) struct OutputDestination {
     final_path: PathBuf,
     replacement: Replacement,
+}
+
+impl OutputDestination {
+    pub(super) fn av1_verification(&self) -> Av1Verification {
+        match self.replacement {
+            Replacement::KeepOriginal => Av1Verification::Headers,
+            Replacement::ReplaceInPlace | Replacement::RetireOriginal => Av1Verification::Packets,
+        }
+    }
 }
 
 pub(super) struct PreparedOutput {
@@ -169,9 +179,11 @@ pub(super) fn finish_successful_output(
     let mut assessment = assess_source(&commands.libraries, job);
     publish_phase(commands, job.spec.run_id, tracker, JobPhase::Verifying);
     let verified = match &success {
-        SuccessfulJob::RemoteEncode { candidate, .. } => {
-            manager.verify_received(&transaction, candidate)
-        }
+        SuccessfulJob::RemoteEncode {
+            candidate,
+            expected,
+            ..
+        } => manager.verify_received(&transaction, candidate, expected),
         _ => manager.verify_staging(&transaction),
     };
     let staging_identity = match verified {

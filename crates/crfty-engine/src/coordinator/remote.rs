@@ -11,6 +11,7 @@ use crfty_core::{
 use crate::{
     driver::CommandSender,
     job::CancellationSource,
+    media::ExpectedAv1,
     output::OutputManager,
     tools::MediaTools,
     worker::{Operation, Outcome, RemoteSlot, Source},
@@ -57,6 +58,7 @@ pub(super) fn process_remote(
             "Remote assignment has no transferable source.",
         ));
     };
+    let source_identity = source.identity.clone();
     if let Err(reason) = remote.owner.bind_input(Source::new(
         commands.libraries.clone(),
         job.spec.input.clone(),
@@ -84,11 +86,30 @@ pub(super) fn process_remote(
         CancellationSource::new().token(),
         commands.libraries.clone(),
     );
+    let expected = match manager.expect_av1(
+        &job.spec.input,
+        &source_identity,
+        destination.av1_verification(),
+        run.probes(),
+    ) {
+        Ok(expected) => expected,
+        Err(error) => {
+            let outcome = source_failure(
+                assess_source(&commands.libraries, job),
+                "before verifying media",
+            )
+            .map_or_else(
+                || remote.failure(FailureKind::OutputPrepare, &error.to_string()),
+                ItemOutcome::Failed,
+            );
+            return remote.finish(outcome);
+        }
+    };
     let output = match begin_output(commands, manager, job, destination)? {
         Ok(output) => output,
         Err(outcome) => return remote.finish(outcome),
     };
-    remote.encode(output, crf, decoder)
+    remote.encode(output, expected, crf, decoder)
 }
 
 struct RemoteRun<'a> {
@@ -192,6 +213,7 @@ impl RemoteRun<'_> {
     fn encode(
         &mut self,
         output: PreparedOutput,
+        expected: ExpectedAv1,
         crf: Crf,
         mut decode_mode: DecodeMode,
     ) -> Result<(), String> {
@@ -229,6 +251,7 @@ impl RemoteRun<'_> {
                         SuccessfulJob::RemoteEncode {
                             decode_mode,
                             candidate,
+                            expected,
                         },
                         None,
                         &mut self.tracker,
