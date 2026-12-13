@@ -135,3 +135,27 @@ fn disconnect_discards_server_selections() -> Result<(), String> {
     assert!(!client.allows(&request));
     Ok(())
 }
+
+#[test]
+fn only_complete_adds_report_success() {
+    use crfty_network::wire::FileRef;
+    for (added, skipped, success) in [(1, 0, true), (0, 0, false), (1, 1, false)] {
+        let update = exchange(
+            Request::Add {
+                source: FileRef("input".into()),
+                destination: FileRef("output".into()),
+            },
+            0,
+            |request| match request {
+                Request::Add { .. } => Ok(Response::Added {
+                    added,
+                    skipped,
+                    unpersistable: skipped,
+                }),
+                _ => Ok(Response::View(page())),
+            },
+        );
+        assert!(update.notice.is_some());
+        assert_eq!(matches!(update.notice, Some(Notice::Success(_))), success);
+    }
+}

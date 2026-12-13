@@ -2,7 +2,7 @@ use crfty_network::wire::{Health, PAGE_SIZE, Request, Session, Tools};
 use eframe::egui;
 use fastframe_ui::{Table, TableState};
 
-use super::Controller;
+use super::{Controller, Notice};
 use crate::{
     queue::{
         progress,
@@ -51,13 +51,18 @@ impl Window {
                     }
                 });
             }
-            if let Some(notice) = controller.notice.clone() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(colors.warning, notice);
-                    if ui.small_button("Dismiss").clicked() {
-                        controller.notice = None;
-                    }
+            if let Some(notice) = &controller.notice {
+                let (color, text) = match notice {
+                    Notice::Success(text) => (colors.success, text),
+                    Notice::Warning(text) => (colors.warning, text),
+                };
+                let dismiss = ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(color, text);
+                    ui.small_button("Dismiss").clicked()
                 });
+                if dismiss.inner {
+                    controller.notice = None;
+                }
             }
             if let Some(browser) = &mut controller.browser {
                 let busy = controller.task.is_some();

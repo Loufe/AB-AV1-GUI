@@ -27,13 +27,18 @@ pub(crate) struct Controller {
     browser: Option<browser::Browser>,
     refresh_at: Option<Instant>,
     disconnected: Option<String>,
-    notice: Option<String>,
+    notice: Option<Notice>,
+}
+
+enum Notice {
+    Success(String),
+    Warning(String),
 }
 
 struct Update {
     page: Result<QueueView, RequestError>,
     listing: Option<Listing>,
-    notice: Option<String>,
+    notice: Option<Notice>,
 }
 
 fn read_page(reply: Result<Response, RequestError>) -> Result<QueueView, RequestError> {
@@ -57,10 +62,10 @@ fn exchange(
                     listing = Some(page);
                     None
                 }
-                Ok(Response::FileError(error)) => Some(error.to_string()),
-                Ok(_) => {
-                    Some("Unable to browse server files. Check the library configuration.".into())
-                }
+                Ok(Response::FileError(error)) => Some(Notice::Warning(error.to_string())),
+                Ok(_) => Some(Notice::Warning(
+                    "Unable to browse server files. Check the library configuration.".into(),
+                )),
                 Err(error) => {
                     return Update {
                         page: Err(error),
@@ -81,15 +86,15 @@ fn exchange(
                     if unpersistable > 0 {
                         summary.push_str(&format!(" · {unpersistable} paths could not be saved"));
                     }
-                    Some(summary)
+                    Some(if skipped == 0 && added > 0 { Notice::Success(summary) } else { Notice::Warning(summary) })
                 }
-                Ok(Response::FileError(error)) => Some(error.to_string()),
+                Ok(Response::FileError(error)) => Some(Notice::Warning(error.to_string())),
                 Ok(Response::Rejected) => {
-                    Some("The server declined this action. Check queue status.".into())
+                    Some(Notice::Warning("The server declined this action. Check queue status.".into()))
                 }
-                _ => Some(
+                _ => Some(Notice::Warning(
                     "The server did not confirm the action. Check the refreshed queue before trying again.".into(),
-                ),
+                )),
             };
             (current_offset, notice)
         }
