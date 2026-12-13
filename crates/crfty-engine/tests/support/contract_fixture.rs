@@ -205,6 +205,16 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
             thread::sleep(Duration::from_secs(1));
         }
     }
+    if let Some(input) = env::args_os().next_back().map(PathBuf::from) {
+        if input.ends_with("grow-during-probe.mkv") {
+            fs::OpenOptions::new()
+                .append(true)
+                .open(input)?
+                .write_all(b"x")?;
+        } else if input.ends_with("link-during-probe.mkv") {
+            fs::hard_link(&input, input.with_extension("link"))?;
+        }
+    }
     let _concurrency = fake_probe_concurrency_guard()?;
     const PROBE: &str = r#"{
         "streams": [{

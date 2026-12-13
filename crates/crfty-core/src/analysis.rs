@@ -440,30 +440,6 @@ pub(crate) enum FreshnessDecision {
     Unavailable,
 }
 
-/// Result of the three destructive-identity reads bracketing probe and
-/// content sampling. A changed file never publishes a successful observation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObservationStability {
-    Stable,
-    ChangedAfterProbe,
-    ChangedDuringSampling,
-}
-
-#[must_use]
-pub fn observation_stability<T: PartialEq>(
-    before_probe: &T,
-    after_probe: &T,
-    after_sampling: &T,
-) -> ObservationStability {
-    if before_probe != after_probe {
-        ObservationStability::ChangedAfterProbe
-    } else if after_probe != after_sampling {
-        ObservationStability::ChangedDuringSampling
-    } else {
-        ObservationStability::Stable
-    }
-}
-
 /// Decide the metadata fast path before ordinary path rebinding. Exact full
 /// settled-output identity deliberately outranks a stale source binding.
 /// Unknown/coarse/recent timestamps never become size-only cache hits.
@@ -815,25 +791,6 @@ mod tests {
                 Err(AnalysisMutationError::InvalidActivityTransition)
             );
         }
-    }
-
-    #[test]
-    fn observation_window_reports_the_stage_that_changed() {
-        let before = identity(10, 100, Some(1_000));
-        let after_probe = identity(11, 100, Some(1_000));
-        let after_sampling = identity(10, 101, Some(1_000));
-        assert_eq!(
-            observation_stability(&before, &before, &before),
-            ObservationStability::Stable
-        );
-        assert_eq!(
-            observation_stability(&before, &after_probe, &after_probe),
-            ObservationStability::ChangedAfterProbe
-        );
-        assert_eq!(
-            observation_stability(&before, &before, &after_sampling),
-            ObservationStability::ChangedDuringSampling
-        );
     }
 
     #[test]
