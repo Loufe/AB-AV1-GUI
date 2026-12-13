@@ -114,6 +114,9 @@ impl Host {
             Request::Statistics { utc_offset_minutes } => self.statistics(utc_offset_minutes),
             Request::Settings => self.settings(None),
             Request::SaveSettings(settings) => self.settings(Some(settings)),
+            Request::CancelRun { run_id } => {
+                self.control(Control::Session(SessionCommand::CancelRun { run_id }))
+            }
             Request::Start => self.control(Control::Session(SessionCommand::Start)),
             Request::Drain => self.control(Control::Session(SessionCommand::StopAfterCurrent)),
             Request::Browse {

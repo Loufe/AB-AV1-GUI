@@ -3,7 +3,7 @@ use crfty_network::wire::{ActiveRow, Activity};
 use eframe::egui;
 
 use crate::{
-    display::{duration, phase},
+    display::{bytes, duration, phase},
     ui::palette,
 };
 
@@ -35,13 +35,28 @@ fn job(ui: &mut egui::Ui, row: &ActiveRow, local_worker: &str) {
         ui.colored_label(colors.active, phase(progress.phase));
         if let Some(slot) = row.slot {
             ui.label(format!(
-                "{local_worker} · Slot {}",
+                "{} · Slot {}",
+                if slot.is_remote() {
+                    "Remote worker"
+                } else {
+                    local_worker
+                },
                 slot.0.saturating_add(1)
             ));
         }
         match progress.activity {
             Activity::Working => {
                 ui.spinner();
+            }
+            Activity::Transfer {
+                received_bytes,
+                total_bytes,
+            } => {
+                ui.label(format!(
+                    "{} of {}",
+                    bytes(received_bytes),
+                    bytes(total_bytes)
+                ));
             }
             Activity::Search {
                 elapsed_ms,

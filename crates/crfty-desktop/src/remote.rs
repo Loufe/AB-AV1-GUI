@@ -178,6 +178,15 @@ impl Controller {
                     && self.page.tools != Tools::Missing
             }
             Request::Drain => ready && self.page.session == Session::Running,
+            Request::CancelRun { run_id } => {
+                ready
+                    && matches!(self.page.session, Session::Running | Session::Draining)
+                    && self
+                        .page
+                        .active
+                        .iter()
+                        .any(|active| active.run_id == *run_id && active.slot.is_some())
+            }
             Request::View { .. } => true,
             Request::BasicScan { generation, .. }
             | Request::CancelScan { generation }

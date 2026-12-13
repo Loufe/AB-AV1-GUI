@@ -53,6 +53,9 @@ pub enum Request {
     SaveSettings(ServerSettings),
     Start,
     Drain,
+    CancelRun {
+        run_id: crfty_core::RunId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -101,6 +104,7 @@ pub struct QueueRow {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveRow {
+    pub run_id: crfty_core::RunId,
     pub row: QueueRow,
     pub slot: Option<ExecutionSlotId>,
     pub progress: Progress,
@@ -118,6 +122,10 @@ pub struct Progress {
 #[serde(rename_all = "snake_case")]
 pub enum Activity {
     Working,
+    Transfer {
+        received_bytes: u64,
+        total_bytes: u64,
+    },
     Search {
         elapsed_ms: u64,
         target_vmaf: u8,

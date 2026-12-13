@@ -17,7 +17,8 @@ use crfty_engine::{
         discovery::{DiscoveryEnvironment, discover},
     },
     worker::{
-        Capabilities, Operation, Outcome, Report, Request, Response, Session, Step, executor,
+        Capabilities, Operation, Outcome, Report, Request, Response, Session, Settlement, Step,
+        executor,
     },
 };
 
@@ -113,7 +114,7 @@ impl Worker {
         let session = self.session;
         while !self.stop.is_cancelled() {
             let response = exchange(&self.client, &Request::Poll { session })?;
-            let (step, outcome, started) = match response {
+            let (step, mut outcome, started) = match response {
                 Response::Idle => {
                     close(&mut workspace)?;
                     thread::sleep(POLL);
@@ -150,6 +151,16 @@ impl Worker {
                 }
                 _ => return Err(LOST.into()),
             };
+            if matches!(outcome, Outcome::Encoded { .. }) {
+                // The upload itself delivers the encode result. Never replay it
+                // or release scratch based on a transport receipt alone.
+                if self.await_settlement(step)? == Settlement::Accepted {
+                    previous = Some(step);
+                    close(&mut workspace)?;
+                    continue;
+                }
+                outcome = Outcome::Cancelled;
+            }
             let mut report = Report {
                 step,
                 outcome,
@@ -172,11 +183,28 @@ impl Worker {
                 }
             }
             previous = Some(step);
-            if matches!(report.outcome, Outcome::Cancelled | Outcome::Encoded { .. }) {
+            if report.outcome == Outcome::Cancelled {
                 close(&mut workspace)?;
             }
         }
         close(&mut workspace)
+    }
+
+    fn await_settlement(&self, step: Step) -> Result<Settlement, String> {
+        let request = Request::Settlement {
+            session: self.session,
+            step,
+        };
+        while !self.stop.is_cancelled() {
+            match exchange(&self.client, &request)? {
+                Response::Settlement(status @ (Settlement::Accepted | Settlement::Rejected)) => {
+                    return Ok(status);
+                }
+                Response::Settlement(Settlement::Pending) => thread::sleep(POLL),
+                _ => break,
+            }
+        }
+        Err("Output settlement unknown. Worker candidate retained.".into())
     }
 
     fn run(
@@ -215,11 +243,13 @@ impl Worker {
                 }
             }
             let result = task.join().map_err(|_| "Worker task panicked.")??;
-            Ok(if cancel.token().is_cancelled() {
-                Outcome::Cancelled
-            } else {
-                result
-            })
+            Ok(
+                if cancel.token().is_cancelled() && !matches!(result, Outcome::Encoded { .. }) {
+                    Outcome::Cancelled
+                } else {
+                    result
+                },
+            )
         })
     }
 
@@ -290,16 +320,16 @@ impl Worker {
                 return Ok(Outcome::Cancelled);
             }
             input.retain_candidate().map_err(|_| STORAGE)?;
-            // A missing receipt is ambiguous. Leave the candidate protected and
-            // stop the session instead of reporting a retryable encode failure.
-            media::upload(
+            if let Err(error) = media::upload(
                 &self.client.profile,
                 self.session,
                 step,
                 input,
                 bytes,
                 cancel,
-            )?;
+            ) {
+                tracing::warn!(%error, "Checking candidate settlement after upload failure");
+            }
         }
         Ok(outcome)
     }

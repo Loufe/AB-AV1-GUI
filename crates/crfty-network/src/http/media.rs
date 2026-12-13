@@ -44,7 +44,8 @@ const INTERRUPTED: &str = "Media connection interrupted.";
 const CANCELLED: &str = "Media transfer cancelled.";
 const MISMATCH: &str = "Media length or digest mismatch.";
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Assignment {
     session: Session,
     step: Step,
@@ -61,8 +62,8 @@ struct Media {
 impl Media {
     // A trailer can disappear at an intermediary. Require the integrity
     // metadata in a single header before reserving any space.
-    fn read(response: &Response<Incoming>) -> Result<Self, String> {
-        let mut headers = response.headers().get_all(MEDIA).iter();
+    fn read(headers: &hyper::HeaderMap) -> Result<Self, String> {
+        let mut headers = headers.get_all(MEDIA).iter();
         let value = headers.next().ok_or(INVALID)?;
         let media: Self = serde_json::from_slice(value.as_bytes()).map_err(|_| INVALID)?;
         if headers.next().is_some()
@@ -116,31 +117,34 @@ where
         .map_err(|_| INTERRUPTED.into())
 }
 
-fn transfer<T>(
+// The coordinator hashes the whole input before it can send the digest
+// header. A large library file can take longer than a body stall interval.
+const INPUT_HEADER_DEADLINE: Duration = Duration::from_secs(30 * 60);
+
+pub(super) async fn bounded<T>(
     cancel: &Cancellation,
     progress: &AtomicU64,
-    work: impl Future<Output = Result<T, String>>,
-) -> Result<T, String> {
-    runtime()?.block_on(async {
-        let mut work = pin!(work);
-        let mut previous = 0;
-        let mut last = Instant::now();
-        loop {
-            if cancel.is_cancelled() {
-                return Err(CANCELLED.into());
-            }
-            if let Ok(result) = timeout(STOP_POLL, &mut work).await {
-                return result;
-            }
-            let current = progress.load(Ordering::Relaxed);
-            if current != previous {
-                previous = current;
-                last = Instant::now();
-            } else if last.elapsed() >= STALL {
-                return Err("Media transfer stalled.".into());
-            }
+    initial: Duration,
+    work: impl Future<Output = T>,
+) -> Result<T, &'static str> {
+    let mut work = pin!(work);
+    let mut previous = 0;
+    let mut last = Instant::now();
+    loop {
+        if cancel.is_cancelled() {
+            return Err(CANCELLED);
         }
-    })
+        if let Ok(result) = timeout(STOP_POLL, &mut work).await {
+            return Ok(result);
+        }
+        let current = progress.load(Ordering::Relaxed);
+        if current != previous {
+            previous = current;
+            last = Instant::now();
+        } else if last.elapsed() >= if current == 0 { initial } else { STALL } {
+            return Err("Media transfer stalled.");
+        }
+    }
 }
 
 pub(crate) fn download(
@@ -154,7 +158,7 @@ pub(crate) fn download(
         .body(Empty::<Bytes>::new())
         .map_err(|_| INVALID)?;
     let progress = AtomicU64::new(0);
-    transfer(cancel, &progress, async {
+    runtime()?.block_on(bounded(cancel, &progress, INPUT_HEADER_DEADLINE, async {
         let response = send(profile, message).await?;
         if response.status() != StatusCode::OK
             || response
@@ -164,7 +168,8 @@ pub(crate) fn download(
         {
             return Err("The coordinator refused the input transfer.".into());
         }
-        let media = Media::read(&response)?;
+        let media = Media::read(response.headers())?;
+        progress.store(1, Ordering::Relaxed);
         let mut body = response.into_body();
         if body
             .size_hint()
@@ -205,16 +210,16 @@ pub(crate) fn download(
             return Err(CANCELLED.into());
         }
         Ok(workspace)
-    })
+    }))?
 }
 
-struct Candidate {
+struct FileBody {
     file: io::Take<File>,
     progress: Arc<AtomicU64>,
-    cancel: Cancellation,
+    authorized: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
-impl Body for Candidate {
+impl Body for FileBody {
     type Data = Bytes;
     type Error = io::Error;
 
@@ -222,7 +227,7 @@ impl Body for Candidate {
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
-        if self.cancel.is_cancelled() {
+        if !(self.authorized)() {
             return Poll::Ready(Some(Err(io::ErrorKind::Interrupted.into())));
         }
         let mut chunk = vec![0; CHUNK];
@@ -236,14 +241,14 @@ impl Body for Candidate {
     }
 }
 
-fn candidate_digest(file: &mut File, bytes: u64, cancel: &Cancellation) -> io::Result<String> {
+fn file_digest(file: &mut File, bytes: u64, authorized: impl Fn() -> bool) -> io::Result<String> {
     if bytes == 0 || file.metadata()?.len() != bytes {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut digest = Blake2b512::new();
     let mut buffer = vec![0; CHUNK];
     let mut input = file.take(bytes);
-    while !cancel.is_cancelled() {
+    while authorized() {
         let count = input.read(&mut buffer)?;
         if count == 0 {
             if input.limit() != 0 || file.metadata()?.len() != bytes {
@@ -270,7 +275,7 @@ pub(crate) fn upload(
     let media = Media {
         extension: VideoExtension::Mkv,
         bytes,
-        blake2b: candidate_digest(&mut file, bytes, cancel)
+        blake2b: file_digest(&mut file, bytes, || !cancel.is_cancelled())
             .map_err(|_| "Cannot verify worker candidate.")?,
     };
     let progress = Arc::new(AtomicU64::new(0));
@@ -278,23 +283,31 @@ pub(crate) fn upload(
         .header(CONTENT_TYPE, BINARY)
         .header(CONTENT_LENGTH, bytes)
         .header(MEDIA, serde_json::to_string(&media).map_err(|_| INVALID)?)
-        .body(Candidate {
+        .body(FileBody {
             file: file.take(bytes),
             progress: Arc::clone(&progress),
-            cancel: cancel.clone(),
+            authorized: Box::new({
+                let token = cancel.clone();
+                move || !token.is_cancelled()
+            }),
         })
         .map_err(|_| INVALID)?;
-    transfer(cancel, &progress, async {
+    runtime()?.block_on(bounded(cancel, &progress, STALL, async {
         let response = send(profile, message).await?;
         if response.status() != StatusCode::NO_CONTENT
             || progress.load(Ordering::Relaxed) != bytes
-            || Media::read(&response)? != media
+            || Media::read(response.headers())? != media
         {
             return Err("Candidate receipt unconfirmed.".into());
         }
         Ok(())
-    })
+    }))?
 }
+
+#[cfg(target_os = "linux")]
+mod server;
+#[cfg(target_os = "linux")]
+pub(super) use server::serve;
 
 #[cfg(test)]
 mod tests {

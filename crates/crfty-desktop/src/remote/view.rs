@@ -184,13 +184,18 @@ fn queue(ui: &mut egui::Ui, controller: &mut Controller, ready: bool) -> Option<
         ui.label("Choose Add from server to queue a video or folder.");
     } else {
         ui.horizontal_wrapped(|ui| {
+            let view = &controller.page;
             if let Some(offset) = paging(ui, view.offset, view.total, ready) {
                 request = Some(Request::View { offset });
+            }
+            if let Some(cancel) = cancel_selected(ui, controller, ready) {
+                request = Some(cancel);
             }
             if let Some(edit) = queue_edit(ui, &mut controller.workspace, view, ready) {
                 request = Some(Request::Edit(edit));
             }
         });
+        let view = &controller.page;
         let columns = rows::columns();
         let response = table(ui, Table::new(&mut controller.workspace.queue, &columns))
             .id_salt("remote-queue")
@@ -200,6 +205,34 @@ fn queue(ui: &mut egui::Ui, controller: &mut Controller, ready: bool) -> Option<
         controller.workspace.queue_id = Some(response.response.id);
     }
     request
+}
+
+fn cancel_selected(ui: &mut egui::Ui, controller: &Controller, ready: bool) -> Option<Request> {
+    let selected = controller.workspace.queue.selection.cursor()?;
+    let active = controller
+        .page
+        .active
+        .iter()
+        .find(|active| active.row.id == selected)?;
+    let cancel = Request::CancelRun {
+        run_id: active.run_id,
+    };
+    let mut confirmed = false;
+    ui.push_id(active.run_id, |ui| {
+        ui.add_enabled_ui(ready && controller.allows(&cancel), |ui| {
+            ui.menu_button("Cancel this file…", |ui| {
+                ui.label(format!(
+                    "Stop {}? Other jobs will continue.",
+                    active.row.name
+                ));
+                if secondary(ui, true, "Stop this file", "Cancel only this run").clicked() {
+                    confirmed = true;
+                    ui.close();
+                }
+            });
+        });
+    });
+    confirmed.then_some(cancel)
 }
 
 pub(super) fn paging(ui: &mut egui::Ui, offset: u64, total: u64, ready: bool) -> Option<u64> {

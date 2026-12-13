@@ -23,7 +23,7 @@ To bring over V2 records, follow the [History import guide](docs/HISTORY_IMPORT.
 
 ## Remote control
 
-Use [remote control](docs/REMOTE.md) to scan Linux libraries, queue analysis and conversion, edit the queue, review History and Statistics, and change server settings. The desktop needs no mounted share or media tools. The Linux host runs all conversions. Connecting a desktop does not contribute its CPU.
+Use [remote control](docs/REMOTE.md) to scan Linux libraries, queue analysis and conversion, edit the queue, review History and Statistics, and change server settings. The desktop needs no mounted share or media tools. The Linux host runs conversions by default. To contribute another computer, start a [headless worker](docs/REMOTE.md#worker-sessions-and-recovery) separately. Each device processes a different whole video from the same queue.
 
 ## Run a saved queue on Linux
 

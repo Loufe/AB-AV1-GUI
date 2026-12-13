@@ -26,7 +26,8 @@ pub(crate) fn serve() -> Result<ExitCode, String> {
 
     let profile = Profile::load_server()?;
     let libraries = Profile::load_libraries()?;
-    let (stop, options) = startup::service_options(libraries)?;
+    let (stop, mut options) = startup::service_options(libraries)?;
+    options.workers = profile.worker_pool();
     let (owner, connection) =
         startup::start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
     let result = Host::start(connection).and_then(|host| {

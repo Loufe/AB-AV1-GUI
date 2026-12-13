@@ -190,6 +190,7 @@ pub(crate) fn phase(value: JobPhase) -> &'static str {
         JobPhase::Preparing => "Preparing",
         JobPhase::Analyzing => "Searching quality",
         JobPhase::Encoding => "Encoding",
+        JobPhase::Receiving => "Receiving output",
         JobPhase::Remuxing => "Remuxing",
         JobPhase::Verifying => "Verifying output",
         JobPhase::Finalizing => "Finalizing",

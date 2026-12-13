@@ -80,6 +80,36 @@ fn connection_loss_freezes_actions_until_a_fresh_view() -> Result<(), String> {
 }
 
 #[test]
+fn cancellation_targets_only_the_current_assignment() -> Result<(), String> {
+    use crfty_core::{ExecutionSlotId, JobPhase, RunId};
+    use crfty_network::wire::{ActiveRow, Activity, Progress};
+    let mut client = controller()?;
+    let request = Request::CancelRun { run_id: RunId(42) };
+    client.page.session = Session::Draining;
+    let mut active = ActiveRow {
+        run_id: RunId(42),
+        row: client.page.rows.first().ok_or("missing queue row")?.clone(),
+        slot: Some(ExecutionSlotId::FIRST_REMOTE),
+        progress: Progress {
+            phase: JobPhase::Receiving,
+            activity: Activity::Transfer {
+                received_bytes: 1,
+                total_bytes: 10,
+            },
+            fps_centi: None,
+            eta_ms: None,
+        },
+    };
+    active.row.status = Status::Active;
+    client.page.active.push(active.clone());
+    assert!(client.allows(&request));
+    active.run_id = RunId(43);
+    client.page.active = vec![active];
+    assert!(!client.allows(&request));
+    Ok(())
+}
+
+#[test]
 fn remote_queue_renders_without_local_controls() -> Result<(), String> {
     for density in [Density::Compact, Density::Standard] {
         for theme in [egui::Theme::Dark, egui::Theme::Light] {

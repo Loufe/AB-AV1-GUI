@@ -12,7 +12,7 @@ use std::{
 
 use blake2::{Blake2b512, Digest};
 use crfty_core::{AnalysisProfile, ClaimId, ExecutionSlotId, QualityTarget, RunId};
-use crfty_engine::worker::{Operation, Outcome, Request, Response, Session, Step};
+use crfty_engine::worker::{Operation, Outcome, Request, Response, Session, Settlement, Step};
 use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -219,10 +219,7 @@ fn headless_search_retry_encode_and_expiry() -> Result<()> {
                     let receipt = metadata(&exchange.body);
                     assert_eq!(exchange.media, Some(receipt.clone()));
                     fs::write(&output, &exchange.body)?;
-                    write!(
-                        exchange.stream,
-                        "HTTP/1.1 204 No Content\r\ncrfty-media: {receipt}\r\nConnection: close\r\n\r\n"
-                    )?;
+                    // Lose the upload receipt after accepting all bytes.
                     received = true;
                 }
                 _ => return Err("unexpected endpoint".into()),
@@ -260,6 +257,20 @@ fn headless_search_retry_encode_and_expiry() -> Result<()> {
                     }
                 }
             }
+            Request::Settlement {
+                session: id,
+                step: candidate,
+            } if id == session && received => {
+                assert_eq!(candidate, step);
+                assert_eq!(step.number, 3);
+                step = Step {
+                    slot: SLOT,
+                    claim: ClaimId(2),
+                    run: RunId(2),
+                    number: 1,
+                };
+                Response::Settlement(Settlement::Accepted)
+            }
             Request::Report {
                 session: id,
                 report,
@@ -267,7 +278,7 @@ fn headless_search_retry_encode_and_expiry() -> Result<()> {
                 assert_eq!(report.step, step);
                 assert_eq!(step.run, RunId(1));
                 match (step.number, report.outcome) {
-                    (1, Outcome::NoMatch) => {
+                    (1, Outcome::NoMatch { .. }) => {
                         // Lose the first reply. The retry must carry the exact
                         // settled report, including the original elapsed time.
                         let Some(original) = retry.take() else {
@@ -281,17 +292,10 @@ fn headless_search_retry_encode_and_expiry() -> Result<()> {
                             target: QualityTarget(80),
                         };
                     }
-                    (2, Outcome::Searched { crf, .. }) => {
+                    (2, Outcome::Searched(measurement)) => {
                         step.number += 1;
-                        operation = Operation::Encode { crf };
-                    }
-                    (3, Outcome::Encoded { bytes }) if received => {
-                        assert_eq!(bytes, output.metadata()?.len());
-                        step = Step {
-                            slot: SLOT,
-                            claim: ClaimId(2),
-                            run: RunId(2),
-                            number: 1,
+                        operation = Operation::Encode {
+                            crf: measurement.crf,
                         };
                     }
                     _ => return Err(format!("unexpected report {report:?}").into()),

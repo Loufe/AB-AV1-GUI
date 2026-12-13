@@ -202,6 +202,10 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     };
     assert!(post(port, "/worker/v1", &controller, "{}")?.starts_with("HTTP/1.1 401"));
     assert!(post(port, "/controller/v1", &worker, r#""start""#)?.starts_with("HTTP/1.1 401"));
+    for endpoint in ["/worker/v1/input", "/worker/v1/candidate"] {
+        assert!(post(port, endpoint, &controller, "")?.starts_with("HTTP/1.1 401"));
+        assert!(post(port, endpoint, &worker, "")?.starts_with("HTTP/1.1 400"));
+    }
     let mut injected = serde_json::to_value(register(1))?;
     let fields = injected
         .get_mut("register")
@@ -258,7 +262,7 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     assert!(call(Request::Poll { session })? == assignment);
     let report = Report {
         step,
-        outcome: Outcome::NoMatch,
+        outcome: Outcome::NoMatch { last: None },
         elapsed_ms: 30,
     };
     assert!(
@@ -427,7 +431,7 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
     };
     let first = Report {
         step: owner.authorize(search(95), software)?,
-        outcome: Outcome::NoMatch,
+        outcome: Outcome::NoMatch { last: None },
         elapsed_ms: 100,
     };
     assert!(
@@ -439,14 +443,14 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
     assert_eq!(owner.take_report()?, Some(first));
     let success = Report {
         step: owner.authorize(search(94), software)?,
-        outcome: Outcome::Searched {
+        outcome: Outcome::Searched(crfty_core::SearchMeasurement {
             crf,
             score: QualityScore(9_540),
             predicted_size: 6_000,
             predicted_percent_basis_points: 6_000,
             predicted_duration_ms: 90_000,
             from_cache: true,
-        },
+        }),
         elapsed_ms: 100,
     };
     assert!(
@@ -513,13 +517,9 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
                     .authorize(Operation::Encode { crf: Crf(1) }, software)
                     .is_err()
             );
-            let report = Report {
-                step: owner.authorize(encode, software)?,
-                outcome: Outcome::Failed,
-                ..success
-            };
-            assert!(pool.handle(Request::Report { session, report }) == Response::Accepted);
-            assert_eq!(owner.take_report()?, Some(report));
+            // A reusable measurement alone cannot authorize an encode.
+            // Only the output ledger can supply a verified stage.
+            assert!(owner.authorize(encode, software).is_err());
         } else {
             assert!(selected.is_none());
             let report = Report {

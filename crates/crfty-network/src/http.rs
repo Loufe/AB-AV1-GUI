@@ -1,7 +1,13 @@
 //! Each HTTP/1 connection carries one exchange. There is no
 //! connection pool, environment proxy, redirect or automatic request retry.
 
-use std::{convert::Infallible, fmt, sync::Arc, time::Duration};
+use crfty_engine::job::{Cancellation, CancellationSource};
+use std::{
+    convert::Infallible,
+    fmt,
+    sync::{Arc, atomic::AtomicU64},
+    time::Duration,
+};
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -207,7 +213,7 @@ fn validate_response(
             | Query::Discover { .. },
             Answer::FileError(_),
         )
-        | (Query::Start | Query::Drain, Answer::Accepted)
+        | (Query::Start | Query::Drain | Query::CancelRun { .. }, Answer::Accepted)
         | (_, Answer::Rejected | Answer::Unknown) => Ok(reply),
         _ => Err(Incompatible),
     }
@@ -237,6 +243,7 @@ async fn listen(
     let profile = Arc::new(profile);
     let handle = Arc::new(handle);
     let mut connections = JoinSet::new();
+    let shutdown = CancellationSource::new();
     while !stop() {
         while let Some(result) = connections.try_join_next() {
             if result.is_err() {
@@ -250,35 +257,63 @@ async fn listen(
         let Ok(accepted) = timeout(STOP_POLL, listener.accept()).await else {
             continue;
         };
-        let (stream, _) = accepted.map_err(|_| "Coordinator failed to accept a connection.")?;
+        let Ok((stream, _)) = accepted else {
+            shutdown.cancel();
+            return Err("Coordinator failed to accept a connection.".into());
+        };
         let profile = Arc::clone(&profile);
         let handle = Arc::clone(&handle);
-        connections.spawn(async move {
-            let service = service_fn(move |request| {
-                respond(request, Arc::clone(&profile), Arc::clone(&handle))
-            });
-            let connection = hyper::server::conn::http1::Builder::new()
-                .keep_alive(false)
-                .max_buf_size(MAX_HEADER_BYTES)
-                .serve_connection(TokioIo::new(stream), service);
-            if !matches!(timeout(SERVER_DEADLINE, connection).await, Ok(Ok(()))) {
-                // Hyper errors can include bytes supplied by the peer.
-                tracing::debug!("Controller exchange ended before a complete reply");
-            }
+        // A file read, digest or stage write must never hold up the listener
+        // or a lease renewal. The connection budget bounds blocking workers.
+        let stop = shutdown.token();
+        let runtime = tokio::runtime::Handle::current();
+        connections.spawn_blocking(move || {
+            runtime.block_on(async move {
+                let progress = Arc::new(AtomicU64::new(0));
+                let activity = progress.clone();
+                let cancel = stop.clone();
+                let service = service_fn(move |request| {
+                    respond(
+                        request,
+                        Arc::clone(&profile),
+                        Arc::clone(&handle),
+                        activity.clone(),
+                        cancel.clone(),
+                    )
+                });
+                let connection = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
+                    .max_buf_size(MAX_HEADER_BYTES)
+                    .serve_connection(TokioIo::new(stream), service);
+                if !matches!(
+                    media::bounded(&stop, &progress, SERVER_DEADLINE, connection).await,
+                    Ok(Ok(()))
+                ) {
+                    // Hyper errors can include bytes supplied by the peer.
+                    tracing::debug!("Exchange ended before a complete reply");
+                }
+            })
         });
     }
+    shutdown.cancel();
     connections.shutdown().await;
     Ok(())
 }
 
-type Reply = Response<Full<Bytes>>;
+type Reply = Response<http_body_util::combinators::BoxBody<Bytes, std::io::Error>>;
+
+fn full(bytes: Bytes) -> http_body_util::combinators::BoxBody<Bytes, std::io::Error> {
+    Full::new(bytes).map_err(|never| match never {}).boxed()
+}
 
 async fn respond(
     request: Request<Incoming>,
     profile: Arc<Profile>,
     handle: Arc<impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static>,
+    progress: Arc<AtomicU64>,
+    stop: Cancellation,
 ) -> Result<Reply, Infallible> {
-    let result = dispatch(request, &profile, handle).await;
+    let result = dispatch(request, &profile, handle, progress, stop).await;
     Ok(result.unwrap_or_else(error_response))
 }
 
@@ -286,12 +321,28 @@ async fn dispatch(
     request: Request<Incoming>,
     profile: &Profile,
     handle: Arc<impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static>,
+    progress: Arc<AtomicU64>,
+    stop: Cancellation,
 ) -> Result<Reply, StatusCode> {
+    #[cfg(target_os = "linux")]
+    if matches!(
+        request.uri().path(),
+        "/worker/v1/input" | "/worker/v1/candidate"
+    ) {
+        let (credential, workers) = profile.workers.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
+        return media::serve(request, credential, workers, progress, stop).await;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (progress, stop);
     #[cfg(target_os = "linux")]
     if request.uri() == "/worker/v1" {
         let (credential, workers) = profile.workers.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
         let message = decode(request, credential, "/worker/v1").await?;
-        return encode(&workers.handle(message));
+        let response = workers.handle(message);
+        if matches!(response, crfty_engine::worker::Response::Registered { .. }) {
+            tracing::info!("Worker registered");
+        }
+        return encode(&response);
     }
     let command = decode(request, &profile.authorization, CONTROLLER_PATH).await?;
     // Dropping the HTTP reply cannot cancel a submission that may have committed.
@@ -306,7 +357,7 @@ fn encode(reply: &impl serde::Serialize) -> Result<Reply, StatusCode> {
     if payload.len() > MAX_RESPONSE_BYTES {
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
-    let mut response = Response::new(Full::new(Bytes::from(payload)));
+    let mut response = Response::new(full(Bytes::from(payload)));
     response
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static(JSON));
@@ -321,20 +372,7 @@ async fn decode<T: serde::de::DeserializeOwned>(
     authorization: &HeaderValue,
     path: &str,
 ) -> Result<T, StatusCode> {
-    let mut values = request.headers().get_all(AUTHORIZATION).iter();
-    if !values
-        .next()
-        .is_some_and(|value| bool::from(value.as_bytes().ct_eq(authorization.as_bytes())))
-        || values.next().is_some()
-    {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    if request.uri() != path {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    if request.method() != hyper::Method::POST {
-        return Err(StatusCode::METHOD_NOT_ALLOWED);
-    }
+    authorize(&request, authorization, path)?;
     if request
         .headers()
         .get(CONTENT_TYPE)
@@ -350,8 +388,30 @@ async fn decode<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)
 }
 
+fn authorize(
+    request: &Request<Incoming>,
+    authorization: &HeaderValue,
+    path: &str,
+) -> Result<(), StatusCode> {
+    let mut values = request.headers().get_all(AUTHORIZATION).iter();
+    if !values
+        .next()
+        .is_some_and(|value| bool::from(value.as_bytes().ct_eq(authorization.as_bytes())))
+        || values.next().is_some()
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if request.uri() != path {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    if request.method() != hyper::Method::POST {
+        return Err(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    Ok(())
+}
+
 fn error_response(status: StatusCode) -> Reply {
-    let mut reply = Response::new(Full::default());
+    let mut reply = Response::new(full(Bytes::new()));
     *reply.status_mut() = status;
     if status == StatusCode::METHOD_NOT_ALLOWED {
         reply

@@ -60,7 +60,7 @@ Select **Add from server…** and open an input library. Select a video or open 
 
 The desktop needs no mounted share. If the server restarts or a selection expires, open the library again. Check the queue before repeating an action after a lost connection.
 
-Select **Start queue** to begin. **Stop after assigned jobs** finishes all assigned conversions and leaves the rest queued. Closing the window leaves the service running. Reopen the same connection to see the latest progress.
+Select **Start queue** to begin. **Stop after assigned jobs** finishes all assigned conversions and leaves the rest queued. Select an active row and choose **Cancel this file…** to stop just that run. An upload that the server has already accepted proceeds through verification and publication. Closing the window leaves the service running. Reopen the same connection to see the latest progress.
 
 ## Scan and review a server library
 
@@ -74,9 +74,11 @@ The connected **Settings** view changes scan extensions, hardware decoding and p
 
 ## Worker sessions and recovery
 
-The production queue still assigns every conversion to the server. A headless worker can register and wait for work. Only the [worker test harness](TESTING.md#headless-worker-acceptance) assigns media and receives candidates. The service needs a verified upload and publication path before it can distribute real conversions.
+With the default single server slot, the server takes the first file. A registered worker can take the next eligible conversion to a separate output folder. With only one file, the worker stays idle. Each device runs the searches, retries and entire encode for its own video. The server handles standalone analysis, remuxes, verification, final publication and History.
 
-The worker endpoint is disabled by default. To exercise registration on a test server, place a separate private `worker.json` beside `server.json`. Give it the same port and a different random token using the profile format above. Copy only `server.json` to the controller. Keep the worker credential separate. Both roles use the same loopback listener and SSH tunnel.
+The worker downloads a copy of the input. Enable this only on trusted machines. The worker receives no library path or destination access. The server checks the upload length and digest, verifies the staged AV1 file and checks the source before publication. If the upload reply is lost, the worker checks settlement before removing its local copy.
+
+The worker endpoint is disabled by default. To enable it, place a separate private `worker.json` beside `server.json`. Give it the same port and a different random token using the profile format above. Copy only `server.json` to the controller. Keep the worker credential separate. Both roles use the same loopback listener and SSH tunnel.
 
 To start a headless worker on Linux or Windows, install the [media tools](../README.md) on that machine and open the same tunnel. Copy the worker credential into `workers/home.json` under the profile root. Restrict it to the worker account. Use `./crfty --worker home` on Linux or `.\crfty.exe --worker home` on Windows. The worker runs without a window. It opens no queue or History database. It exits on lost authorization. On Linux, SIGINT and SIGTERM request cancellation and wait for the active attempt to stop.
 

@@ -24,7 +24,9 @@ The [Linux remote harness](../.github/scripts/accept-remote.sh) runs the package
 
 ## Headless worker acceptance
 
-With the three media tool overrides set, run the native engine contracts first to build the Windows media relay. Run `cargo test -p crfty-desktop --all-features --locked --test worker -- --ignored --nocapture`. The [worker harness](../crates/crfty-desktop/tests/worker.rs) launches `crfty --worker home` with an unusable queue directory. It stalls a synthetic video download until the worker renews its lease, requests two searches and an encode on that single download, and checks the received digest and AV1 codec. It then revokes the next assignment after transfer. The expected authorization failure ends the process.
+With the three media tool overrides set, run the native engine contracts first to build the Windows media relay. Run `cargo test -p crfty-desktop --all-features --locked --test worker -- --ignored --nocapture`. The [worker harness](../crates/crfty-desktop/tests/worker.rs) launches `crfty --worker home` with an unusable queue directory. It stalls a synthetic video download until the worker renews its lease, requests two searches and an encode on that single download, and checks the received digest and AV1 codec. It drops the candidate receipt and checks that the worker requests settlement without repeating the upload. It then revokes the next assignment after transfer. The expected authorization failure ends the process.
+
+On Linux, run `bash .github/scripts/accept-worker.sh target/debug/crfty "$(mktemp -d)"` with the same media tool overrides. The [whole-file test](../.github/scripts/accept-worker.sh) starts an isolated service and worker. It checks a single local conversion and two different simultaneous conversions against the published AV1 files and native History records.
 
 ## Linux headless acceptance
 

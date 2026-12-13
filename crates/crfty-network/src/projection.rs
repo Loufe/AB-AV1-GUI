@@ -51,6 +51,7 @@ pub fn active_rows<'a>(
             .map(|source| source.facts.duration_ms)
             .filter(|duration| *duration > 0);
         Some(ActiveRow {
+            run_id,
             row: queue_row(item),
             slot: run.map(|run| run.spec.slot),
             progress: progress(telemetry.get(&run_id), duration_ms),
@@ -71,6 +72,13 @@ fn progress(value: Option<&Telemetry>, duration_ms: Option<u64>) -> Progress {
         phase: value.phase,
         activity: match &value.progress {
             JobProgress::Phase => Activity::Working,
+            JobProgress::Transfer {
+                received_bytes,
+                total_bytes,
+            } => Activity::Transfer {
+                received_bytes: *received_bytes,
+                total_bytes: *total_bytes,
+            },
             JobProgress::Search {
                 target,
                 started_at,

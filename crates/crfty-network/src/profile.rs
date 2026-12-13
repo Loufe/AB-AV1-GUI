@@ -46,6 +46,14 @@ impl Profile {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn worker_pool(&self) -> crfty_engine::worker::WorkerPool {
+        self.workers
+            .as_ref()
+            .map(|(_, pool)| pool.clone())
+            .unwrap_or_default()
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn load_server() -> Result<Self, String> {
         let root = root()?;
         let server = Self::load(&root.join("server.json"))?;
