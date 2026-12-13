@@ -32,7 +32,7 @@ The encoder runtime owns and joins its single standard thread. Each submission c
 
 Admission closes through the driver reducer, Analysis control, and the consuming encoder shutdown API. Controller waits may time out. Shutdown and owned Drop use cooperative cancellation and join to settlement, even when a worker is unresponsive. A join timeout that detached the worker could release the engine data lock while work was still active. The application has no mechanism for safely killing a Rust thread.
 
-Source and observer handles for each job share a fresh identity. A separate run scope covers serial probes and makes an adapter registering after Force Stop observe the request. Stop After File remains a separate queue decision. The [supervision contract](../SUPERVISION.md) defines the order of cancellation, completion, deadline, and cleanup outcomes.
+Source and observer handles for each job share a fresh identity. A separate run scope covers serial probes and makes an adapter registering after Force Stop observe the request. Stop after assigned jobs remains a separate queue decision. The [supervision contract](../SUPERVISION.md) defines the order of cancellation, completion, deadline, and cleanup outcomes.
 
 ### Process ownership
 

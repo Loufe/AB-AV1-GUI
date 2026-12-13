@@ -30,7 +30,7 @@ numeric_id!(JournalSequence);
 numeric_id!(ExecutionSlotId);
 
 impl ExecutionSlotId {
-    /// The standalone coordinator's single local execution slot.
+    /// The first local execution slot, available even in a single-slot session.
     pub const LOCAL: Self = Self(0);
 }
 
@@ -370,6 +370,17 @@ impl DurableState {
             .filter_map(|item| item.state.active_run_id())
     }
 
+    #[must_use]
+    pub fn can_cancel_run(&self, session: &SessionState, run_id: RunId) -> bool {
+        matches!(
+            session,
+            SessionState::Running | SessionState::StopAfterCurrent
+        ) && self
+            .conversion_runs
+            .get(&run_id)
+            .is_some_and(|run| run.outcome.is_none())
+    }
+
     /// The lone unassigned reservation is the last dispatched row. Releasing
     /// it in place makes it the head of the pending tail again.
     pub(crate) fn next_reservable(&self) -> Result<Option<&QueueItem>, &'static str> {
@@ -458,6 +469,9 @@ pub struct AppState {
     /// journaled or included in [`AppSnapshot`].
     pub analysis: AnalysisSnapshot,
     pub session: SessionState,
+    /// A stop request authorizes a Stopped report only until this assignment
+    /// settles. Recovery has no live cancellation scopes.
+    pub cancelled_runs: BTreeSet<RunId>,
     pub closing: bool,
     pub aggregates: SessionAggregates,
     pub telemetry: BTreeMap<RunId, Telemetry>,

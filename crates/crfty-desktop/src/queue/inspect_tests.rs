@@ -123,3 +123,107 @@ fn queue_inspects_prediction_and_measurement_only_for_the_completed_attempt()
     }
     Ok(())
 }
+
+#[test]
+fn queue_offers_cancellation_for_an_assigned_run_and_dismisses_a_stale_confirmation()
+-> Result<(), &'static str> {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        for density in [Density::Standard, Density::Compact] {
+            let run_id = RunId(1);
+            let mut model = converted();
+            model.session = SessionState::Running;
+            let assigned = model
+                .snapshot
+                .durable
+                .queue
+                .first_mut()
+                .ok_or("missing item")?;
+            assigned.state = QueueItemState::Running {
+                claim_id: ClaimId(1),
+                run_id,
+            };
+            let mut unassigned = assigned.clone();
+            unassigned.id = QueueItemId(2);
+            unassigned.input = PathBuf::from("unassigned.mkv");
+            unassigned.state = QueueItemState::Reserved {
+                claim_id: ClaimId(3),
+                run_id: RunId(4),
+            };
+            model.snapshot.durable.queue.push(unassigned);
+            let run = model
+                .snapshot
+                .durable
+                .conversion_runs
+                .get_mut(&run_id)
+                .ok_or("missing run")?;
+            let outcome = run.outcome.take().ok_or("missing outcome")?;
+            let mut view = QueueView::default();
+            view.table.selection.set([1]);
+            let mut actions = Actions::default();
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(780.0, 520.0))
+                .build_ui_state(
+                    |ui, (view, model): &mut (QueueView, Model)| view.show(ui, model, &mut actions),
+                    (view, model),
+                );
+            harness.ctx.set_theme(theme);
+            density.apply(&harness.ctx);
+            let layouts = [
+                (780.0, 520.0, 1.0),
+                (1280.0, 720.0, 1.0),
+                (1920.0, 1080.0, 1.0),
+                (3440.0, 1440.0, 1.0),
+                (3840.0, 2160.0, 1.0),
+                (1920.0, 1080.0, 2.0),
+            ];
+            for (width, height, scale) in layouts.into_iter().chain(layouts.into_iter().rev()) {
+                harness
+                    .set_pixels_per_point(scale)
+                    .set_size(egui::vec2(width, height));
+                harness.run_steps(3);
+                for label in ["Cancel this file…", super::DRAIN_LABEL] {
+                    let rect = harness.get_by_label(label).rect();
+                    assert!(
+                        rect.left() >= 0.0 && rect.right() <= width,
+                        "{label} {rect:?}"
+                    );
+                    assert!(
+                        rect.top() >= 0.0 && rect.bottom() <= height,
+                        "{label} {rect:?}"
+                    );
+                }
+            }
+
+            harness.state_mut().0.table.selection.set([2]);
+            harness.run_steps(3);
+            assert!(harness.query_by_label("Cancel this file…").is_none());
+
+            let (view, model) = harness.state_mut();
+            view.table.selection.set([1]);
+            view.confirm = Some(QueueCommandConfirmation::CancelRun(run_id));
+            model.session = SessionState::StopAfterCurrent;
+            harness.run_steps(3);
+            harness.get_by_label("Cancel this file?");
+
+            let (_, model) = harness.state_mut();
+            let run = model
+                .snapshot
+                .durable
+                .conversion_runs
+                .get_mut(&run_id)
+                .ok_or("missing run")?;
+            run.outcome = Some(outcome.clone());
+            let item = model
+                .snapshot
+                .durable
+                .queue
+                .first_mut()
+                .ok_or("missing item")?;
+            item.state = QueueItemState::Finished(outcome);
+            harness.run_steps(3);
+            assert!(harness.query_by_label("Cancel this file?").is_none());
+            assert!(harness.query_by_label("Cancel this file…").is_none());
+        }
+    }
+    Ok(())
+}

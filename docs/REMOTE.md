@@ -60,7 +60,7 @@ Select **Add from server…** and open an input library. Select a video or open 
 
 The desktop needs no mounted share. If the server restarts or a selection expires, open the library again. Check the queue before repeating an action after a lost connection.
 
-Select **Start queue** to begin. **Stop after file** finishes the active conversion and leaves the rest queued. Closing the window leaves the service running. Reopen the same connection to see the latest progress.
+Select **Start queue** to begin. **Stop after assigned jobs** finishes all assigned conversions and leaves the rest queued. Closing the window leaves the service running. Reopen the same connection to see the latest progress.
 
 ## Connection settings and troubleshooting
 

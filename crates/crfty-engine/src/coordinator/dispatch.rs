@@ -1,0 +1,287 @@
+//! One dispatcher prepares the queue head. Only a committed assignment
+//! crosses into a run task, which owns its pinned input until settlement.
+
+use std::{
+    collections::BTreeSet,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, mpsc},
+    thread,
+};
+
+use crfty_core::{
+    ClaimedJob, Command, ExecutionSlotId, FailureFacts, FailureKind, Reply, ReservationDisposition,
+    ReservedJob, WorkerCommand,
+};
+
+use super::{
+    require_accepted,
+    session::{prepared_job, process_job},
+    supervision::{ActiveCancellation, RunScope},
+};
+use crate::{
+    ab_av1::AbAv1Runtime,
+    clock::now_millis,
+    driver::CommandSender,
+    job::CancellationSource,
+    libraries::PinnedPath,
+    media::{MediaError, MediaInspector},
+    tools::MediaTools,
+};
+
+pub(super) enum Event {
+    Changed,
+    Settled(ExecutionSlotId, Result<(), String>),
+}
+
+struct Assignment<'a> {
+    job: Box<ClaimedJob>,
+    input: PinnedPath,
+    duration_ms: Option<u64>,
+    run: RunScope<'a>,
+}
+
+struct Dispatcher<'a> {
+    commands: &'a CommandSender,
+    cancellation: &'a ActiveCancellation,
+    inspector: MediaInspector,
+    events: mpsc::Receiver<Event>,
+    busy: BTreeSet<ExecutionSlotId>,
+}
+
+impl Drop for Dispatcher<'_> {
+    fn drop(&mut self) {
+        // An admission failure or panic must cancel siblings before the
+        // scoped thread join waits for their process trees.
+        if !self.busy.is_empty() {
+            self.cancellation.force();
+        }
+    }
+}
+
+pub(super) fn run(
+    commands: &CommandSender,
+    runtimes: &[Arc<AbAv1Runtime>],
+    tools: &MediaTools,
+    cancellation: &ActiveCancellation,
+) -> Result<(), String> {
+    let (notify, events) = mpsc::channel();
+    cancellation.subscribe(notify.clone());
+    thread::scope(|scope| {
+        let mut dispatcher = Dispatcher {
+            commands,
+            cancellation,
+            events,
+            inspector: MediaInspector::new(tools.ffprobe.clone()),
+            busy: BTreeSet::new(),
+        };
+        loop {
+            while let Ok(event) = dispatcher.events.try_recv() {
+                dispatcher.apply(event)?;
+            }
+            let available = runtimes
+                .iter()
+                .enumerate()
+                .map(|(i, runtime)| (ExecutionSlotId(i as u64), runtime))
+                .find(|(id, _)| !dispatcher.busy.contains(id));
+            let Some((slot, runtime)) = available else {
+                dispatcher.wait()?;
+                continue;
+            };
+            let Some(reserved) = dispatcher.reserve()? else {
+                if !dispatcher.busy.is_empty() {
+                    dispatcher.wait()?;
+                    continue;
+                }
+                match commands.submit(Command::Worker(WorkerCommand::Finished)) {
+                    Ok(Reply::ContinueSession) => continue,
+                    reply => return require_accepted("finish worker session", reply),
+                }
+            };
+            let Some(assignment) = dispatcher.prepare(slot, &reserved)? else {
+                continue;
+            };
+            let completed = notify.clone();
+            dispatcher.busy.insert(slot);
+            thread::Builder::new()
+                .name(format!("crfty-run-{}", assignment.run.id().0))
+                .spawn_scoped(scope, move || {
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        process_job(
+                            commands,
+                            runtime,
+                            tools,
+                            &assignment.run,
+                            &assignment.job,
+                            &assignment.input.path,
+                            assignment.duration_ms,
+                        )
+                    }))
+                    .unwrap_or_else(|_| Err("local run task panicked".to_owned()));
+                    drop(assignment);
+                    if result.is_err() {
+                        cancellation.force();
+                    }
+                    let _ = completed.send(Event::Settled(slot, result));
+                })
+                .map_err(|error| format!("failed to start local run: {error}"))?;
+        }
+    })
+}
+
+impl<'a> Dispatcher<'a> {
+    fn apply(&mut self, event: Event) -> Result<(), String> {
+        if let Event::Settled(slot, result) = event {
+            self.busy.remove(&slot);
+            result?;
+        }
+        Ok(())
+    }
+
+    fn wait(&mut self) -> Result<(), String> {
+        let event = self
+            .events
+            .recv()
+            .map_err(|_| "dispatcher lost its event stream")?;
+        self.apply(event)
+    }
+
+    fn reserve(&self) -> Result<Option<Box<ReservedJob>>, String> {
+        if self.cancellation.stopping() {
+            return Ok(None);
+        }
+        match self
+            .commands
+            .submit(Command::Worker(WorkerCommand::ReserveNext))
+        {
+            Ok(Reply::Reserved(job)) => Ok(job),
+            Ok(Reply::Rejected { reason }) => {
+                tracing::debug!(%reason, "Worker reservation refused");
+                Ok(None)
+            }
+            Ok(Reply::DurabilityUnknown { reason }) => Err(reason),
+            Err(error) => Err(format!("worker reservation failed: {error}")),
+            Ok(_) => Err("reservation command returned an invalid reply".to_owned()),
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        slot: ExecutionSlotId,
+        reserved: &ReservedJob,
+    ) -> Result<Option<Assignment<'a>>, String> {
+        let ReservedJob {
+            item_id,
+            claim_id,
+            run_id,
+            ..
+        } = *reserved;
+        let commands = self.commands;
+        let abandon = |disposition| {
+            require_accepted(
+                "abandon reservation",
+                commands.submit(Command::Worker(WorkerCommand::AbandonReservation {
+                    item_id,
+                    claim_id,
+                    run_id,
+                    at: now_millis(),
+                    disposition,
+                })),
+            )
+        };
+        let run = self.cancellation.begin_run(run_id);
+        loop {
+            if run.probes().is_cancelled() {
+                abandon(ReservationDisposition::Stopped)?;
+                return Ok(None);
+            }
+            if self.cancellation.stopping() {
+                require_accepted(
+                    "release drained reservation",
+                    self.commands
+                        .submit(Command::Worker(WorkerCommand::ReleaseReservation {
+                            item_id,
+                            claim_id,
+                            run_id,
+                        })),
+                )?;
+                return Ok(None);
+            }
+            let input = match self.commands.libraries.reserve(reserved) {
+                Ok(input) => input,
+                Err(error) => {
+                    tracing::warn!(%error, "Could not authorize server library paths");
+                    abandon(ReservationDisposition::Failed(FailureFacts::new(
+                        FailureKind::OutputPrepare,
+                        "Check the server library paths and permissions.",
+                    )))?;
+                    return Ok(None);
+                }
+            };
+            // Drain can race the writer's assignment reply. Cancelling the
+            // admission probe must never cancel verification of an assigned job.
+            let probe = CancellationSource::new();
+            let observation = {
+                let _guard = self.cancellation.register_probe(&probe);
+                match self.inspector.observe(&input.path, &probe.token()) {
+                    Ok(observation) => Some(Box::new(observation)),
+                    Err(MediaError::Cancelled) => None,
+                    Err(error) => {
+                        tracing::warn!("could not prepare the source observation: {error}");
+                        None
+                    }
+                }
+            };
+            if probe.token().is_cancelled() {
+                continue;
+            }
+            let duration_ms = observation
+                .as_ref()
+                .map(|observed| observed.metadata.duration_ms)
+                .filter(|duration| *duration > 0);
+            let reply = self
+                .commands
+                .submit(Command::Worker(WorkerCommand::PrepareReserved {
+                    slot,
+                    item_id,
+                    claim_id,
+                    run_id,
+                    observation,
+                }));
+            if matches!(reply, Ok(Reply::ContentBusy)) {
+                drop(input);
+                if self.busy.is_empty() {
+                    return Err("content conflict without an assigned run".into());
+                }
+                while !self.busy.is_empty() && !self.cancellation.stopping() {
+                    self.wait()?;
+                }
+                continue;
+            }
+            let Some(job) = prepared_job(reply, |reason| {
+                abandon(ReservationDisposition::Failed(FailureFacts::new(
+                    FailureKind::Internal,
+                    reason,
+                )))
+            })?
+            else {
+                return Ok(None);
+            };
+            require_accepted(
+                "mark worker item started",
+                self.commands
+                    .submit(Command::Worker(WorkerCommand::Started {
+                        item_id,
+                        claim_id,
+                        run_id,
+                        at: now_millis(),
+                    })),
+            )?;
+            return Ok(Some(Assignment {
+                job,
+                input,
+                duration_ms,
+                run,
+            }));
+        }
+    }
+}

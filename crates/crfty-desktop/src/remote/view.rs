@@ -5,7 +5,7 @@ use fastframe_ui::{Table, TableState};
 use super::{Controller, Notice};
 use crate::{
     queue::{
-        progress,
+        DRAIN_HINT, DRAIN_LABEL, DRAIN_STATUS, progress,
         rows::{self, Rows},
     },
     ui::{Density, keys, palette, primary, secondary, section, table},
@@ -79,7 +79,7 @@ impl Window {
             let status = match view.session {
                 Session::Idle => "Idle",
                 Session::Running => "Running",
-                Session::Draining => "Stopping after file",
+                Session::Draining => DRAIN_STATUS,
                 Session::Stopping => "Stopping",
             };
             ui.horizontal_wrapped(|ui| {
@@ -112,8 +112,8 @@ impl Window {
                     && secondary(
                         ui,
                         controller.allows(&Request::Drain),
-                        "Stop after file",
-                        "Finish the current file and leave remaining files queued",
+                        DRAIN_LABEL,
+                        DRAIN_HINT,
                     )
                     .clicked()
                 {

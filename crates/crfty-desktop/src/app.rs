@@ -339,7 +339,7 @@ enum Close {
     #[default]
     Open,
     Confirm,
-    StopAfterFile,
+    Drain,
     ForceStop,
     WaitingForWorkers,
     Ready,
@@ -425,10 +425,10 @@ impl Desktop {
         }
         match self.close {
             Close::Confirm if !session_running => self.close = Close::Open,
-            Close::StopAfterFile | Close::ForceStop if !session_running => {
+            Close::Drain | Close::ForceStop if !session_running => {
                 self.close = Close::WaitingForWorkers;
             }
-            Close::StopAfterFile | Close::ForceStop
+            Close::Drain | Close::ForceStop
                 if self
                     .actions
                     .feedback
@@ -532,7 +532,7 @@ impl Desktop {
         let response =
             egui::Modal::new(egui::Id::unique("close-during-session")).show(ui.ctx(), |ui| {
                 ui.heading("A queue session is running");
-                ui.label("Choose when to close CRFty.");
+                ui.label("Finish assigned jobs or stop them now. Unassigned files stay queued.");
                 ui.horizontal(|ui| {
                     if ui.button("Keep open").clicked() {
                         ui.close();
@@ -540,9 +540,9 @@ impl Desktop {
                     let enabled = self.model.writable() && self.actions.can_control();
                     for (label, command, close) in [
                         (
-                            "Close after this file",
+                            "Finish assigned jobs and close",
                             crfty_core::SessionCommand::StopAfterCurrent,
-                            Close::StopAfterFile,
+                            Close::Drain,
                         ),
                         (
                             "Stop now and close",

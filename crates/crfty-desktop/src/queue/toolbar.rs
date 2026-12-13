@@ -1,9 +1,10 @@
 use crate::ui::keys;
+use crfty_core::RunId;
 use eframe::egui::{self, RichText};
 
 use super::{
-    Add, AnalysisIntent, Operation, QueueCommand, QueueView, SessionCommand, SessionState, View,
-    clearable, operation, pending, queue_command, session,
+    Add, AnalysisIntent, DRAIN_HINT, DRAIN_LABEL, DRAIN_STATUS, Operation, QueueCommand, QueueView,
+    SessionCommand, SessionState, View, clearable, operation, pending, queue_command, session,
 };
 use crate::{
     app::Actions,
@@ -242,11 +243,7 @@ impl QueueView {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x *= 0.25;
             let running = model.session == SessionState::Running;
-            let label = if running {
-                "Stop after file"
-            } else {
-                "Finishing current file"
-            };
+            let label = if running { DRAIN_LABEL } else { DRAIN_STATUS };
             // The session controls flow from the right edge of the toolbar.
             ui.add_enabled_ui(control, |ui| {
                 ui.menu_button(crate::ui::chevron(), |ui| {
@@ -264,14 +261,7 @@ impl QueueView {
                 .accessible_name("Stop options")
                 .on_hover_text("Interrupt active jobs");
             });
-            if secondary(
-                ui,
-                control && running,
-                label,
-                "Finish this file and leave the rest pending.",
-            )
-            .clicked()
-            {
+            if secondary(ui, control && running, label, DRAIN_HINT).clicked() {
                 session(ui, actions, SessionCommand::StopAfterCurrent);
             }
         });
@@ -304,6 +294,18 @@ impl QueueView {
                     "Force stop",
                 )
             }
+            QueueCommandConfirmation::CancelRun(run_id)
+                if model
+                    .snapshot
+                    .durable
+                    .can_cancel_run(&model.session, *run_id) =>
+            {
+                (
+                    "Cancel this file?",
+                    "Interrupt this job. The queue can continue processing other files.",
+                    "Cancel file",
+                )
+            }
             _ => {
                 self.confirm = None;
                 return;
@@ -313,7 +315,12 @@ impl QueueView {
             ui.heading(title);
             ui.label(description);
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
+                let back = if matches!(action, QueueCommandConfirmation::CancelRun(_)) {
+                    "Keep running"
+                } else {
+                    "Cancel"
+                };
+                if ui.button(back).clicked() {
                     ui.close();
                 }
                 if ui
@@ -330,6 +337,9 @@ impl QueueView {
                         QueueCommandConfirmation::ForceStop(_) => {
                             session(ui, actions, SessionCommand::ForceStop)
                         }
+                        QueueCommandConfirmation::CancelRun(run_id) => {
+                            session(ui, actions, SessionCommand::CancelRun { run_id: *run_id });
+                        }
                     }
                     ui.close();
                 }
@@ -343,5 +353,6 @@ impl QueueView {
 
 pub(super) enum QueueCommandConfirmation {
     Clear(u64),
-    ForceStop(Vec<crfty_core::RunId>),
+    ForceStop(Vec<RunId>),
+    CancelRun(RunId),
 }

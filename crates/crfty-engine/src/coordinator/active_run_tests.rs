@@ -30,7 +30,7 @@ fn start_driver(path: &Path) -> TestResult<(EngineOwner, EngineConnection)> {
             supervisor: None,
             event_forwarder: Some(forwarder),
             analysis: Some(Arc::clone(&analysis)),
-            runtime: None,
+            runtimes: Vec::new(),
             recovery: crate::job::CancellationSource::default(),
         },
         lock: Arc::clone(&lock),

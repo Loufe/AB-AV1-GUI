@@ -45,13 +45,16 @@ fn refresh_cannot_reassign_a_busy_slot_or_an_active_video() {
     let before = state.clone();
     for command in [
         prepare(&job, 0, Some(distinct.clone())),
-        prepare(&job, 1, Some(same_file)),
-        prepare(&job, 1, Some(same_content)),
-        prepare(&job, 1, None),
         Command::Worker(WorkerCommand::ReserveNext),
         Command::Worker(WorkerCommand::Finished),
     ] {
         apply_rejected(&mut state, command);
+        assert_eq!(state, before);
+    }
+    for observation in [Some(same_file), Some(same_content), None] {
+        let result = apply_ok(&mut state, prepare(&job, 1, observation));
+        assert_eq!(result.reply, SuccessReply::ContentBusy);
+        assert!(result.durable.is_empty());
         assert_eq!(state, before);
     }
     apply_ok(&mut state, prepare(&job, 1, Some(distinct)));
@@ -83,17 +86,155 @@ fn refresh_cannot_reassign_a_busy_slot_or_an_active_video() {
         assert_eq!(state, before);
     }
     let stop = apply_ok(&mut state, Command::Session(SessionCommand::ForceStop));
-    assert_eq!(
-        stop.effects,
-        vec![
-            Effect::KillActiveRun {
-                run_id: Some(RunId(2))
-            },
-            Effect::KillActiveRun {
-                run_id: Some(RunId(4))
-            },
-        ]
+    assert_eq!(stop.effects, [Effect::ForceStop]);
+}
+
+fn stopped(item_id: QueueItemId, claim_id: ClaimId, run_id: RunId) -> Command {
+    Command::Worker(WorkerCommand::Terminal {
+        item_id,
+        claim_id,
+        run_id,
+        outcome: ItemOutcome::Stopped,
+        at: UnixMillis(2_000),
+        phase_spans: Vec::new(),
+        final_telemetry: None,
+    })
+}
+
+#[test]
+fn waiting_reservation_applies_its_own_reuse_policy_after_settlement() {
+    for intent in [AnalysisIntent::Refresh, AnalysisIntent::ReuseIfFresh] {
+        let mut state = active_state();
+        let mut copy = add_request("copy.mkv");
+        copy.intent = intent;
+        apply_ok(
+            &mut state,
+            Command::Queue(QueueCommand::AddMany {
+                requests: vec![copy],
+            }),
+        );
+        let job = reserve(&mut state);
+        let mut duplicate = prepared_video();
+        duplicate.path_hash = PathHash("copy".to_owned());
+        duplicate.binding.identity = destructive("copy", 10);
+        let waiting = apply_ok(&mut state, prepare(&job, 1, Some(duplicate.clone())));
+        assert_eq!(waiting.reply, SuccessReply::ContentBusy);
+        apply_ok(
+            &mut state,
+            Command::Session(SessionCommand::CancelRun { run_id: RunId(2) }),
+        );
+        apply_ok(&mut state, stopped(QueueItemId(1), ClaimId(1), RunId(2)));
+        let result = apply_ok(&mut state, prepare(&job, 1, Some(duplicate)));
+        let SuccessReply::Claimed(Some(claimed)) = result.reply else {
+            panic!("settled content must be eligible for preparation")
+        };
+        assert_eq!(claimed.spec.run_id, job.run_id);
+        assert_eq!(
+            claimed.spec.action.selected_analysis().is_some(),
+            intent == AnalysisIntent::ReuseIfFresh
+        );
+    }
+}
+
+#[test]
+fn targeted_stop_follows_one_assignment_through_settlement() {
+    let (mut state, job) = reserve_second();
+    let cancel = |run_id| Command::Session(SessionCommand::CancelRun { run_id });
+    apply_rejected(&mut state, cancel(job.run_id));
+    apply_ok(
+        &mut state,
+        prepare(&job, 1, Some(media_observation("other"))),
     );
+    let request = apply_ok(&mut state, cancel(job.run_id));
+    assert_eq!(request.effects, [Effect::CancelRun { run_id: job.run_id }]);
+    assert!(request.durable.is_empty());
+    assert!(apply_ok(&mut state, cancel(job.run_id)).effects.is_empty());
+    apply_rejected(&mut state, stopped(QueueItemId(1), ClaimId(1), RunId(2)));
+    apply_ok(&mut state, stopped(job.item_id, job.claim_id, job.run_id));
+    assert!(state.cancelled_runs.is_empty());
+    apply_rejected(&mut state, cancel(job.run_id));
+    assert_eq!(state.session, SessionState::Running);
+    assert_eq!(state.aggregates.stopped, 1);
+    let retried = apply_ok(
+        &mut state,
+        Command::Queue(QueueCommand::Retry {
+            item_id: job.item_id,
+            patch: None,
+        }),
+    );
+    assert_eq!(retried.effects, [Effect::QueueChanged]);
+    let retry = reserve(&mut state);
+    apply_ok(
+        &mut state,
+        prepare(&retry, 1, Some(media_observation("other"))),
+    );
+    apply_rejected(
+        &mut state,
+        stopped(retry.item_id, retry.claim_id, retry.run_id),
+    );
+    apply_ok(
+        &mut state,
+        Command::Session(SessionCommand::StopAfterCurrent),
+    );
+    apply_ok(&mut state, cancel(RunId(2)));
+    apply_ok(&mut state, stopped(QueueItemId(1), ClaimId(1), RunId(2)));
+    assert_eq!(state.session, SessionState::StopAfterCurrent);
+}
+
+#[test]
+fn drain_releases_unassigned_work_even_if_the_probe_failed() {
+    let (mut state, job) = reserve_second();
+    apply_ok(
+        &mut state,
+        Command::Session(SessionCommand::StopAfterCurrent),
+    );
+    let result = apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::AbandonReservation {
+            item_id: job.item_id,
+            claim_id: job.claim_id,
+            run_id: job.run_id,
+            at: UnixMillis(2_000),
+            disposition: crate::ReservationDisposition::Failed(FailureFacts::new(
+                FailureKind::OutputPrepare,
+                "unavailable",
+            )),
+        }),
+    );
+    assert!(matches!(
+        result.durable.as_slice(),
+        [DurableDelta::ReservationReleased { .. }]
+    ));
+    assert_eq!(state.aggregates, SessionAggregates::default());
+}
+
+#[test]
+fn finish_observes_the_pending_queue_and_tool_verification_atomically() {
+    let mut state = AppState::default();
+    start_session(&mut state);
+    let empty = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    assert_eq!(empty.reply, SuccessReply::Reserved(None));
+    let added = apply_ok(&mut state, add_command("late.mkv"));
+    assert_eq!(added.effects, [Effect::QueueChanged]);
+    let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
+    assert_eq!(finished.reply, SuccessReply::ContinueSession);
+    assert!(finished.ephemeral.is_empty());
+    assert_eq!(state.session, SessionState::Running);
+    apply_ok(
+        &mut state,
+        Command::System(SystemCommand::ToolsProbed {
+            tools: located_tools(),
+            verification: ToolVerification::Failed(ProbeFailure::TimedOut {
+                capability: ToolCapability::FfprobeVersion,
+            }),
+        }),
+    );
+    let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
+    assert_eq!(finished.reply, SuccessReply::Accepted);
+    assert_eq!(state.session, SessionState::Idle);
+    let added = apply_ok(&mut state, add_command("later.mkv"));
+    assert!(added.effects.is_empty());
+    assert_eq!(state.session, SessionState::Idle);
 }
 
 #[test]

@@ -157,14 +157,7 @@ Next dispatch     A running    B finished   D running    C queued
 
 Use one server dispatcher and respect queue order. Prepare one head item at a time while existing encodes continue. Choose an available compatible slot after observation and before composing execution. Keep remuxes and standalone searches local. If only the VM can serve the head and it is busy, show that reason and wait for a capacity change. This deliberately keeps queue order even when the desktop waits. Reject an impossible request with an actionable reason to avoid a reserve and release loop.
 
-| Existing assumption | Required change |
-| --- | --- |
-| `crfty-core/src/reducer.rs` rejects a second reservation and finds one active run | Reserve only unassigned items. Bind a free slot at preparation. Validate the active item, claim and run on each transition |
-| `crfty-core/src/state.rs` releases in place and folds terminal verdicts by content | Preserve the pending tail on release. Serialize competing work for one probable content key and reapply policy after settlement |
-| `crfty-core/src/journal.rs` rejects a second live reservation and expects one active ID at the high-water mark | Share validation with live decisions. Continue allocating the next pair on reservation. Validate unique active pairs bounded by the retained mark, matching items, runs and output records |
-| `coordinator/session.rs` ends when one worker exhausts its loop | One supervisor owns admission, session completion and stop. An idle slot cannot finish a session |
-| `coordinator/supervision.rs` has one active cancellation scope | Register probes and adapters by run. Retain the session-wide cancellation latch through late registration |
-| `ab_av1/runtime.rs` has one busy slot | Keep one runtime per local execution slot and retain its busy guard |
+The [local dispatcher](../../crates/crfty-engine/src/coordinator/dispatch.rs) prepares one reservation at a time and runs up to two assignments concurrently. Each local slot owns an encoder runtime. The [supervision contract](../SUPERVISION.md) covers wakeups and cancellation. Live admission and journal replay validate active identities, slots, and resource conflicts.
 
 The writer alone grants assignments. Store the binding once and derive occupancy. A slot is local to a registered worker session. Keep socket handles, heartbeat timers and live credentials out of durable state. Record the execution profile and any worker provenance needed to interpret History. Worker display names can identify people and should stay out of anonymized records.
 
@@ -183,7 +176,7 @@ Keep one session thread behind `Effect::StartWorker`. The driver already coalesc
 3. Hand the committed assignment to its run task. The dispatcher returns to admission. The run task alone sequences attempts, checks and settlement. At completion it wakes the dispatcher and releases the slot after the writer accepts the outcome.
 4. When no queued item remains, wait for active runs. Check pending and active work together in the writer before changing a running session to idle. A queue add committed before that decision keeps dispatch alive. An add committed after idle waits for Start.
 
-Define drain precisely at the handoff. An assigned run finishes. Release an unassigned reservation when drain arrives. This changes the existing stop-after-file boundary from reservation to assignment. Keep targeted cancellation separate from `ActiveCancellation::force`, which sets a session-wide latch even when given a run ID. Otherwise stopping one row also cancels future rows.
+Assignment is the drain boundary. The writer releases an unassigned reservation and lets assigned work finish. Targeted cancellation applies to one run. Force Stop also reaches later registrations in the same session.
 
 ## The execution boundary
 

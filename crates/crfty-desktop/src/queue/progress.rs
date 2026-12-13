@@ -1,4 +1,4 @@
-use crfty_core::{CRF_FIXED_SCALE, ExecutionSlotId, QualityMetric};
+use crfty_core::{CRF_FIXED_SCALE, QualityMetric};
 use crfty_network::wire::{ActiveRow, Activity};
 use eframe::egui;
 
@@ -33,14 +33,11 @@ fn job(ui: &mut egui::Ui, row: &ActiveRow, local_worker: &str) {
     ui.add(egui::Label::new(egui::RichText::new(&row.row.name).strong()).truncate());
     ui.horizontal_wrapped(|ui| {
         ui.colored_label(colors.active, phase(progress.phase));
-        match row.slot {
-            Some(ExecutionSlotId::LOCAL) => {
-                ui.label(local_worker);
-            }
-            Some(slot) => {
-                ui.label(format!("Worker slot {}", slot.0));
-            }
-            None => {}
+        if let Some(slot) = row.slot {
+            ui.label(format!(
+                "{local_worker} · Slot {}",
+                slot.0.saturating_add(1)
+            ));
         }
         match progress.activity {
             Activity::Working => {

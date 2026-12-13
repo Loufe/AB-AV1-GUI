@@ -1,6 +1,10 @@
 # Job supervision
 
-The engine gives each search, encode, and remux a fresh cancellation source. The controller can request cancellation repeatedly. The operation sees a sticky read-only signal and publishes its latest progress separately. Synchronous probes use the same signal inside their owning run or Analysis request. Force Stop can arrive before an adapter or session capability probe registers. Its scope retains the request and applies it on registration. [The queue contract](QUEUE.md#stopping-and-containment) defines how the reducer handles Stop After File and Force Stop.
+The engine gives each search, encode, and remux a fresh cancellation source. The controller can request cancellation repeatedly. The operation sees a sticky read-only signal and publishes its latest progress separately. Synchronous probes use the same signal inside their owning run or Analysis request. Force Stop can arrive before an adapter or session capability probe registers. Its scope retains the request and applies it on registration. [The queue contract](QUEUE.md#stopping-and-containment) defines how the reducer handles Stop after assigned jobs and Force Stop.
+
+One dispatcher prepares the head of the queue. Each local slot owns an encoder runtime and runs one assignment at a time. A separate signal covers the capability check and input inspection. Drain cancels that signal while assigned runs keep their own probe and adapter signals. A cancellation for a specific run reaches its current and future adapters. Only Force Stop and shutdown cancel every run in the session.
+
+A queue add, retry, or run completion wakes the dispatcher. The writer checks for pending work again when the dispatcher requests session completion. Commands that acquire filesystem resources serialize inspection through the writer reply so concurrent outputs see each other’s reservations.
 
 ## Media attempts
 
@@ -26,7 +30,7 @@ A job publishes its report once, after the operation returns. The media operatio
 
 A dedicated remux handle joins its worker when it gets a report. Dropping an unfinished handle requests cancellation and joins a dedicated worker. The encoder runtime owns its shared thread even if a caller drops a search or encode handle. It cancels the active job, closes admission, and joins at shutdown. A synchronous probe returns to its caller only after process settlement and reader joins.
 
-Engine shutdown closes admission, asks active work to stop, and joins Analysis and session workers before stopping the driver. If it cannot send the usual stop command, closing the driver effect channel stops the supervisor. Driver exit closes the event bridge. The encoder runtime then joins its own worker. A failed join does not skip the remaining owners. Partial startup uses the same cleanup order. Explicit shutdown preserves cleanup errors, and Drop logs them. The engine holds the data lock through cleanup.
+Engine shutdown closes admission, asks active work to stop, and joins Analysis and session workers before stopping the driver. If it cannot send the usual stop command, closing the driver effect channel stops the supervisor. Driver exit closes the event bridge. Each encoder runtime then joins its own worker. A failed join does not skip the remaining owners. Partial startup uses the same cleanup order. Explicit shutdown preserves cleanup errors, and Drop logs them. The engine holds the data lock through cleanup.
 
 Shutdown intentionally waits for owned workers, including ones that miss a cooperative cancellation point. A caller's report timeout cannot detach a worker. On Unix a descendant outside the process group can keep a reader blocked until the pipe closes. See [Process containment](PROCESS_CONTAINMENT.md) for the Unix and Windows boundaries.
 

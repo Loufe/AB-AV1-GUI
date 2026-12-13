@@ -1,7 +1,4 @@
-//! Real-process contract for supervised media probes: a hung ffprobe ends at
-//! its deadline or on cancellation with its descendants dead, verification
-//! verdicts and rejection diagnostics are typed, and a Force Stop reaches a
-//! probe that hangs at claim time or during output verification.
+//! Real-process contracts for supervised probes and local slot dispatch.
 #![forbid(unsafe_code)]
 
 use std::{
@@ -24,11 +21,13 @@ use crfty_engine::{
     media::{MediaError, MediaInspector},
 };
 
+#[path = "support/local_slots.rs"]
+mod local_slots;
+
 const EVENT_TIMEOUT: Duration = Duration::from_secs(15);
 const SHORT_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const MINIMUM_OUTPUT_BYTES: u64 = 1024;
-/// `AbAv1Runtime` is a process-wide singleton; engine-starting tests in this
-/// file must not overlap.
+/// Run coordinator fixtures serially so marker deadlines do not compete.
 static ENGINE_TEST_GATE: Mutex<()> = Mutex::new(());
 
 #[test]
@@ -348,7 +347,7 @@ fn wait_for_file(path: &Path) {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    panic!("the hung probe never started its heartbeat");
+    panic!("fixture marker was not written: {}", path.display());
 }
 
 #[expect(clippy::expect_used, reason = "test assertion")]
@@ -378,7 +377,7 @@ fn assert_heartbeat_stopped(heartbeat: &Path) {
     let before = fs::read(heartbeat).expect("heartbeat marker");
     thread::sleep(Duration::from_millis(200));
     let after = fs::read(heartbeat).expect("heartbeat marker");
-    assert_eq!(before, after, "the heartbeat descendant outlived ffprobe");
+    assert_eq!(before, after, "the heartbeat descendant outlived its tool");
 }
 
 #[expect(clippy::expect_used, reason = "fixture setup")]

@@ -155,12 +155,7 @@ impl Desktop {
                         let first = runs.next();
                         let active = usize::from(first.is_some()) + runs.count();
                         let mut label = match (&self.model.session, active) {
-                            (SessionState::StopAfterCurrent, 2..) => {
-                                format!("Finishing {active} jobs")
-                            }
-                            (SessionState::StopAfterCurrent, _) => {
-                                "Finishing current file".to_owned()
-                            }
+                            (SessionState::StopAfterCurrent, _) => queue::DRAIN_STATUS.to_owned(),
                             (SessionState::ForceStopping, _) => "Stopping".to_owned(),
                             (_, 2..) => format!("{active} active jobs"),
                             _ => "Preparing".to_owned(),

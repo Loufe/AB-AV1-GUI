@@ -130,6 +130,8 @@ impl AnalysisRuntime {
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::ContentBusy
+            | Reply::ContinueSession
             | Reply::Statistics(_) => Err(AnalysisError::UnexpectedReply),
         }
     }
@@ -191,6 +193,8 @@ impl AnalysisRuntime {
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::ContentBusy
+            | Reply::ContinueSession
             | Reply::Statistics(_) => {
                 return Err(AnalysisError::UnexpectedReply);
             }
@@ -339,6 +343,8 @@ impl AnalysisRuntime {
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::ContentBusy
+            | Reply::ContinueSession
             | Reply::Statistics(_) => Err(AnalysisError::UnexpectedReply),
         }
     }

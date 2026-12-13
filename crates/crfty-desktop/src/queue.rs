@@ -28,6 +28,9 @@ use crate::ui::{palette, secondary, table};
 use toolbar::QueueCommandConfirmation;
 
 const MIN_TABLE_HEIGHT: f32 = 100.0;
+pub(crate) const DRAIN_LABEL: &str = "Stop after assigned jobs";
+pub(crate) const DRAIN_STATUS: &str = "Finishing assigned jobs";
+pub(crate) const DRAIN_HINT: &str = "Finish assigned jobs and leave unassigned files queued.";
 
 pub(crate) struct QueueView {
     table: TableState,
@@ -324,6 +327,21 @@ impl QueueView {
         item: &QueueItem,
     ) {
         let can_edit = model.writable() && actions.can_control();
+        if let Some(run_id) = item.state.active_run_id()
+            && model
+                .snapshot
+                .durable
+                .can_cancel_run(&model.session, run_id)
+            && secondary(
+                ui,
+                can_edit,
+                "Cancel this file…",
+                "Interrupt this job. The queue can continue processing other files.",
+            )
+            .clicked()
+        {
+            self.confirm = Some(QueueCommandConfirmation::CancelRun(run_id));
+        }
         if matches!(item.state, QueueItemState::Finished(_))
             && secondary(
                 ui,

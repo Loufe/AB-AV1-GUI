@@ -281,6 +281,7 @@ struct DriverPersistence {
 pub struct CommandSender {
     pub(crate) libraries: crate::libraries::Libraries,
     sender: mpsc::SyncSender<Envelope>,
+    admission: Arc<Mutex<()>>,
     telemetry: Arc<Mutex<BTreeMap<RunId, Telemetry>>>,
 }
 
@@ -367,7 +368,17 @@ impl CommandSender {
     }
 
     fn submit_driver(&self, command: DriverCommand) -> Result<Reply, SubmitError> {
-        let resources = self.inspect(&command)?;
+        let Some(inspection) = resources::Inspection::for_command(&command) else {
+            return self.send_driver(command, Default::default());
+        };
+        // Two simultaneous reservations must not inspect the same old set
+        // of paths. Only resource acquisitions serialize here. Cancellation,
+        // settlement and the writer itself never wait for this guard.
+        let _admission = self.admission.lock().unwrap_or_else(|poisoned| {
+            tracing::warn!("Recovered a poisoned resource admission guard");
+            poisoned.into_inner()
+        });
+        let resources = self.inspect(&command, inspection)?;
         self.send_driver(command, resources)
     }
 
@@ -517,6 +528,7 @@ impl DriverHandle {
             commands: CommandSender {
                 libraries: Default::default(),
                 sender: command_tx,
+                admission: Arc::default(),
                 telemetry,
             },
             events: Some(event_rx),
@@ -925,7 +937,10 @@ fn persist_settings(
                     .find_map(|effect| match effect {
                         Effect::WriteSettings { settings } => Some(settings.clone()),
                         Effect::StartWorker
-                        | Effect::KillActiveRun { .. }
+                        | Effect::QueueChanged
+                        | Effect::Drain
+                        | Effect::ForceStop
+                        | Effect::CancelRun { .. }
                         | Effect::DiscoverTools { .. }
                         | Effect::StopWorkers
                         | Effect::StopDriver => None,
@@ -1102,15 +1117,30 @@ fn emit_durable(
 }
 
 fn reconcile_effects(effects: Vec<Effect>, state: &AppState) -> Vec<Effect> {
+    use crfty_core::SessionState;
+
     let mut reconciled = Vec::new();
     for effect in effects {
         match effect {
-            Effect::StartWorker if state.session == crfty_core::SessionState::Running => {
-                if !reconciled.contains(&Effect::StartWorker) {
+            Effect::StartWorker => {
+                // A preceding session may have finished in this batch. Its
+                // stop latch must not cross the supervisor's session reset.
+                reconciled.retain(|kept| {
+                    !matches!(
+                        kept,
+                        Effect::StartWorker
+                            | Effect::QueueChanged
+                            | Effect::Drain
+                            | Effect::ForceStop
+                            | Effect::CancelRun { .. }
+                    )
+                });
+                // Even an immediate drain or force needs a dispatcher to
+                // acknowledge Finished and return the session to idle.
+                if state.session != SessionState::Idle {
                     reconciled.push(Effect::StartWorker);
                 }
             }
-            Effect::StartWorker => {}
             Effect::WriteSettings { .. } => {}
             // Each discovery replaces the whole result, so only the last
             // request in a batch needs to run.
@@ -1118,7 +1148,16 @@ fn reconcile_effects(effects: Vec<Effect>, state: &AppState) -> Vec<Effect> {
                 reconciled.retain(|kept| !matches!(kept, Effect::DiscoverTools { .. }));
                 reconciled.push(effect);
             }
-            Effect::KillActiveRun { .. } | Effect::StopWorkers | Effect::StopDriver => {
+            Effect::QueueChanged if state.session != SessionState::Running => {}
+            Effect::Drain if state.session != SessionState::StopAfterCurrent => {}
+            Effect::ForceStop if state.session != SessionState::ForceStopping => {}
+            Effect::CancelRun { run_id } if !state.cancelled_runs.contains(&run_id) => {}
+            Effect::QueueChanged
+            | Effect::Drain
+            | Effect::ForceStop
+            | Effect::CancelRun { .. }
+            | Effect::StopWorkers
+            | Effect::StopDriver => {
                 if !reconciled.contains(&effect) {
                     reconciled.push(effect);
                 }
@@ -1297,21 +1336,7 @@ mod tests {
         for command in [
             add_command("synthetic.mkv"),
             Command::System(SystemCommand::ToolsDiscovered {
-                availability: ToolAvailability::Located {
-                    tools: crfty_core::LocatedTools {
-                        ab_av1: fixture_tool("ab-av1"),
-                        ffmpeg: fixture_tool("ffmpeg"),
-                        ffprobe: fixture_tool("ffprobe"),
-                    },
-                    verification: crfty_core::ToolVerification::Verified {
-                        revisions: ToolRevisions {
-                            ab_av1: "fixture".to_owned(),
-                            ffmpeg: "fixture".to_owned(),
-                            encoder: "fixture".to_owned(),
-                        },
-                        hardware_decoders: Default::default(),
-                    },
-                },
+                availability: fixture_tools(),
             }),
             Command::Session(SessionCommand::Start),
             Command::Worker(WorkerCommand::ReserveNext),
@@ -1459,6 +1484,24 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    fn fixture_tools() -> ToolAvailability {
+        ToolAvailability::Located {
+            tools: crfty_core::LocatedTools {
+                ab_av1: fixture_tool("ab-av1"),
+                ffmpeg: fixture_tool("ffmpeg"),
+                ffprobe: fixture_tool("ffprobe"),
+            },
+            verification: crfty_core::ToolVerification::Verified {
+                revisions: ToolRevisions {
+                    ab_av1: "fixture".to_owned(),
+                    ffmpeg: "fixture".to_owned(),
+                    encoder: "fixture".to_owned(),
+                },
+                hardware_decoders: Default::default(),
+            },
+        }
     }
 
     fn fixture_tool(name: &str) -> crfty_core::LocatedTool {
@@ -2021,9 +2064,14 @@ mod tests {
         let (first_tx, first_rx) = mpsc::sync_channel(1);
         let (rejected_tx, rejected_rx) = mpsc::sync_channel(1);
         let (last_tx, last_rx) = mpsc::sync_channel(1);
+        let (finish_tx, finish_rx) = mpsc::sync_channel(1);
         let (event_tx, event_rx) = mpsc::channel();
         let (effect_tx, effect_rx) = mpsc::channel();
-        let mut state = AppState::default();
+        let mut state = AppState {
+            session: SessionState::Running,
+            tools: fixture_tools(),
+            ..AppState::default()
+        };
         let outcome = process_batch(
             &mut state,
             journal,
@@ -2047,6 +2095,11 @@ mod tests {
                     resources: Default::default(),
                     command: add_command("second.mkv").into(),
                     reply: last_tx,
+                },
+                Envelope {
+                    resources: Default::default(),
+                    command: Command::Worker(WorkerCommand::Finished).into(),
+                    reply: finish_tx,
                 },
             ],
             &event_tx,
@@ -2082,8 +2135,11 @@ mod tests {
             .collect();
         if persistence_fails {
             assert_eq!(order, ["rejected", "fatal"]);
+            assert!(matches!(finish_rx.recv()?, Reply::DurabilityUnknown { .. }));
         } else {
             assert_eq!(order, ["durable", "rejected", "durable"]);
+            assert_eq!(finish_rx.recv()?, Reply::ContinueSession);
+            assert_eq!(effect_rx.try_recv()?, Effect::QueueChanged);
         }
         assert!(effect_rx.try_recv().is_err());
         Ok(())
@@ -2211,11 +2267,50 @@ mod tests {
 
     #[test]
     fn effect_reconciliation_suppresses_obsolete_start() {
+        assert!(reconcile_effects(vec![Effect::StartWorker], &AppState::default()).is_empty());
+    }
+
+    #[test]
+    fn immediate_stop_still_runs_a_dispatcher_to_acknowledge_completion() {
+        for (session, stop) in [
+            (SessionState::StopAfterCurrent, Effect::Drain),
+            (SessionState::ForceStopping, Effect::ForceStop),
+        ] {
+            let state = AppState {
+                session,
+                ..AppState::default()
+            };
+            let effects = vec![
+                stop.clone(),
+                Effect::StartWorker,
+                Effect::QueueChanged,
+                stop.clone(),
+            ];
+            assert_eq!(
+                reconcile_effects(effects, &state),
+                [Effect::StartWorker, stop]
+            );
+        }
+    }
+
+    #[test]
+    fn only_live_cancellations_and_one_queue_wakeup_survive_the_batch() {
         let state = AppState {
-            session: SessionState::StopAfterCurrent,
+            session: SessionState::Running,
+            cancelled_runs: [RunId(2)].into(),
             ..AppState::default()
         };
-        assert!(reconcile_effects(vec![Effect::StartWorker], &state).is_empty());
+        let cancel = Effect::CancelRun { run_id: RunId(2) };
+        let effects = vec![
+            Effect::QueueChanged,
+            cancel.clone(),
+            Effect::CancelRun { run_id: RunId(4) },
+            Effect::QueueChanged,
+        ];
+        assert_eq!(
+            reconcile_effects(effects, &state),
+            [Effect::QueueChanged, cancel]
+        );
     }
 
     fn add_item(state: &mut AppState, id: u64) -> Vec<DurableDelta> {

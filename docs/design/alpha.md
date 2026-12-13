@@ -14,7 +14,7 @@ A clean installation discovers user-supplied FFmpeg and ffprobe and verifies the
 
 Basic Scan shows observed metadata and current applicability. Unsupported pre-analysis estimates are absent. A completed quality search exposes ab-av1's predicted output size and duration for the applicable source and execution profile, labelled as predictions. Historical prediction evidence cannot upgrade a file's level or suppress required work. The historical estimator family and its evaluation contract remain as decided in `estimation.md`; alpha does not require that estimator.
 
-The queue exposes progress, contextual errors, Stop After File, and Force Stop. After completion or restart, the user can inspect retained results through History. Basic keyboard access, focus handling, and visible failures belong to these workflows.
+The queue exposes progress, contextual errors, Stop after assigned jobs, and Force Stop. After completion or restart, the user can inspect retained results through History. Basic keyboard access, focus handling, and visible failures belong to these workflows.
 
 ## Lifecycle and durable evidence
 

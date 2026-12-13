@@ -1,7 +1,10 @@
 //! The session loop and per-job dispatch: claiming work, routing it to the
 //! encode or remux runner, and publishing phase and terminal transitions.
 
-use std::{sync::Mutex, time::Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use crfty_core::{
     ClaimedJob, Command, DurationMs, ItemOutcome, JobAction, JobPhase, JobProgress, LocatedTools,
@@ -13,7 +16,6 @@ use crate::{
     ab_av1::{AbAv1Runtime, attempt::MediaRun},
     driver::CommandSender,
     job::CancellationSource,
-    media::{MediaError, MediaInspector},
     tools::{
         MediaTools,
         probe::{ProbeOutcome, probe_capabilities},
@@ -95,7 +97,7 @@ impl PhaseTracker {
 
 pub(super) fn run_session(
     commands: &CommandSender,
-    runtime: &AbAv1Runtime,
+    runtimes: &[Arc<AbAv1Runtime>],
     config: &EngineConfig,
     tools_slot: &Mutex<Option<LocatedTools>>,
     cancellation: &ActiveCancellation,
@@ -167,128 +169,10 @@ pub(super) fn run_session(
             );
         }
     }
-    let inspector = MediaInspector::new(tools.ffprobe.clone());
-    loop {
-        let reservation = commands.submit(Command::Worker(WorkerCommand::ReserveNext));
-        let reserved = match reservation {
-            Ok(Reply::Reserved(Some(job))) => job,
-            Ok(Reply::Reserved(None) | Reply::Rejected { .. }) => break,
-            Ok(Reply::DurabilityUnknown { reason }) => return Err(reason),
-            Err(error) => return Err(format!("worker reservation failed: {error}")),
-            Ok(
-                Reply::Accepted
-                | Reply::AnalysisStarted { .. }
-                | Reply::QueueAdded(_)
-                | Reply::Statistics(_)
-                | Reply::AnalysisQueued(_)
-                | Reply::BasicScan(_)
-                | Reply::Claimed(_),
-            ) => {
-                return Err("reservation command returned an invalid reply".to_owned());
-            }
-        };
-        let claim_id = reserved.claim_id;
-        let run_id = reserved.run_id;
-        // Opened before the claim-time probe so a Force Stop that lands while
-        // ffprobe is reading the input terminates it like any other run work.
-        let run = cancellation.begin_run(run_id);
-        let input = match commands.libraries.reserve(&reserved) {
-            Ok(input) => input,
-            Err(error) => {
-                tracing::warn!(%error, "Could not authorize server library paths");
-                require_accepted(
-                    "reject inaccessible server paths",
-                    commands.submit(Command::Worker(WorkerCommand::AbandonReservation {
-                        item_id: reserved.item_id,
-                        claim_id,
-                        run_id,
-                        at: now_millis(),
-                        disposition: crfty_core::ReservationDisposition::Failed(
-                            crfty_core::FailureFacts::new(
-                                crfty_core::FailureKind::OutputPrepare,
-                                "Check the server library paths and permissions.",
-                            ),
-                        ),
-                    })),
-                )?;
-                continue;
-            }
-        };
-        let observation = match inspector.observe(&input.path, run.probes()) {
-            Ok(observation) => Some(Box::new(observation)),
-            Err(MediaError::Cancelled) => None,
-            Err(error) => {
-                tracing::warn!("could not prepare the source observation: {error}");
-                None
-            }
-        };
-        let input_duration_ms = observation
-            .as_ref()
-            .map(|observed| observed.metadata.duration_ms)
-            .filter(|duration| *duration > 0);
-        if run.probes().is_cancelled() {
-            require_accepted(
-                "abandon force-stopped reservation",
-                commands.submit(Command::Worker(WorkerCommand::AbandonReservation {
-                    item_id: reserved.item_id,
-                    claim_id,
-                    run_id,
-                    at: now_millis(),
-                    disposition: crfty_core::ReservationDisposition::Stopped,
-                })),
-            )?;
-            continue;
-        }
-        let prepared = commands.submit(Command::Worker(WorkerCommand::PrepareReserved {
-            slot: crfty_core::ExecutionSlotId::LOCAL,
-            item_id: reserved.item_id,
-            claim_id,
-            run_id,
-            observation,
-        }));
-        let Some(job) = prepared_job(prepared, |reason| {
-            require_accepted(
-                "record rejected preparation",
-                commands.submit(Command::Worker(WorkerCommand::AbandonReservation {
-                    item_id: reserved.item_id,
-                    claim_id,
-                    run_id,
-                    at: now_millis(),
-                    disposition: crfty_core::ReservationDisposition::Failed(
-                        crfty_core::FailureFacts::new(crfty_core::FailureKind::Internal, reason),
-                    ),
-                })),
-            )
-        })?
-        else {
-            break;
-        };
-        require_accepted(
-            "mark worker item started",
-            commands.submit(Command::Worker(WorkerCommand::Started {
-                item_id: job.spec.item_id,
-                claim_id,
-                run_id,
-                at: now_millis(),
-            })),
-        )?;
-        process_job(
-            commands,
-            runtime,
-            tools,
-            &run,
-            &job,
-            &input.path,
-            input_duration_ms,
-        )?;
-    }
-    require_accepted(
-        "finish worker session",
-        commands.submit(Command::Worker(WorkerCommand::Finished)),
-    )
+    super::dispatch::run(commands, runtimes, tools, cancellation)
 }
 
-fn process_job(
+pub(super) fn process_job(
     commands: &CommandSender,
     runtime: &AbAv1Runtime,
     tools: &MediaTools,
@@ -439,7 +323,7 @@ pub(super) fn publish_phase(
     });
 }
 
-fn prepared_job(
+pub(super) fn prepared_job(
     reply: Result<Reply, crate::driver::SubmitError>,
     record_rejection: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<Option<Box<ClaimedJob>>, String> {

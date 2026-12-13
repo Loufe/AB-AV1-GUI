@@ -22,7 +22,7 @@ Closing during active work prompts rather than hiding to a tray; there is no sys
 
 ## Cancellation
 
-Force Stop requests sticky cancellation for the active work and applies it to a child that registers after the request. Workers report completion after their process and operation cleanup. Shutdown waits for the owned workers, and partial startup follows the same cleanup order. The [supervision contract](../SUPERVISION.md) defines report precedence and join ownership. The [queue contract](../QUEUE.md#stopping-and-containment) defines Stop After File and Force Stop at the reducer boundary.
+Force Stop requests sticky cancellation for the active work and applies it to a child that registers after the request. Workers report completion after their process and operation cleanup. Shutdown waits for the owned workers, and partial startup follows the same cleanup order. The [supervision contract](../SUPERVISION.md) defines report precedence and join ownership. The [queue contract](../QUEUE.md#stopping-and-containment) defines Stop after assigned jobs and Force Stop at the reducer boundary.
 
 ## Interrupted work
 

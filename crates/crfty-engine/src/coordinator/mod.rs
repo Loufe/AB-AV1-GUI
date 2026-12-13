@@ -5,6 +5,7 @@
 //! the session and job pipeline, and output settlement.
 
 mod attempt;
+mod dispatch;
 mod job;
 mod output_flow;
 mod output_path;
@@ -122,12 +123,20 @@ struct RuntimeWorkers {
     supervisor: Option<thread::JoinHandle<Result<(), String>>>,
     event_forwarder: Option<thread::JoinHandle<()>>,
     analysis: Option<Arc<crate::analysis::AnalysisRuntime>>,
-    runtime: Option<Arc<AbAv1Runtime>>,
+    runtimes: Vec<Arc<AbAv1Runtime>>,
     recovery: crate::job::CancellationSource,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LocalSlots {
+    #[default]
+    One,
+    Two,
 }
 
 #[derive(Default)]
 pub struct EngineOptions {
+    pub local_slots: LocalSlots,
     pub libraries: crate::libraries::Libraries,
     pub recovery: crate::job::CancellationSource,
 }
@@ -147,15 +156,7 @@ impl EngineRuntime {
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, EngineStartError> {
         RuntimeWorkers::start(|workers| {
-            workers.recovery = options.recovery;
-            Self::start_inner(
-                config,
-                log_directory,
-                sleep,
-                options.libraries,
-                wake,
-                workers,
-            )
+            Self::start_inner(config, log_directory, sleep, options, wake, workers)
         })
     }
 
@@ -163,17 +164,29 @@ impl EngineRuntime {
         config: EngineConfig,
         log_directory: Option<&Path>,
         sleep: SleepPolicy,
-        libraries: crate::libraries::Libraries,
+        options: EngineOptions,
         wake: impl Fn() + Send + 'static,
         workers: &mut RuntimeWorkers,
     ) -> Result<Self, EngineStartError> {
         config.execution.validate_base().map_err(|reason| {
             EngineStartError::Failed(format!("invalid engine execution settings: {reason}"))
         })?;
-        let runtime = Arc::new(AbAv1Runtime::start().map_err(|error| {
-            EngineStartError::Failed(format!("failed to start encoder: {error}"))
-        })?);
-        workers.runtime = Some(Arc::clone(&runtime));
+        let EngineOptions {
+            local_slots,
+            libraries,
+            recovery,
+        } = options;
+        workers.recovery = recovery;
+        let count = match local_slots {
+            LocalSlots::One => 1,
+            LocalSlots::Two => 2,
+        };
+        for _ in 0..count {
+            let runtime = AbAv1Runtime::start().map_err(|error| {
+                EngineStartError::Failed(format!("failed to start encoder: {error}"))
+            })?;
+            workers.runtimes.push(Arc::new(runtime));
+        }
         // Unbounded by design: effects form a cycle — the driver emits them,
         // the supervisor turns them into commands submitted back into the
         // driver's bounded command channel — so a bound here could deadlock
@@ -303,7 +316,7 @@ impl EngineRuntime {
         let tools_slot = Arc::new(Mutex::new(located));
         let internal_commands = driver.commands.clone();
         let supervisor_commands = internal_commands.clone();
-        let supervisor_runtime = runtime;
+        let supervisor_runtimes = workers.runtimes.clone();
         let supervisor_tools = Arc::clone(&tools_slot);
         let supervisor_recovery = workers.recovery.token();
         let lock = Arc::clone(&driver.lock);
@@ -316,7 +329,7 @@ impl EngineRuntime {
                 supervise(
                     effect_rx,
                     supervisor_commands,
-                    supervisor_runtime,
+                    supervisor_runtimes,
                     config,
                     supervisor_tools,
                     sleep,
@@ -488,7 +501,7 @@ impl RuntimeWorkers {
                 forwarder.join().map_err(|_| "event forwarder panicked"),
             );
         }
-        if let Some(runtime) = self.runtime.take() {
+        for runtime in self.runtimes.drain(..) {
             collect(
                 &mut errors,
                 Arc::try_unwrap(runtime)

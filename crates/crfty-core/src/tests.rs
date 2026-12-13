@@ -2101,15 +2101,10 @@ fn stop_after_current_does_not_kill_but_force_stop_does() {
         &mut state,
         Command::Session(SessionCommand::StopAfterCurrent),
     );
-    assert!(graceful.effects.is_empty());
+    assert_eq!(graceful.effects, [Effect::Drain]);
     assert_eq!(state.session, SessionState::StopAfterCurrent);
     let forced = apply_ok(&mut state, Command::Session(SessionCommand::ForceStop));
-    assert_eq!(
-        forced.effects,
-        vec![Effect::KillActiveRun {
-            run_id: Some(RunId(2))
-        }]
-    );
+    assert_eq!(forced.effects, [Effect::ForceStop]);
 }
 
 #[test]
@@ -6998,10 +6993,7 @@ fn force_stop_without_a_reserved_run_still_cancels_session_work() {
     };
     let stopped = apply_ok(&mut state, Command::Session(SessionCommand::ForceStop));
     assert_eq!(stopped.reply, SuccessReply::Accepted);
-    assert_eq!(
-        stopped.effects,
-        vec![Effect::KillActiveRun { run_id: None }]
-    );
+    assert_eq!(stopped.effects, [Effect::ForceStop]);
     assert_eq!(state.session, SessionState::ForceStopping);
     let _restart = apply_rejected(&mut state, Command::Session(SessionCommand::Start));
 
@@ -7021,7 +7013,7 @@ fn graceful_stop_before_a_run_waits_for_worker_completion() {
         Command::Session(SessionCommand::StopAfterCurrent),
     );
     assert_eq!(stopped.reply, SuccessReply::Accepted);
-    assert!(stopped.effects.is_empty());
+    assert_eq!(stopped.effects, [Effect::Drain]);
     assert_eq!(state.session, SessionState::StopAfterCurrent);
     let _restart = apply_rejected(&mut state, Command::Session(SessionCommand::Start));
 

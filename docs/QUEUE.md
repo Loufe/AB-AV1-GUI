@@ -14,7 +14,7 @@ The queue has a dispatched prefix and a pending tail. A dispatched row can be ac
 
 A `QueueItemId` identifies the row across edits and retries. The reducer allocates it when an add is accepted and retains the highest allocated ID after removal, compaction, and restart. Each reservation durably allocates a fresh `ClaimId` and `RunId` from a separate retained high-water mark. Removing an item, releasing a reservation, compaction, and restart do not reclaim those runtime IDs. Exhaustion rejects the complete add batch or reservation without mutating the queue. A prepared run retains its own lineage after its queue item is removed or retried.
 
-At preparation, the writer binds a free execution slot to the immutable job. A slot stays occupied until the run reaches a terminal state. Concurrent runs need distinct paths, path hashes, native file identities and probable content keys. Missing source evidence prevents overlap. Refresh cannot bypass this check. The production worker uses one local slot.
+At preparation, the writer binds a free execution slot to the immutable job. A slot stays occupied through all media attempts and output settlement. Concurrent runs need distinct paths, path hashes, native file identities and probable content keys. Missing source evidence prevents overlap. Refresh cannot bypass this check. If the first pending file cannot run alongside an active job, it waits for settlement and is inspected again. Later files stay behind it.
 
 Worker commands carry the item, claim, and run identities. Preparation, start, analysis recording, and terminal recording validate the matching active state. Stale commands cannot finish a later retry, and an already terminal run cannot receive another outcome. Replay validates the same assignment rules. An older active run can sit below the runtime high-water mark. History follows terminal recording order.
 
@@ -57,16 +57,18 @@ The desktop uses selected row IDs and the drop position to move a [stable block]
 
 ## Session and run sequence
 
-`Start` requires an idle session and located media tools. It sets the session to `Running`, resets session aggregates, and asks the supervisor to start one worker. The worker holds one tool-path snapshot for the session. In production it runs the bounded capability probe before reserving anything, as specified by [ADR-023, require a user-supplied FFmpeg toolchain](adr/023-require-a-user-supplied-ffmpeg-toolchain.md). Probe failure or cancellation finishes the session without reserving an item.
+An engine opens with one local slot by default. Set `CRFTY_LOCAL_SLOTS=2` when launching the standalone desktop, `--headless`, or `--serve` to let that engine run two different files in parallel. The only accepted values are `1` and `2`. A remote controller uses the server's capacity. Each slot processes a whole file, including quality search, retries, and encoding. An empty slot waits when all remaining work already has an assignment.
 
-The supervisor joins any previous session worker before replacing it. The worker processes one item at a time:
+`Start` requires an idle session and located media tools. It sets the session to `Running`, resets session aggregates, and starts one session dispatcher. The dispatcher holds one tool-path snapshot for the session. In production it runs the bounded capability probe before reserving anything, as specified by [ADR-023, require a user-supplied FFmpeg toolchain](adr/023-require-a-user-supplied-ffmpeg-toolchain.md). Probe failure or cancellation finishes the session without reserving an item.
 
-1. `ReserveNext` requires a running session with no reservation awaiting preparation. It selects the first queued row and persists its reservation and fresh identities. An empty queue returns no job.
-2. The worker opens the run's cancellation scope and inspects the input. Probe failure is logged and preparation continues without reusable observation facts. Force Stop during inspection abandons the reservation as stopped.
+The supervisor joins any previous dispatcher before starting a session. The dispatcher prepares one file at a time while assigned runs continue.
+
+1. When a slot is free, the dispatcher submits `ReserveNext`. It requires a running session with no reservation awaiting preparation. It selects the first queued row and persists its reservation and fresh identities. An empty queue returns no job.
+2. The dispatcher opens a cancellation scope and inspects the input. Probe failure is logged and preparation continues without reusable observation facts. Force Stop during inspection abandons the reservation as stopped.
 3. `PrepareReserved` validates the reservation, checks the execution slot and composes execution from current driver-owned settings, verified tools, the observed codec, and the item's overwrite decision. It chooses the action and any reusable analysis, persists changed media facts and the immutable `JobSpec`, creates the run, and marks the item `Claimed`.
 4. `Started` persists the start timestamp and marks the matching prepared item `Running`.
-5. The coordinator executes the prepared action, records successful analysis when needed, settles any output transaction, and submits one terminal command.
-6. The worker attempts the next reservation. An empty queue or stopping session ends the loop. `Finished` returns the session to idle only when no item remains active.
+5. The assigned slot executes the prepared action, records successful analysis when needed, settles any output transaction, and submits one terminal command. The dispatcher can prepare the next file while that work proceeds if a slot is free.
+6. After all active work settles, `Finished` checks the queue under the writer before returning the session to idle. An item added before this check keeps a running session open. An item added after it becomes idle waits for the next Start.
 
 Preparation selects `Skip`, `Analyze`, `Encode`, or `Remux` using the observed content, current policy, analysis intent, and resolved execution. A qualifying cached analysis can satisfy Analyze immediately or let Encode omit search. A fresh successful search is recorded durably before Analyze completes or Encode starts.
 
@@ -91,9 +93,11 @@ The terminal command carries the outcome, completion time, monotonic phase spans
 
 ## Stopping and containment
 
-Stop After File changes `Running` to `StopAfterCurrent`. It sends no cancellation effect. A prepared run continues through settlement. If inspection is in progress, the worker finishes the inspection and releases the reservation without creating a run. The next `ReserveNext` is refused. If Stop arrives before the first reservation, the capability probe completes and no item is claimed.
+**Stop after assigned jobs** changes `Running` to `StopAfterCurrent` and closes admission. Assigned runs continue through settlement. The dispatcher cancels any capability or admission probe and releases an unassigned reservation to the front of the pending tail. Assignments that commit before the stop continue. `ReserveNext` refuses further reservations.
 
-Force Stop is accepted from `Running` or `StopAfterCurrent`. It sets `ForceStopping` and sends cancellation to every active run, or to session work when no run exists. The supervisor latches that intent: a probe, run scope, or adapter registered afterward observes it on registration. The worker awaits a report and output settlement rather than treating the request itself as completion. Both stopping states remain non-idle until `Finished` confirms there is no active item.
+To cancel a single assigned job in the standalone desktop, select its row, choose **Cancel this file…** in Details, and confirm. The engine validates the run ID and accepts the request in `Running` or `StopAfterCurrent` while that assignment remains active. Cancellation applies to that run through settlement. The other slots keep processing normally, and a running session can assign more jobs as capacity becomes free.
+
+**Force stop** is accepted from `Running` or `StopAfterCurrent`. It sets `ForceStopping` and signals all active scopes. A probe, run scope, or adapter that registers afterward also observes the cancellation. The session awaits reports and output settlement before `Finished` returns it to idle.
 
 Search, encode, remux, and direct probes observe the same kind of sticky cancellation signal. Search, encode, and remux each get a fresh source. The [supervision contract](SUPERVISION.md) defines terminal report precedence and who joins each worker.
 
@@ -107,7 +111,7 @@ Startup releases a reservation with no prepared run back to its existing queue p
 
 Prepared interruptions are reconciled with the output ledger before terminal recording. A successfully settled output proves Converted or Remuxed with `RecoveredAtStartup` evidence; a conflict produces Failed. Absent or abandoned output produces Incomplete: completion was not recorded, without attributing the interruption to a crash or user cancellation. Recorded analysis survives but cannot establish completion by itself. Recovery uses its actual decision time and supplies no invented phase spans or live size evidence.
 
-When unsettled output requires unavailable media tools, recovery leaves the item active and its transaction intact for a later startup with tools. It does not settle blindly. Incomplete and failed rows remain available for inspection and explicit retry. Only a user Force Stop authorizes Stopped; restart never uses it as a generic interruption label.
+When unsettled output requires unavailable media tools, recovery leaves the item active and its transaction intact for a later startup with tools. Incomplete and failed rows remain available for inspection and explicit retry. Stopped records confirmed cancellation. Restart records unresolved interruptions as Incomplete once output has settled.
 
 ## Source and verification
 
@@ -115,7 +119,7 @@ When unsettled output requires unavailable media tools, recovery leaves the item
 |---|---|
 | Enqueue, administration, and worker transitions | [Core reducer](../crates/crfty-core/src/reducer.rs), [policy](../crates/crfty-core/src/policy.rs), [state and fold](../crates/crfty-core/src/state.rs), and [core decision tests](../crates/crfty-core/src/tests.rs) |
 | Persist before publication | [Driver](../crates/crfty-engine/src/driver.rs) and [durability contracts](../crates/crfty-engine/tests/durability.rs) |
-| Session sequence and phases | [Session worker](../crates/crfty-engine/src/coordinator/session.rs), [job dispatch](../crates/crfty-engine/src/coordinator/job.rs), and [adapter process contracts](../crates/crfty-engine/tests/ab_av1_process.rs) |
+| Session sequence and phases | [Session dispatcher](../crates/crfty-engine/src/coordinator/dispatch.rs), [run phases](../crates/crfty-engine/src/coordinator/session.rs), and [adapter process contracts](../crates/crfty-engine/tests/ab_av1_process.rs) |
 | Output and restart | [Output flow](../crates/crfty-engine/src/coordinator/output_flow.rs), [startup recovery](../crates/crfty-engine/src/coordinator/recovery.rs), and [durability contracts](../crates/crfty-engine/tests/durability.rs) |
 | Cancellation and process containment | [Supervisor](../crates/crfty-engine/src/coordinator/supervision.rs), [process supervision contracts](../crates/crfty-engine/tests/process_supervisor.rs), and [remux process contracts](../crates/crfty-engine/tests/remux_process.rs) |
 | Path-add boundary | [Engine command surface](../crates/crfty-engine/src/coordinator/mod.rs), [engine input expansion](../crates/crfty-engine/src/scan.rs), and [writer settings boundary](../crates/crfty-engine/src/driver.rs) |

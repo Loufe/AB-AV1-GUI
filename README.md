@@ -29,7 +29,13 @@ Use [remote control](docs/REMOTE.md) to browse Linux libraries, queue videos and
 
 Queue files in the desktop, close the window and run `./crfty --headless` with the same data directory. It processes the pending queue once and exits. This uses the same executable and media tools, without opening a window or a network listener. The system D-Bus library is still required.
 
-An empty queue exits successfully. A failed, incomplete or stopped job returns a nonzero exit status. Ctrl+C (exit 130) or SIGTERM (exit 143) stops the active job and leaves pending items for the next launch. A shutdown error returns 1. Review stopped items in Queue before retrying them.
+An empty queue exits successfully. A failed, incomplete or stopped job returns a nonzero exit status. Ctrl+C (exit 130) or SIGTERM (exit 143) stops active work and leaves pending items for the next launch. A shutdown error returns 1. Review stopped items in Queue before retrying them.
+
+## Process two files at once
+
+CRFty processes one file at a time by default. Set `CRFTY_LOCAL_SLOTS=2` when starting the standalone desktop, `--headless`, or `--serve` to let the engine process two different files at once. The only accepted values are `1` and `2`. A remote controller uses the server's setting. Each run keeps the same slot through search, retries, and output settlement.
+
+**Stop after assigned jobs** finishes assigned work and leaves unassigned files queued. In the standalone desktop, select a running file and choose **Cancel this file…** in Details to stop just that run. The [queue contract](docs/QUEUE.md) covers dispatch and stopping in more detail.
 
 ## Media tools
 

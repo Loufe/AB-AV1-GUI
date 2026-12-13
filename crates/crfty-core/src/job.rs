@@ -521,17 +521,20 @@ impl JobSpec {
         if self.slot == other.slot {
             return Err("execution slot is already occupied");
         }
+        if self.source_conflicts_with(other) {
+            return Err("concurrent assignment requires distinct observed sources");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn source_conflicts_with(&self, other: &Self) -> bool {
         let (Some(source), Some(active)) = (&self.source, &other.source) else {
-            return Err("concurrent assignment requires observed source identities");
+            return true;
         };
-        if self.input == other.input
+        self.input == other.input
             || source.path_hash == active.path_hash
             || source.identity.file_id == active.identity.file_id
             || source.facts.content_key == active.facts.content_key
-        {
-            return Err("source is already assigned to an active run");
-        }
-        Ok(())
     }
 
     pub(crate) fn matches_queue_item(&self, item: &crate::QueueItem) -> bool {

@@ -256,6 +256,8 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
             || argument.contains("already-av1.mkv")
             || argument.contains("incompatible-av1.mp4")
             || argument.contains("input_coordinated.mkv")
+            || argument.contains("slot-held-b_converted.mkv")
+            || argument.contains("slot-held-original_converted.mkv")
             || argument.contains("detach-during-encode_published.mkv")
             || argument.contains("already-av1_remuxed.mkv")
             || argument.contains("search-ladder_sw.mkv")
@@ -270,6 +272,16 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
     let mut stdout = io::stdout().lock();
     stdout.write_all(probe.as_bytes())?;
     stdout.write_all(b"\n")?;
+    if let Some(input) = env::args_os().next_back().map(PathBuf::from)
+        && input.ends_with("slot-duplicate.mkv")
+    {
+        stdout.flush()?;
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(input.with_extension("probes"))?
+            .write_all(b".")?;
+    }
     Ok(())
 }
 
@@ -1820,6 +1832,14 @@ fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
         loop {
             thread::sleep(Duration::from_secs(1));
         }
+    }
+    if input
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("slot-held-"))
+    {
+        fs::write(input.with_extension("search-started"), b"started")?;
+        wait_for_file(&input.with_extension("search-release"))?;
     }
     if directive == "route" {
         for tool in ["ffmpeg", "ffprobe"] {

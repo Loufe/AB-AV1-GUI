@@ -23,7 +23,7 @@ pub(super) enum Inspection {
 }
 
 impl Inspection {
-    fn for_command(command: &DriverCommand) -> Option<Self> {
+    pub(super) fn for_command(command: &DriverCommand) -> Option<Self> {
         match command {
             DriverCommand::QueuePaths { .. } | DriverCommand::AnalysisQueue { .. } => {
                 Some(Self::Add)
@@ -64,10 +64,11 @@ impl Inspection {
 }
 
 impl CommandSender {
-    pub(super) fn inspect(&self, command: &DriverCommand) -> Result<ResourceFacts, SubmitError> {
-        let Some(inspection) = Inspection::for_command(command) else {
-            return Ok(ResourceFacts::new());
-        };
+    pub(super) fn inspect(
+        &self,
+        command: &DriverCommand,
+        inspection: Inspection,
+    ) -> Result<ResourceFacts, SubmitError> {
         let (reply, receiver) = mpsc::sync_channel(1);
         self.send_driver(
             DriverCommand::ReadResources { inspection, reply },

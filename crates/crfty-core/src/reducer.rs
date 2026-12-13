@@ -145,6 +145,7 @@ pub enum SessionCommand {
     Start,
     StopAfterCurrent,
     ForceStop,
+    CancelRun { run_id: RunId },
 }
 
 /// User-initiated tool operations. `Rediscover` re-runs discovery over the
@@ -285,8 +286,11 @@ pub struct QueueAddSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     StartWorker,
-    KillActiveRun {
-        run_id: Option<RunId>,
+    QueueChanged,
+    Drain,
+    ForceStop,
+    CancelRun {
+        run_id: RunId,
     },
     WriteSettings {
         settings: Settings,
@@ -313,6 +317,10 @@ pub enum SuccessReply {
     BasicScan(BasicScanDisposition),
     Reserved(Option<Box<ReservedJob>>),
     Claimed(Option<Box<ClaimedJob>>),
+    /// Keep the reservation and inspect the input again after a run settles.
+    ContentBusy,
+    /// An enqueue won the race with the dispatcher's idle check.
+    ContinueSession,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -327,6 +335,8 @@ pub enum Reply {
     BasicScan(BasicScanDisposition),
     Reserved(Option<Box<ReservedJob>>),
     Claimed(Option<Box<ClaimedJob>>),
+    ContentBusy,
+    ContinueSession,
     Rejected {
         reason: String,
     },
@@ -346,6 +356,8 @@ impl From<SuccessReply> for Reply {
             SuccessReply::BasicScan(disposition) => Self::BasicScan(disposition),
             SuccessReply::Reserved(job) => Self::Reserved(job),
             SuccessReply::Claimed(job) => Self::Claimed(job),
+            SuccessReply::ContentBusy => Self::ContentBusy,
+            SuccessReply::ContinueSession => Self::ContinueSession,
         }
     }
 }
@@ -517,6 +529,19 @@ pub fn apply_with_resources(
         match crate::apply_durable_batch(&state.durable, &applied.durable) {
             Ok(batch) => state.durable = batch.state,
             Err(reason) => return rejected(reason),
+        }
+        for delta in &applied.durable {
+            match delta {
+                DurableDelta::ItemFinished { run_id, .. } => {
+                    state.cancelled_runs.remove(run_id);
+                }
+                DurableDelta::QueueAdded { .. } | DurableDelta::QueueRetried { .. }
+                    if state.session == SessionState::Running =>
+                {
+                    applied.effects.push(Effect::QueueChanged);
+                }
+                _ => {}
+            }
         }
     }
     for delta in &applied.config {
@@ -1305,7 +1330,7 @@ fn tools_transition(state: &AppState, next: ToolAvailability) -> Result<Applied,
     Ok(applied)
 }
 
-fn apply_session(state: &AppState, command: SessionCommand) -> Result<Applied, Rejection> {
+fn apply_session(state: &mut AppState, command: SessionCommand) -> Result<Applied, Rejection> {
     match command {
         SessionCommand::Start if state.session == SessionState::Idle => {
             if state.durable.has_active_item() {
@@ -1332,6 +1357,7 @@ fn apply_session(state: &AppState, command: SessionCommand) -> Result<Applied, R
             applied.ephemeral.push(EphemeralDelta::SessionChanged(
                 SessionState::StopAfterCurrent,
             ));
+            applied.effects.push(Effect::Drain);
             Ok(applied)
         }
         SessionCommand::StopAfterCurrent => rejected("session is not running"),
@@ -1345,17 +1371,20 @@ fn apply_session(state: &AppState, command: SessionCommand) -> Result<Applied, R
             applied
                 .ephemeral
                 .push(EphemeralDelta::SessionChanged(SessionState::ForceStopping));
-            for run_id in state.durable.active_run_ids() {
-                applied.effects.push(Effect::KillActiveRun {
-                    run_id: Some(run_id),
-                });
-            }
-            if applied.effects.is_empty() {
-                applied.effects.push(Effect::KillActiveRun { run_id: None });
-            }
+            applied.effects.push(Effect::ForceStop);
             Ok(applied)
         }
         SessionCommand::ForceStop => rejected("session is not running"),
+        SessionCommand::CancelRun { run_id } => {
+            if !state.durable.can_cancel_run(&state.session, run_id) {
+                return rejected("run has no active assignment to cancel");
+            }
+            let mut applied = Applied::accepted();
+            if state.cancelled_runs.insert(run_id) {
+                applied.effects.push(Effect::CancelRun { run_id });
+            }
+            Ok(applied)
+        }
     }
 }
 
@@ -1463,6 +1492,16 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 execution,
                 action,
             };
+            if state.durable.active_run_ids().any(|id| {
+                state.durable.conversion_runs.get(&id).is_some_and(|run| {
+                    spec.slot != run.spec.slot && spec.source_conflicts_with(&run.spec)
+                })
+            }) {
+                return Ok(Applied {
+                    reply: SuccessReply::ContentBusy,
+                    ..Applied::accepted()
+                });
+            }
             let mut applied = Applied::accepted();
             if let Some(observation) = observation {
                 let path_changed = state
@@ -1514,7 +1553,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 return rejected(reason);
             }
             let outcome = disposition.into_outcome();
-            if state.closing && matches!(outcome, ItemOutcome::Stopped) {
+            if state.closing || state.session == SessionState::StopAfterCurrent {
                 let mut applied = Applied::accepted();
                 applied.durable.push(DurableDelta::ReservationReleased {
                     item_id,
@@ -1603,8 +1642,9 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
         } => {
             if matches!(outcome, ItemOutcome::Stopped)
                 && state.session != SessionState::ForceStopping
+                && !state.cancelled_runs.contains(&run_id)
             {
-                return rejected("stopped outcome requires a user force stop");
+                return rejected("stopped outcome requires cancellation of this run");
             }
             if let Err(reason) =
                 validate_prepared_terminal(&state.durable, item_id, claim_id, run_id, &outcome)
@@ -1642,6 +1682,16 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             }
             if state.session == SessionState::Idle {
                 return Ok(Applied::accepted());
+            }
+            if state.session == SessionState::Running
+                && state.tools.verified_facts().is_ok()
+                && matches!(state.durable.next_reservable(), Ok(Some(_)))
+                && state.durable.next_runtime_ids().is_ok()
+            {
+                return Ok(Applied {
+                    reply: SuccessReply::ContinueSession,
+                    ..Applied::accepted()
+                });
             }
             let mut applied = Applied::accepted();
             applied
