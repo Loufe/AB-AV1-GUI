@@ -1,11 +1,13 @@
-use crfty_network::wire::{Activity, Health, PAGE_SIZE, Request, Session, Tools};
+use crfty_network::wire::{Health, PAGE_SIZE, Request, Session, Tools};
 use eframe::egui;
 use fastframe_ui::{Table, TableState};
 
 use super::Controller;
 use crate::{
-    display::{duration, phase},
-    queue::rows::{self, Rows},
+    queue::{
+        progress,
+        rows::{self, Rows},
+    },
     ui::{Density, keys, palette, primary, secondary, section, table},
 };
 
@@ -108,42 +110,7 @@ impl Window {
             if let Some(message) = message {
                 ui.colored_label(colors.warning, message);
             }
-            for active in &view.active {
-                let progress = &active.progress;
-                egui::Frame::group(ui.style())
-                    .fill(colors.raised)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&active.row.name).strong())
-                                .truncate(),
-                        );
-                        ui.horizontal_wrapped(|ui| {
-                            ui.colored_label(colors.active, phase(progress.phase));
-                            match progress.activity {
-                                Activity::Working => {}
-                                Activity::Search {
-                                    elapsed_ms,
-                                    target_vmaf,
-                                } => {
-                                    ui.label(format!(
-                                        "VMAF {target_vmaf} · {} elapsed",
-                                        duration(elapsed_ms)
-                                    ));
-                                }
-                                Activity::OutputPositionMs(ms) => {
-                                    ui.label(format!("{} processed", duration(ms)));
-                                }
-                            }
-                            if let Some(fps) = progress.fps_centi {
-                                ui.label(format!("{:.1} fps", f64::from(fps) / 100.));
-                            }
-                            if let Some(eta) = progress.eta_ms {
-                                ui.label(format!("{} remaining", duration(eta)));
-                            }
-                        });
-                    });
-            }
+            progress::show(ui, &view.active, "Server");
             if view.total == 0 {
                 ui.label("Queue files on the server to begin.");
             } else {

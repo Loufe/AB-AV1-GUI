@@ -151,19 +151,23 @@ impl Desktop {
                     ui.add(Icon::Circle.size(12.).color(color));
                     ui.colored_label(color, status);
                     if self.model.session != SessionState::Idle {
-                        let run = self
-                            .model
-                            .snapshot
-                            .durable
-                            .queue
-                            .iter()
-                            .find_map(queue::active_run);
-                        let mut label = match self.model.session {
-                            SessionState::StopAfterCurrent => "Finishing current file".to_string(),
-                            SessionState::ForceStopping => "Stopping".to_string(),
-                            _ => "Preparing".to_string(),
+                        let mut runs = self.model.snapshot.durable.active_run_ids();
+                        let first = runs.next();
+                        let active = usize::from(first.is_some()) + runs.count();
+                        let mut label = match (&self.model.session, active) {
+                            (SessionState::StopAfterCurrent, 2..) => {
+                                format!("Finishing {active} jobs")
+                            }
+                            (SessionState::StopAfterCurrent, _) => {
+                                "Finishing current file".to_owned()
+                            }
+                            (SessionState::ForceStopping, _) => "Stopping".to_owned(),
+                            (_, 2..) => format!("{active} active jobs"),
+                            _ => "Preparing".to_owned(),
                         };
-                        if let Some(data) = run.and_then(|id| self.model.telemetry.get(&id)) {
+                        if active == 1
+                            && let Some(data) = first.and_then(|id| self.model.telemetry.get(&id))
+                        {
                             if self.model.session == SessionState::Running {
                                 label = display::phase(data.phase).to_owned();
                             }
@@ -171,7 +175,11 @@ impl Desktop {
                                 label.push_str(&format!("  ·  ETA {}", display::duration(eta)));
                             }
                         }
-                        if ui.link(label).on_hover_text("Show active job").clicked() {
+                        if ui
+                            .link(label)
+                            .on_hover_text("Show queue progress")
+                            .clicked()
+                        {
                             self.navigate(ui.ctx(), View::Queue);
                         }
                     } else if tools_missing

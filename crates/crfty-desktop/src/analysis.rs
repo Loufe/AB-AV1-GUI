@@ -755,7 +755,7 @@ mod tests {
             tools: Default::default(),
             session: Default::default(),
             aggregates: Default::default(),
-            telemetry: None,
+            telemetry: Default::default(),
             degraded: None,
         })))?;
         harness.run_steps(3);

@@ -12,21 +12,20 @@ use std::{
 };
 
 use crfty_core::{
-    DurableState, EphemeralDelta, JobPhase, JobProgress, QueueItem, QueueItemState, Reply, RunId,
-    SessionCommand, SessionState, Telemetry, ToolAvailability, ToolVerification, fold,
+    DurableState, EphemeralDelta, QueueItemState, Reply, RunId, SessionCommand, SessionState,
+    Telemetry, ToolAvailability, ToolVerification, fold,
 };
 use crfty_engine::{coordinator::EngineConnection, driver::DriverEvent};
 
-use crate::wire::{
-    ActiveRow, Activity, Health, PAGE_SIZE, Progress, QueueRow, QueueView, Request, Response,
-    Session, Status, Tools,
+use crate::{
+    projection::{active_rows, queue_row},
+    wire::{Health, PAGE_SIZE, QueueView, Request, Response, Session, Tools},
 };
 
 const PENDING_REQUEST_CAPACITY: usize = 16;
 const EVENT_BATCH: usize = 256;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(1);
-const MAX_NAME_CHARS: usize = 255;
 
 struct Call {
     request: Request,
@@ -141,11 +140,7 @@ impl ReadModel {
                 self.durable = snapshot.app.durable;
                 self.session = session(&snapshot.session);
                 self.tools = tools(&snapshot.tools);
-                self.telemetry = snapshot
-                    .telemetry
-                    .into_iter()
-                    .map(|update| (update.run_id, update))
-                    .collect();
+                self.telemetry = snapshot.telemetry;
                 self.health = if snapshot.degraded.is_some() {
                     Health::Degraded
                 } else {
@@ -246,23 +241,7 @@ impl ReadModel {
             .iter()
             .skip(offset as usize)
             .take(PAGE_SIZE as usize)
-            .map(row)
-            .collect();
-        let active = queue
-            .iter()
-            .filter_map(|item| {
-                let run = match item.state {
-                    QueueItemState::Reserved { run_id, .. }
-                    | QueueItemState::Claimed { run_id, .. }
-                    | QueueItemState::Running { run_id, .. } => run_id,
-                    _ => return None,
-                };
-                Some(ActiveRow {
-                    row: row(item),
-                    progress: progress(self.telemetry.get(&run)),
-                })
-            })
-            .take(PAGE_SIZE as usize)
+            .map(queue_row)
             .collect();
         QueueView {
             offset,
@@ -272,56 +251,11 @@ impl ReadModel {
                 .filter(|item| item.state == QueueItemState::Queued)
                 .count() as u64,
             rows,
-            active,
+            active: active_rows(&self.durable, &self.telemetry).collect(),
             health: self.health,
             session: self.session,
             tools: self.tools,
         }
-    }
-}
-
-fn row(item: &QueueItem) -> QueueRow {
-    let name = item.input.file_name().map_or_else(
-        || "Video".to_owned(),
-        |name| {
-            name.to_string_lossy()
-                .chars()
-                .take(MAX_NAME_CHARS)
-                .map(|ch| if ch.is_control() { '�' } else { ch })
-                .collect()
-        },
-    );
-    QueueRow {
-        id: item.id.0,
-        name,
-        operation: item.operation,
-        status: Status::from(&item.state),
-    }
-}
-
-fn progress(value: Option<&Telemetry>) -> Progress {
-    let Some(value) = value else {
-        return Progress {
-            phase: JobPhase::Preparing,
-            activity: Activity::Working,
-            fps_centi: None,
-            eta_ms: None,
-        };
-    };
-    Progress {
-        phase: value.phase,
-        activity: match &value.progress {
-            JobProgress::Phase => Activity::Working,
-            JobProgress::Search {
-                target, started_at, ..
-            } => Activity::Search {
-                elapsed_ms: u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
-                target_vmaf: target.0,
-            },
-            JobProgress::OutputPositionMs(ms) => Activity::OutputPositionMs(*ms),
-        },
-        fps_centi: value.fps_centi,
-        eta_ms: value.eta_ms,
     }
 }
 
@@ -350,15 +284,18 @@ mod tests {
     use std::{fs, path::PathBuf};
 
     use crfty_core::{
-        AnalysisIntent, ClaimId, ExecutionSettings, Operation, OutputTarget, OverwriteDecision,
-        QualityTarget, QueueItemId,
+        AnalysisIntent, AppSnapshot, ClaimId, DurableDelta, ExecutionSettings, ExecutionSlotId,
+        JobAction, JobPhase, JobProgress, JobSpec, Operation, OutputTarget, OverwriteDecision,
+        QualityTarget, QueueItem, QueueItemId, UnixMillis,
     };
     use crfty_engine::{
         coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
+        driver::DesktopSnapshot,
         tools::discovery::DiscoveryEnvironment,
     };
 
     use super::*;
+    use crate::wire::{Activity, Status};
 
     #[test]
     fn projection_bounds_pages_and_drops_paths_and_engine_diagnostics()
@@ -372,54 +309,120 @@ mod tests {
                 intent: AnalysisIntent::ReuseIfFresh,
                 output_target: OutputTarget::Replace,
                 overwrite: OverwriteDecision::FollowSettings,
-                state: if id == 1 {
-                    QueueItemState::Running {
-                        claim_id: ClaimId(1),
-                        run_id: RunId(2),
-                    }
-                } else {
-                    QueueItemState::Queued
-                },
+                state: QueueItemState::Queued,
             })
             .collect();
-        model.apply(DriverEvent::Ephemeral(EphemeralDelta::Telemetry(
-            Telemetry {
-                run_id: RunId(2),
-                sequence: 8,
-                phase: JobPhase::Analyzing,
-                progress: JobProgress::Search {
-                    target: QualityTarget(89),
-                    started_at: Instant::now() - Duration::from_secs(1),
-                    last_trial: None,
+        for id in 1..=2 {
+            let item = model
+                .durable
+                .queue
+                .iter()
+                .find(|item| item.id.0 == id)
+                .ok_or("missing job")?;
+            let spec = JobSpec {
+                slot: ExecutionSlotId(id - 1),
+                item_id: item.id,
+                claim_id: ClaimId(2 * id - 1),
+                run_id: RunId(2 * id),
+                input: item.input.clone(),
+                source: None,
+                operation: item.operation,
+                intent: item.intent,
+                output_target: item.output_target.clone(),
+                execution: ExecutionSettings::default(),
+                action: JobAction::Analyze {
+                    selected_analysis: None,
                 },
-                fps_centi: None,
-                eta_ms: None,
+            };
+            fold(
+                &mut model.durable,
+                &DurableDelta::ItemPrepared {
+                    spec: Box::new(spec),
+                },
+            );
+        }
+        let a = Telemetry {
+            run_id: RunId(2),
+            sequence: 8,
+            phase: JobPhase::Analyzing,
+            progress: JobProgress::Search {
+                target: QualityTarget(89),
+                started_at: Instant::now() - Duration::from_secs(1),
+                last_trial: None,
             },
-        )));
-        model.apply(DriverEvent::Degraded("engine-secret error".to_owned()));
+            fps_centi: None,
+            eta_ms: None,
+        };
+        let b = Telemetry {
+            run_id: RunId(4),
+            sequence: 3,
+            phase: JobPhase::Finalizing,
+            progress: JobProgress::Phase,
+            fps_centi: None,
+            eta_ms: None,
+        };
+        let app = AppSnapshot {
+            durable: std::mem::take(&mut model.durable),
+            ..AppSnapshot::default()
+        };
+        model.apply(DriverEvent::ViewSnapshot(Box::new(DesktopSnapshot {
+            app,
+            analysis: Default::default(),
+            tools: ToolAvailability::default(),
+            session: SessionState::Running,
+            aggregates: Default::default(),
+            telemetry: [(a.run_id, a), (b.run_id, b)].into(),
+            degraded: Some("engine-secret error".to_owned()),
+        })));
 
         assert_eq!(model.page(0).rows.len(), PAGE_SIZE as usize);
         let page = model.page(u64::MAX);
         assert_eq!(page.offset, PAGE_SIZE);
         assert_eq!(page.total, PAGE_SIZE + 1);
-        assert_eq!(page.pending, PAGE_SIZE);
+        assert_eq!(page.pending, PAGE_SIZE - 1);
         assert_eq!(page.rows.len(), 1);
-        let active = page.active.first().ok_or("Missing active job")?;
-        assert_eq!(active.row.name, "clip-1.mkv");
-        assert_eq!(active.row.status, Status::Active);
+        let [a, b] = page.active.as_slice() else {
+            return Err("Both active jobs should be present on every queue page".into());
+        };
+        assert_eq!(a.row.name, "clip-1.mkv");
+        assert_eq!(a.row.status, Status::Active);
+        assert_eq!(a.slot, Some(ExecutionSlotId::LOCAL));
         assert!(matches!(
-            active.progress.activity,
+            a.progress.activity,
             Activity::Search {
                 elapsed_ms: 1000..,
                 target_vmaf: 89,
+                last_trial: None,
             }
         ));
+        assert_eq!(b.row.name, "clip-2.mkv");
+        assert_eq!(b.progress.phase, JobPhase::Finalizing);
+        assert_eq!(b.slot, Some(ExecutionSlotId(1)));
 
         let json = serde_json::to_string(&Response::View(page))?;
         assert!(!json.contains("private-directory"));
         assert!(!json.contains("engine-secret"));
         assert!(!json.contains("claim_id"));
         assert!(!json.contains("run_id"));
+
+        model.apply(DriverEvent::Ephemeral(EphemeralDelta::TelemetryCleared {
+            run_id: RunId(4),
+        }));
+        model.apply(DriverEvent::Durable(DurableDelta::ItemFinished {
+            item_id: QueueItemId(2),
+            claim_id: ClaimId(3),
+            run_id: RunId(4),
+            outcome: crfty_core::ItemOutcome::Incomplete,
+            at: UnixMillis(2000),
+            phase_spans: Vec::new(),
+        }));
+        let page = model.page(0);
+        assert!(page.active.iter().map(|active| active.row.id).eq([1]));
+        assert!(
+            page.rows
+                .iter()
+                .any(|row| row.id == 2 && row.status == Status::Incomplete)
+        );
         Ok(())
     }
 

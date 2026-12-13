@@ -14,6 +14,9 @@ mod source;
 mod supervision;
 mod telemetry;
 
+#[cfg(test)]
+mod active_run_tests;
+
 use std::{
     collections::BTreeSet,
     fmt,
@@ -268,35 +271,7 @@ impl EngineRuntime {
         let event_forwarder = thread::Builder::new()
             .name("crfty-event-forwarder".to_owned())
             .spawn(move || {
-                let wake_desktop = || {
-                    if catch_unwind(AssertUnwindSafe(&wake)).is_err() {
-                        tracing::error!("Desktop event wake callback panicked");
-                    }
-                };
-                let mut subscriber = Some(public_event_tx);
-                while let Ok(event) = driver_events.recv() {
-                    if matches!(event, DriverEvent::ViewSnapshot(_))
-                        && let Some(sender) = take_subscriber(&pending_subscriber)
-                    {
-                        subscriber = Some(sender);
-                    }
-                    if let Some(sender) = &subscriber {
-                        match sender.try_send(event) {
-                            Ok(()) => {}
-                            Err(mpsc::TrySendError::Full(_)) => {
-                                tracing::warn!(
-                                    "desktop event buffer filled; awaiting a fresh snapshot"
-                                );
-                                subscriber = None;
-                            }
-                            Err(mpsc::TrySendError::Disconnected(_)) => subscriber = None,
-                        }
-                        wake_desktop();
-                    }
-                }
-                drop(subscriber);
-                drop(take_subscriber(&pending_subscriber));
-                wake_desktop();
+                forward_events(driver_events, public_event_tx, &pending_subscriber, wake)
             })
             .map_err(|error| {
                 EngineStartError::Failed(format!("failed to start event bridge: {error}"))
@@ -695,6 +670,41 @@ fn take_subscriber(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
+}
+
+fn forward_events(
+    events: mpsc::Receiver<DriverEvent>,
+    first_subscriber: mpsc::SyncSender<DriverEvent>,
+    pending: &Mutex<Option<mpsc::SyncSender<DriverEvent>>>,
+    wake: impl Fn(),
+) {
+    let wake_desktop = || {
+        if catch_unwind(AssertUnwindSafe(&wake)).is_err() {
+            tracing::error!("Desktop event wake callback panicked");
+        }
+    };
+    let mut subscriber = Some(first_subscriber);
+    while let Ok(event) = events.recv() {
+        if matches!(event, DriverEvent::ViewSnapshot(_))
+            && let Some(sender) = take_subscriber(pending)
+        {
+            subscriber = Some(sender);
+        }
+        if let Some(sender) = &subscriber {
+            match sender.try_send(event) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(_)) => {
+                    tracing::warn!("desktop event buffer filled; awaiting a fresh snapshot");
+                    subscriber = None;
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => subscriber = None,
+            }
+            wake_desktop();
+        }
+    }
+    drop(subscriber);
+    drop(take_subscriber(pending));
+    wake_desktop();
 }
 
 fn map_driver_start(error: DriverStartError) -> EngineStartError {

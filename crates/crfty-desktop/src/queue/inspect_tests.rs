@@ -1,6 +1,7 @@
 use crfty_core::{
     AnalysisResult, ClaimId, CompletionEvidence, ConversionRun, Crf, DecodeMode, DurationMs,
-    ExecutionSettings, JobAction, JobPhase, JobSpec, PhaseSpan, QualityScore, SearchMeasurement,
+    ExecutionSettings, JobAction, JobPhase, JobSpec, PhaseSpan, QualityScore, RunId,
+    SearchMeasurement,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 

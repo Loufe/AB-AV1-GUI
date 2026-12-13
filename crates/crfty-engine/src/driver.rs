@@ -11,9 +11,8 @@ use std::{
 
 use crfty_core::{
     AnalysisSnapshot, AppSnapshot, AppState, Applied, COMPACTION_IDLE_MIN_JOURNAL_BYTES, Command,
-    ConfigDelta, DurableDelta, DurableState, Effect, EphemeralDelta, QueueItemState, Rejection,
-    Reply, RunId, Settings, SystemCommand, Telemetry, apply_with_resources, compaction_due,
-    compaction_quiescent,
+    ConfigDelta, DurableDelta, DurableState, Effect, EphemeralDelta, Rejection, Reply, RunId,
+    Settings, SystemCommand, Telemetry, apply_with_resources, compaction_due, compaction_quiescent,
 };
 
 use crate::{
@@ -56,7 +55,7 @@ pub struct DesktopSnapshot {
     pub tools: crfty_core::ToolAvailability,
     pub session: crfty_core::SessionState,
     pub aggregates: crfty_core::SessionAggregates,
-    pub telemetry: Option<Telemetry>,
+    pub telemetry: BTreeMap<RunId, Telemetry>,
     pub degraded: Option<String>,
 }
 
@@ -572,12 +571,11 @@ fn run_driver(
     }
     let mut compaction_backoff: u32 = 0;
     let mut clean_shutdown = false;
-    let mut latest_telemetry = None;
     'running: loop {
         let first = match receiver.recv_timeout(DRIVER_TICK) {
             Ok(envelope) => envelope,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                emit_latest_telemetry(&state, &events, &telemetry, &mut latest_telemetry);
+                emit_latest_telemetry(&mut state, &events, &telemetry);
                 if compaction_backoff > 0 {
                     compaction_backoff = compaction_backoff.saturating_sub(1);
                 } else {
@@ -590,7 +588,7 @@ fn run_driver(
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break 'running,
         };
-        emit_latest_telemetry(&state, &events, &telemetry, &mut latest_telemetry);
+        emit_latest_telemetry(&mut state, &events, &telemetry);
         let mut batch = vec![first];
         batch.extend(receiver.try_iter());
         for mut batch in split_batches(batch) {
@@ -630,10 +628,7 @@ fn run_driver(
                 break 'running;
             }
             if outcome.publish_view_snapshot {
-                let telemetry = latest_telemetry
-                    .as_ref()
-                    .filter(|update| run_is_active(&state, update.run_id))
-                    .cloned();
+                emit_latest_telemetry(&mut state, &events, &telemetry);
                 let _result = events.send(DriverEvent::ViewSnapshot(Box::new(DesktopSnapshot {
                     app: AppSnapshot {
                         durable: state.durable.clone(),
@@ -643,7 +638,7 @@ fn run_driver(
                     tools: state.tools.clone(),
                     session: state.session.clone(),
                     aggregates: state.aggregates,
-                    telemetry,
+                    telemetry: state.telemetry.clone(),
                     degraded: degraded.clone(),
                 })));
             }
@@ -1137,10 +1132,9 @@ fn fail_batch(
 }
 
 fn emit_latest_telemetry(
-    state: &AppState,
+    state: &mut AppState,
     events: &mpsc::Sender<DriverEvent>,
     telemetry: &Mutex<BTreeMap<RunId, Telemetry>>,
-    latest: &mut Option<Telemetry>,
 ) {
     let updates = {
         let mut slot = match telemetry.lock() {
@@ -1150,22 +1144,22 @@ fn emit_latest_telemetry(
         std::mem::take(&mut *slot)
     };
     for (run_id, update) in updates {
-        if run_is_active(state, run_id) {
-            *latest = Some(update.clone());
+        // Only prepared runs publish progress. A terminal commit clears the
+        // sample and makes any later report for the same run ineligible.
+        if state
+            .durable
+            .conversion_runs
+            .get(&run_id)
+            .is_some_and(|run| run.outcome.is_none())
+            && state
+                .telemetry
+                .get(&run_id)
+                .is_none_or(|latest| update.sequence > latest.sequence)
+        {
+            state.telemetry.insert(run_id, update.clone());
             let _result = events.send(DriverEvent::Ephemeral(EphemeralDelta::Telemetry(update)));
         }
     }
-}
-
-fn run_is_active(state: &AppState, run_id: RunId) -> bool {
-    state.durable.queue.iter().any(|item| {
-        matches!(
-            item.state,
-            QueueItemState::Claimed { run_id: active, .. }
-                | QueueItemState::Running { run_id: active, .. }
-                if active == run_id
-        )
-    })
 }
 
 #[cfg(test)]
