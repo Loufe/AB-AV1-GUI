@@ -281,7 +281,10 @@ where
             Ok(Some(status)) => break ProcessTerminal::ToolFailed(status),
             Ok(None) => {}
             Err(error) => {
-                break ProcessTerminal::SupervisionFailed(failure(ProcessFailureStage::Wait, error));
+                break ProcessTerminal::SupervisionFailed(failure(
+                    ProcessFailureStage::Wait,
+                    error,
+                ));
             }
         }
         if limits

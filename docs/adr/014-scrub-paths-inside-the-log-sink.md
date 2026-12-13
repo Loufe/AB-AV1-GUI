@@ -31,7 +31,7 @@ The filter handles quoted structured path fields and common path and video filen
 
 Retroactive scrubbing (`scrub_log_files`) takes a snapshot of the filter and active directory under the state lock. A maintenance lock excludes pruning, directory switches, and other scrubs. A file lock protects the active launch and its rolled files from concurrent appends and rotation. The scrub closes the active file, atomically rewrites matching regular CRFty launch and rolled logs, and reopens the active file in append mode. Already masked tokens stay intact on subsequent scrubs. The result counts examined, rewritten, and failed files.
 
-Stderr uses the state lock and receives each event before the file layer. File writes resume as soon as the active launch reopens, while the scrub continues through earlier launches.
+Stderr uses the state lock and receives each event before the file layer. File writes resume when the active file reopens. The scrub continues through earlier launches.
 
 ### Consequences
 
