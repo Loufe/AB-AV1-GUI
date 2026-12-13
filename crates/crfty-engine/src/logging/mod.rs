@@ -9,10 +9,11 @@
 //! switch. Scrubbing happens inside the write path, and a failed folder
 //! switch keeps the old sink.
 //!
-//! A separate file-operation gate serializes scrubbing with appends, rotation,
-//! pruning, and folder switches. Stderr only needs the sink state lock.
+//! A scrub pins the directory while it rewrites old launches. Appends need
+//! to wait only for the active launch and its rotation set. Stderr only
+//! needs the sink state lock.
 //! Tracing re-enters this sink, so report internal failures directly to
-//! stderr or emit events after releasing both locks.
+//! stderr or emit events after releasing all locks.
 
 mod privacy;
 mod rolling;
@@ -47,7 +48,9 @@ pub struct ScrubOutcome {
 }
 
 struct LogControl {
-    /// Acquire before `state` whenever an operation touches log files.
+    /// Lock order is maintenance, file operations, then state. Ordinary
+    /// appends skip maintenance because rotation only touches this launch.
+    maintenance: Mutex<()>,
     file_operations: Mutex<()>,
     state: Mutex<SinkState>,
 }
@@ -66,6 +69,12 @@ struct SinkState {
 }
 
 impl LogControl {
+    fn lock_maintenance(&self) -> MutexGuard<'_, ()> {
+        self.maintenance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn lock_file_operations(&self) -> MutexGuard<'_, ()> {
         self.file_operations
             .lock()
@@ -110,6 +119,7 @@ impl LogControl {
             }
             target.to_path_buf()
         };
+        let _maintenance = self.lock_maintenance();
         let _files = self.lock_file_operations();
         let base_name = launch_file_name(unix_now_seconds());
         fs::create_dir_all(&target)?;
@@ -282,6 +292,7 @@ pub(crate) fn init(default_log_dir: &Path, settings: &Settings) {
         }
     };
     let control = Arc::new(LogControl {
+        maintenance: Mutex::new(()),
         file_operations: Mutex::new(()),
         state: Mutex::new(SinkState {
             scrub_enabled: settings.privacy.anonymize_logs,
@@ -354,8 +365,7 @@ pub(crate) fn reconfigure(settings: &Settings) {
 }
 
 /// Masks recognized paths in CRFty logs in the active log folder, regardless
-/// of the live toggle. File writes wait until the atomic rewrites finish and
-/// the active file reopens.
+/// of the live toggle. The active file reopens before older launches are scrubbed.
 pub fn scrub_log_files() -> Result<ScrubOutcome, String> {
     let Some(control) = CONTROL.get() else {
         return Err("logging is not initialized".to_owned());
@@ -371,6 +381,7 @@ fn scrub_logs_with(
     control: &LogControl,
     mut scrub_file: impl FnMut(&Path, &PathScrubber) -> io::Result<bool>,
 ) -> Result<ScrubOutcome, String> {
+    let maintenance = control.lock_maintenance();
     let files = control.lock_file_operations();
     let (active_dir, active_path, scrubber) = {
         let state = control.lock();
@@ -389,7 +400,13 @@ fn scrub_logs_with(
         failed: 0,
     };
     let mut first_failure = None;
-    for path in paths {
+    fn key(path: &Path) -> Option<&str> {
+        path.file_name()?.to_str().and_then(launch_key)
+    }
+    let active = key(&active_path);
+    let (current, archived): (Vec<_>, Vec<_>) =
+        paths.into_iter().partition(|path| key(path) == active);
+    let mut scrub = |path: PathBuf| {
         outcome.total += 1;
         match scrub_file(&path, &scrubber) {
             Ok(true) => outcome.modified += 1,
@@ -400,7 +417,8 @@ fn scrub_logs_with(
                     .get_or_insert((path.file_name().map(std::ffi::OsStr::to_owned), error));
             }
         }
-    }
+    };
+    current.into_iter().for_each(&mut scrub);
     let reopened = match open_append(&active_path) {
         Ok((file, written)) => {
             let mut state = control.lock();
@@ -412,6 +430,8 @@ fn scrub_logs_with(
         Err(error) => Err(format!("Could not reopen the active log: {error}")),
     };
     drop(files);
+    archived.into_iter().for_each(scrub);
+    drop(maintenance);
     if let Some((name, error)) = first_failure {
         tracing::warn!(failed = outcome.failed, first_file = ?name, %error, "Could not scrub log files");
     }
@@ -496,11 +516,13 @@ fn log_files_in(directory: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 fn prune_old_launches(control: &LogControl, directory: &Path) {
+    let maintenance = control.lock_maintenance();
     let files = control.lock_file_operations();
     let paths = match log_files_in(directory) {
         Ok(paths) => paths,
         Err(error) => {
             drop(files);
+            drop(maintenance);
             tracing::warn!(%error, "Could not list older log files for pruning");
             return;
         }
@@ -523,6 +545,7 @@ fn prune_old_launches(control: &LogControl, directory: &Path) {
         }
     }
     drop(files);
+    drop(maintenance);
     for error in failures {
         tracing::warn!("failed to prune old log file: {error}");
     }
@@ -565,6 +588,7 @@ mod tests {
         let base_name = launch_file_name(0);
         let (file, written) = open_append(&directory.join(&base_name))?;
         Ok(LogControl {
+            maintenance: Mutex::new(()),
             file_operations: Mutex::new(()),
             state: Mutex::new(SinkState {
                 scrub_enabled: true,
@@ -791,6 +815,33 @@ mod tests {
                 "during scrub folder_d5127c96b35c/file_8d5a8c8c9e18.mkv\n",
             )
         );
+        Ok(())
+    }
+
+    #[test]
+    fn archived_scrub_allows_appends_but_excludes_folder_switches() -> io::Result<()> {
+        let directory = tempdir()?;
+        let control = log_control(directory.path())?;
+        let active = directory.path().join(launch_file_name(0));
+        let rolled = directory
+            .path()
+            .join(rolled_file_name(&launch_file_name(0), 1));
+        let archive = directory.path().join(launch_file_name(1));
+        fs::write(&rolled, "rolled")?;
+        fs::write(&archive, "archived")?;
+        let result = scrub_logs_with(&control, |path, scrubber| {
+            assert!(control.maintenance.try_lock().is_err());
+            if path == archive {
+                assert!(control.file_operations.try_lock().is_ok());
+                control.write_line(SinkTarget::File, "while scrubbing archive");
+            } else {
+                assert!(control.file_operations.try_lock().is_err());
+            }
+            scrub_one_file(path, scrubber)
+        })
+        .map_err(io::Error::other)?;
+        assert_eq!(result.total, 3);
+        assert_eq!(fs::read_to_string(active)?, "while scrubbing archive\n");
         Ok(())
     }
 

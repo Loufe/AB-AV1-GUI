@@ -29,9 +29,9 @@ Chosen option: **one process-global sink that masks paths inside the write path*
 
 The filter handles quoted structured path fields and common path and video filename patterns in free text. Unrecognized paths can remain. The hashes are unsalted and can link entries with candidate names. Settings describes the filter as masking recognized paths.
 
-Retroactive scrubbing (`scrub_log_files`) takes a snapshot of the filter and active directory under the state lock. A separate file-operation lock serializes the scrub with appends, rotation, pruning, and directory switches. The scrub closes the active file, atomically rewrites matching regular CRFty launch and rolled logs, and reopens the active file in append mode. Already masked tokens stay intact on subsequent scrubs. The result counts examined, rewritten, and failed files.
+Retroactive scrubbing (`scrub_log_files`) takes a snapshot of the filter and active directory under the state lock. A maintenance lock excludes pruning, directory switches, and other scrubs. A file lock protects the active launch and its rolled files from concurrent appends and rotation. The scrub closes the active file, atomically rewrites matching regular CRFty launch and rolled logs, and reopens the active file in append mode. Already masked tokens stay intact on subsequent scrubs. The result counts examined, rewritten, and failed files.
 
-Stderr uses the state lock and receives each event before the file layer. While a scrub is running, threads that reach the file layer wait for it to finish.
+Stderr uses the state lock and receives each event before the file layer. File writes resume as soon as the active launch reopens, while the scrub continues through earlier launches.
 
 ### Consequences
 
