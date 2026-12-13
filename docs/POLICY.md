@@ -20,7 +20,7 @@ One function, `evaluate_eligibility`, answers both tiers and yields Process, Rem
 - AV1 in any other container becomes a Remux when the operation is Convert. Under Analyze it is not remuxed: the file goes to a normal search.
 - Everything else is Process.
 
-The container fact is taken from the file extension: a case-insensitive `.mkv` is Matroska, and anything else carries the probed format name as `Other`. A misnamed file is therefore classified by its name, not by its real container.
+CRFty reads the container from ffprobe’s `format_name` even for misnamed files and paths without extensions. An exact `matroska` alias in the comma-separated list identifies the Matroska family, including the shared `matroska,webm` demuxer. Other formats retain the full probe name. A missing or empty format name fails inspection.
 
 At claim, a media-fact skip outranks everything, including verdict reuse and the remux branch. At enqueue, the same eligibility check runs last, and only when the cached metadata has been shown fresh, so a file whose facts are unknown or stale is accepted rather than pre-judged.
 

@@ -1,3 +1,9 @@
+//! File operations surface Windows sharing violations to the caller. A
+//! generic retry could act on a replaced path after the caller checked its
+//! identity. Output recovery must revalidate ownership before a new attempt.
+//! Settings and log writers report failures without blocking the driver on
+//! a retry loop.
+
 use std::{io, path::Path};
 
 pub(crate) fn parent_directory(path: &Path) -> &Path {

@@ -450,7 +450,7 @@ impl Libraries {
                 File::open(descriptor(&file))?;
                 let identity = media::unix_observation(&file.metadata()?).destructive;
                 files.push(ScannedFile {
-                    path_hash: Some(media::hash_native_path(&entry.path)?),
+                    path_hash: Some(media::hash_native_path(&entry.path)),
                     timestamp_reliability: media::timestamp_reliability(
                         &identity,
                         std::time::SystemTime::now(),
