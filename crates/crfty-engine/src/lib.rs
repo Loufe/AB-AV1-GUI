@@ -25,6 +25,7 @@ pub mod remux;
 mod scan;
 pub mod sentinel;
 pub mod tools;
+pub mod worker;
 
 mod clock;
 mod failure;

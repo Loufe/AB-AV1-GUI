@@ -305,6 +305,47 @@ impl Libraries {
         }
     }
 
+    pub(crate) fn selected_directory(
+        &self,
+        entry: &LibraryEntry,
+        role: LibraryRole,
+    ) -> io::Result<PathBuf> {
+        if !entry.directory {
+            return Err(denied());
+        }
+        self.checked(entry, role)?;
+        Ok(entry.path.clone())
+    }
+
+    pub(crate) fn analysis_directory(
+        &self,
+        path: &Path,
+        extensions: &BTreeSet<VideoExtension>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<crate::scan::VideoDirectory>, crate::scan::DirectoryReadError> {
+        use crate::scan::{DirectoryReadError::Unreadable, VideoDirectory, VideoEntry};
+        let role = LibraryRole::Input;
+        let handle = self
+            .root(path, Some(role))
+            .and_then(|root| root.open(path))
+            .map_err(Unreadable)?;
+        directory_access(&handle, false).map_err(Unreadable)?;
+        let children =
+            Self::children(&handle, path, role, extensions, cancelled).map_err(Unreadable)?;
+        let mut entries: Vec<_> = children
+            .into_iter()
+            .map(|entry| VideoEntry {
+                path: entry.path,
+                is_directory: entry.directory,
+            })
+            .collect();
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(Some(VideoDirectory {
+            entries,
+            errors: None,
+        }))
+    }
+
     pub(crate) fn list(
         &self,
         role: LibraryRole,
@@ -333,10 +374,26 @@ impl Libraries {
             return Err(denied());
         }
         let handle = self.checked(directory, role)?;
-        for item in fs::read_dir(descriptor(&handle))? {
+        let mut entries = Self::children(&handle, &directory.path, role, extensions, || false)?;
+        entries.sort_by(|a, b| b.directory.cmp(&a.directory).then(a.path.cmp(&b.path)));
+        Ok(entries)
+    }
+
+    fn children(
+        handle: &File,
+        directory: &Path,
+        role: LibraryRole,
+        extensions: &BTreeSet<VideoExtension>,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<Vec<LibraryEntry>> {
+        let mut entries = Vec::new();
+        for item in fs::read_dir(descriptor(handle))? {
+            if cancelled() {
+                break;
+            }
             let item = item?;
             let name = item.file_name();
-            let path = directory.path.join(&name);
+            let path = directory.join(&name);
             let kind = item.file_type()?;
             if !kind.is_dir()
                 && !(role == LibraryRole::Input
@@ -345,7 +402,7 @@ impl Libraries {
             {
                 continue;
             }
-            let file = beneath(&handle, Path::new(&name))?;
+            let file = beneath(handle, Path::new(&name))?;
             let metadata = file.metadata()?;
             if kind.is_dir() != metadata.is_dir()
                 || (!kind.is_dir() && (!metadata.is_file() || metadata.nlink() != 1))
@@ -364,7 +421,6 @@ impl Libraries {
                 identity: identity(&metadata),
             });
         }
-        entries.sort_by(|a, b| b.directory.cmp(&a.directory).then(a.path.cmp(&b.path)));
         Ok(entries)
     }
 

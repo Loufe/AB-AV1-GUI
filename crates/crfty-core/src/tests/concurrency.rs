@@ -354,3 +354,277 @@ fn replay_cannot_skip_the_pending_head_or_reuse_a_released_pair() {
     );
     assert!(apply_durable_batch(&state.durable, &[DurableDelta::ItemReserved { job }]).is_err());
 }
+
+fn prepare_remote(job: &ReservedJob, slot: ExecutionSlotId) -> Command {
+    Command::Worker(WorkerCommand::PrepareRemote {
+        platform: crate::WorkerPlatform {
+            os: crate::WorkerOs::Windows,
+            architecture: crate::WorkerArchitecture::X86_64,
+        },
+        slot,
+        item_id: job.item_id,
+        claim_id: job.claim_id,
+        run_id: job.run_id,
+        observation: Box::new(media_observation("remote")),
+        revisions: ToolRevisions {
+            ab_av1: "worker-ab-av1".into(),
+            ffmpeg: "worker-ffmpeg".into(),
+            encoder: "worker-encoder".into(),
+        },
+        hardware_decoders: [crate::HardwareDecoder::H264Qsv].into(),
+    })
+}
+
+fn remote_request() -> QueueAddRequest {
+    let mut request = add_request("remote.mkv");
+    request.output_target = OutputTarget::SeparateFolder {
+        directory: "destination".into(),
+        source_root: None,
+    };
+    request
+}
+
+fn reserve_remote(request: QueueAddRequest) -> (AppState, Box<ReservedJob>) {
+    let mut state = AppState::default();
+    state.settings.hardware_decode = true;
+    apply_ok(
+        &mut state,
+        Command::Queue(QueueCommand::AddMany {
+            requests: vec![request],
+        }),
+    );
+    start_session(&mut state);
+    let job = reserve(&mut state);
+    (state, job)
+}
+
+#[test]
+fn remote_preparation_binds_the_worker_profile_and_holds_the_source_until_settlement() {
+    let (mut state, job) = reserve_remote(remote_request());
+    let before = state.durable.clone();
+    let remote = ExecutionSlotId::FIRST_REMOTE;
+    apply_rejected(&mut state, prepare_remote(&job, ExecutionSlotId::LOCAL));
+    apply_rejected(
+        &mut state,
+        prepare(&job, remote.0, Some(media_observation("remote"))),
+    );
+    assert_eq!(state.durable, before);
+    let result = apply_ok(&mut state, prepare_remote(&job, remote));
+    let SuccessReply::Claimed(Some(claimed)) = result.reply else {
+        panic!("no remote claim")
+    };
+    let profile = &claimed.spec.execution.profile;
+    assert_eq!(profile.ab_av1_revision, "worker-ab-av1");
+    assert_eq!(profile.ffmpeg_revision, "worker-ffmpeg");
+    assert_eq!(profile.encoder_revision, "worker-encoder");
+    assert_eq!(
+        profile.decode_mode,
+        DecodeMode::Hardware(crate::HardwareDecoder::H264Qsv)
+    );
+    assert_eq!(state.durable.remote_holds, [job.run_id].into());
+    let Ok(batch) = apply_durable_batch(&before, &result.durable) else {
+        panic!("could not replay remote preparation")
+    };
+    assert_eq!(batch.state, state.durable);
+    apply_rejected(
+        &mut state,
+        Command::Session(SessionCommand::ConfirmWorkerStopped { run_id: job.run_id }),
+    );
+    apply_rejected(
+        &mut state,
+        Command::Worker(WorkerCommand::RemoteSettled { run_id: RunId(4) }),
+    );
+    apply_ok(
+        &mut state,
+        Command::Session(SessionCommand::CancelRun { run_id: job.run_id }),
+    );
+    apply_rejected(&mut state, stopped(job.item_id, job.claim_id, job.run_id));
+    let settled = Command::Worker(WorkerCommand::RemoteSettled { run_id: job.run_id });
+    apply_ok(&mut state, settled.clone());
+    assert!(state.durable.remote_holds.is_empty());
+    apply_rejected(&mut state, settled);
+    apply_ok(&mut state, stopped(job.item_id, job.claim_id, job.run_id));
+}
+
+#[test]
+fn local_only_heads_keep_their_reservation_until_local_admission() {
+    let mut analysis = remote_request();
+    analysis.operation = Operation::Analyze;
+    for (request, codec) in [
+        (analysis, VideoCodec::H264),
+        (add_request("replace.mkv"), VideoCodec::H264),
+        (remote_request(), VideoCodec::Av1),
+    ] {
+        let (mut state, job) = reserve_remote(request);
+        let before = state.durable.clone();
+        let mut command = prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE);
+        let Command::Worker(WorkerCommand::PrepareRemote { observation, .. }) = &mut command else {
+            panic!("missing remote preparation")
+        };
+        observation.metadata.codec = codec;
+        let local = prepare(&job, 0, Some(*observation.clone()));
+        let result = apply_ok(&mut state, command);
+        assert_eq!(result.reply, SuccessReply::RequiresLocal);
+        assert_eq!(state.durable, before);
+        let result = apply_ok(&mut state, local);
+        assert!(matches!(result.reply, SuccessReply::Claimed(Some(_))));
+        assert!(state.durable.remote_holds.is_empty());
+    }
+}
+
+#[test]
+fn closing_and_draining_release_a_remote_reservation_before_local_fallback() {
+    for stop in [
+        Command::Session(SessionCommand::StopAfterCurrent),
+        Command::Session(SessionCommand::ForceStop),
+        Command::System(SystemCommand::BeginShutdown),
+    ] {
+        let (mut state, job) = reserve_remote(add_request("replace.mkv"));
+        apply_ok(&mut state, stop);
+        let result = apply_ok(
+            &mut state,
+            prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE),
+        );
+        assert_eq!(result.reply, SuccessReply::Claimed(None));
+        assert!(matches!(
+            result.durable.as_slice(),
+            [DurableDelta::ReservationReleased { .. }]
+        ));
+        assert!(state.durable.remote_holds.is_empty());
+    }
+}
+
+#[test]
+fn remote_ownership_survives_removal_readd_and_aliases_until_operator_confirmation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (mut state, job) = reserve_remote(remote_request());
+    apply_ok(
+        &mut state,
+        prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE),
+    );
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::Terminal {
+            item_id: job.item_id,
+            claim_id: job.claim_id,
+            run_id: job.run_id,
+            outcome: ItemOutcome::Incomplete,
+            at: UnixMillis(2_000),
+            phase_spans: vec![],
+            final_telemetry: None,
+        }),
+    );
+    apply_ok(
+        &mut state,
+        Command::Queue(QueueCommand::RemoveMany {
+            item_ids: vec![job.item_id],
+        }),
+    );
+    assert_eq!(
+        state.durable.protected_inputs(RunId(4)).collect::<Vec<_>>(),
+        [job.input.as_path()]
+    );
+    apply_ok(&mut state, add_command("alias.mkv"));
+    let alias = reserve(&mut state);
+
+    let snapshot = |state: &crate::DurableState| -> Result<_, serde_json::Error> {
+        Ok(replay(&encode_snapshot(
+            "test",
+            UnixMillis(0),
+            JournalSequence(0),
+            state,
+        )?))
+    };
+    let before = state.durable.clone();
+    assert_eq!(snapshot(&before)?.state, before);
+    let mut invalid = before.clone();
+    invalid.remote_holds.insert(alias.run_id);
+    assert!(snapshot(&invalid)?.corruption.is_some());
+
+    let source = media_observation("remote");
+    let mut same_path_hash = media_observation("alias");
+    same_path_hash.path_hash = source.path_hash;
+    let mut same_file = media_observation("alias");
+    same_file.binding.identity.file_id = source.binding.identity.file_id;
+    let mut same_content = media_observation("alias");
+    same_content.binding.content_key = source.binding.content_key;
+    for observed in [
+        None,
+        Some(same_path_hash),
+        Some(same_file),
+        Some(same_content.clone()),
+    ] {
+        let blocked = apply_ok(&mut state, prepare(&alias, 0, observed));
+        assert_eq!(
+            blocked.reply,
+            SuccessReply::SourceHeld { run_id: job.run_id }
+        );
+        assert!(blocked.durable.is_empty());
+        assert_eq!(state.durable, before);
+    }
+    let confirm = Command::Session(SessionCommand::ConfirmWorkerStopped { run_id: job.run_id });
+    let release = apply_ok(&mut state, confirm.clone());
+    apply_rejected(&mut state, confirm);
+    let admitted = apply_ok(&mut state, prepare(&alias, 0, Some(same_content)));
+    assert!(apply_durable_batch(&before, &admitted.durable).is_err());
+    let mut events = release.durable;
+    events.extend(admitted.durable);
+    assert!(apply_durable_batch(&before, &events).is_ok());
+    state.durable.remote_holds.insert(job.run_id);
+    assert!(snapshot(&state.durable)?.corruption.is_some());
+    Ok(())
+}
+
+#[test]
+fn publication_requires_a_settled_remote_process_and_preserves_the_original() {
+    let (mut state, job) = reserve_remote(remote_request());
+    let result = apply_ok(
+        &mut state,
+        prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE),
+    );
+    let SuccessReply::Claimed(Some(claimed)) = result.reply else {
+        panic!("no remote claim")
+    };
+    let mut result = analysis();
+    result.profile = claimed.spec.execution.profile;
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::RecordAnalysis {
+            item_id: job.item_id,
+            claim_id: job.claim_id,
+            run_id: job.run_id,
+            result: Box::new(result),
+            assessment: crate::SourceAssessment::Matched,
+        }),
+    );
+    let output = |replacement| {
+        let mut transaction = transaction(OutputState::Started, replacement);
+        transaction.input = job.input.clone();
+        transaction.run_id = job.run_id;
+        transaction.input_identity = media_observation("remote").binding.identity;
+        Command::Worker(WorkerCommand::Output(OutputDelta::OutputStarted {
+            transaction: Box::new(transaction),
+        }))
+    };
+    apply_rejected(&mut state, output(Replacement::RetireOriginal));
+    apply_ok(&mut state, output(Replacement::KeepOriginal));
+    let staging_identity = identity("stage", 1_000);
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::Output(OutputDelta::StagingCreated {
+            run_id: job.run_id,
+            initial: staging_identity.destructive.clone(),
+        })),
+    );
+    let ready = Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
+        run_id: job.run_id,
+        staging_identity,
+        assessment: crate::SourceAssessment::Matched,
+    }));
+    apply_rejected(&mut state, ready.clone());
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::RemoteSettled { run_id: job.run_id }),
+    );
+    apply_ok(&mut state, ready);
+}

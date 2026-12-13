@@ -45,6 +45,20 @@ pub(crate) fn serve() -> Result<ExitCode, String> {
     finish(owner, result.map(|()| ExitCode::SUCCESS))
 }
 
+pub(crate) fn confirm_stopped(run_id: crfty_core::RunId) -> Result<ExitCode, String> {
+    let (_, options) = startup::service_options(crfty_network::Profile::load_libraries()?)?;
+    let (owner, engine) = startup::start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
+    let result = match engine
+        .commands
+        .submit_session(SessionCommand::ConfirmWorkerStopped { run_id })
+    {
+        Ok(crfty_core::Reply::Accepted) => Ok(ExitCode::SUCCESS),
+        Ok(crfty_core::Reply::Rejected { reason }) => Err(reason),
+        _ => Err("Could not confirm the worker stop. Check the queue before retrying.".into()),
+    };
+    finish(owner, result)
+}
+
 pub(crate) fn run() -> Result<ExitCode, String> {
     let (stop, options) = startup::service_options(Default::default())?;
     let (owner, mut engine) =

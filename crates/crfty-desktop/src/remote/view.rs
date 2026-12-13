@@ -1,9 +1,11 @@
-use crfty_network::wire::{Health, PAGE_SIZE, Request, Session, Tools};
+use crfty_core::Operation;
+use crfty_network::wire::{Health, PAGE_SIZE, QueueEdit, Request, Session, Status, Tools};
 use eframe::egui;
-use fastframe_ui::{Table, TableState};
+use fastframe_ui::Table;
 
 use super::{Controller, Notice};
 use crate::{
+    app::{View, chrome},
     queue::{
         DRAIN_HINT, DRAIN_LABEL, DRAIN_STATUS, progress,
         rows::{self, Rows},
@@ -13,23 +15,37 @@ use crate::{
 
 pub(crate) struct Window {
     controller: Controller,
-    table: TableState,
 }
 
 impl Window {
     pub(crate) fn new(ctx: &egui::Context, controller: Controller) -> Self {
         Density::default().apply(ctx);
-        Self {
-            controller,
-            table: TableState::default(),
-        }
+        Self { controller }
     }
 
     pub(super) fn render(&mut self, ui: &mut egui::Ui) {
+        let controller = &mut self.controller;
+        if controller.browser.is_none() {
+            egui::Panel::top("remote-navigation").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Server");
+                    let key = chrome::navigation_shortcut(ui);
+                    if let Some(view) =
+                        chrome::navigation_buttons(ui, controller.workspace.view).or(key)
+                    {
+                        controller.workspace.navigate(view);
+                        ui.ctx().request_repaint();
+                    }
+                    chrome::theme_button(ui);
+                    if controller.task.is_some() {
+                        ui.spinner();
+                    }
+                });
+            });
+        }
         let frame = egui::Frame::central_panel(ui.style())
             .inner_margin(Density::current(ui.ctx()).margin());
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            let controller = &mut self.controller;
             let colors = palette(ui);
             if let Some(message) = controller.disconnected.clone() {
                 ui.horizontal_wrapped(|ui| {
@@ -66,7 +82,7 @@ impl Window {
             }
             if let Some(browser) = &mut controller.browser {
                 let busy = controller.task.is_some();
-                if secondary(ui, !busy, "Cancel", "Return to the queue").clicked() {
+                if secondary(ui, !busy, "Cancel", "Return to the previous view").clicked() {
                     controller.browser = None;
                 } else if let Some(request) = ui.add_enabled_ui(!busy, |ui| browser.show(ui)).inner
                 {
@@ -74,120 +90,241 @@ impl Window {
                 }
                 return;
             }
-            let view = &controller.page;
-            let mut request = None;
-            let status = match view.session {
-                Session::Idle => "Idle",
-                Session::Running => "Running",
-                Session::Draining => DRAIN_STATUS,
-                Session::Stopping => "Stopping",
-            };
-            ui.horizontal_wrapped(|ui| {
-                section(
+            let ready = controller.available() && controller.page.health == Health::Ready;
+            let request = match controller.workspace.view {
+                View::Queue => queue(ui, controller, ready),
+                View::Analysis => controller.workspace.analysis.show(
                     ui,
-                    "Remote queue",
-                    &format!("{status} · {} pending · {} total", view.pending, view.total),
-                );
-                let browser = super::browser::Browser::default();
-                if secondary(
-                    ui,
-                    controller.allows(&browser.browse(0)),
-                    "Add from server…",
-                    "Choose a server file or folder and its output folder",
-                )
-                .clicked()
-                {
-                    request = Some(browser.browse(0));
-                    return;
-                }
-                if view.session == Session::Idle {
-                    let enabled = controller.allows(&Request::Start);
-                    let hint = keys::hint(ui, keys::START, "Process pending files on the server");
-                    if primary(ui, enabled, "Start queue", &hint).clicked()
-                        || (enabled && keys::pressed(ui, keys::START))
-                    {
-                        request = Some(Request::Start);
+                    ready,
+                    controller.page.tools != Tools::Missing,
+                    &mut controller.browser,
+                ),
+                View::History => {
+                    if controller.workspace.history.show(ui, ready) {
+                        controller.workspace.refresh = true;
+                        ui.ctx().request_repaint();
                     }
-                } else if view.session == Session::Running
-                    && secondary(
-                        ui,
-                        controller.allows(&Request::Drain),
-                        DRAIN_LABEL,
-                        DRAIN_HINT,
-                    )
-                    .clicked()
-                {
-                    request = Some(Request::Drain);
+                    None
                 }
-            });
-            let message = match view.health {
-                Health::Starting => Some("Starting the server engine…"),
-                Health::Reconnecting => Some("Restoring the server queue…"),
-                Health::Unavailable | Health::Degraded => {
-                    Some("Check the engine on the server. Queue controls are unavailable.")
-                }
-                Health::Ready => match view.tools {
-                    Tools::Missing => Some("Install or configure the media tools on the server."),
-                    Tools::Failed => Some(
-                        "Server media tool verification failed. Check the tools before restarting.",
-                    ),
-                    _ => None,
-                },
+                View::Statistics => controller.workspace.statistics(ui, ready),
+                View::Settings => controller.workspace.settings(ui, ready),
             };
-            if let Some(message) = message {
-                ui.colored_label(colors.warning, message);
-            }
-            progress::show(ui, &view.active, "Server");
-            if view.total == 0 {
-                ui.label("Choose Add from server to queue a video or folder.");
-            } else {
-                if view.total > PAGE_SIZE || view.offset > 0 {
-                    ui.horizontal(|ui| {
-                        let end = view.offset.saturating_add(PAGE_SIZE).min(view.total);
-                        if secondary(
-                            ui,
-                            controller.available() && view.offset > 0,
-                            "Previous",
-                            "Show the previous page",
-                        )
-                        .clicked()
-                        {
-                            request = Some(Request::View {
-                                offset: view.offset.saturating_sub(PAGE_SIZE),
-                            });
-                        }
-                        ui.label(format!(
-                            "{}–{end} of {}",
-                            view.offset.saturating_add(1),
-                            view.total
-                        ));
-                        if secondary(
-                            ui,
-                            controller.available() && end < view.total,
-                            "Next",
-                            "Show the next page",
-                        )
-                        .clicked()
-                        {
-                            request = Some(Request::View { offset: end });
-                        }
-                    });
-                }
-                let columns = rows::columns();
-                table(ui, Table::new(&mut self.table, &columns))
-                    .id_salt("remote-queue")
-                    .accessibility_label("Conversion queue")
-                    .max_height(ui.available_height())
-                    .show(ui, &mut Rows::Remote(view));
-            }
-            if let Some(action) = request {
-                if matches!(action, Request::Browse { .. }) {
-                    controller.browser = Some(super::browser::Browser::default());
-                }
+            if let Some(browser) = &controller.browser {
+                controller.submit(ui.ctx(), browser.browse(0));
+            } else if let Some(action) = request {
                 controller.submit(ui.ctx(), action);
             }
         });
     }
+}
+
+fn queue(ui: &mut egui::Ui, controller: &mut Controller, ready: bool) -> Option<Request> {
+    let colors = palette(ui);
+    let can_start = ready && controller.allows(&Request::Start);
+    let can_drain = ready && controller.allows(&Request::Drain);
+    let view = &controller.page;
+    let mut request = None;
+    let status = match view.session {
+        Session::Idle => "Idle",
+        Session::Running => "Running",
+        Session::Draining => DRAIN_STATUS,
+        Session::Stopping => "Stopping",
+    };
+    ui.horizontal_wrapped(|ui| {
+        section(
+            ui,
+            "Remote queue",
+            &format!("{status} · {} pending · {} total", view.pending, view.total),
+        );
+        let browser = super::browser::Browser::default();
+        if secondary(
+            ui,
+            ready,
+            "Add from server…",
+            "Choose a server file or folder and its output folder",
+        )
+        .clicked()
+        {
+            controller.browser = Some(browser);
+            return;
+        }
+        if view.session == Session::Idle {
+            let enabled = can_start;
+            let hint = keys::hint(ui, keys::START, "Process pending files on the server");
+            if primary(ui, enabled, "Start queue", &hint).clicked()
+                || (enabled && keys::pressed(ui, keys::START))
+            {
+                request = Some(Request::Start);
+            }
+        } else if view.session == Session::Running
+            && secondary(ui, can_drain, DRAIN_LABEL, DRAIN_HINT).clicked()
+        {
+            request = Some(Request::Drain);
+        }
+    });
+    let message = match view.health {
+        Health::Starting => Some("Starting the server engine…"),
+        Health::Reconnecting => Some("Restoring the server queue…"),
+        Health::Unavailable | Health::Degraded => {
+            Some("Check the engine on the server. Queue controls are unavailable.")
+        }
+        Health::Ready => match view.tools {
+            Tools::Missing => Some("Install or configure the media tools on the server."),
+            Tools::Failed => {
+                Some("Server media tool verification failed. Check the tools before restarting.")
+            }
+            _ => None,
+        },
+    };
+    if let Some(message) = message {
+        ui.colored_label(colors.warning, message);
+    }
+    progress::show(ui, &view.active, "Server");
+    if view.total == 0 {
+        ui.label("Choose Add from server to queue a video or folder.");
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            if let Some(offset) = paging(ui, view.offset, view.total, ready) {
+                request = Some(Request::View { offset });
+            }
+            if let Some(edit) = queue_edit(ui, &mut controller.workspace, view, ready) {
+                request = Some(Request::Edit(edit));
+            }
+        });
+        let columns = rows::columns();
+        let response = table(ui, Table::new(&mut controller.workspace.queue, &columns))
+            .id_salt("remote-queue")
+            .accessibility_label("Conversion queue")
+            .max_height(ui.available_height())
+            .show(ui, &mut Rows::Remote(view));
+        controller.workspace.queue_id = Some(response.response.id);
+    }
+    request
+}
+
+pub(super) fn paging(ui: &mut egui::Ui, offset: u64, total: u64, ready: bool) -> Option<u64> {
+    if total <= PAGE_SIZE && offset == 0 {
+        return None;
+    }
+    let mut page = None;
+    let end = offset.saturating_add(PAGE_SIZE).min(total);
+    if secondary(
+        ui,
+        ready && offset > 0,
+        "Previous",
+        "Show the previous page",
+    )
+    .clicked()
+    {
+        page = Some(offset.saturating_sub(PAGE_SIZE));
+    }
+    ui.label(format!(
+        "{}–{end} of {total}",
+        offset.saturating_add(1).min(total)
+    ));
+    if secondary(ui, ready && end < total, "Next", "Show the next page").clicked() {
+        page = Some(end);
+    }
+    page
+}
+
+fn queue_edit(
+    ui: &mut egui::Ui,
+    workspace: &mut super::Workspace,
+    view: &crfty_network::wire::QueueView,
+    ready: bool,
+) -> Option<QueueEdit> {
+    if workspace.confirm_clear {
+        ui.label("Remove all completed jobs from the server queue?");
+        if secondary(ui, true, "Cancel", "Keep completed jobs").clicked() {
+            workspace.confirm_clear = false;
+        }
+        if secondary(
+            ui,
+            ready,
+            "Clear completed",
+            "Leave History and media files untouched",
+        )
+        .clicked()
+        {
+            workspace.confirm_clear = false;
+            return Some(QueueEdit::ClearCompleted);
+        }
+        return None;
+    }
+    if secondary(
+        ui,
+        ready && view.total > view.pending.saturating_add(view.active.len() as u64),
+        "Clear completed…",
+        "Remove completed items from all pages of the queue",
+    )
+    .clicked()
+    {
+        workspace.confirm_clear = true;
+    }
+    let id = workspace.queue.selection.cursor()?;
+    let row = view.rows.iter().find(|row| row.id == id)?;
+    if let Some(run) = row.blocked_by {
+        ui.colored_label(
+            palette(ui).warning,
+            format!(
+                "Before retrying, confirm on the server that worker run {} has stopped.",
+                run.0
+            ),
+        );
+    }
+    let focused = workspace
+        .queue_id
+        .is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
+    if row.status == Status::Active {
+        return None;
+    }
+    if secondary(
+        ui,
+        ready,
+        "Remove selected",
+        &keys::hint(ui, keys::REMOVE, "Remove this item from the server queue"),
+    )
+    .clicked()
+        || (focused && ready && keys::pressed(ui, keys::REMOVE))
+    {
+        return Some(QueueEdit::Remove { id });
+    }
+    if row.status == Status::Queued {
+        for (label, key, up) in [
+            ("Move up", keys::UP, true),
+            ("Move down", keys::DOWN, false),
+        ] {
+            if secondary(
+                ui,
+                ready,
+                label,
+                &keys::hint(ui, key, "Reorder this pending job"),
+            )
+            .clicked()
+                || (focused && ready && keys::pressed(ui, key))
+            {
+                return Some(QueueEdit::Move { id, up });
+            }
+        }
+        let (operation, label) = match row.operation {
+            Operation::Convert => (Operation::Analyze, "Change to Analyze"),
+            Operation::Analyze => (Operation::Convert, "Change to Convert"),
+        };
+        if secondary(
+            ui,
+            ready && view.session == Session::Idle,
+            label,
+            "Change this job while idle. Conversion requires a server output folder.",
+        )
+        .clicked()
+        {
+            return Some(QueueEdit::Operation { id, operation });
+        }
+    } else if secondary(ui, ready, "Retry", "Queue another attempt for this file").clicked() {
+        return Some(QueueEdit::Retry { id });
+    }
+    None
 }
 
 impl eframe::App for Window {

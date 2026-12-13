@@ -33,7 +33,7 @@ fn collect_stat_facts(observations: &[crate::NativeObservation]) -> Vec<crate::S
 }
 
 /// Average and range of one aggregated value; absent when no samples exist.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ValueSpread {
     pub average: f64,
     pub minimum: f64,
@@ -41,13 +41,13 @@ pub struct ValueSpread {
     pub count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct QualitySpread {
     pub metric: QualityMetric,
     pub spread: ValueSpread,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CodecCount {
     pub codec: VideoCodec,
     pub count: u32,
@@ -56,7 +56,7 @@ pub struct CodecCount {
 /// One point of the cumulative output-size reduction series: a local
 /// calendar day (days since the Unix epoch in the requester's timezone) and
 /// the running total through that day. The series can dip when an output grew.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CumulativeReductionPoint {
     pub epoch_day: i64,
     pub cumulative_reduction_bytes: i64,
@@ -65,7 +65,7 @@ pub struct CumulativeReductionPoint {
 /// The exhaustive Statistics answer. Conversion output-size reduction, VMAF,
 /// CRF, and time aggregates cover qualified converted facts only; remux facts are
 /// counted and summed separately and never blend into conversion aggregates.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StatisticsPayload {
     /// The requester-supplied offset the calendar bucketing used.
     pub utc_offset_minutes: i32,

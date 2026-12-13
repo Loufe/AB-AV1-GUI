@@ -23,7 +23,7 @@ To bring over V2 records, follow the [History import guide](docs/HISTORY_IMPORT.
 
 ## Remote control
 
-Use [remote control](docs/REMOTE.md) to browse Linux libraries, queue videos and monitor conversions from a desktop without a mounted share or local media tools.
+Use [remote control](docs/REMOTE.md) to scan Linux libraries, queue analysis and conversion, edit the queue, review History and Statistics, and change server settings. The desktop needs no mounted share or media tools. The Linux host runs all conversions. Connecting a desktop does not contribute its CPU.
 
 ## Run a saved queue on Linux
 

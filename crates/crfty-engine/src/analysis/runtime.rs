@@ -37,6 +37,31 @@ impl AnalysisGenerationRegistry {
         }
     }
 
+    pub(crate) fn queue_files(
+        &self,
+        selection: &AnalysisSelection,
+    ) -> Vec<crfty_core::AnalysisQueueFile> {
+        let selected = match selection {
+            AnalysisSelection::AllFiles => None,
+            AnalysisSelection::Selected { row_ids } => {
+                Some(row_ids.iter().copied().collect::<BTreeSet<_>>())
+            }
+        };
+        self.rows
+            .iter()
+            .filter(|(id, row)| {
+                row.kind == NativeEntryKind::File
+                    && selected.as_ref().is_none_or(|ids| ids.contains(id))
+            })
+            .map(|(id, row)| crfty_core::AnalysisQueueFile {
+                row_id: *id,
+                input: row.path.clone(),
+                source_root: row.source_root.clone(),
+                destination: None,
+            })
+            .collect()
+    }
+
     pub(crate) fn insert(
         &mut self,
         path: PathBuf,
@@ -105,6 +130,23 @@ pub(crate) struct AnalysisRuntime {
 }
 
 impl AnalysisRuntime {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn selected_files(
+        &self,
+        generation: AnalysisGenerationId,
+        selection: &AnalysisSelection,
+    ) -> Result<Vec<crfty_core::AnalysisQueueFile>, AnalysisError> {
+        let registry = lock(&self.control.state)
+            .current_registry
+            .clone()
+            .ok_or_else(|| AnalysisError::Rejected("no Analysis generation exists".into()))?;
+        let registry = lock(&registry);
+        if registry.generation != generation {
+            return Err(AnalysisError::Rejected("stale Analysis generation".into()));
+        }
+        Ok(registry.queue_files(selection))
+    }
+
     pub(crate) fn enqueue(
         &self,
         request: crfty_core::AnalysisQueueRequest,
@@ -130,6 +172,8 @@ impl AnalysisRuntime {
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::RequiresLocal
+            | Reply::SourceHeld { .. }
             | Reply::ContentBusy
             | Reply::ContinueSession
             | Reply::Statistics(_) => Err(AnalysisError::UnexpectedReply),
@@ -193,6 +237,8 @@ impl AnalysisRuntime {
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::RequiresLocal
+            | Reply::SourceHeld { .. }
             | Reply::ContentBusy
             | Reply::ContinueSession
             | Reply::Statistics(_) => {
@@ -202,6 +248,8 @@ impl AnalysisRuntime {
 
         let registry = Arc::new(Mutex::new(AnalysisGenerationRegistry::new(generation)));
         let request = DiscoveryRequest {
+            #[cfg(target_os = "linux")]
+            libraries: self.commands.libraries.clone(),
             generation,
             roots,
             extensions,
@@ -343,6 +391,8 @@ impl AnalysisRuntime {
             | Reply::BasicScan(_)
             | Reply::Reserved(_)
             | Reply::Claimed(_)
+            | Reply::RequiresLocal
+            | Reply::SourceHeld { .. }
             | Reply::ContentBusy
             | Reply::ContinueSession
             | Reply::Statistics(_) => Err(AnalysisError::UnexpectedReply),

@@ -62,12 +62,22 @@ pub struct ObservationPaths {
     pub output: Option<PathBuf>,
 }
 
+/// A slot is scoped to a worker registration. Its number does not identify
+/// the same machine across restarts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteExecution {
+    pub slot: crate::ExecutionSlotId,
+    pub platform: crate::WorkerPlatform,
+}
+
 /// One terminal run. Skipped work and reservation-only failures decide
 /// nothing and produce no observation; their reasons stay on the queue item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeObservation {
     pub run_id: RunId,
+    pub remote: Option<RemoteExecution>,
     pub operation: Operation,
     /// Whether the application deliberately throttled this run.
     pub throttled: bool,
@@ -453,6 +463,17 @@ impl NativeObservation {
     /// from folded state satisfies this; deserialized fixtures prove which
     /// shapes the contract rejects.
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(remote) = self.remote
+            && (!remote.slot.is_remote()
+                || self.source.is_none()
+                || self.operation != Operation::Convert
+                || matches!(
+                    self.outcome,
+                    ObservedOutcome::Analyzed { .. } | ObservedOutcome::Remuxed { .. }
+                ))
+        {
+            return Err("remote evidence requires an observed encode on a worker slot");
+        }
         match &self.outcome {
             ObservedOutcome::Analyzed { search } => search.analysis.validate_consistent(),
             ObservedOutcome::Converted { search, encode } => {
@@ -464,6 +485,10 @@ impl NativeObservation {
                 }
                 Ok(())
             }
+            ObservedOutcome::Failed {
+                kind: crate::FailureKind::RemoteUnsettled { .. },
+                ..
+            } => Err("a remote hold blocks preparation before a run exists"),
             ObservedOutcome::Failed {
                 kind,
                 unqualified_search,
@@ -688,7 +713,7 @@ fn matched(assessment: Option<SourceAssessment>) -> Option<()> {
 
 /// Terminal run outcomes counted across every conversion run, independent of
 /// the per-content current verdicts.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct RunTotals {
     pub analyzed: u32,
     pub converted: u32,
@@ -867,6 +892,10 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
     let profile = &run.spec.execution.profile;
     Some(NativeObservation {
         run_id: run.spec.run_id,
+        remote: run.spec.remote_platform.map(|platform| RemoteExecution {
+            slot: run.spec.slot,
+            platform,
+        }),
         operation: run.spec.operation,
         // The current engine never deliberately throttles a run.
         throttled: false,

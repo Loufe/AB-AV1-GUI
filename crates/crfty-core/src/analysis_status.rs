@@ -22,7 +22,7 @@ use crate::{
 pub const ANALYSIS_REFRESH_BATCH_ROWS: usize = 128;
 
 /// What the current facts, tools, and settings let a claim do with the file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnalysisRowStatus {
     pub applicable: ApplicableLevel,
     pub historical: HistoricalLevel,
@@ -33,7 +33,7 @@ pub struct AnalysisRowStatus {
 /// The highest tier a claim would reuse right now. A row that carries no
 /// status is merely discovered; every observed row stands at least at
 /// `Scanned`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ApplicableLevel {
     Scanned { reuse: ReuseStanding },
     Analyzed { prediction: SearchPrediction },
@@ -41,7 +41,7 @@ pub enum ApplicableLevel {
 }
 
 /// Why a scanned row has no reusable analysis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReuseStanding {
     /// No native search has ever been recorded for this content.
     Unanalyzed,
@@ -55,7 +55,9 @@ pub enum ReuseStanding {
 
 /// The highest tier the content is known to have reached, from native
 /// searches and verdicts. Never below `applicable`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum HistoricalLevel {
     Scanned,
     Analyzed,
@@ -64,7 +66,7 @@ pub enum HistoricalLevel {
 
 /// ab-av1's prediction from the search a claim would reuse. Distinct from a
 /// measured conversion summary: nothing here has happened yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SearchPrediction {
     /// The metric of `score` and both targets.
     pub metric: QualityMetric,
@@ -95,7 +97,7 @@ impl SearchPrediction {
 
 /// The measured summary of the conversion that decided the content. A
 /// crash-recovered verdict may be missing measurements.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ConversionSummary {
     Encoded {
         input_size: Option<u64>,
@@ -169,7 +171,7 @@ impl ConversionSummary {
 
 /// What a claim for one operation would do with the file, before any
 /// filesystem check the engine performs at claim time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RowEligibility {
     Eligible,
     Remux,

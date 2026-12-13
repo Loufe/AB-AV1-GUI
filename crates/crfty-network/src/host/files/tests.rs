@@ -213,3 +213,5 @@ fn recheck_roles_permissions_and_swapped_directories_before_submission() -> Test
     owner.shutdown()?;
     Ok(())
 }
+
+mod workflows;

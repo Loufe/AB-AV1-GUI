@@ -1,19 +1,49 @@
 //! Names are display text. Only the host can interpret a selection.
-use crfty_network::wire::{Entry, Listing, PAGE_SIZE, Request, Role};
+use crfty_core::Operation;
+use crfty_network::wire::{Entry, Listing, PAGE_SIZE, Request, Role, Selection};
 use eframe::egui;
 
 use crate::ui::{primary, secondary, section};
 
 #[derive(Default)]
+enum Purpose {
+    #[default]
+    Add,
+    Discover,
+    Convert {
+        generation: String,
+        selection: Selection,
+    },
+}
+
+#[derive(Default)]
 pub(super) struct Browser {
+    purpose: Purpose,
     source: Option<Entry>,
     folders: Vec<Entry>,
     listing: Option<Listing>,
 }
 
 impl Browser {
+    pub(super) fn discover() -> Self {
+        Self {
+            purpose: Purpose::Discover,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn convert(generation: String, selection: Selection) -> Self {
+        Self {
+            purpose: Purpose::Convert {
+                generation,
+                selection,
+            },
+            ..Self::default()
+        }
+    }
+
     fn role(&self) -> Role {
-        if self.source.is_some() {
+        if self.source.is_some() || matches!(self.purpose, Purpose::Convert { .. }) {
             Role::Output
         } else {
             Role::Input
@@ -33,6 +63,21 @@ impl Browser {
     }
 
     fn choose(&mut self, entry: Entry) -> Request {
+        match &self.purpose {
+            Purpose::Discover => return Request::Discover { source: entry.id },
+            Purpose::Convert {
+                generation,
+                selection,
+            } => {
+                return Request::Enqueue {
+                    generation: generation.clone(),
+                    selection: selection.clone(),
+                    operation: Operation::Convert,
+                    destination: Some(entry.id),
+                };
+            }
+            Purpose::Add => {}
+        }
         if let Some(source) = &self.source {
             return Request::Add {
                 source: source.id.clone(),
@@ -47,19 +92,28 @@ impl Browser {
     pub(super) fn show(&mut self, ui: &mut egui::Ui) -> Option<Request> {
         let mut request = None;
         ui.horizontal_wrapped(|ui| {
-            if self.source.is_some() {
+            if self.role() == Role::Output {
                 section(
                     ui,
                     "Choose output folder",
                     "Existing outputs will be skipped",
                 );
-                if secondary(ui, true, "Change input", "Choose another file or folder").clicked() {
+                if self.source.is_some()
+                    && secondary(ui, true, "Change input", "Choose another file or folder")
+                        .clicked()
+                {
                     *self = Self::default();
                     request = Some(self.browse(0));
                 }
                 if let Some(source) = &self.source {
                     ui.add(egui::Label::new(format!("Input · {}", source.name)).truncate());
                 }
+            } else if matches!(self.purpose, Purpose::Discover) {
+                section(
+                    ui,
+                    "Choose a server folder",
+                    "Discovery replaces the current Analysis list.",
+                );
             } else {
                 section(
                     ui,
@@ -81,7 +135,7 @@ impl Browser {
                     self.folders.pop();
                     request = Some(self.browse(0));
                 }
-                let (label, tip) = if self.source.is_some() {
+                let (label, tip) = if self.role() == Role::Output {
                     ("Add to queue", "Convert into this server folder")
                 } else {
                     (
@@ -105,13 +159,19 @@ impl Browser {
             ui.label("Waiting for the server…");
             return request;
         };
-        if listing.entries.is_empty() {
+        if listing.entries.is_empty()
+            || (matches!(self.purpose, Purpose::Discover)
+                && listing.entries.iter().all(|entry| !entry.directory))
+        {
             ui.label(match (self.folders.is_empty(), self.role()) {
                 (true, Role::Input) => {
                     "No input libraries available. Check libraries.json on the server."
                 }
                 (true, Role::Output) => {
                     "No output libraries available. Check libraries.json on the server."
+                }
+                (false, Role::Input) if matches!(self.purpose, Purpose::Discover) => {
+                    "No subfolders here. Choose this folder to discover videos."
                 }
                 (false, Role::Input) => "No files or folders here.",
                 (false, Role::Output) => "No subfolders here. You can use this folder.",
@@ -144,6 +204,10 @@ impl Browser {
             ))
             .show(ui, |ui| {
                 for entry in &listing.entries {
+                    if !entry.directory && matches!(self.purpose, Purpose::Discover) {
+                        continue;
+                    }
+
                     let kind = if entry.directory { "Folder" } else { "File" };
                     let label = format!("{kind} · {}", entry.name);
                     if ui
@@ -191,6 +255,28 @@ mod tests {
             total: 1,
             offset: 0,
         }
+    }
+
+    #[test]
+    fn discovery_and_conversion_bind_the_server_folder_and_original_selection() {
+        let mut discover = Browser::discover();
+        let source = entry("Films", "input", true);
+        assert_eq!(
+            discover.choose(source.clone()),
+            Request::Discover { source: source.id }
+        );
+        let selection = Selection::Rows(vec![7]);
+        let mut output = Browser::convert("host-2".into(), selection.clone());
+        let folder = entry("Results", "output", true);
+        assert_eq!(
+            output.choose(folder.clone()),
+            Request::Enqueue {
+                generation: "host-2".into(),
+                selection,
+                operation: Operation::Convert,
+                destination: Some(folder.id)
+            }
+        );
     }
 
     #[test]

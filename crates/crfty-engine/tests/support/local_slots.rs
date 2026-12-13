@@ -365,3 +365,166 @@ fn is_idle(event: &DriverEvent) -> bool {
         DriverEvent::Ephemeral(EphemeralDelta::SessionChanged(SessionState::Idle))
     )
 }
+
+fn interrupt_remote_encode(directory: &Path, input: &Path) -> TestResult<RunId> {
+    use crfty_core::{
+        Command, ExecutionSlotId, SystemCommand, ToolAvailability, ToolVerification, UnixMillis,
+        WorkerCommand,
+    };
+    use crfty_engine::driver::DriverHandle;
+
+    let ffprobe = copy_as_tool(directory, "ffprobe");
+    let observed =
+        MediaInspector::new(ffprobe.clone()).observe(input, &CancellationSource::new().token())?;
+    let config = config(directory, copy_as_tool(directory, "ffmpeg"), ffprobe);
+    let ToolsConfig::Fixed(tools) = config.tools else {
+        return Err("missing fixture tools".into());
+    };
+    let driver = DriverHandle::start(directory, config.config_path)?;
+    let submit = |command| driver.commands.submit(command);
+    assert_eq!(
+        submit(Command::System(SystemCommand::ToolsDiscovered {
+            availability: ToolAvailability::Located {
+                tools: tools.tools,
+                verification: ToolVerification::Verified {
+                    revisions: tools.revisions.clone(),
+                    hardware_decoders: tools.hardware_decoders.clone(),
+                }
+            },
+        }))?,
+        Reply::Accepted
+    );
+    let request = QueueAddRequest {
+        input: input.to_owned(),
+        path_hash: None,
+        identity: None,
+        timestamp_reliability: TimestampReliability::Unknown,
+        operation: Operation::Convert,
+        intent: AnalysisIntent::Refresh,
+        output_target: OutputTarget::SeparateFolder {
+            directory: directory.join("converted"),
+            source_root: None,
+        },
+        overwrite: OverwriteDecision::Deny,
+    };
+    assert!(matches!(
+        submit(Command::Queue(QueueCommand::AddMany {
+            requests: vec![request]
+        }))?,
+        Reply::QueueAdded(_)
+    ));
+    assert_eq!(
+        submit(Command::Session(SessionCommand::Start))?,
+        Reply::Accepted
+    );
+    let Reply::Reserved(Some(job)) = submit(Command::Worker(WorkerCommand::ReserveNext))? else {
+        return Err("no reservation".into());
+    };
+    let reply = submit(Command::Worker(WorkerCommand::PrepareRemote {
+        platform: crfty_core::WorkerPlatform {
+            os: crfty_core::WorkerOs::Windows,
+            architecture: crfty_core::WorkerArchitecture::X86_64,
+        },
+        slot: ExecutionSlotId::FIRST_REMOTE,
+        item_id: job.item_id,
+        claim_id: job.claim_id,
+        run_id: job.run_id,
+        observation: Box::new(observed),
+        revisions: tools.revisions,
+        hardware_decoders: tools.hardware_decoders,
+    }))?;
+    assert!(matches!(reply, Reply::Claimed(Some(_))), "{reply:?}");
+    assert_eq!(
+        submit(Command::Worker(WorkerCommand::Started {
+            item_id: job.item_id,
+            claim_id: job.claim_id,
+            run_id: job.run_id,
+            at: UnixMillis(1_000),
+        }))?,
+        Reply::Accepted
+    );
+    driver.shutdown()?;
+    Ok(job.run_id)
+}
+
+#[test]
+fn restart_blocks_remote_retry_and_hard_link_while_an_unrelated_local_job_runs() -> TestResult<()> {
+    use crfty_core::{FailureFacts, FailureKind, UnixMillis};
+    use crfty_engine::history_store::HistoryStore;
+
+    let _gate = ENGINE_TEST_GATE.lock()?;
+    let fixture = tempfile::tempdir()?;
+    let a = media(fixture.path(), "a.mkv", 5)?;
+    let alias = fixture.path().join("alias.mkv");
+    fs::hard_link(&a, &alias)?;
+    let b = media(fixture.path(), "b.mkv", 6)?;
+    let remote = interrupt_remote_encode(fixture.path(), &a)?;
+    let recovered = Trace::start(fixture.path())?;
+    assert_eq!(
+        recovered.item_state(QueueItemId(1)),
+        Some(&QueueItemState::Finished(ItemOutcome::Incomplete))
+    );
+    assert_eq!(recovered.state.remote_holds, [remote].into());
+    recovered.engine.shutdown()?;
+    let mut store = HistoryStore::open(fixture.path())?;
+    store.compact_operations(SessionState::Idle, UnixMillis(2_000))?;
+    store.scrub()?;
+    let recorded = store
+        .detail(&crfty_core::ObservationId::Native(remote))?
+        .ok_or("missing interrupted worker observation")?;
+    assert!(recorded.paths.is_none());
+    let crfty_core::Observation::Native(native) = recorded.observation else {
+        return Err("remote run has no native evidence".into());
+    };
+    assert_eq!(
+        native.remote,
+        Some(crfty_core::RemoteExecution {
+            slot: crfty_core::ExecutionSlotId::FIRST_REMOTE,
+            platform: crfty_core::WorkerPlatform {
+                os: crfty_core::WorkerOs::Windows,
+                architecture: crfty_core::WorkerArchitecture::X86_64,
+            },
+        })
+    );
+    drop(store);
+
+    let mut trace = Trace::start(fixture.path())?;
+    assert_eq!(trace.state.remote_holds, [remote].into());
+    assert_eq!(
+        trace.engine.commands.submit_queue(QueueCommand::Retry {
+            item_id: QueueItemId(1),
+            patch: None,
+        })?,
+        Reply::Accepted
+    );
+    trace.add(&[(&alias, Operation::Analyze), (&b, Operation::Analyze)])?;
+    trace.command(SessionCommand::Start)?;
+    let assigned = trace.prepared(&b)?;
+    assert_eq!(trace.finished(assigned.run_id)?, ItemOutcome::Analyzed);
+    trace.idle()?;
+    for id in [QueueItemId(1), QueueItemId(2)] {
+        assert!(matches!(trace.item_state(id),
+            Some(QueueItemState::Finished(ItemOutcome::Failed(FailureFacts {
+                kind: FailureKind::RemoteUnsettled { run_id }, ..
+            }))) if *run_id == remote));
+    }
+    assert_eq!(trace.state.conversion_runs.len(), 2);
+    trace.command(SessionCommand::ConfirmWorkerStopped { run_id: remote })?;
+    trace.engine.shutdown()?;
+
+    let mut trace = Trace::start(fixture.path())?;
+    assert!(trace.state.remote_holds.is_empty());
+    assert_eq!(
+        trace.engine.commands.submit_queue(QueueCommand::Retry {
+            item_id: QueueItemId(2),
+            patch: None,
+        })?,
+        Reply::Accepted
+    );
+    trace.command(SessionCommand::Start)?;
+    let assigned = trace.prepared(&alias)?;
+    assert_eq!(trace.finished(assigned.run_id)?, ItemOutcome::Analyzed);
+    trace.idle()?;
+    trace.engine.shutdown()?;
+    Ok(())
+}

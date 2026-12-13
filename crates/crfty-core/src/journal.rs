@@ -6,7 +6,7 @@ use crate::{
     output::validate_output_delta, state::runtime_pair_matches,
 };
 
-pub const JOURNAL_SCHEMA_VERSION: u32 = 27;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 28;
 
 /// Compaction fires at an idle writer barrier when the journal is both large
 /// in absolute terms and dominated by dead upserts. The floor keeps
@@ -285,6 +285,18 @@ pub fn replay(bytes: &[u8]) -> JournalReplay {
 fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
     state.validate_runtime_ids()?;
     validate_retained_queue(state)?;
+    for id in &state.remote_holds {
+        let run = state
+            .conversion_runs
+            .get(id)
+            .ok_or("remote hold has no run")?;
+        if !run.spec.slot.is_remote() || state.held_source(&run.spec).is_some() {
+            return Err("remote hold has no exclusive remote source");
+        }
+        if let Some(outcome) = &run.outcome {
+            crate::reducer::validate_remote_outcome(state, *id, outcome)?;
+        }
+    }
     for (path, binding) in &state.paths {
         binding.validate(path)?;
         let record = state
@@ -330,6 +342,14 @@ fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
             .conversion_runs
             .get(run_id)
             .ok_or("snapshot output has no run")?;
+        if state.remote_holds.contains(run_id)
+            && matches!(
+                output.state,
+                crate::OutputState::Ready { .. } | crate::OutputState::Committed { .. }
+            )
+        {
+            return Err("snapshot has publishable output before remote settlement");
+        }
         output.validate_run(run)?;
         output.validate_retained_state()?;
     }
@@ -397,6 +417,9 @@ fn validate_retained_queue(state: &DurableState) -> Result<(), &'static str> {
                     || started != run.started_at.is_some()
                 {
                     return Err("snapshot active run disagrees with its queue item");
+                }
+                if state.held_source(&run.spec).is_some() {
+                    return Err("snapshot assignment conflicts with an unsettled remote process");
                 }
                 for other in &assignments {
                     run.spec.validate_distinct_assignment(other)?;
@@ -532,7 +555,15 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
                 )?;
             }
         }
+        DurableDelta::RemoteSettled { run_id } => {
+            if !state.remote_holds.contains(run_id) {
+                return Err("no remote process awaiting settlement for this run");
+            }
+        }
         DurableDelta::ItemPrepared { spec } => {
+            if state.held_source(spec).is_some() {
+                return Err("assignment conflicts with an unsettled remote process");
+            }
             spec.validate_prepared(spec.run_id)?;
             for id in state.active_run_ids() {
                 if let Some(run) = state.conversion_runs.get(&id) {

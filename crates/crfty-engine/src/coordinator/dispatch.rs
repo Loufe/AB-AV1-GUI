@@ -176,22 +176,10 @@ impl<'a> Dispatcher<'a> {
             ..
         } = *reserved;
         let commands = self.commands;
-        let abandon = |disposition| {
-            require_accepted(
-                "abandon reservation",
-                commands.submit(Command::Worker(WorkerCommand::AbandonReservation {
-                    item_id,
-                    claim_id,
-                    run_id,
-                    at: now_millis(),
-                    disposition,
-                })),
-            )
-        };
         let run = self.cancellation.begin_run(run_id);
         loop {
             if run.probes().is_cancelled() {
-                abandon(ReservationDisposition::Stopped)?;
+                abandon(commands, reserved, ReservationDisposition::Stopped)?;
                 return Ok(None);
             }
             if self.cancellation.stopping() {
@@ -210,10 +198,14 @@ impl<'a> Dispatcher<'a> {
                 Ok(input) => input,
                 Err(error) => {
                     tracing::warn!(%error, "Could not authorize server library paths");
-                    abandon(ReservationDisposition::Failed(FailureFacts::new(
-                        FailureKind::OutputPrepare,
-                        "Check the server library paths and permissions.",
-                    )))?;
+                    abandon(
+                        commands,
+                        reserved,
+                        ReservationDisposition::Failed(FailureFacts::new(
+                            FailureKind::OutputPrepare,
+                            "Check the server library paths and permissions.",
+                        )),
+                    )?;
                     return Ok(None);
                 }
             };
@@ -238,16 +230,17 @@ impl<'a> Dispatcher<'a> {
                 .as_ref()
                 .map(|observed| observed.metadata.duration_ms)
                 .filter(|duration| *duration > 0);
-            let reply = self
-                .commands
-                .submit(Command::Worker(WorkerCommand::PrepareReserved {
+            let reply = commands.admit(
+                reserved,
+                WorkerCommand::PrepareReserved {
                     slot,
                     item_id,
                     claim_id,
                     run_id,
                     observation,
-                }));
-            if matches!(reply, Ok(Reply::ContentBusy)) {
+                },
+            )?;
+            if matches!(reply, Reply::ContentBusy) {
                 drop(input);
                 if self.busy.is_empty() {
                     return Err("content conflict without an assigned run".into());
@@ -257,25 +250,9 @@ impl<'a> Dispatcher<'a> {
                 }
                 continue;
             }
-            let Some(job) = prepared_job(reply, |reason| {
-                abandon(ReservationDisposition::Failed(FailureFacts::new(
-                    FailureKind::Internal,
-                    reason,
-                )))
-            })?
-            else {
+            let Reply::Claimed(Some(job)) = reply else {
                 return Ok(None);
             };
-            require_accepted(
-                "mark worker item started",
-                self.commands
-                    .submit(Command::Worker(WorkerCommand::Started {
-                        item_id,
-                        claim_id,
-                        run_id,
-                        at: now_millis(),
-                    })),
-            )?;
             return Ok(Some(Assignment {
                 job,
                 input,
@@ -283,5 +260,71 @@ impl<'a> Dispatcher<'a> {
                 run,
             }));
         }
+    }
+}
+
+fn abandon(
+    commands: &CommandSender,
+    job: &ReservedJob,
+    disposition: ReservationDisposition,
+) -> Result<(), String> {
+    require_accepted(
+        "abandon reservation",
+        commands.submit(Command::Worker(WorkerCommand::AbandonReservation {
+            item_id: job.item_id,
+            claim_id: job.claim_id,
+            run_id: job.run_id,
+            at: now_millis(),
+            disposition,
+        })),
+    )
+}
+
+impl CommandSender {
+    /// Both slot types cross the same durability boundary. Never expose an
+    /// attempt before the writer has committed its assignment and start.
+    pub(crate) fn admit(
+        &self,
+        reserved: &ReservedJob,
+        preparation: WorkerCommand,
+    ) -> Result<Reply, String> {
+        let reply = self.submit(Command::Worker(preparation));
+        match reply {
+            Ok(reply @ (Reply::ContentBusy | Reply::RequiresLocal)) => return Ok(reply),
+            Ok(Reply::SourceHeld { run_id }) => {
+                abandon(
+                    self,
+                    reserved,
+                    ReservationDisposition::Failed(FailureFacts::new(
+                        FailureKind::RemoteUnsettled { run_id },
+                        format!(
+                            "Confirm the worker for run {} has stopped before retrying.",
+                            run_id.0
+                        ),
+                    )),
+                )?;
+                return Ok(Reply::Claimed(None));
+            }
+            _ => {}
+        }
+        let job = prepared_job(reply, |reason| {
+            abandon(
+                self,
+                reserved,
+                ReservationDisposition::Failed(FailureFacts::new(FailureKind::Internal, reason)),
+            )
+        })?;
+        if let Some(claim) = &job {
+            require_accepted(
+                "mark worker item started",
+                self.submit(Command::Worker(WorkerCommand::Started {
+                    item_id: claim.spec.item_id,
+                    claim_id: claim.spec.claim_id,
+                    run_id: claim.spec.run_id,
+                    at: now_millis(),
+                })),
+            )?;
+        }
+        Ok(Reply::Claimed(job))
     }
 }

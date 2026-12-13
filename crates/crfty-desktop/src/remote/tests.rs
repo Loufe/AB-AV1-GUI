@@ -11,6 +11,7 @@ fn page() -> QueueView {
         total: 1,
         pending: 1,
         rows: vec![QueueRow {
+            blocked_by: None,
             id: 12,
             name: "Episode 01.mkv".into(),
             operation: Operation::Convert,
@@ -28,6 +29,7 @@ fn controller() -> Result<Controller, String> {
         client: Arc::new(Client::new(Profile::new(1, "a".repeat(64))?)?),
         page: page(),
         task: None,
+        workspace: Workspace::default(),
         browser: None,
         refresh_at: None,
         disconnected: None,
@@ -158,4 +160,272 @@ fn only_complete_adds_report_success() {
         assert!(update.notice.is_some());
         assert_eq!(matches!(update.notice, Some(Notice::Success(_))), success);
     }
+}
+
+fn analysis_page(generation: &str) -> crfty_network::wire::AnalysisPage {
+    use crfty_core::{
+        AnalysisActivity, AnalysisDisplayText, AnalysisFileScan, AnalysisRow, AnalysisRowEntry,
+        AnalysisRowId,
+    };
+    let display = |text: &str| AnalysisDisplayText {
+        text: text.into(),
+        lossy: false,
+    };
+    crfty_network::wire::AnalysisPage {
+        generation: generation.into(),
+        activity: AnalysisActivity::Discovered,
+        total: 1,
+        offset: 0,
+        unreadable_folders: 0,
+        rows: vec![AnalysisRow {
+            id: AnalysisRowId(12),
+            parent: None,
+            entry: AnalysisRowEntry::File {
+                scan: AnalysisFileScan::Discovered,
+            },
+            display_name: display("Clip: 01?.mkv"),
+            display_path: display("Films/Clip: 01?.mkv"),
+        }],
+    }
+}
+
+#[test]
+fn remote_analysis_preserves_selection_only_within_its_generation() -> Result<(), String> {
+    use crfty_network::wire::Selection;
+
+    let mut analysis = analysis::Analysis::default();
+    analysis.receive(Some(analysis_page("server-1")));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(780., 520.))
+        .build_ui_state(
+            |ui,
+             (analysis, action, browser): &mut (
+                analysis::Analysis,
+                Option<Request>,
+                Option<browser::Browser>,
+            )| {
+                if let Some(request) = analysis.show(ui, true, true, browser) {
+                    *action = Some(request);
+                }
+            },
+            (analysis, None, None),
+        );
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::Role::Row, "Clip: 01?.mkv, Discovered, —")
+        .click();
+    harness.run();
+    harness.get_by_label("Scan selected (1)").click();
+    harness.run();
+    assert_eq!(
+        harness.state_mut().1.take(),
+        Some(Request::BasicScan {
+            generation: "server-1".into(),
+            selection: Selection::Rows(vec![12])
+        })
+    );
+    harness
+        .state_mut()
+        .0
+        .receive(Some(analysis_page("server-1")));
+    harness.run();
+    harness.get_by_label("Analyze selected (1)").click();
+    harness.run();
+    assert_eq!(
+        harness.state_mut().1.take(),
+        Some(Request::Enqueue {
+            generation: "server-1".into(),
+            selection: Selection::Rows(vec![12]),
+            destination: None,
+            operation: Operation::Analyze
+        })
+    );
+    harness.get_by_label("Convert selected (1)").click();
+    harness.run();
+    assert_eq!(
+        harness
+            .state_mut()
+            .2
+            .take()
+            .ok_or("missing destination browser")?
+            .browse(0),
+        Request::Browse {
+            role: crfty_network::wire::Role::Output,
+            directory: None,
+            offset: 0
+        }
+    );
+    harness
+        .state_mut()
+        .0
+        .receive(Some(analysis_page("server-2")));
+    harness.run();
+    harness.get_by_label("Scan all (1)");
+    assert!(harness.query_by_label("Analyze selected (1)").is_none());
+    Ok(())
+}
+
+#[test]
+fn disconnect_requires_fresh_server_state_and_drops_expired_actions() -> Result<(), String> {
+    use crfty_network::wire::Selection;
+    let mut client = controller()?;
+    client.workspace.view = View::Analysis;
+    client
+        .workspace
+        .analysis
+        .receive(Some(analysis_page("server-1")));
+    let old = Request::BasicScan {
+        generation: "server-1".into(),
+        selection: Selection::Rows(vec![12]),
+    };
+    assert!(client.allows(&old));
+    client.workspace.queue.selection.set([12]);
+    client.accept(Update {
+        page: Err(RequestError::Unavailable),
+        reply: Some((
+            Request::Analysis { offset: 0 },
+            Response::Analysis(Some(analysis_page("server-1"))),
+        )),
+        notice: None,
+    });
+    assert!(!client.allows(&old));
+    assert!(client.workspace.queue.selection.is_empty());
+    client.accept(exchange(Request::View { offset: 0 }, 0, |_| {
+        Ok(Response::View(page()))
+    }));
+    assert!(client.workspace.refresh);
+    assert_eq!(client.workspace.query(0), Request::Analysis { offset: 0 });
+    assert!(!client.allows(&old));
+    client
+        .workspace
+        .analysis
+        .receive(Some(analysis_page("new-server-1")));
+    assert!(!client.allows(&old));
+    Ok(())
+}
+
+#[test]
+fn history_reconnect_fetches_a_fresh_page_and_never_replays_a_queue_edit() -> Result<(), String> {
+    use crfty_network::wire::QueueEdit;
+    let mut client = controller()?;
+    let request = Request::Edit(QueueEdit::Retry { id: 12 });
+    let sent = RefCell::new(Vec::new());
+    let update = exchange(request.clone(), 0, |action| {
+        sent.borrow_mut().push(action);
+        Err(RequestError::Unavailable)
+    });
+    client.accept(update);
+    assert_eq!(sent.into_inner(), [request, Request::View { offset: 0 }]);
+    client.workspace.view = View::History;
+    client.accept(exchange(Request::View { offset: 0 }, 0, |_| {
+        Ok(Response::View(page()))
+    }));
+    assert!(client.workspace.refresh);
+    assert!(matches!(
+        client.workspace.query(0),
+        Request::History { cursor: None, .. }
+    ));
+    Ok(())
+}
+
+#[test]
+fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
+    use crfty_network::wire::{HistoryPage, ServerSettings};
+    for density in [Density::Compact, Density::Standard] {
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let mut client = controller()?;
+            client
+                .workspace
+                .analysis
+                .receive(Some(analysis_page("host-1")));
+            let settings = crfty_core::Settings::default();
+            client.workspace.receive(
+                Request::Settings,
+                Response::Settings(ServerSettings {
+                    scan_extensions: settings.scan_extensions,
+                    hardware_decode: settings.hardware_decode,
+                    privacy: settings.privacy,
+                }),
+            );
+            client.workspace.history.receive(HistoryPage {
+                entries: Vec::new(),
+                matched: 0,
+                next: None,
+                revision: 0,
+            });
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(780., 520.))
+                .build_ui_state(
+                    |ui, window: &mut Window| window.render(ui),
+                    Window::new(&egui::Context::default(), client),
+                );
+            harness.ctx.set_theme(theme);
+            density.apply(&harness.ctx);
+            let layouts = [
+                (780., 520., 1.),
+                (1280., 720., 1.),
+                (1920., 1080., 1.),
+                (3440., 1440., 1.),
+                (3840., 2160., 1.),
+                (1920., 1080., 2.),
+            ];
+            for (key, label) in [
+                (egui::Key::Num2, "Choose server folder…"),
+                (egui::Key::Num3, "Refresh History"),
+                (egui::Key::Num4, "Refresh statistics"),
+                (egui::Key::Num5, "Save changes"),
+                (egui::Key::Num1, "Start queue"),
+            ] {
+                harness.key_press_modifiers(egui::Modifiers::COMMAND, key);
+                for (width, height, scale) in layouts.into_iter().chain(layouts.into_iter().rev()) {
+                    harness
+                        .set_pixels_per_point(scale)
+                        .set_size(egui::vec2(width, height));
+                    harness.run_steps(2);
+                    let rect = harness.get_by_label(label).rect();
+                    assert!(
+                        rect.left() >= 0.
+                            && rect.right() <= width
+                            && rect.top() >= 0.
+                            && rect.bottom() <= height,
+                        "{label} {rect:?}"
+                    );
+                    for local in [
+                        "Open source",
+                        "Import V2 History…",
+                        "Browse…",
+                        "Choose folders…",
+                    ] {
+                        assert!(harness.query_by_label(local).is_none());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_terminal_between_history_and_queue_reads_refreshes_once() -> Result<(), String> {
+    use crfty_network::wire::HistoryPage;
+    let mut client = controller()?;
+    client.workspace.view = View::History;
+    let mut finished = page();
+    finished.pending = 0;
+    finished.rows.first_mut().ok_or("missing row")?.status = Status::Analyzed;
+    let send = |request| match request {
+        Request::History { .. } => Ok(Response::History(HistoryPage {
+            entries: Vec::new(),
+            matched: 0,
+            revision: 1,
+            next: None,
+        })),
+        Request::View { .. } => Ok(Response::View(finished.clone())),
+        _ => Err(RequestError::Incompatible),
+    };
+    client.accept(exchange(client.workspace.query(0), 0, send));
+    assert!(std::mem::take(&mut client.workspace.refresh));
+    client.accept(exchange(client.workspace.query(0), 0, send));
+    assert!(!client.workspace.refresh);
+    Ok(())
 }

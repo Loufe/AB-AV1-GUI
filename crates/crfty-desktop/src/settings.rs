@@ -207,30 +207,7 @@ impl SettingsView {
                     ui.add_enabled_ui(writable, |ui| {
                         let draft = &mut self.draft;
                         path_field(ui, actions, PathField::Logs, &mut draft.log_folder);
-                        setting(ui, "New logs", |ui, _| {
-                            ui.vertical(|ui| {
-                                ui.checkbox(
-                                    &mut draft.privacy.anonymize_logs,
-                                    "Mask recognized file paths",
-                                );
-                                ui.colored_label(
-                                    palette(ui).muted,
-                                    "Applies after saving. Unrecognized paths can remain in logs.",
-                                );
-                            });
-                        });
-                        setting(ui, "History", |ui, _| {
-                            ui.vertical(|ui| {
-                                ui.checkbox(
-                                    &mut draft.privacy.anonymize_history,
-                                    "Omit file paths from new History entries and imports",
-                                );
-                                ui.colored_label(
-                                    palette(ui).muted,
-                                    "Applies to future entries after saving.",
-                                );
-                            });
-                        });
+                        privacy_controls(ui, &mut draft.privacy);
                         ui.separator();
                         setting(ui, "Existing logs", |ui, _| {
                             if secondary(
@@ -405,8 +382,31 @@ fn open_link(
     }
 }
 
-fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settings) {
-    path_field(ui, actions, PathField::Input, &mut draft.last_input_folder);
+pub(crate) fn privacy_controls(ui: &mut egui::Ui, privacy: &mut crfty_core::PrivacySettings) {
+    setting(ui, "New logs", |ui, _| {
+        ui.vertical(|ui| {
+            ui.checkbox(&mut privacy.anonymize_logs, "Mask recognized file paths");
+            ui.colored_label(
+                palette(ui).muted,
+                "Applies after saving. Unrecognized paths can remain in logs.",
+            );
+        });
+    });
+    setting(ui, "History", |ui, _| {
+        ui.vertical(|ui| {
+            ui.checkbox(
+                &mut privacy.anonymize_history,
+                "Omit file paths from new History entries and imports",
+            );
+            ui.colored_label(palette(ui).muted, "Applies to future entries after saving.");
+        });
+    });
+}
+
+pub(crate) fn extension_controls(
+    ui: &mut egui::Ui,
+    extensions: &mut std::collections::BTreeSet<VideoExtension>,
+) {
     setting(ui, "Scan extensions", |ui, _| {
         for extension in [
             VideoExtension::Mp4,
@@ -414,19 +414,30 @@ fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settin
             VideoExtension::Avi,
             VideoExtension::Wmv,
         ] {
-            let mut enabled = draft.scan_extensions.contains(&extension);
+            let mut enabled = extensions.contains(&extension);
             if ui
                 .checkbox(&mut enabled, extension.as_extension())
                 .changed()
             {
                 if enabled {
-                    draft.scan_extensions.insert(extension);
+                    extensions.insert(extension);
                 } else {
-                    draft.scan_extensions.remove(&extension);
+                    extensions.remove(&extension);
                 }
             }
         }
     });
+}
+
+pub(crate) fn decoding_control(ui: &mut egui::Ui, hardware: &mut bool) {
+    setting(ui, "Decoding", |ui, _| {
+        ui.checkbox(hardware, "Use hardware decoding when available");
+    });
+}
+
+fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settings) {
+    path_field(ui, actions, PathField::Input, &mut draft.last_input_folder);
+    extension_controls(ui, &mut draft.scan_extensions);
     ui.separator();
     setting(ui, "Default output", |ui, label| {
         egui::ComboBox::from_id_salt("default-output")
@@ -475,12 +486,7 @@ fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settin
         );
     });
     ui.separator();
-    setting(ui, "Decoding", |ui, _| {
-        ui.checkbox(
-            &mut draft.hardware_decode,
-            "Use hardware decoding when available",
-        );
-    });
+    decoding_control(ui, &mut draft.hardware_decode);
 }
 
 fn tools_status(ui: &mut egui::Ui, availability: &ToolAvailability) {

@@ -8,18 +8,30 @@ use crate::wire::{ActiveRow, Activity, Progress, QueueRow, Status};
 
 const MAX_NAME_CHARS: usize = 255;
 
+pub(crate) fn file_name(name: &std::ffi::OsStr) -> String {
+    name.to_string_lossy()
+        .chars()
+        .take(MAX_NAME_CHARS)
+        .map(|ch| if ch.is_control() { '�' } else { ch })
+        .collect()
+}
+
 pub fn queue_row(item: &QueueItem) -> QueueRow {
-    let name = item.input.file_name().map_or_else(
-        || "Video".to_owned(),
-        |name| {
-            name.to_string_lossy()
-                .chars()
-                .take(MAX_NAME_CHARS)
-                .map(|ch| if ch.is_control() { '�' } else { ch })
-                .collect()
-        },
-    );
+    let name = item
+        .input
+        .file_name()
+        .map_or_else(|| "Video".to_owned(), file_name);
+    let blocked_by = match &item.state {
+        crfty_core::QueueItemState::Finished(crfty_core::ItemOutcome::Failed(failure)) => {
+            match failure.kind {
+                crfty_core::FailureKind::RemoteUnsettled { run_id } => Some(run_id),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
     QueueRow {
+        blocked_by,
         id: item.id.0,
         name,
         operation: item.operation,

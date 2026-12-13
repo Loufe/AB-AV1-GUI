@@ -69,6 +69,10 @@ Desktop views ── user actions and queries ──► Local connection or HTTP
 
 Keep the existing crates through local refactoring. Add a network crate when the remote client exists. Keep transport dependencies there.
 
+## Available capabilities
+
+The [controller guide](../REMOTE.md) describes the supported desktop and server workflows. The server runs one or two local slots. The [worker session protocol](../../crates/crfty-engine/src/worker.rs) accepts registration, renewal and reports on a separate authenticated route. The production dispatcher keeps remote assignment disabled until the server can verify and publish the uploaded candidate. The launch contract below includes planned contribution modes.
+
 ## Launch contract
 
 Ship one user-facing `crfty` executable per platform and architecture. Select a validated launch mode before creating a window, locating media tools or taking a data-directory lock. Double-click opens the existing standalone application. A saved connection identifies the server and its credentials. The following examples use the profile `home`.
@@ -231,7 +235,11 @@ The extra round trip at each attempt boundary preserves source checks and fallba
 
 ## Network and publication
 
-Use one HTTP listener. Workers initiate all connections. Small typed requests carry control information. A streamed body carries media. A controller subscription carries notifications and progress. Keep a separate path for heartbeats so a slow upload cannot block cancellation. Use authentication even on a private network. Start on loopback behind an existing encrypted tunnel. Direct local network access needs authenticated encryption and explicit pairing. Keep controller and worker permissions distinct.
+The loopback listener separates controller requests at `/controller/v1` from worker requests at `/worker/v1`. An independent credential enables the worker endpoint. Workers initiate all connections. Small typed requests carry control information. A streamed body carries media. A controller subscription carries notifications and progress. Keep a separate path for heartbeats so a slow upload cannot block cancellation. Use authentication even on a private network. Start on loopback behind an existing encrypted tunnel. Direct local network access needs authenticated encryption and explicit pairing. Keep controller and worker permissions distinct.
+
+The server accepts at most 16 live worker registrations. A worker uses a fresh random 32-byte nonce per registration and reuses it to recover a lost registration reply. The server assigns a random session ID and a slot. A valid exchange renews a 30-second lease on the server’s monotonic clock. Restart drops all sessions. A separate controller connection has no bearing on the lease.
+
+The coordinator commits the assignment, source hold and start before exposing an operation. A worker polls for its current step and reports its result with the exact slot, claim, run and step number. The server retains the last accepted report for retries. Only the coordinator can advance to a new step. Cancellation restricts a pending step to a cancellation acknowledgement. Lost contact invalidates authority and leaves the [source hold](../QUEUE.md#stopping-and-containment) intact. Worker facts include the platform, hardware decoders and executable digests. Durable measurements exclude addresses, credentials and command lines.
 
 | Exchange | Retry contract |
 | --- | --- |

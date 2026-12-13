@@ -1,4 +1,4 @@
-mod chrome;
+pub(crate) mod chrome;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},

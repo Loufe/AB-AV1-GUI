@@ -68,6 +68,7 @@ pub enum FailureKind {
     OutputPromote,
     OutputConflict,
     SourceConflict { assessment: crate::SourceAssessment },
+    RemoteUnsettled { run_id: crate::RunId },
     Internal,
 }
 

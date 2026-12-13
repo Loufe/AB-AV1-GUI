@@ -249,16 +249,7 @@ impl DriverCommand {
                 if registry.generation != request.generation {
                     return Err("queue action names a stale Analysis generation");
                 }
-                let files = registry
-                    .rows
-                    .iter()
-                    .filter(|(_, row)| row.kind == crate::analysis::NativeEntryKind::File)
-                    .map(|(id, row)| crfty_core::AnalysisQueueFile {
-                        row_id: *id,
-                        input: row.path.clone(),
-                        source_root: row.source_root.clone(),
-                    })
-                    .collect();
+                let files = registry.queue_files(&request.selection);
                 Ok(Command::Analysis(crfty_core::AnalysisCommand::Enqueue {
                     request,
                     files,

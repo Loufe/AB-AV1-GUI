@@ -18,6 +18,8 @@ const INVALID_NAME: &str = "Invalid connection name. Use letters, numbers, hyphe
 pub struct Profile {
     pub(crate) address: SocketAddrV4,
     pub(crate) authorization: HeaderValue,
+    #[cfg(target_os = "linux")]
+    pub(crate) workers: Option<(HeaderValue, crfty_engine::worker::WorkerPool)>,
 }
 
 #[derive(Deserialize)]
@@ -38,11 +40,36 @@ impl Profile {
         Ok(Self {
             address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
             authorization,
+            #[cfg(target_os = "linux")]
+            workers: None,
         })
     }
 
+    #[cfg(target_os = "linux")]
     pub fn load_server() -> Result<Self, String> {
-        Self::load(&root()?.join("server.json"))
+        let root = root()?;
+        let server = Self::load(&root.join("server.json"))?;
+        let path = root.join("worker.json");
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(server),
+            _ => server.with_worker(Self::load(&path)?),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_worker(mut self, worker: Self) -> Result<Self, String> {
+        if self.address != worker.address
+            || self
+                .authorization
+                .as_bytes()
+                .eq_ignore_ascii_case(worker.authorization.as_bytes())
+        {
+            return Err(
+                "Use the same port and different worker and controller credentials.".into(),
+            );
+        }
+        self.workers = Some((worker.authorization, Default::default()));
+        Ok(self)
     }
 
     #[cfg(target_os = "linux")]

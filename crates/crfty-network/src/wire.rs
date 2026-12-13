@@ -22,13 +22,49 @@ pub enum Request {
         source: FileRef,
         destination: FileRef,
     },
+    Discover {
+        source: FileRef,
+    },
+    Analysis {
+        offset: u64,
+    },
+    BasicScan {
+        generation: String,
+        selection: Selection,
+    },
+    CancelScan {
+        generation: String,
+    },
+    Enqueue {
+        generation: String,
+        selection: Selection,
+        operation: Operation,
+        destination: Option<FileRef>,
+    },
+    Edit(QueueEdit),
+    History {
+        cursor: Option<HistoryCursor>,
+        filter: HistoryFilter,
+    },
+    Statistics {
+        utc_offset_minutes: i32,
+    },
+    Settings,
+    SaveSettings(ServerSettings),
     Start,
     Drain,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Response {
+    Analysis(Option<AnalysisPage>),
+    History(HistoryPage),
+    Statistics {
+        native: Box<crfty_core::StatisticsPayload>,
+        imported: Option<Box<crfty_core::StatisticsPayload>>,
+    },
+    Settings(ServerSettings),
     View(QueueView),
     Listing(Listing),
     Added {
@@ -56,6 +92,7 @@ pub struct QueueView {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueRow {
+    pub blocked_by: Option<crfty_core::RunId>,
     pub id: u64,
     pub name: String,
     pub operation: Operation,
@@ -196,4 +233,78 @@ impl std::fmt::Display for FileError {
             Self::Unavailable => "Cannot open the selection. Refresh the server folder.",
         })
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Selection {
+    All,
+    Rows(Vec<u64>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalysisPage {
+    pub unreadable_folders: u64,
+    pub generation: String,
+    pub offset: u64,
+    pub total: u64,
+    pub activity: crfty_core::AnalysisActivity,
+    pub rows: Vec<crfty_core::AnalysisRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueEdit {
+    Remove { id: u64 },
+    Retry { id: u64 },
+    Operation { id: u64, operation: Operation },
+    Move { id: u64, up: bool },
+    ClearCompleted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerSettings {
+    pub scan_extensions: std::collections::BTreeSet<crfty_core::VideoExtension>,
+    pub hardware_decode: bool,
+    pub privacy: crfty_core::PrivacySettings,
+}
+
+pub type HistoryCursor = String;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryOrder {
+    Date,
+    File,
+    Before,
+    After,
+    Change,
+    Quality,
+    Took,
+    Recorded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryFilter {
+    pub search: String,
+    pub outcome: Option<crfty_core::HistoryOutcome>,
+    pub order: HistoryOrder,
+    pub descending: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryPage {
+    pub entries: Vec<HistoryEntry>,
+    pub matched: u64,
+    pub revision: u64,
+    pub next: Option<HistoryCursor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub seq: u64,
+    pub name: Option<String>,
+    pub observation: crfty_core::Observation,
 }

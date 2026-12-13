@@ -216,6 +216,9 @@ impl OutputTransaction {
     }
 
     pub(crate) fn validate_run(&self, run: &ConversionRun) -> Result<(), &'static str> {
+        if run.spec.slot.is_remote() && self.replacement != Replacement::KeepOriginal {
+            return Err("remote output must preserve the original");
+        }
         let source_matches = run.spec.source.as_ref().is_some_and(|source| {
             self.input == run.spec.input
                 && source.identity.assess_source(&self.input_identity) == SourceAssessment::Matched
@@ -484,6 +487,9 @@ pub(crate) fn validate_output_delta(
     });
     if !active {
         return Err("output event does not belong to the active run");
+    }
+    if matches!(delta, OutputDelta::OutputReady { .. }) && state.remote_holds.contains(&run_id) {
+        return Err("remote output cannot be published before worker settlement");
     }
     let current = state.outputs.get(&run_id);
     match (current, delta) {

@@ -146,6 +146,7 @@ pub enum SessionCommand {
     StopAfterCurrent,
     ForceStop,
     CancelRun { run_id: RunId },
+    ConfirmWorkerStopped { run_id: RunId },
 }
 
 /// User-initiated tool operations. `Rediscover` re-runs discovery over the
@@ -189,6 +190,19 @@ pub enum WorkerCommand {
         claim_id: ClaimId,
         run_id: RunId,
         observation: Option<Box<MediaObservation>>,
+    },
+    PrepareRemote {
+        slot: crate::ExecutionSlotId,
+        platform: crate::WorkerPlatform,
+        item_id: QueueItemId,
+        claim_id: ClaimId,
+        run_id: RunId,
+        observation: Box<MediaObservation>,
+        revisions: crate::ToolRevisions,
+        hardware_decoders: BTreeSet<crate::HardwareDecoder>,
+    },
+    RemoteSettled {
+        run_id: RunId,
     },
     ReleaseReservation {
         item_id: QueueItemId,
@@ -319,6 +333,10 @@ pub enum SuccessReply {
     Claimed(Option<Box<ClaimedJob>>),
     /// Keep the reservation and inspect the input again after a run settles.
     ContentBusy,
+    RequiresLocal,
+    SourceHeld {
+        run_id: RunId,
+    },
     /// An enqueue won the race with the dispatcher's idle check.
     ContinueSession,
 }
@@ -336,6 +354,10 @@ pub enum Reply {
     Reserved(Option<Box<ReservedJob>>),
     Claimed(Option<Box<ClaimedJob>>),
     ContentBusy,
+    RequiresLocal,
+    SourceHeld {
+        run_id: RunId,
+    },
     ContinueSession,
     Rejected {
         reason: String,
@@ -357,6 +379,8 @@ impl From<SuccessReply> for Reply {
             SuccessReply::Reserved(job) => Self::Reserved(job),
             SuccessReply::Claimed(job) => Self::Claimed(job),
             SuccessReply::ContentBusy => Self::ContentBusy,
+            SuccessReply::RequiresLocal => Self::RequiresLocal,
+            SuccessReply::SourceHeld { run_id } => Self::SourceHeld { run_id },
             SuccessReply::ContinueSession => Self::ContinueSession,
         }
     }
@@ -1375,6 +1399,17 @@ fn apply_session(state: &mut AppState, command: SessionCommand) -> Result<Applie
             Ok(applied)
         }
         SessionCommand::ForceStop => rejected("session is not running"),
+        SessionCommand::ConfirmWorkerStopped { run_id } => {
+            if !state
+                .durable
+                .conversion_runs
+                .get(&run_id)
+                .is_some_and(|run| run.outcome.is_some())
+            {
+                return rejected("operator confirmation requires an interrupted remote run");
+            }
+            Ok(remote_settled(run_id))
+        }
         SessionCommand::CancelRun { run_id } => {
             if !state.durable.can_cancel_run(&state.session, run_id) {
                 return rejected("run has no active assignment to cancel");
@@ -1386,6 +1421,137 @@ fn apply_session(state: &mut AppState, command: SessionCommand) -> Result<Applie
             Ok(applied)
         }
     }
+}
+
+fn remote_settled(run_id: RunId) -> Applied {
+    let mut applied = Applied::accepted();
+    applied.durable.push(DurableDelta::RemoteSettled { run_id });
+    applied
+}
+
+fn prepare_reserved(
+    state: &AppState,
+    slot: crate::ExecutionSlotId,
+    item_id: QueueItemId,
+    claim_id: ClaimId,
+    run_id: RunId,
+    observation: Option<Box<MediaObservation>>,
+    remote: Option<(crate::WorkerPlatform, crate::VerifiedToolFacts<'_>)>,
+) -> Result<Applied, Rejection> {
+    if slot.is_remote() != remote.is_some() {
+        return rejected("execution slot and tool provenance disagree");
+    }
+    let Some(item) = find_item(state, item_id) else {
+        return rejected("queue item does not exist");
+    };
+    if !matches!(
+        item.state,
+        QueueItemState::Reserved {
+            claim_id: current_claim,
+            run_id: current_run,
+        } if current_claim == claim_id && current_run == run_id
+    ) {
+        return rejected("worker preparation has a stale reservation");
+    }
+    if state.session == SessionState::Idle {
+        return rejected("cannot prepare a reservation outside a session");
+    }
+    if state.session != SessionState::Running || state.closing {
+        let mut applied = Applied::accepted();
+        applied.durable.push(DurableDelta::ReservationReleased {
+            item_id,
+            claim_id,
+            run_id,
+        });
+        applied.reply = SuccessReply::Claimed(None);
+        return Ok(applied);
+    }
+    let record = observation
+        .as_ref()
+        .and_then(|observed| state.durable.records.get(&observed.binding.content_key));
+    let metadata = observation.as_ref().map(|observed| &observed.metadata);
+    // The claim's decode mode follows the observed codec; without an
+    // observation there is no codec to pick a decoder for.
+    let local_tools = match state.tools.verified_facts() {
+        Ok(tools) => tools,
+        Err(unavailable) => {
+            return rejected(format!(
+                "cannot compose claim execution: {}",
+                unavailable.summary()
+            ));
+        }
+    };
+    let execution = compose_execution(
+        &state.execution,
+        remote.map_or(local_tools, |(_, facts)| facts),
+        &state.settings,
+        item.overwrite,
+        metadata.map(|metadata| &metadata.codec),
+    );
+    let action = select_job_action(metadata, record, item.operation, item.intent, &execution);
+    let spec = JobSpec {
+        slot,
+        remote_platform: remote.map(|(platform, _)| platform),
+        item_id,
+        claim_id,
+        run_id,
+        input: item.input.clone(),
+        source: observation.as_deref().map(crate::PreparedSource::from),
+        operation: item.operation,
+        intent: item.intent,
+        output_target: item.output_target.clone(),
+        execution,
+        action,
+    };
+    if state.durable.active_run_ids().any(|id| {
+        state
+            .durable
+            .conversion_runs
+            .get(&id)
+            .is_some_and(|run| spec.slot != run.spec.slot && spec.source_conflicts_with(&run.spec))
+    }) {
+        return Ok(Applied {
+            reply: SuccessReply::ContentBusy,
+            ..Applied::accepted()
+        });
+    }
+    if let Some(run_id) = state.durable.held_source(&spec) {
+        // An interrupted worker may still be running after a restart.
+        // The dispatcher fails this reservation and continues with the next input.
+        return Ok(Applied {
+            reply: SuccessReply::SourceHeld { run_id },
+            ..Applied::accepted()
+        });
+    }
+    if slot.is_remote() && !spec.remote_eligible() {
+        return Ok(Applied {
+            reply: SuccessReply::RequiresLocal,
+            ..Applied::accepted()
+        });
+    }
+    let mut applied = Applied::accepted();
+    if let Some(observation) = observation {
+        let path_changed = state
+            .durable
+            .paths
+            .get(&observation.path_hash)
+            .is_none_or(|binding| binding != &observation.binding);
+        let record_changed = state
+            .durable
+            .records
+            .get(&observation.binding.content_key)
+            .is_none_or(|record| record.metadata != observation.metadata);
+        if path_changed || record_changed {
+            applied
+                .durable
+                .push(DurableDelta::MediaObserved { observation });
+        }
+    }
+    applied.durable.push(DurableDelta::ItemPrepared {
+        spec: Box::new(spec.clone()),
+    });
+    applied.reply = SuccessReply::Claimed(Some(Box::new(ClaimedJob { spec })));
+    Ok(applied)
 }
 
 fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rejection> {
@@ -1429,103 +1595,32 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             claim_id,
             run_id,
             observation,
-        } => {
-            let Some(item) = find_item(state, item_id) else {
-                return rejected("queue item does not exist");
-            };
-            if !matches!(
-                item.state,
-                QueueItemState::Reserved {
-                    claim_id: current_claim,
-                    run_id: current_run,
-                } if current_claim == claim_id && current_run == run_id
-            ) {
-                return rejected("worker preparation has a stale reservation");
-            }
-            if state.session == SessionState::Idle {
-                return rejected("cannot prepare a reservation outside a session");
-            }
-            if state.session != SessionState::Running || state.closing {
-                let mut applied = Applied::accepted();
-                applied.durable.push(DurableDelta::ReservationReleased {
-                    item_id,
-                    claim_id,
-                    run_id,
-                });
-                applied.reply = SuccessReply::Claimed(None);
-                return Ok(applied);
-            }
-            let record = observation
-                .as_ref()
-                .and_then(|observed| state.durable.records.get(&observed.binding.content_key));
-            let metadata = observation.as_ref().map(|observed| &observed.metadata);
-            // The claim's decode mode follows the observed codec; without an
-            // observation there is no codec to pick a decoder for.
-            let tools = match state.tools.verified_facts() {
-                Ok(tools) => tools,
-                Err(unavailable) => {
-                    return rejected(format!(
-                        "cannot compose claim execution: {}",
-                        unavailable.summary()
-                    ));
-                }
-            };
-            let execution = compose_execution(
-                &state.execution,
-                tools,
-                &state.settings,
-                item.overwrite,
-                metadata.map(|metadata| &metadata.codec),
-            );
-            let action =
-                select_job_action(metadata, record, item.operation, item.intent, &execution);
-            let spec = JobSpec {
-                slot,
-                item_id,
-                claim_id,
-                run_id,
-                input: item.input.clone(),
-                source: observation.as_deref().map(crate::PreparedSource::from),
-                operation: item.operation,
-                intent: item.intent,
-                output_target: item.output_target.clone(),
-                execution,
-                action,
-            };
-            if state.durable.active_run_ids().any(|id| {
-                state.durable.conversion_runs.get(&id).is_some_and(|run| {
-                    spec.slot != run.spec.slot && spec.source_conflicts_with(&run.spec)
-                })
-            }) {
-                return Ok(Applied {
-                    reply: SuccessReply::ContentBusy,
-                    ..Applied::accepted()
-                });
-            }
-            let mut applied = Applied::accepted();
-            if let Some(observation) = observation {
-                let path_changed = state
-                    .durable
-                    .paths
-                    .get(&observation.path_hash)
-                    .is_none_or(|binding| binding != &observation.binding);
-                let record_changed = state
-                    .durable
-                    .records
-                    .get(&observation.binding.content_key)
-                    .is_none_or(|record| record.metadata != observation.metadata);
-                if path_changed || record_changed {
-                    applied
-                        .durable
-                        .push(DurableDelta::MediaObserved { observation });
-                }
-            }
-            applied.durable.push(DurableDelta::ItemPrepared {
-                spec: Box::new(spec.clone()),
-            });
-            applied.reply = SuccessReply::Claimed(Some(Box::new(ClaimedJob { spec })));
-            Ok(applied)
-        }
+        } => prepare_reserved(state, slot, item_id, claim_id, run_id, observation, None),
+        WorkerCommand::PrepareRemote {
+            slot,
+            platform,
+            item_id,
+            claim_id,
+            run_id,
+            observation,
+            revisions,
+            hardware_decoders,
+        } => prepare_reserved(
+            state,
+            slot,
+            item_id,
+            claim_id,
+            run_id,
+            Some(observation),
+            Some((
+                platform,
+                crate::VerifiedToolFacts {
+                    revisions: &revisions,
+                    hardware_decoders: &hardware_decoders,
+                },
+            )),
+        ),
+        WorkerCommand::RemoteSettled { run_id } => Ok(remote_settled(run_id)),
         WorkerCommand::ReleaseReservation {
             item_id,
             claim_id,
@@ -1808,6 +1903,9 @@ pub(crate) fn validate_terminal_evidence(
             }
         },
         ItemOutcome::Failed(facts) => {
+            if matches!(facts.kind, crate::FailureKind::RemoteUnsettled { .. }) {
+                return Err("a remote hold blocks preparation before a run exists");
+            }
             facts.validate()?;
             if facts.unqualified_search.is_some() && (run.analysis.is_some() || output.is_some()) {
                 return Err(
@@ -1965,8 +2063,11 @@ pub(crate) fn validate_reservation_outcome(outcome: &ItemOutcome) -> Result<(), 
     match outcome {
         ItemOutcome::Stopped => Ok(()),
         ItemOutcome::Failed(facts) => {
-            if !matches!(facts.kind, crate::FailureKind::Internal) {
-                return Err("reservation failure requires internal failure facts");
+            if !matches!(
+                facts.kind,
+                crate::FailureKind::Internal | crate::FailureKind::RemoteUnsettled { .. }
+            ) {
+                return Err("reservation failure requires preparation failure facts");
             }
             facts.validate()
         }
@@ -1994,5 +2095,19 @@ pub(crate) fn validate_prepared_terminal(
     if run.outcome.is_some() {
         return Err("run already has a terminal outcome");
     }
+    validate_remote_outcome(state, run_id, outcome)?;
     validate_terminal_evidence(run, state.outputs.get(&run_id), outcome)
+}
+
+pub(crate) fn validate_remote_outcome(
+    state: &crate::DurableState,
+    run_id: RunId,
+    outcome: &ItemOutcome,
+) -> Result<(), &'static str> {
+    if state.remote_holds.contains(&run_id)
+        && !matches!(outcome, ItemOutcome::Incomplete | ItemOutcome::Failed(_))
+    {
+        return Err("remote process settlement is unconfirmed");
+    }
+    Ok(())
 }

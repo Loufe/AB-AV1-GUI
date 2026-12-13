@@ -28,11 +28,29 @@ use crate::job::CancellationSource;
 const DISCOVERY_BATCH_SIZE: usize = 128;
 
 pub(super) struct DiscoveryRequest {
+    #[cfg(target_os = "linux")]
+    pub(super) libraries: crate::libraries::Libraries,
     pub(super) generation: AnalysisGenerationId,
     pub(super) roots: Vec<PathBuf>,
     pub(super) extensions: BTreeSet<VideoExtension>,
     pub(super) registry: Arc<Mutex<AnalysisGenerationRegistry>>,
     pub(super) cancellation: CancellationSource,
+}
+
+impl DiscoveryRequest {
+    fn read_directory(
+        &self,
+        path: &Path,
+    ) -> Result<Option<crate::scan::VideoDirectory>, DirectoryReadError> {
+        let cancelled = || self.cancellation.token().is_cancelled();
+        #[cfg(target_os = "linux")]
+        if self.libraries.restricted_mode() {
+            return self
+                .libraries
+                .analysis_directory(path, &self.extensions, cancelled);
+        }
+        read_video_directory(path, &self.extensions, cancelled)
+    }
 }
 
 pub(super) fn run_discovery_request(request: &DiscoveryRequest, commands: &CommandSender) {
@@ -153,9 +171,7 @@ fn discover(
         if request.cancellation.token().is_cancelled() {
             return DiscoveryOutcome::Cancelled;
         }
-        let contents = match read_video_directory(&directory.path, &request.extensions, || {
-            request.cancellation.token().is_cancelled()
-        }) {
+        let contents = match request.read_directory(&directory.path) {
             Ok(Some(contents)) => contents,
             Ok(None) => return DiscoveryOutcome::Cancelled,
             Err(error) => {
@@ -322,6 +338,8 @@ mod tests {
 
     fn request(roots: Vec<PathBuf>) -> DiscoveryRequest {
         DiscoveryRequest {
+            #[cfg(target_os = "linux")]
+            libraries: Default::default(),
             generation: AnalysisGenerationId(1),
             roots,
             extensions: extensions(),

@@ -37,7 +37,7 @@ Each outcome carries only the evidence it can honestly hold. Everything below is
 | Failed | Typed failure kind, including whether panic cleanup failed | Unqualified search attempts after a source conflict |
 | Stopped, Incomplete | Nothing beyond the run facts | |
 
-Every native observation carries its operation, the toolchain revisions of its execution profile, and whether the application deliberately throttled the run. When the source was identified, it also carries the source's content key and media facts. Start and finish instants are optional, and an unknown instant stays unknown rather than being filled in from another clock.
+Every native observation carries its operation, the toolchain revisions of its execution profile, and whether the application deliberately throttled the run. A remote assignment also records its slot number, operating system and processor architecture. These facts survive path scrubbing. The slot number identifies a registration within one server lifetime and cannot identify a machine across restarts. When the source was identified, it also carries the source's content key and media facts. Start and finish instants are optional, and an unknown instant stays unknown rather than being filled in from another clock.
 
 `ObservedOutcome::Failed` retains a typed failure kind and any unqualified search attempts. Free-form messages and process diagnostics remain in the operational failure. History can scrub the separate path rows without rewriting observations.
 
