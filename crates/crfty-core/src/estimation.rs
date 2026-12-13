@@ -294,6 +294,7 @@ mod tests {
     fn spec(run: u64, content_key: &ContentKey, operation: Operation) -> JobSpec {
         JobSpec {
             slot: crate::ExecutionSlotId::LOCAL,
+            remote_platform: None,
             item_id: QueueItemId(run),
             claim_id: ClaimId(run),
             run_id: RunId(run),

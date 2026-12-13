@@ -113,6 +113,12 @@ Prepared interruptions are reconciled with the output ledger before terminal rec
 
 When unsettled output requires unavailable media tools, recovery leaves the item active and its transaction intact for a later startup with tools. Incomplete and failed rows remain available for inspection and explicit retry. Stopped records confirmed cancellation. Restart records unresolved interruptions as Incomplete once output has settled.
 
+### Unconfirmed remote processes
+
+The production dispatcher uses local slots. The remote protocol exercises separate-folder encodes with an observed input. In that protocol, `PrepareRemote` binds the worker’s tool revisions and decoder capabilities, selects compatible analysis and records an exclusive hold on the source in the same commit. The worker can receive its first operation only after that commit. A settled report for the last operation lets the coordinator release the hold. Publication requires confirmed settlement.
+
+A lost connection or expired lease cannot prove that a process exited. Recovery can record an incomplete run while keeping its source protected. A retry or new add that matches the held path, path hash, native file ID or probable content key fails preparation and identifies the earlier run. The dispatcher continues with other files. Missing identity evidence also blocks the assignment. The hold survives removal of the original queue row, journal compaction and restart. For an interrupted run, an operator may confirm that the worker has stopped. Once the hold is released, retry the file explicitly.
+
 ## Source and verification
 
 | Contract area | Implementation and existing coverage |

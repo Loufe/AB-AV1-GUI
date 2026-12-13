@@ -47,14 +47,14 @@ pub(super) fn choose(ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
     }
 }
 
-pub(super) struct Scope<'a> {
+pub(crate) struct Scope<'a> {
     pub selected: &'a [AnalysisRowId],
     pub total: usize,
     pub has_selection: bool,
 }
 
 impl Scope<'_> {
-    fn action(
+    pub(crate) fn action(
         &self,
         ui: &mut egui::Ui,
         verb: &str,

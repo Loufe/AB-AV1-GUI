@@ -65,7 +65,8 @@ pub use job::{
     AnalysisAttempt, AnalysisIntent, AnalysisProfile, AnalysisResult, ClaimedJob, Crf, DecodeMode,
     DecodePreference, ExecutionSettings, HardwareDecoder, JobAction, JobPhase, JobSpec,
     MetricScore, Operation, OutputTarget, OverwriteDecision, PreparedSource, QualityMetric,
-    QualityScore, QualityTarget, ReservedJob, SearchMeasurement, ToolRevisions,
+    QualityScore, QualityTarget, ReservedJob, SearchMeasurement, ToolRevisions, WorkerArchitecture,
+    WorkerOs, WorkerPlatform,
 };
 pub use journal::{
     COMPACTION_IDLE_MIN_JOURNAL_BYTES, DurableBatch, JOURNAL_SCHEMA_VERSION, JournalEnvelope,
@@ -81,8 +82,8 @@ pub use observation::{
     DecisiveFact, DecisiveKind, EncodeEvidence, EncodeMeasurement, ImportedFact, ImportedKind,
     MeasuredSizes, NativeObservation, NativeRecording, Observation, ObservationId,
     ObservationPaths, ObservedOutcome, OutputKind, PredictionPair, RateSample, ReductionFact,
-    RemuxEvidence, RemuxMeasurement, RunTotals, SearchEvidence, SourceAssessment, SourceFacts,
-    StatisticsFact, observations, standing,
+    RemoteExecution, RemuxEvidence, RemuxMeasurement, RunTotals, SearchEvidence, SourceAssessment,
+    SourceFacts, StatisticsFact, observations, standing,
 };
 pub use output::recovery::{
     FileSystemFacts, OutputRecoveryAction, RecoveryConflict, recover_output,
@@ -103,7 +104,9 @@ pub use reducer::{
     apply_with_resources,
 };
 pub use resources::{ResourceFacts, ResourceIdentity};
-pub use settings::{DefaultOutputMode, Settings, ToolPathSettings, VideoExtension};
+pub use settings::{
+    DefaultOutputMode, PrivacySettings, Settings, ToolPathSettings, VideoExtension,
+};
 pub use state::{
     AppSnapshot, AppState, ClaimId, CompletionEvidence, ConfigDelta, ConversionRun, DurableDelta,
     DurableState, ExecutionSlotId, ItemOutcome, JobProgress, JournalSequence, LocatedTool,

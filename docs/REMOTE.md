@@ -1,6 +1,6 @@
 # Control a Linux queue from another desktop
 
-Run the same CRFty release on the Linux host and the Windows or Linux desktop. The host needs the media tools and access to the library. The desktop needs CRFty, a connection profile and an SSH client. It can browse server libraries, queue videos, follow each active job and control processing.
+Run the same CRFty release on the Linux host and the Windows or Linux desktop. The host needs the media tools and access to the library. The desktop needs CRFty, a connection profile and an SSH client. The server owns the library, queue, media tools, settings and History. The desktop displays results and sends commands. Closing it leaves the queue running.
 
 ## Prepare the Linux host
 
@@ -61,6 +61,24 @@ Select **Add from server…** and open an input library. Select a video or open 
 The desktop needs no mounted share. If the server restarts or a selection expires, open the library again. Check the queue before repeating an action after a lost connection.
 
 Select **Start queue** to begin. **Stop after assigned jobs** finishes all assigned conversions and leaves the rest queued. Closing the window leaves the service running. Reopen the same connection to see the latest progress.
+
+## Scan and review a server library
+
+1. Open **Analysis** and select **Choose server folder…**. Open a library and choose a folder. The server lists its videos and subfolders. Choosing again replaces the shared list and clears the previous selection.
+2. Use **Scan** to inspect media on the server. Select individual files on the current page or apply an action to all files. Filtering changes which rows you see on this page. An all-files action includes other pages and hidden rows.
+3. Use **Analyze** to queue a quality search. Start the queue and return to Analysis to review predictions. Use **Convert** to choose a writable output folder and queue conversion. The server checks whether it can reuse the earlier search.
+4. In **Queue**, select a row to move it, change its operation, remove it or retry it when available. Conversion needs an approved output folder. If a job only has an analysis request, return to Analysis and choose **Convert** to set the destination.
+5. Open **History** to filter, page through and inspect terminal observations. **Statistics** summarizes the server’s records. Reconnecting reads current state from the server. Choose the folder again if the server restarted.
+
+The connected **Settings** view changes scan extensions, hardware decoding and privacy on the server. Configure library roots and media tool locations on the host. Theme and spacing affect the desktop. The controller has no local library, file reveal, or History import.
+
+## Worker sessions and recovery
+
+The production queue assigns work to local slots on the server. The worker protocol supports registration and authorized attempt reports for testing. This preview has no worker launcher or remote media transfer.
+
+The worker endpoint is disabled by default. To exercise registration on a test server, place a separate private `worker.json` beside `server.json`. Give it the same port and a different random token using the profile format above. Copy only `server.json` to the controller. Keep the worker credential separate. Both roles use the same loopback listener and SSH tunnel.
+
+The server keeps a [source hold](QUEUE.md#stopping-and-containment) when a worker loses contact during an attempt. A timeout alone cannot establish that its process stopped. After verifying that the worker and its media processes have exited, stop the Linux service. With the same data directory and profile, run `./crfty --confirm-worker-stopped RUN` on the server. Replace `RUN` with the earlier run ID in the failure message. Restart the service and explicitly retry the file. Never release a hold while the worker might still be encoding.
 
 ## Connection settings and troubleshooting
 

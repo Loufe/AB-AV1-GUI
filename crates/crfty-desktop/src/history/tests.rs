@@ -103,6 +103,7 @@ fn record(
 ) -> Result<(), Box<dyn std::error::Error>> {
     store.record(
         Observation::Native(Box::new(NativeObservation {
+            remote: None,
             run_id: RunId(run),
             operation: Operation::Convert,
             throttled: false,

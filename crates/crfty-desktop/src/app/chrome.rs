@@ -25,10 +25,8 @@ impl Desktop {
     }
 
     pub(super) fn chrome(&mut self, ui: &mut Ui) {
-        for (view, key, _) in NAV {
-            if keys::pressed(ui, egui::KeyboardShortcut::new(Modifiers::COMMAND, key)) {
-                self.navigate(ui.ctx(), view);
-            }
+        if let Some(view) = navigation_shortcut(ui) {
+            self.navigate(ui.ctx(), view);
         }
         if keys::pressed(ui, keys::HELP) {
             self.help_open = !self.help_open;
@@ -65,23 +63,8 @@ impl Desktop {
                 ));
                 ui.label(RichText::new("CRFty").strong().size(18.));
                 ui.add_space(8.);
-                for (view, _, shortcut) in NAV {
-                    let selected = self.view == view;
-                    let label =
-                        RichText::new(view.label()).color(if selected { p.accent } else { p.text });
-                    let button = ui
-                        .add(egui::Button::new(label).frame_when_inactive(false))
-                        .on_hover_text(format!("{}  ·  {shortcut}", view.label()));
-                    if selected {
-                        ui.painter().hline(
-                            button.rect.x_range(),
-                            button.rect.bottom() + 2.,
-                            (2., p.accent),
-                        );
-                    }
-                    if button.clicked() {
-                        self.navigate(ui.ctx(), view);
-                    }
+                if let Some(view) = navigation_buttons(ui, self.view) {
+                    self.navigate(ui.ctx(), view);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let help = keys::hint(ui, keys::HELP, "Help and shortcuts");
@@ -90,15 +73,7 @@ impl Desktop {
                     {
                         self.help_open = !self.help_open;
                     }
-                    let theme = crate::ui::tool(
-                        ui,
-                        Icon::Palette,
-                        "Theme",
-                        "Theme and density",
-                        true,
-                        false,
-                    );
-                    egui::Popup::menu(&theme).show(appearance);
+                    theme_button(ui);
                     let count = self.model.notices.len();
                     let notices = format!("Notices ({count})");
                     let bell = crate::ui::tool(
@@ -235,6 +210,40 @@ impl Desktop {
                 .show(ui.ctx(), crate::ui::gallery);
         }
     }
+}
+
+pub(crate) fn navigation_shortcut(ui: &Ui) -> Option<View> {
+    NAV.into_iter().find_map(|(view, key, _)| {
+        keys::pressed(ui, egui::KeyboardShortcut::new(Modifiers::COMMAND, key)).then_some(view)
+    })
+}
+
+pub(crate) fn navigation_buttons(ui: &mut Ui, current: View) -> Option<View> {
+    let p = palette(ui);
+    let mut next = None;
+    for (view, _, shortcut) in NAV {
+        let selected = current == view;
+        let label = RichText::new(view.label()).color(if selected { p.accent } else { p.text });
+        let button = ui
+            .add(egui::Button::new(label).frame_when_inactive(false))
+            .on_hover_text(format!("{}  ·  {shortcut}", view.label()));
+        if selected {
+            ui.painter().hline(
+                button.rect.x_range(),
+                button.rect.bottom() + 2.,
+                (2., p.accent),
+            );
+        }
+        if button.clicked() {
+            next = Some(view);
+        }
+    }
+    next
+}
+
+pub(crate) fn theme_button(ui: &mut Ui) {
+    let theme = crate::ui::tool(ui, Icon::Palette, "Theme", "Theme and density", true, false);
+    egui::Popup::menu(&theme).show(appearance);
 }
 
 fn appearance(ui: &mut Ui) {

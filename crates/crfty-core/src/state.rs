@@ -32,6 +32,13 @@ numeric_id!(ExecutionSlotId);
 impl ExecutionSlotId {
     /// The first local execution slot, available even in a single-slot session.
     pub const LOCAL: Self = Self(0);
+    /// Slots 0 and 1 are reserved for local runtimes, even on a single-slot host.
+    pub const FIRST_REMOTE: Self = Self(2);
+
+    #[must_use]
+    pub const fn is_remote(self) -> bool {
+        self.0 >= Self::FIRST_REMOTE.0
+    }
 }
 
 impl QueueItemId {
@@ -319,6 +326,9 @@ pub enum DurableDelta {
     ItemPrepared {
         spec: Box<JobSpec>,
     },
+    RemoteSettled {
+        run_id: RunId,
+    },
     ItemRunning {
         item_id: QueueItemId,
         claim_id: ClaimId,
@@ -352,6 +362,9 @@ pub struct DurableState {
     pub records: BTreeMap<ContentKey, FileRecord>,
     pub outputs: BTreeMap<RunId, crate::OutputTransaction>,
     pub conversion_runs: BTreeMap<RunId, ConversionRun>,
+    /// Remote processes whose termination is unconfirmed. Source evidence
+    /// lives in the run's frozen spec, independent of queue and path edits.
+    pub remote_holds: BTreeSet<RunId>,
 }
 
 pub(crate) fn runtime_pair_matches(claim_id: ClaimId, run_id: RunId) -> bool {
@@ -379,6 +392,16 @@ impl DurableState {
             .conversion_runs
             .get(&run_id)
             .is_some_and(|run| run.outcome.is_none())
+    }
+
+    pub(crate) fn held_source(&self, spec: &JobSpec) -> Option<RunId> {
+        self.remote_holds.iter().copied().find(|id| {
+            *id != spec.run_id
+                && self
+                    .conversion_runs
+                    .get(id)
+                    .is_some_and(|owner| spec.source_conflicts_with(&owner.spec))
+        })
     }
 
     /// The lone unassigned reservation is the last dispatched row. Releasing
@@ -812,7 +835,13 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
                 .and_modify(|record| record.metadata = observation.metadata.clone())
                 .or_insert_with(|| FileRecord::new(observation.metadata.clone()));
         }
+        DurableDelta::RemoteSettled { run_id } => {
+            state.remote_holds.remove(run_id);
+        }
         DurableDelta::ItemPrepared { spec } => {
+            if spec.slot.is_remote() {
+                state.remote_holds.insert(spec.run_id);
+            }
             set_item_state(
                 &mut state.queue,
                 spec.item_id,

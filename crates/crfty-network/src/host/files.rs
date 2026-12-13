@@ -18,7 +18,11 @@ pub(super) struct Browser {
 }
 
 impl Browser {
-    fn resolve(&self, id: &FileRef, role: LibraryRole) -> Result<&LibraryEntry, FileError> {
+    pub(super) fn resolve(
+        &self,
+        id: &FileRef,
+        role: LibraryRole,
+    ) -> Result<&LibraryEntry, FileError> {
         let (_, entry) = self
             .entries
             .iter()
@@ -62,12 +66,7 @@ impl Browser {
             .skip(offset as usize)
             .take(PAGE_SIZE as usize)
         {
-            let mut random = [0; 16];
-            getrandom::fill(&mut random).map_err(|error| {
-                tracing::error!(%error, "Cannot issue a server file reference");
-                FileError::Unavailable
-            })?;
-            let id = FileRef(format!("{:032x}", u128::from_ne_bytes(random)));
+            let id = FileRef(super::random_key().map_err(|_| FileError::Unavailable)?);
             entries.push(Entry {
                 name: file.name.clone(),
                 id: id.clone(),
@@ -121,7 +120,7 @@ impl Browser {
     }
 }
 
-fn file_error(error: io::Error) -> FileError {
+pub(super) fn file_error(error: io::Error) -> FileError {
     tracing::warn!(kind = ?error.kind(), "Could not access server library selection");
     match error.kind() {
         io::ErrorKind::PermissionDenied => FileError::Denied,

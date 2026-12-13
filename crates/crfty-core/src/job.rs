@@ -497,9 +497,31 @@ impl From<&crate::MediaObservation> for PreparedSource {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkerOs {
+    Linux,
+    Windows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkerArchitecture {
+    X86_64,
+    Aarch64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerPlatform {
+    pub os: WorkerOs,
+    pub architecture: WorkerArchitecture,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobSpec {
     pub slot: crate::ExecutionSlotId,
+    pub remote_platform: Option<WorkerPlatform>,
     pub item_id: QueueItemId,
     pub claim_id: ClaimId,
     pub run_id: RunId,
@@ -545,9 +567,21 @@ impl JobSpec {
             && self.output_target == item.output_target
     }
 
+    pub(crate) fn remote_eligible(&self) -> bool {
+        self.source.is_some()
+            && matches!(self.action, JobAction::Encode { .. })
+            && matches!(self.output_target, OutputTarget::SeparateFolder { .. })
+    }
+
     pub(crate) fn validate_prepared(&self, run_id: crate::RunId) -> Result<(), &'static str> {
         if self.run_id != run_id || !crate::state::runtime_pair_matches(self.claim_id, run_id) {
             return Err("prepared run has inconsistent identities");
+        }
+        if self.slot.is_remote() != self.remote_platform.is_some() {
+            return Err("prepared slot and worker platform disagree");
+        }
+        if self.slot.is_remote() && !self.remote_eligible() {
+            return Err("remote assignment requires an observed separate-folder encode");
         }
         self.output_target.validate()?;
         self.execution.validate()?;

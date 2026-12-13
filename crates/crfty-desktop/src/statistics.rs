@@ -10,8 +10,8 @@ use crate::{
 };
 
 pub(crate) struct Statistics {
-    native: Box<StatisticsPayload>,
-    imported: Option<Box<StatisticsPayload>>,
+    pub(crate) native: Box<StatisticsPayload>,
+    pub(crate) imported: Option<Box<StatisticsPayload>>,
 }
 
 #[derive(Default)]
@@ -29,17 +29,26 @@ impl StatisticsView {
         if actions.can_control() && self.requested_revision != Some(model.history_revision) {
             self.request(ui, model, actions);
         }
-        let native = model.statistics.as_ref().is_some_and(|stats| {
+        if self.dashboard(ui, model.statistics.as_ref(), actions.can_control()) {
+            self.request(ui, model, actions);
+        }
+    }
+
+    pub(crate) fn dashboard(
+        &mut self,
+        ui: &mut egui::Ui,
+        statistics: Option<&Statistics>,
+        can_refresh: bool,
+    ) -> bool {
+        let mut refresh = false;
+        let native = statistics.is_some_and(|stats| {
             let data = &stats.native;
             data.runs != crfty_core::RunTotals::default()
                 || data.converted_files > 0
                 || data.remuxed_files > 0
                 || data.not_worthwhile_files > 0
         });
-        let imported = model
-            .statistics
-            .as_ref()
-            .and_then(|stats| stats.imported.as_deref());
+        let imported = statistics.and_then(|stats| stats.imported.as_deref());
         ui.horizontal_wrapped(|ui| {
             ui.heading("Statistics");
             if imported.is_some() {
@@ -53,7 +62,7 @@ impl StatisticsView {
             let current = if self.imported || !native {
                 imported
             } else {
-                model.statistics.as_ref().map(|stats| stats.native.as_ref())
+                statistics.map(|stats| stats.native.as_ref())
             };
             if let Some(data) = current
                 && let (Some(first), Some(last)) = (data.first_epoch_day, data.last_epoch_day)
@@ -72,17 +81,17 @@ impl StatisticsView {
                 fastframe_ui::Icon::RefreshCw,
                 "Refresh statistics",
                 "Refresh statistics from History",
-                actions.can_control(),
+                can_refresh,
                 false,
             )
             .clicked()
             {
-                self.request(ui, model, actions);
+                refresh = true;
             }
         });
-        let Some(statistics) = &model.statistics else {
+        let Some(statistics) = statistics else {
             ui.label("Waiting for results from History…");
-            return;
+            return refresh;
         };
         let (data, is_imported) = match imported {
             Some(data) if self.imported || !native => (data, true),
@@ -94,7 +103,7 @@ impl StatisticsView {
                     "No conversions yet",
                     "Run a conversion to compare file sizes and see trends over time.",
                 );
-                return;
+                return refresh;
             }
         };
         let bottom = ui.available_rect_before_wrap().bottom();
@@ -106,6 +115,7 @@ impl StatisticsView {
                     show_results(ui, data, is_imported, bottom)
                 });
             });
+        refresh
     }
 
     fn request(&mut self, ui: &egui::Ui, model: &Model, actions: &mut Actions) {

@@ -1,0 +1,18 @@
+{
+  "run_id": 24,
+  "remote": { "slot": 2, "platform": { "os": "windows", "architecture": "x86_64" } },
+  "operation": "Convert",
+  "throttled": false,
+  "source": {
+    "content_key": "blake2b:1234567890abcdef",
+    "codec": "H264",
+    "width": 1920,
+    "height": 1080,
+    "duration_ms": 43000,
+    "size_bytes": 17000000
+  },
+  "revisions": { "ab_av1": "ab-av1 0.11.4", "ffmpeg": "7.1", "encoder": "7.1" },
+  "outcome": "Incomplete",
+  "started_at": 1758240000000,
+  "finished_at": 1758240000500
+}

@@ -7,7 +7,9 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AnalysisGenerationId(pub u64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct AnalysisRowId(pub u64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +28,7 @@ pub struct AnalysisRowRef {
 
 /// Presentation text derived from a native path. `lossy` is explicit so the
 /// UI never mistakes a replacement-character rendering for a reversible path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnalysisDisplayText {
     pub text: String,
     pub lossy: bool,
@@ -34,7 +36,7 @@ pub struct AnalysisDisplayText {
 
 /// A directory-local Level-0 failure. The generation continues after every
 /// variant: this is standing row state, not a generation-wide terminal error.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnalysisDirectoryFailure {
     Missing,
     PermissionDenied,
@@ -45,7 +47,7 @@ pub enum AnalysisDirectoryFailure {
 }
 
 /// Bounded, path-scrubbed diagnostic output from one ffprobe invocation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnalysisDiagnosticTail {
     pub text: String,
     pub truncated: bool,
@@ -54,7 +56,7 @@ pub struct AnalysisDiagnosticTail {
 /// A file-local Basic Scan failure. One row failing never aborts its
 /// generation; infrastructure failures that prevent the pool from making
 /// progress remain generation-wide failures.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnalysisScanFailure {
     Missing,
     Unavailable {
@@ -79,7 +81,7 @@ pub enum AnalysisScanFailure {
 }
 
 /// Standing Level-1 result for a discovered file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnalysisFileScan {
     Discovered,
     Scanned {
@@ -100,7 +102,7 @@ pub enum AnalysisFileScan {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnalysisRowEntry {
     Folder {
         failure: Option<AnalysisDirectoryFailure>,
@@ -112,7 +114,7 @@ pub enum AnalysisRowEntry {
 
 /// Generation-scoped row facts. Mutually exclusive folder and file state is
 /// represented by a tagged enum rather than nullable cross-variant fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnalysisRow {
     pub id: AnalysisRowId,
     pub parent: Option<AnalysisRowId>,
@@ -121,7 +123,7 @@ pub struct AnalysisRow {
     pub display_path: AnalysisDisplayText,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnalysisActivity {
     Discovering,
     Discovered,

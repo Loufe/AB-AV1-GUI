@@ -27,7 +27,7 @@ use crate::{Profile, wire};
 const CONTROLLER_PATH: &str = "/controller/v1";
 const JSON: &str = "application/json";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
-const MAX_REQUEST_BYTES: usize = 1024;
+const MAX_REQUEST_BYTES: usize = 4096;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CONNECTIONS: usize = 8;
 const SERVER_DEADLINE: Duration = Duration::from_secs(4);
@@ -164,8 +164,26 @@ async fn read_response(
     match (request, &reply) {
         (Query::View { .. }, Answer::View(_))
         | (Query::Browse { .. }, Answer::Listing(_))
-        | (Query::Add { .. }, Answer::Added { .. })
-        | (Query::Browse { .. } | Query::Add { .. }, Answer::FileError(_))
+        | (Query::Add { .. } | Query::Enqueue { .. }, Answer::Added { .. })
+        | (Query::Analysis { .. }, Answer::Analysis(_))
+        | (Query::History { .. }, Answer::History(_))
+        | (Query::Statistics { .. }, Answer::Statistics { .. })
+        | (Query::Settings, Answer::Settings(_))
+        | (
+            Query::Discover { .. }
+            | Query::BasicScan { .. }
+            | Query::CancelScan { .. }
+            | Query::Edit(_)
+            | Query::SaveSettings(_),
+            Answer::Accepted,
+        )
+        | (
+            Query::Browse { .. }
+            | Query::Add { .. }
+            | Query::Enqueue { .. }
+            | Query::Discover { .. },
+            Answer::FileError(_),
+        )
         | (Query::Start | Query::Drain, Answer::Accepted)
         | (_, Answer::Rejected | Answer::Unknown) => Ok(reply),
         _ => Err(Incompatible),
@@ -183,16 +201,17 @@ pub fn serve(
         let listener = TcpListener::bind(profile.address)
             .await
             .map_err(|_| "Cannot bind the coordinator's loopback port.")?;
-        listen(listener, profile.authorization, stop, handle).await
+        listen(listener, profile, stop, handle).await
     })
 }
 
 async fn listen(
     listener: TcpListener,
-    authorization: HeaderValue,
+    profile: Profile,
     stop: impl Fn() -> bool,
     handle: impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static,
 ) -> Result<(), String> {
+    let profile = Arc::new(profile);
     let handle = Arc::new(handle);
     let mut connections = JoinSet::new();
     while !stop() {
@@ -209,11 +228,11 @@ async fn listen(
             continue;
         };
         let (stream, _) = accepted.map_err(|_| "Coordinator failed to accept a connection.")?;
-        let authorization = authorization.clone();
+        let profile = Arc::clone(&profile);
         let handle = Arc::clone(&handle);
         connections.spawn(async move {
             let service = service_fn(move |request| {
-                respond(request, authorization.clone(), Arc::clone(&handle))
+                respond(request, Arc::clone(&profile), Arc::clone(&handle))
             });
             let connection = hyper::server::conn::http1::Builder::new()
                 .keep_alive(false)
@@ -233,24 +252,34 @@ type Reply = Response<Full<Bytes>>;
 
 async fn respond(
     request: Request<Incoming>,
-    authorization: HeaderValue,
+    profile: Arc<Profile>,
     handle: Arc<impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static>,
 ) -> Result<Reply, Infallible> {
-    let result = dispatch(request, &authorization, handle).await;
+    let result = dispatch(request, &profile, handle).await;
     Ok(result.unwrap_or_else(error_response))
 }
 
 async fn dispatch(
     request: Request<Incoming>,
-    authorization: &HeaderValue,
+    profile: &Profile,
     handle: Arc<impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static>,
 ) -> Result<Reply, StatusCode> {
-    let command = decode(request, authorization).await?;
+    #[cfg(target_os = "linux")]
+    if request.uri() == "/worker/v1" {
+        let (credential, workers) = profile.workers.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
+        let message = decode(request, credential, "/worker/v1").await?;
+        return encode(&workers.handle(message));
+    }
+    let command = decode(request, &profile.authorization, CONTROLLER_PATH).await?;
     // Dropping the HTTP reply cannot cancel a submission that may have committed.
     let reply = tokio::task::spawn_blocking(move || handle(command))
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let payload = serde_json::to_vec(&reply).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    encode(&reply)
+}
+
+fn encode(reply: &impl serde::Serialize) -> Result<Reply, StatusCode> {
+    let payload = serde_json::to_vec(reply).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if payload.len() > MAX_RESPONSE_BYTES {
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
@@ -264,10 +293,11 @@ async fn dispatch(
     Ok(response)
 }
 
-async fn decode(
+async fn decode<T: serde::de::DeserializeOwned>(
     request: Request<Incoming>,
     authorization: &HeaderValue,
-) -> Result<wire::Request, StatusCode> {
+    path: &str,
+) -> Result<T, StatusCode> {
     let mut values = request.headers().get_all(AUTHORIZATION).iter();
     if !values
         .next()
@@ -276,7 +306,7 @@ async fn decode(
     {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    if request.uri() != CONTROLLER_PATH {
+    if request.uri() != path {
         return Err(StatusCode::NOT_FOUND);
     }
     if request.method() != hyper::Method::POST {

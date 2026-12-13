@@ -30,7 +30,7 @@ fn authenticate_and_bound_requests_before_dispatch() -> TestResult {
                 let listener = TcpListener::from_std(listener).map_err(|e| e.to_string())?;
                 listen(
                     listener,
-                    profile.authorization,
+                    profile,
                     || stop.load(Ordering::Relaxed) != 0,
                     move |request| {
                         calls.fetch_add(1, Ordering::Relaxed);
@@ -117,18 +117,19 @@ fn a_lost_reply_after_commit_does_not_replay_start() -> TestResult {
                         .map_err(|_| "no request")?
                         .map_err(|e| e.to_string())?;
                     let service = service_fn(|request| async {
-                        let response = match decode(request, &profile.authorization).await {
-                            Ok(wire::Request::Start) => {
-                                starts.fetch_add(1, Ordering::SeqCst);
-                                return Err(io::Error::other("drop the reply after commit"));
-                            }
-                            Ok(wire::Request::View { .. })
-                                if starts.load(Ordering::SeqCst) == 1 =>
-                            {
-                                committed_view()
-                            }
-                            _ => return Err(io::Error::other("unexpected command")),
-                        };
+                        let response =
+                            match decode(request, &profile.authorization, CONTROLLER_PATH).await {
+                                Ok(wire::Request::Start) => {
+                                    starts.fetch_add(1, Ordering::SeqCst);
+                                    return Err(io::Error::other("drop the reply after commit"));
+                                }
+                                Ok(wire::Request::View { .. })
+                                    if starts.load(Ordering::SeqCst) == 1 =>
+                                {
+                                    committed_view()
+                                }
+                                _ => return Err(io::Error::other("unexpected command")),
+                            };
                         let payload = serde_json::to_vec(&response)?;
                         let mut reply = Response::new(Full::new(Bytes::from(payload)));
                         reply
@@ -203,3 +204,6 @@ fn client_rejects_incompatible_or_excessive_responses_without_exposing_their_con
     server.join().map_err(|_| "test server panicked")??;
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+mod worker;

@@ -178,7 +178,22 @@ fn scan_one_file(
     if cancellation.is_cancelled() {
         return Ok(());
     }
-    let current = match media::destructive_identity(&task.path) {
+    // Keep the descriptor and tool alias live through the entire probe.
+    let input = match commands.libraries.tool_input(&task.path) {
+        Ok(input) => input,
+        Err(error) => {
+            tracing::warn!(kind = ?error.kind(), "Cannot open a Basic Scan input");
+            return submit_scan_failure(
+                commands,
+                generation,
+                task.row_id,
+                AnalysisScanFailure::Unavailable {
+                    detail: "Cannot open the selected input".to_owned(),
+                },
+            );
+        }
+    };
+    let current = match media::destructive_identity(&input.path) {
         Ok(identity) => identity,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return submit_scan_failure(
@@ -199,7 +214,7 @@ fn scan_one_file(
             );
         }
     };
-    let path_hash = match media::path_hash(&task.path) {
+    let path_hash = match media::path_hash(&input.path) {
         Ok(path_hash) => path_hash,
         Err(error) => {
             return submit_scan_failure(
@@ -250,7 +265,7 @@ fn scan_one_file(
         }
         BasicScanDisposition::Observe => {}
     }
-    let observation = match inspector.observe(&task.path, cancellation) {
+    let observation = match inspector.observe(&input.path, cancellation) {
         Ok(observation) => observation,
         Err(MediaError::Cancelled) => return Ok(()),
         Err(error) => {
@@ -258,7 +273,7 @@ fn scan_one_file(
                 commands,
                 generation,
                 task.row_id,
-                scan_failure(error, &task.path),
+                scan_failure(error, &input.path),
             );
         }
     };

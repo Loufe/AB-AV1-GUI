@@ -51,6 +51,7 @@ pub(crate) fn prepared_source(facts: crate::SourceFacts) -> crate::PreparedSourc
 pub(crate) fn spec(run: u64, content_key: &ContentKey, operation: Operation) -> JobSpec {
     JobSpec {
         slot: crate::ExecutionSlotId::LOCAL,
+        remote_platform: None,
         item_id: QueueItemId(run),
         claim_id: ClaimId(run),
         run_id: RunId(run),

@@ -64,6 +64,12 @@ impl DurableState {
                 | QueueItemState::Running { run_id, .. } => run_id != owner,
             })
             .map(|item| item.input.as_path())
+            .chain(self.remote_holds.iter().filter_map(move |id| {
+                let run = self.conversion_runs.get(id)?;
+                // Recovery can finish and remove the queue row before
+                // the worker on the other host has actually stopped.
+                (run.outcome.is_some() && *id != owner).then_some(run.spec.input.as_path())
+            }))
     }
 }
 

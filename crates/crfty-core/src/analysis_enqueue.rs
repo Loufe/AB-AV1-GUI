@@ -39,6 +39,7 @@ pub struct AnalysisQueueFile {
     pub row_id: AnalysisRowId,
     pub input: PathBuf,
     pub source_root: PathBuf,
+    pub destination: Option<PathBuf>,
 }
 
 pub(crate) struct AnalysisQueuePlan {
@@ -146,10 +147,22 @@ pub(crate) fn plan_analysis_enqueue(
                 continue;
             }
         }
-        let output_target = state
-            .settings
-            .output
-            .target(Some(file.source_root.clone()))?;
+        let (output_target, overwrite) = match &file.destination {
+            Some(directory) => (
+                crate::OutputTarget::SeparateFolder {
+                    directory: directory.clone(),
+                    source_root: Some(file.source_root.clone()),
+                },
+                OverwriteDecision::Deny,
+            ),
+            None => (
+                state
+                    .settings
+                    .output
+                    .target(Some(file.source_root.clone()))?,
+                OverwriteDecision::FollowSettings,
+            ),
+        };
         requests.push(QueueAddRequest {
             input: file.input.clone(),
             path_hash: None,
@@ -158,7 +171,7 @@ pub(crate) fn plan_analysis_enqueue(
             operation: request.operation,
             intent: AnalysisIntent::ReuseIfFresh,
             output_target,
-            overwrite: OverwriteDecision::FollowSettings,
+            overwrite,
         });
     }
     Ok(AnalysisQueuePlan { requests, summary })
@@ -208,6 +221,7 @@ mod tests {
             row_id: AnalysisRowId(id),
             input: PathBuf::from(format!("native/movie-{id}.mkv")),
             source_root: PathBuf::from("native"),
+            destination: None,
         }
     }
 
@@ -562,6 +576,27 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn explicit_analysis_destination_uses_source_root_and_never_overwrites()
+    -> Result<(), &'static str> {
+        let mut state = state(vec![row(1, AnalysisFileScan::Discovered)]);
+        state.settings.output.default_mode = DefaultOutputMode::Replace;
+        state.settings.output.overwrite_existing = true;
+        let mut selected = file(1);
+        selected.destination = Some("authorized".into());
+        enqueue(&mut state, AnalysisSelection::AllFiles, vec![selected]);
+        let item = state.durable.queue.first().ok_or("missing item")?;
+        assert_eq!(item.overwrite, OverwriteDecision::Deny);
+        assert_eq!(
+            item.output_target,
+            OutputTarget::SeparateFolder {
+                directory: "authorized".into(),
+                source_root: Some("native".into()),
+            }
+        );
+        Ok(())
     }
 
     #[test]

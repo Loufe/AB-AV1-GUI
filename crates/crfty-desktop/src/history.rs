@@ -137,7 +137,6 @@ impl HistoryView {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: &mut Actions, can_import: bool) {
         let (mut previous, mut next) = (false, false);
-        let filter_id = ui.make_persistent_id("history-filter");
         ui.horizontal_wrapped(|ui| {
             ui.heading("History");
             if let Some(page) = &self.page
@@ -195,57 +194,7 @@ impl HistoryView {
                 }
             });
         });
-        let previous_outcome = self.outcome;
-        let previous_sort = self.sort;
-        let mut search_changed = false;
-        ui.horizontal_wrapped(|ui| {
-            search_changed = crate::ui::filter_field(
-                ui,
-                filter_id,
-                &mut self.search,
-                "Search file names",
-                "Filter file names",
-            );
-            let label = ui.label("Status");
-            egui::ComboBox::from_id_salt("history-status")
-                .selected_text(self.outcome.map_or("Completed work", outcome_label))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.outcome, None, "Completed work");
-                    for outcome in OUTCOMES {
-                        ui.selectable_value(
-                            &mut self.outcome,
-                            Some(outcome),
-                            outcome_label(outcome),
-                        );
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-            let label = ui.label("Sort");
-            egui::ComboBox::from_id_salt("history-sort")
-                .selected_text(self.sort.label())
-                .show_ui(ui, |ui| {
-                    for sort in [Sort::Recent, Sort::Name, Sort::Input] {
-                        ui.selectable_value(&mut self.sort, sort, sort.label());
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-            if (!self.search.is_empty() || self.outcome.is_some())
-                && secondary(
-                    ui,
-                    true,
-                    "Reset filters",
-                    "Clear the name and return to completed work.",
-                )
-                .clicked()
-            {
-                self.search.clear();
-                self.outcome = None;
-                search_changed = true;
-            }
-        });
-        if search_changed || self.outcome != previous_outcome || self.sort != previous_sort {
+        if filters(ui, &mut self.search, &mut self.outcome, &mut self.sort) {
             self.table.selection.clear();
             self.restart();
             ui.ctx().request_repaint();
@@ -293,70 +242,141 @@ impl HistoryView {
             return;
         }
 
-        let columns = [
-            Column::new("name", "Source").fill().min_width(130.0),
-            Column::new("status", "Status").width(143.0),
-            Column::new("date", "Date").width(106.0),
-            Column::new("codec", "Codec").width(75.0).hide_below(680.),
-            Column::new("input", "Input").width(95.0).text_right(),
-            Column::new("output", "Output").width(95.0).text_right(),
-        ];
-        let selected = self.table.selection.cursor();
-        if let Some(entry) =
-            selected.and_then(|key| page.entries.iter().find(|entry| entry.seq == key))
-        {
-            let control = ui.spacing().interact_size.y;
-            let limit = (ui.available_height() / 2.0).max(control * 2.0);
-            egui::Panel::bottom("history-inspector")
-                .frame(crate::ui::inspector(ui))
-                .resizable(true)
-                .default_size((control * 6.0).min(limit))
-                .size_range(control * 2.0..=limit)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong(format!(
-                            "Record {}  ·  {}",
-                            entry.seq,
-                            outcome_label(HistoryOutcome::of(&entry.observation))
-                        ));
-                        if crate::ui::tool(
-                            ui,
-                            fastframe_ui::Icon::X,
-                            "Close details",
-                            "Return to the full table.",
-                            true,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            self.table.selection.clear();
-                        }
-                    });
-                    egui::ScrollArea::vertical()
-                        .id_salt(("history-record", entry.seq))
-                        .show(ui, |ui| show_detail(ui, entry, actions));
-                });
-        }
-        let mut table = table(ui, Table::new(&mut self.table, &columns))
-            .id_salt("history-table")
-            .accessibility_label("Conversion history")
-            .max_height(ui.available_height());
-        if std::mem::take(&mut self.scroll_to_start) {
-            table = table.scroll_to_row(0, Some(egui::Align::TOP));
-        }
-        table.show(ui, &mut Rows(&page.entries));
-        if selected != self.table.selection.cursor() {
-            ui.ctx().request_repaint();
-        }
+        show_page(
+            ui,
+            &mut self.table,
+            &mut self.scroll_to_start,
+            &page.entries,
+            Some(actions),
+        );
     }
 }
 
-fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
-    match &entry.paths {
-        Some(paths) => ui.strong(paths.source.to_string_lossy()),
+pub(crate) fn filters(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    status: &mut Option<HistoryOutcome>,
+    sort_by: &mut Sort,
+) -> bool {
+    let filter_id = ui.make_persistent_id("history-filter");
+    let previous_outcome = *status;
+    let previous_sort = *sort_by;
+    let mut search_changed = false;
+    ui.horizontal_wrapped(|ui| {
+        search_changed = crate::ui::filter_field(
+            ui,
+            filter_id,
+            text,
+            "Search file names",
+            "Filter file names",
+        );
+        let label = ui.label("Status");
+        egui::ComboBox::from_id_salt("history-status")
+            .selected_text(status.map_or("Completed work", outcome_label))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(status, None, "Completed work");
+                for outcome in OUTCOMES {
+                    ui.selectable_value(status, Some(outcome), outcome_label(outcome));
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        let label = ui.label("Sort");
+        egui::ComboBox::from_id_salt("history-sort")
+            .selected_text(sort_by.label())
+            .show_ui(ui, |ui| {
+                for sort in [Sort::Recent, Sort::Name, Sort::Input] {
+                    ui.selectable_value(sort_by, sort, sort.label());
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        if (!text.is_empty() || status.is_some())
+            && secondary(
+                ui,
+                true,
+                "Reset filters",
+                "Clear the name and return to completed work.",
+            )
+            .clicked()
+        {
+            text.clear();
+            *status = None;
+            search_changed = true;
+        }
+    });
+    search_changed || *status != previous_outcome || *sort_by != previous_sort
+}
+
+pub(crate) fn show_page(
+    ui: &mut egui::Ui,
+    state: &mut TableState,
+    scroll_to_start: &mut bool,
+    entries: &[impl Record],
+    actions: Option<&mut Actions>,
+) {
+    let columns = [
+        Column::new("name", "Source").fill().min_width(130.0),
+        Column::new("status", "Status").width(143.0),
+        Column::new("date", "Date").width(106.0),
+        Column::new("codec", "Codec").width(75.0).hide_below(680.),
+        Column::new("input", "Input").width(95.0).text_right(),
+        Column::new("output", "Output").width(95.0).text_right(),
+    ];
+    let selected = state.selection.cursor();
+    if let Some(entry) = selected.and_then(|key| entries.iter().find(|entry| entry.seq() == key)) {
+        let control = ui.spacing().interact_size.y;
+        let limit = (ui.available_height() / 2.0).max(control * 2.0);
+        egui::Panel::bottom("history-inspector")
+            .frame(crate::ui::inspector(ui))
+            .resizable(true)
+            .default_size((control * 6.0).min(limit))
+            .size_range(control * 2.0..=limit)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(format!(
+                        "Record {}  ·  {}",
+                        entry.seq(),
+                        outcome_label(HistoryOutcome::of(entry.observation()))
+                    ));
+                    if crate::ui::tool(
+                        ui,
+                        fastframe_ui::Icon::X,
+                        "Close details",
+                        "Return to the full table.",
+                        true,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        state.selection.clear();
+                    }
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt(("history-record", entry.seq()))
+                    .show(ui, |ui| show_detail(ui, entry, actions));
+            });
+    }
+    let mut table = table(ui, Table::new(state, &columns))
+        .id_salt("history-table")
+        .accessibility_label("Conversion history")
+        .max_height(ui.available_height());
+    if std::mem::take(scroll_to_start) {
+        table = table.scroll_to_row(0, Some(egui::Align::TOP));
+    }
+    table.show(ui, &mut Rows(entries));
+    if selected != state.selection.cursor() {
+        ui.ctx().request_repaint();
+    }
+}
+
+fn show_detail(ui: &mut egui::Ui, entry: &impl Record, actions: Option<&mut Actions>) {
+    match entry.source() {
+        Some(path) => ui.strong(path.to_string_lossy()),
+        None if actions.is_none() => ui.strong(entry.name()),
         None => ui.label("Source path unavailable"),
     };
-    let source = Source::of(&entry.observation);
+    let source = Source::of(entry.observation());
     ui.horizontal_wrapped(|ui| {
         if let (Some(width), Some(height)) = (source.width, source.height) {
             ui.label(format!("{width} × {height}"));
@@ -365,7 +385,7 @@ fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
             ui.label(format!("Duration {}", duration(time)));
         }
     });
-    match &entry.observation {
+    match entry.observation() {
         Observation::Native(native) => match &native.outcome {
             ObservedOutcome::Failed { kind, .. } => status(ui, failure_label(*kind), true),
             ObservedOutcome::NotWorthwhile {
@@ -399,11 +419,13 @@ fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
                     }
                 });
             }
-            let facts = HistoryBrowseFacts::of(&entry.observation);
+            let facts = HistoryBrowseFacts::of(entry.observation());
             show_measurements(ui, facts.after, facts.took.map(DurationMs));
         }
     }
-    if let Some(path) = native_source_path(entry) {
+    if let (Some(actions), Some(path), Observation::Native(_)) =
+        (actions, entry.source(), entry.observation())
+    {
         ui.horizontal(|ui| {
             if secondary(
                 ui,
@@ -426,13 +448,6 @@ fn show_detail(ui: &mut egui::Ui, entry: &Entry, actions: &mut Actions) {
                 actions.open_path(ui.ctx(), View::History, path.to_path_buf(), reveal_path);
             }
         });
-    }
-}
-
-fn native_source_path(entry: &Entry) -> Option<&Path> {
-    match (&entry.observation, &entry.paths) {
-        (Observation::Native(_), Some(paths)) => Some(&paths.source),
-        _ => None,
     }
 }
 
@@ -459,6 +474,7 @@ fn failure_label(kind: FailureKind) -> &'static str {
                 "The source could not be verified."
             }
         },
+        FailureKind::RemoteUnsettled { .. } => "The previous worker has not confirmed shutdown.",
         FailureKind::Internal => "An internal error interrupted the run.",
     }
 }
@@ -476,7 +492,7 @@ fn outcome_label(outcome: HistoryOutcome) -> &'static str {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Sort {
+pub(crate) enum Sort {
     #[default]
     Recent,
     Name,
@@ -533,37 +549,57 @@ impl<'a> Source<'a> {
     }
 }
 
-fn file_name(entry: &Entry) -> String {
-    entry.paths.as_ref().map_or_else(
-        || "Path unavailable".to_owned(),
-        |paths| {
-            let source = paths.source.to_string_lossy();
-            source
-                .rsplit(['/', '\\'])
-                .next()
-                .filter(|name| !name.is_empty())
-                .map_or_else(|| "Path unavailable".to_owned(), str::to_owned)
-        },
-    )
+pub(crate) trait Record {
+    fn seq(&self) -> u64;
+    fn observation(&self) -> &Observation;
+    fn name(&self) -> String;
+    fn source(&self) -> Option<&Path> {
+        None
+    }
 }
 
-struct Rows<'a>(&'a [Entry]);
+impl Record for Entry {
+    fn seq(&self) -> u64 {
+        self.seq
+    }
+    fn observation(&self) -> &Observation {
+        &self.observation
+    }
+    fn source(&self) -> Option<&Path> {
+        self.paths.as_ref().map(|paths| paths.source.as_path())
+    }
+    fn name(&self) -> String {
+        self.paths.as_ref().map_or_else(
+            || "Path unavailable".to_owned(),
+            |paths| {
+                let source = paths.source.to_string_lossy();
+                source
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .map_or_else(|| "Path unavailable".to_owned(), str::to_owned)
+            },
+        )
+    }
+}
 
-impl TableDelegate for Rows<'_> {
+struct Rows<'a, R>(&'a [R]);
+
+impl<R: Record> TableDelegate for Rows<'_, R> {
     fn row_count(&self) -> usize {
         self.0.len()
     }
 
     fn row_key(&self, row: usize) -> u64 {
-        self.0.get(row).map_or(0, |entry| entry.seq)
+        self.0.get(row).map_or(0, |entry| entry.seq())
     }
 
     fn row_label(&self, row: usize) -> Option<String> {
         self.0.get(row).map(|entry| {
             format!(
                 "{}, {}",
-                file_name(entry),
-                outcome_label(HistoryOutcome::of(&entry.observation))
+                entry.name(),
+                outcome_label(HistoryOutcome::of(entry.observation()))
             )
         })
     }
@@ -572,9 +608,9 @@ impl TableDelegate for Rows<'_> {
         let Some(entry) = self.0.get(cell.row) else {
             return;
         };
-        let observation = &entry.observation;
+        let observation = entry.observation();
         match cell.key {
-            "name" => cell.label(ui, file_name(entry)),
+            "name" => cell.label(ui, entry.name()),
             "status" => {
                 let colors = palette(ui);
                 let outcome = HistoryOutcome::of(observation);

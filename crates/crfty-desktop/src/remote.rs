@@ -1,12 +1,15 @@
-//! A controller owns only its connection and the last server view.
-//! Serialize requests so a late page cannot replace a newer command result.
+//! A connected desktop owns no engine. One request task at a time keeps
+//! mutations ordered and a reconnect cannot overtake an outstanding read.
 
+mod analysis;
 mod browser;
+mod history;
 mod view;
+mod workspace;
 
 use crfty_network::{
     Client, Profile, RequestError,
-    wire::{Health, Listing, QueueView, Request, Response, Session, Tools},
+    wire::{Health, QueueView, Request, Response, Session, Tools},
 };
 use eframe::egui;
 use std::{
@@ -14,8 +17,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::runtime::Task;
+use crate::{app::View, runtime::Task};
 pub(crate) use view::Window;
+use workspace::Workspace;
 
 const REFRESH: Duration = Duration::from_secs(1);
 const RECONNECT: Duration = Duration::from_secs(3);
@@ -24,6 +28,7 @@ pub(crate) struct Controller {
     client: Arc<Client>,
     page: QueueView,
     task: Option<Task<Update>>,
+    workspace: Workspace,
     browser: Option<browser::Browser>,
     refresh_at: Option<Instant>,
     disconnected: Option<String>,
@@ -37,7 +42,7 @@ enum Notice {
 
 struct Update {
     page: Result<QueueView, RequestError>,
-    listing: Option<Listing>,
+    reply: Option<(Request, Response)>,
     notice: Option<Notice>,
 }
 
@@ -53,56 +58,87 @@ fn exchange(
     current_offset: u64,
     send: impl Fn(Request) -> Result<Response, RequestError>,
 ) -> Update {
-    let mut listing = None;
-    let (offset, notice) = match request {
-        Request::View { offset } => (offset, None),
-        Request::Browse { .. } => {
-            let notice = match send(request) {
-                Ok(Response::Listing(page)) => {
-                    listing = Some(page);
-                    None
-                }
-                Ok(Response::FileError(error)) => Some(Notice::Warning(error.to_string())),
-                Ok(_) => Some(Notice::Warning(
-                    "Unable to browse server files. Check the library configuration.".into(),
-                )),
-                Err(error) => {
-                    return Update {
-                        page: Err(error),
-                        listing: None,
-                        notice: None,
-                    };
-                }
-            };
-            (current_offset, notice)
-        }
-        Request::Start | Request::Drain | Request::Add { .. } => {
+    let mut reply = None;
+    let mut notice = None;
+    let offset = if let Request::View { offset } = request {
+        offset
+    } else {
+        let response = match send(request.clone()) {
+            Ok(response) => response,
+            Err(error)
+                if matches!(
+                    request,
+                    Request::Browse { .. }
+                        | Request::History { .. }
+                        | Request::Analysis { .. }
+                        | Request::Settings
+                        | Request::Statistics { .. }
+                ) =>
+            {
+                return Update {
+                    page: Err(error),
+                    reply: None,
+                    notice: None,
+                };
+            }
             // A missing reply does not tell us whether the writer committed.
-            // Only a fresh read may re-enable actions. Never replay this request.
-            let notice = match send(request) {
-                Ok(Response::Accepted) => None,
-                Ok(Response::Added { added, skipped, unpersistable }) => {
-                    let mut summary = format!("Added {added} · Skipped {skipped}");
-                    if unpersistable > 0 {
-                        summary.push_str(&format!(" · {unpersistable} paths could not be saved"));
-                    }
-                    Some(if skipped == 0 && added > 0 { Notice::Success(summary) } else { Notice::Warning(summary) })
-                }
-                Ok(Response::FileError(error)) => Some(Notice::Warning(error.to_string())),
-                Ok(Response::Rejected) => {
-                    Some(Notice::Warning("The server declined this action. Check queue status.".into()))
-                }
-                _ => Some(Notice::Warning(
-                    "The server did not confirm the action. Check the refreshed queue before trying again.".into(),
-                )),
-            };
-            (current_offset, notice)
-        }
+            // Refresh before re-enabling actions. Never replay the mutation.
+            Err(_) => Response::Unknown,
+        };
+        notice = command_notice(&request, &response);
+        reply = Some((request, response));
+        current_offset
     };
     Update {
         page: read_page(send(Request::View { offset })),
-        listing,
+        reply,
         notice,
+    }
+}
+
+fn command_notice(request: &Request, response: &Response) -> Option<Notice> {
+    match response {
+        Response::Added {
+            added,
+            skipped,
+            unpersistable,
+        } => {
+            let mut summary = format!("Added {added} · Skipped {skipped}");
+            if *unpersistable > 0 {
+                summary.push_str(&format!(" · {unpersistable} paths could not be saved"));
+            }
+            Some(if *skipped == 0 && *added > 0 {
+                Notice::Success(summary)
+            } else {
+                Notice::Warning(summary)
+            })
+        }
+        Response::FileError(error) => Some(Notice::Warning(error.to_string())),
+        Response::Rejected
+            if matches!(
+                request,
+                Request::Edit(crfty_network::wire::QueueEdit::Operation {
+                    operation: crfty_core::Operation::Convert,
+                    ..
+                })
+            ) =>
+        {
+            Some(Notice::Warning(
+                "Cannot change this job. To choose an output folder, select Convert in Analysis."
+                    .into(),
+            ))
+        }
+        Response::Rejected => Some(Notice::Warning(
+            "The server declined this action. Refresh the view and check your selection.".into(),
+        )),
+        Response::Unknown => Some(Notice::Warning(
+            "The server did not confirm the action. Check the refreshed view before trying again."
+                .into(),
+        )),
+        Response::Accepted if matches!(request, Request::SaveSettings(_)) => {
+            Some(Notice::Success("Server settings saved.".into()))
+        }
+        _ => None,
     }
 }
 
@@ -116,6 +152,7 @@ impl Controller {
             client,
             page,
             task: None,
+            workspace: Workspace::default(),
             browser: None,
             refresh_at: Some(Instant::now() + REFRESH),
             disconnected: None,
@@ -124,7 +161,7 @@ impl Controller {
     }
 
     fn available(&self) -> bool {
-        self.disconnected.is_none() && self.task.is_none()
+        self.disconnected.is_none() && self.task.is_none() && !self.workspace.refresh
     }
 
     fn allows(&self, request: &Request) -> bool {
@@ -142,7 +179,12 @@ impl Controller {
             }
             Request::Drain => ready && self.page.session == Session::Running,
             Request::View { .. } => true,
-            Request::Browse { .. } | Request::Add { .. } => ready,
+            Request::BasicScan { generation, .. }
+            | Request::CancelScan { generation }
+            | Request::Enqueue { generation, .. } => {
+                ready && self.workspace.analysis.current(generation)
+            }
+            _ => ready,
         }
     }
 
@@ -150,12 +192,19 @@ impl Controller {
         if !self.allows(&request) {
             return;
         }
-        if !matches!(request, Request::View { .. }) {
+        if !matches!(
+            request,
+            Request::View { .. }
+                | Request::History { .. }
+                | Request::Analysis { .. }
+                | Request::Statistics { .. }
+                | Request::Settings
+        ) {
             self.notice = None;
         }
         let client = Arc::clone(&self.client);
         let offset = self.page.offset;
-        match Task::spawn(ctx, "remote queue", move || {
+        match Task::spawn(ctx, "remote request", move || {
             Ok(exchange(request, offset, |req| client.request(req)))
         }) {
             Ok(task) => self.task = Some(task),
@@ -165,8 +214,73 @@ impl Controller {
 
     fn failed(&mut self, message: String, retry: bool) {
         self.browser = None;
+        self.workspace.invalidate();
         self.disconnected = Some(message);
         self.refresh_at = retry.then(|| Instant::now() + RECONNECT);
+    }
+
+    fn accept(&mut self, update: Update) {
+        if let Some(notice) = update.notice {
+            self.notice = Some(notice);
+        }
+        let page = match update.page {
+            Ok(page) => page,
+            Err(error) => {
+                self.failed(error.to_string(), error == RequestError::Unavailable);
+                return;
+            }
+        };
+        if page.health != Health::Ready {
+            self.browser = None;
+            self.workspace.invalidate();
+        } else if self.disconnected.is_some() || self.page.health != Health::Ready {
+            self.workspace.refresh = self.workspace.view != View::Queue;
+        } else if let Some(reply) = update.reply {
+            match reply {
+                (Request::Browse { .. }, Response::Listing(listing)) => {
+                    if let Some(browser) = &mut self.browser {
+                        browser.receive(listing);
+                    }
+                }
+                (request, response) => {
+                    self.browser = None;
+                    self.workspace.receive(request, response);
+                }
+            }
+        }
+        // A run can settle between reading a report and fetching the queue.
+        // Re-read the visible report once when that later view observes it.
+        if page.health == Health::Ready
+            && matches!(
+                self.workspace.view,
+                View::History | View::Statistics | View::Analysis
+            )
+            && (self
+                .page
+                .active
+                .iter()
+                .any(|row| !page.active.iter().any(|next| next.row.id == row.row.id))
+                || self.page.session != page.session
+                || self.page.rows != page.rows)
+        {
+            self.workspace.refresh = true;
+        }
+        if self.page.offset != page.offset
+            || self
+                .workspace
+                .queue
+                .selection
+                .cursor()
+                .is_some_and(|id| !page.rows.iter().any(|row| row.id == id))
+        {
+            self.workspace.queue.selection.clear();
+        }
+        if self.page.rows != page.rows || self.page.total != page.total {
+            self.workspace.confirm_clear = false;
+        }
+        self.page = page;
+        self.disconnected = None;
+        self.refresh_at = Some(Instant::now() + REFRESH);
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -174,42 +288,36 @@ impl Controller {
             let Some(result) = task.poll(ctx) else { return };
             self.task = None;
             match result {
-                Ok(update) => {
-                    if let Some(notice) = update.notice {
-                        self.notice = Some(notice);
-                        self.browser = None;
-                    }
-                    if let (Some(browser), Some(listing)) = (&mut self.browser, update.listing) {
-                        browser.receive(listing);
-                    }
-                    match update.page {
-                        Ok(page) => {
-                            if page.health != Health::Ready {
-                                self.browser = None;
-                            }
-                            self.page = page;
-                            self.disconnected = None;
-                            self.refresh_at = Some(Instant::now() + REFRESH);
-                        }
-                        Err(error) => {
-                            self.failed(error.to_string(), error == RequestError::Unavailable)
-                        }
-                    }
-                }
+                Ok(update) => self.accept(update),
                 Err(message) => self.failed(message, false),
             }
         }
         let Some(deadline) = self.refresh_at else {
             return;
         };
+        if self.disconnected.is_none()
+            && self.page.health == Health::Ready
+            && self.browser.is_none()
+            && std::mem::take(&mut self.workspace.refresh)
+        {
+            self.submit(ctx, self.workspace.query(self.page.offset));
+            return;
+        }
         let delay = deadline.saturating_duration_since(Instant::now());
         if delay.is_zero() {
-            self.submit(
-                ctx,
+            let request = if self.available()
+                && self.page.health == Health::Ready
+                && self.browser.is_none()
+                && self.workspace.view == View::Analysis
+                && self.workspace.analysis.busy()
+            {
+                self.workspace.analysis.query()
+            } else {
                 Request::View {
                     offset: self.page.offset,
-                },
-            );
+                }
+            };
+            self.submit(ctx, request);
         } else {
             ctx.request_repaint_after(delay);
         }

@@ -1,5 +1,5 @@
 mod order;
-mod toolbar;
+pub(crate) mod toolbar;
 use order::{sort_menu, visible_rows};
 
 use crfty_core::{
@@ -197,45 +197,14 @@ impl AnalysisView {
             });
             return;
         }
-        let columns = [
-            Column::new("file", "File")
-                .fill()
-                .min_width(140.0)
-                .sortable(),
-            Column::new("folder", "Folder")
-                .fill()
-                .min_width(105.0)
-                .hide_below(920.0),
-            Column::new("level", "Status").width(145.0),
-            Column::new("codec", "Codec").width(80.0).hide_below(640.0),
-            Column::new("input", "Input")
-                .width(100.0)
-                .text_right()
-                .sortable(),
-            Column::new("output", "Output")
-                .width(165.0)
-                .text_right()
-                .sortable(),
-            Column::new("reduction", "Reduction")
-                .width(120.0)
-                .text_right()
-                .sortable()
-                .hide_below(760.0),
-        ];
+        let columns = columns(true);
         if let Some(row) = self
             .table
             .selection
             .cursor()
             .and_then(|key| current.rows.get(&AnalysisRowId(key)))
         {
-            egui::Panel::bottom("analysis-details")
-                .frame(crate::ui::inspector(ui))
-                .default_size(ui.spacing().interact_size.y * 3.5)
-                .size_range(52.0..=ui.available_height().max(104.0) * 0.5)
-                .resizable(true)
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| show_details(ui, row));
-                });
+            details(ui, row);
         }
         let table = table(ui, Table::new(&mut self.table, &columns))
             .id_salt(("analysis-table", current.id.0))
@@ -245,7 +214,7 @@ impl AnalysisView {
             .max_height(ui.available_height())
             .show(
                 ui,
-                &mut Rows {
+                &mut Rows::Local {
                     generation: current,
                     ids: &self.visible,
                 },
@@ -258,7 +227,75 @@ impl AnalysisView {
     }
 }
 
-fn activity(activity: &AnalysisActivity) -> &'static str {
+fn columns(sortable: bool) -> [Column<'static>; 7] {
+    let by_key = |col: Column<'static>| if sortable { col.sortable() } else { col };
+    [
+        by_key(Column::new("file", "File").fill().min_width(140.0)),
+        Column::new("folder", "Folder")
+            .fill()
+            .min_width(105.0)
+            .hide_below(920.0),
+        Column::new("level", "Status").width(145.0),
+        Column::new("codec", "Codec").width(80.0).hide_below(640.0),
+        by_key(Column::new("input", "Input").width(100.0).text_right()),
+        by_key(Column::new("output", "Output").width(165.0).text_right()),
+        Column::new("reduction", "Reduction")
+            .width(120.0)
+            .text_right()
+            .hide_below(760.0),
+    ]
+}
+
+fn details(ui: &mut egui::Ui, row: &AnalysisRow) {
+    egui::Panel::bottom("analysis-details")
+        .frame(crate::ui::inspector(ui))
+        .default_size(ui.spacing().interact_size.y * 3.5)
+        .size_range(52.0..=ui.available_height().max(104.0) * 0.5)
+        .resizable(true)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| show_details(ui, row));
+        });
+}
+
+pub(crate) fn remote_table(
+    ui: &mut egui::Ui,
+    state: &mut TableState,
+    page: &crfty_network::wire::AnalysisPage,
+    filter: &str,
+) {
+    if let Some(row) = state
+        .selection
+        .cursor()
+        .and_then(|id| page.rows.iter().find(|r| r.id.0 == id))
+    {
+        details(ui, row);
+    }
+    let needle = filter.trim().to_lowercase();
+    let visible: Vec<_> = page
+        .rows
+        .iter()
+        .filter(|row| needle.is_empty() || row.display_path.text.to_lowercase().contains(&needle))
+        .collect();
+    if visible.is_empty() {
+        ui.label(if !needle.is_empty() {
+            "No matching files on this page."
+        } else if page.activity == AnalysisActivity::Discovering {
+            "Looking for videos…"
+        } else {
+            "No videos found. Check file extensions in Settings."
+        });
+        return;
+    }
+    let columns = columns(false);
+    table(ui, Table::new(state, &columns))
+        .id_salt(("server-analysis", &page.generation, page.offset))
+        .accessibility_label("Analysis files")
+        .multi_select(true)
+        .max_height(ui.available_height())
+        .show(ui, &mut Rows::Remote(&visible));
+}
+
+pub(crate) fn activity(activity: &AnalysisActivity) -> &'static str {
     match activity {
         AnalysisActivity::Discovering => "Discovering files",
         AnalysisActivity::Discovered => "Discovery complete",
@@ -463,24 +500,38 @@ fn eligibility(eligibility: &RowEligibility) -> &'static str {
     }
 }
 
-struct Rows<'a> {
-    generation: &'a AnalysisGeneration,
-    ids: &'a [AnalysisRowId],
+enum Rows<'a> {
+    Remote(&'a [&'a AnalysisRow]),
+    Local {
+        generation: &'a AnalysisGeneration,
+        ids: &'a [AnalysisRowId],
+    },
 }
 
 impl Rows<'_> {
     fn row(&self, index: usize) -> Option<&AnalysisRow> {
-        self.ids
-            .get(index)
-            .and_then(|id| self.generation.rows.get(id))
+        match self {
+            Self::Local { generation, ids } => {
+                ids.get(index).and_then(|id| generation.rows.get(id))
+            }
+            Self::Remote(rows) => rows.get(index).copied(),
+        }
     }
 
     fn folder(&self, row: &AnalysisRow) -> String {
-        let Some(parent) = row.parent.and_then(|id| self.generation.rows.get(&id)) else {
+        let Self::Local { generation, .. } = self else {
+            return row
+                .display_path
+                .text
+                .rsplit_once('/')
+                .map_or(MISSING, |(folder, _)| folder)
+                .to_owned();
+        };
+        let Some(parent) = row.parent.and_then(|id| generation.rows.get(&id)) else {
             return MISSING.to_owned();
         };
         let path = std::path::Path::new(&parent.display_path.text);
-        self.generation
+        generation
             .roots
             .iter()
             .find_map(|root| {
@@ -501,11 +552,14 @@ fn basename_root(path: &str) -> String {
 
 impl TableDelegate for Rows<'_> {
     fn row_count(&self) -> usize {
-        self.ids.len()
+        match self {
+            Self::Local { ids, .. } => ids.len(),
+            Self::Remote(rows) => rows.len(),
+        }
     }
 
     fn row_key(&self, row: usize) -> u64 {
-        self.ids.get(row).map_or(0, |id| id.0)
+        self.row(row).map_or(0, |row| row.id.0)
     }
 
     fn row_label(&self, row: usize) -> Option<String> {

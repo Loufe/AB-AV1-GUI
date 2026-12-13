@@ -1033,6 +1033,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
             search_assessment: None,
             spec: crate::JobSpec {
                 slot: crate::ExecutionSlotId::LOCAL,
+                remote_platform: None,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(2),
                 run_id,
@@ -3973,6 +3974,7 @@ fn verdict_fixture(
         Some(DurableDelta::ItemPrepared {
             spec: Box::new(crate::JobSpec {
                 slot: crate::ExecutionSlotId::LOCAL,
+                remote_platform: None,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(2),
                 run_id: RunId(run),
@@ -4143,6 +4145,7 @@ fn latest_decisive_run_wins_the_verdict() {
         &DurableDelta::ItemPrepared {
             spec: Box::new(crate::JobSpec {
                 slot: crate::ExecutionSlotId::LOCAL,
+                remote_platform: None,
                 item_id: QueueItemId(2),
                 claim_id: ClaimId(8),
                 run_id: RunId(9),
@@ -4762,6 +4765,7 @@ fn claim_not_worthwhile_skip_respects_the_fallback_floor() {
 fn enqueue_time_skip_reasons_are_never_terminal_outcomes() {
     let spec = crate::JobSpec {
         slot: crate::ExecutionSlotId::LOCAL,
+        remote_platform: None,
         item_id: QueueItemId(1),
         claim_id: ClaimId(2),
         run_id: RunId(3),

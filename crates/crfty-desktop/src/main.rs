@@ -57,6 +57,8 @@ enum LaunchMode {
     Serve,
     #[cfg(target_os = "linux")]
     Headless,
+    #[cfg(target_os = "linux")]
+    ConfirmStopped(crfty_core::RunId),
 }
 
 fn launch_mode(
@@ -75,7 +77,16 @@ fn launch_mode(
         #[cfg(target_os = "linux")]
         (Some(flag), None, None) if flag == "--headless" => Ok(LaunchMode::Headless),
         #[cfg(target_os = "linux")]
-        _ => Err("Usage: crfty [--headless | --serve | --connect PROFILE]"),
+        (Some(flag), Some(run), None) if flag == "--confirm-worker-stopped" => run
+            .to_str()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|id| *id > 0)
+            .map(|id| LaunchMode::ConfirmStopped(crfty_core::RunId(id)))
+            .ok_or("Expected a positive run ID"),
+        #[cfg(target_os = "linux")]
+        _ => Err(
+            "Usage: crfty [--headless | --serve | --connect PROFILE | --confirm-worker-stopped RUN]",
+        ),
         #[cfg(not(target_os = "linux"))]
         _ => Err("Usage: crfty [--connect PROFILE]"),
     }
@@ -88,6 +99,8 @@ fn main() -> std::process::ExitCode {
         Ok(LaunchMode::Headless) => headless::run(),
         #[cfg(target_os = "linux")]
         Ok(LaunchMode::Serve) => headless::serve(),
+        #[cfg(target_os = "linux")]
+        Ok(LaunchMode::ConfirmStopped(run)) => headless::confirm_stopped(run),
         Ok(LaunchMode::Connect(name)) => {
             remote::Controller::connect(&name).and_then(|client| desktop(Some(client)))
         }
@@ -146,7 +159,14 @@ mod tests {
             assert!(parse(args).is_err());
         }
         #[cfg(target_os = "linux")]
-        assert_eq!(parse(&["--serve"]), Ok(LaunchMode::Serve));
+        {
+            assert_eq!(parse(&["--serve"]), Ok(LaunchMode::Serve));
+            assert!(parse(&["--confirm-worker-stopped", "0"]).is_err());
+            assert_eq!(
+                parse(&["--confirm-worker-stopped", "5"]),
+                Ok(LaunchMode::ConfirmStopped(crfty_core::RunId(5)))
+            );
+        }
         #[cfg(not(target_os = "linux"))]
         assert!(parse(&["--serve"]).is_err());
     }

@@ -615,6 +615,70 @@ impl UserCommandSender {
         }
     }
 
+    pub fn read_settings(&self) -> Result<crfty_core::Settings, crate::driver::SubmitError> {
+        self.inner.committed_settings()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn discover_library(
+        &self,
+        source: &crate::libraries::LibraryEntry,
+    ) -> std::io::Result<AnalysisGenerationId> {
+        let path = self
+            .inner
+            .libraries
+            .selected_directory(source, crate::libraries::LibraryRole::Input)?;
+        self.begin_analysis_discovery(vec![path])
+            .map_err(std::io::Error::other)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn enqueue_library_analysis(
+        &self,
+        request: crfty_core::AnalysisQueueRequest,
+        destination: Option<&crate::libraries::LibraryEntry>,
+    ) -> std::io::Result<Reply> {
+        use crate::libraries::LibraryRole;
+        let libraries = &self.inner.libraries;
+        if request.operation == crfty_core::Operation::Convert && destination.is_none() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let directory = destination
+            .map(|entry| libraries.selected_directory(entry, LibraryRole::Output))
+            .transpose()?;
+        // Copy only selected native paths before I/O. The reducer checks
+        // the generation and row IDs again at commit, including AllFiles.
+        let mut files = self
+            .analysis
+            .selected_files(request.generation, &request.selection)
+            .map_err(std::io::Error::other)?;
+        for file in &mut files {
+            libraries.input(&file.input)?;
+            if let Some(directory) = &directory {
+                let target = crfty_core::OutputTarget::SeparateFolder {
+                    directory: directory.clone(),
+                    source_root: Some(file.source_root.clone()),
+                };
+                let (output, _) = output_path::resolve_output_for(&file.input, &target)
+                    .map_err(std::io::Error::other)?;
+                libraries.check_output(&output, false)?;
+                file.destination = Some(directory.clone());
+            }
+        }
+        if let Some(entry) = destination {
+            libraries.selected_directory(entry, LibraryRole::Output)?;
+        }
+        Ok(self
+            .inner
+            .submit(Command::Analysis(crfty_core::AnalysisCommand::Enqueue {
+                request,
+                files,
+            }))
+            .unwrap_or_else(|error| Reply::DurabilityUnknown {
+                reason: error.to_string(),
+            }))
+    }
+
     #[cfg(target_os = "linux")]
     pub fn browse_library(
         &self,

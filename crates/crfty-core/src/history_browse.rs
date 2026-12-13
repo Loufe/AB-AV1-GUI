@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::{FailureKind, Observation, ObservedOutcome, TranslatedOutcome};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, serde::Serialize)]
 pub enum HistoryOutcome {
     Converted,
     Remuxed,

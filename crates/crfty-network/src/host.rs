@@ -1,6 +1,8 @@
 //! The server holds the engine subscription across client connections.
 
+mod analysis;
 mod files;
+mod history;
 
 use std::{
     collections::BTreeMap,
@@ -14,14 +16,17 @@ use std::{
 };
 
 use crfty_core::{
-    DurableState, EphemeralDelta, QueueItemState, Reply, RunId, SessionCommand, SessionState,
-    Telemetry, ToolAvailability, ToolVerification, fold,
+    AnalysisSnapshot, DurableState, EphemeralDelta, QueueCommand, QueueItemId, QueueItemState,
+    Reply, RunId, SessionCommand, SessionState, Telemetry, ToolAvailability, ToolVerification,
+    fold,
 };
 use crfty_engine::{coordinator::EngineConnection, driver::DriverEvent};
 
 use crate::{
     projection::{active_rows, queue_row},
-    wire::{Health, PAGE_SIZE, QueueView, Request, Response, Session, Tools},
+    wire::{
+        Health, PAGE_SIZE, QueueEdit, QueueView, Request, Response, ServerSettings, Session, Tools,
+    },
 };
 
 const PENDING_REQUEST_CAPACITY: usize = 16;
@@ -29,7 +34,19 @@ const EVENT_BATCH: usize = 256;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(1);
 
+fn random_key() -> Result<String, String> {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|error| {
+        tracing::error!(%error, "Cannot issue a server reference");
+        "Server randomness unavailable".to_owned()
+    })?;
+    Ok(format!("{:032x}", u128::from_ne_bytes(random)))
+}
+
 enum Control {
+    Analysis(u64),
+    CheckGeneration(crfty_core::AnalysisGenerationId),
+    Edit(QueueEdit),
     View(u64),
     Session(SessionCommand),
     CheckReady,
@@ -42,6 +59,8 @@ struct Call {
 }
 
 pub struct Host {
+    cursors: Mutex<history::Cursors>,
+    namespace: String,
     browser: Mutex<files::Browser>,
     commands: crfty_engine::coordinator::UserCommandSender,
     requests: mpsc::SyncSender<Call>,
@@ -55,12 +74,16 @@ impl Host {
         let stopping = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopping);
         let commands = connection.commands.clone();
+        let namespace = random_key()?;
+        let worker_namespace = namespace.clone();
         let worker = thread::Builder::new()
             .name("crfty-server-view".to_owned())
-            .spawn(move || serve(connection, incoming, &stop))
+            .spawn(move || serve(connection, incoming, &stop, &worker_namespace))
             .map_err(|error| format!("Could not start server queue view: {error}"))?;
         Ok(Self {
             browser: Mutex::default(),
+            cursors: Mutex::default(),
+            namespace,
             commands,
             requests,
             stopping,
@@ -73,6 +96,24 @@ impl Host {
         // engine subscriber and stop controls responsive during directory I/O.
         match request {
             Request::View { offset } => self.control(Control::View(offset)),
+            Request::Analysis { offset } => self.control(Control::Analysis(offset)),
+            Request::Discover { source } => self.discover(&source),
+            Request::BasicScan {
+                generation,
+                selection,
+            } => self.scan(&generation, Some(selection)),
+            Request::CancelScan { generation } => self.scan(&generation, None),
+            Request::Enqueue {
+                generation,
+                selection,
+                operation,
+                destination,
+            } => self.enqueue(&generation, selection, operation, destination.as_ref()),
+            Request::Edit(edit) => self.control(Control::Edit(edit)),
+            Request::History { cursor, filter } => self.history(cursor, filter),
+            Request::Statistics { utc_offset_minutes } => self.statistics(utc_offset_minutes),
+            Request::Settings => self.settings(None),
+            Request::SaveSettings(settings) => self.settings(Some(settings)),
             Request::Start => self.control(Control::Session(SessionCommand::Start)),
             Request::Drain => self.control(Control::Session(SessionCommand::StopAfterCurrent)),
             Request::Browse {
@@ -100,14 +141,44 @@ impl Host {
                 let result = browser
                     .add(&self.commands, &source, &destination)
                     .unwrap_or_else(Response::FileError);
-                if matches!(result, Response::Added { .. } | Response::Unknown)
-                    && self.control(Control::Refresh) != Response::Accepted
-                {
-                    return Response::Unknown;
-                }
-                result
+                self.after_change(result)
             }
         }
+    }
+
+    fn after_change(&self, result: Response) -> Response {
+        if matches!(
+            result,
+            Response::Accepted | Response::Added { .. } | Response::Unknown
+        ) && self.control(Control::Refresh) != Response::Accepted
+        {
+            return Response::Unknown;
+        }
+        result
+    }
+
+    fn settings(&self, changes: Option<ServerSettings>) -> Response {
+        let Ok(mut settings) = self.commands.read_settings() else {
+            return Response::Rejected;
+        };
+        let Some(changes) = changes else {
+            return Response::Settings(ServerSettings {
+                scan_extensions: settings.scan_extensions,
+                hardware_decode: settings.hardware_decode,
+                privacy: settings.privacy,
+            });
+        };
+        if changes.scan_extensions.is_empty()
+            || self.control(Control::CheckReady) != Response::Accepted
+        {
+            return Response::Rejected;
+        }
+        settings.scan_extensions = changes.scan_extensions;
+        settings.hardware_decode = changes.hardware_decode;
+        settings.privacy = changes.privacy;
+        self.after_change(command_result(self.commands.submit_settings(
+            crfty_core::SettingsCommand::SetPreferences { settings },
+        )))
     }
 
     fn control(&self, request: Control) -> Response {
@@ -149,6 +220,7 @@ fn serve(
     mut connection: EngineConnection,
     calls: mpsc::Receiver<Call>,
     stopping: &AtomicBool,
+    namespace: &str,
 ) -> Result<(), String> {
     let mut model = ReadModel::default();
     while !stopping.load(Ordering::Relaxed) {
@@ -161,9 +233,36 @@ fn serve(
                 model.pump(&mut connection);
                 let response = match call.request {
                     Control::View(offset) => Response::View(model.page(offset)),
-                    Control::Session(command) => model.mutate(&mut connection, command),
+                    Control::Analysis(offset) => Response::Analysis(
+                        model
+                            .analysis
+                            .current
+                            .as_ref()
+                            .map(|current| analysis::page(current, namespace, offset)),
+                    ),
+                    Control::Session(command) => model.mutate(&mut connection, |_, commands| {
+                        commands.submit_session(command)
+                    }),
+                    Control::Edit(edit) => model.mutate(&mut connection, |model, commands| {
+                        let Some(command) = model.queue_edit(edit) else {
+                            return Ok(Reply::Rejected {
+                                reason: "Invalid queue edit".to_owned(),
+                            });
+                        };
+                        commands.submit_queue(command)
+                    }),
                     Control::CheckReady if model.health == Health::Ready => Response::Accepted,
-                    Control::CheckReady => Response::Rejected,
+                    Control::CheckGeneration(id)
+                        if model.health == Health::Ready
+                            && model
+                                .analysis
+                                .current
+                                .as_ref()
+                                .is_some_and(|current| current.id == id) =>
+                    {
+                        Response::Accepted
+                    }
+                    Control::CheckReady | Control::CheckGeneration(_) => Response::Rejected,
                     Control::Refresh => {
                         model.refresh_after_command(&mut connection);
                         Response::Accepted
@@ -179,6 +278,7 @@ fn serve(
 }
 
 struct ReadModel {
+    analysis: AnalysisSnapshot,
     durable: DurableState,
     session: Session,
     health: Health,
@@ -191,6 +291,7 @@ impl Default for ReadModel {
     fn default() -> Self {
         Self {
             durable: DurableState::default(),
+            analysis: AnalysisSnapshot::default(),
             session: Session::Idle,
             health: Health::Starting,
             tools: Tools::Missing,
@@ -209,6 +310,7 @@ impl ReadModel {
             }
             DriverEvent::ViewSnapshot(snapshot) => {
                 self.durable = snapshot.app.durable;
+                self.analysis = snapshot.analysis;
                 self.session = session(&snapshot.session);
                 self.tools = tools(&snapshot.tools);
                 self.telemetry = snapshot.telemetry;
@@ -219,6 +321,9 @@ impl ReadModel {
                 };
             }
             DriverEvent::Durable(delta) => fold(&mut self.durable, &delta),
+            DriverEvent::Ephemeral(EphemeralDelta::Analysis(delta)) => {
+                crfty_core::fold_analysis(&mut self.analysis, &delta)
+            }
             DriverEvent::Ephemeral(EphemeralDelta::SessionChanged(next)) => {
                 self.session = session(&next);
             }
@@ -272,24 +377,72 @@ impl ReadModel {
         self.subscribe = true;
     }
 
-    fn mutate(&mut self, connection: &mut EngineConnection, command: SessionCommand) -> Response {
+    fn queue_edit(&self, edit: QueueEdit) -> Option<QueueCommand> {
+        Some(match edit {
+            QueueEdit::ClearCompleted => QueueCommand::ClearCompleted,
+            QueueEdit::Remove { id } => QueueCommand::RemoveMany {
+                item_ids: vec![QueueItemId(id)],
+            },
+            QueueEdit::Retry { id } => QueueCommand::Retry {
+                item_id: QueueItemId(id),
+                patch: None,
+            },
+            QueueEdit::Operation { id, operation } => {
+                let item = self.durable.queue.iter().find(|item| item.id.0 == id)?;
+                // An analysis-only submission may have no approved output.
+                if operation == crfty_core::Operation::Convert
+                    && !(item.overwrite == crfty_core::OverwriteDecision::Deny
+                        && matches!(
+                            item.output_target,
+                            crfty_core::OutputTarget::SeparateFolder { .. }
+                        ))
+                {
+                    return None;
+                }
+                QueueCommand::Edit {
+                    item_id: item.id,
+                    patch: crfty_core::QueueItemEdit {
+                        operation: Some(operation),
+                        ..Default::default()
+                    },
+                }
+            }
+            QueueEdit::Move { id, up } => {
+                let mut pending_order: Vec<_> = self
+                    .durable
+                    .queue
+                    .iter()
+                    .filter(|item| item.state == QueueItemState::Queued)
+                    .map(|item| item.id)
+                    .collect();
+                let current = pending_order.iter().position(|item| item.0 == id)?;
+                let target = if up {
+                    current.checked_sub(1)?
+                } else {
+                    current.checked_add(1)?
+                };
+                pending_order.get(target)?;
+                pending_order.swap(current, target);
+                QueueCommand::ReorderPending { pending_order }
+            }
+        })
+    }
+
+    fn mutate(
+        &mut self,
+        connection: &mut EngineConnection,
+        submit: impl FnOnce(
+            &Self,
+            &crfty_engine::coordinator::UserCommandSender,
+        ) -> Result<Reply, crfty_engine::driver::SubmitError>,
+    ) -> Response {
         if self.health != Health::Ready {
             return Response::Rejected;
         }
-        let response = match connection.commands.submit_session(command) {
-            Ok(Reply::Accepted) => Response::Accepted,
-            Ok(Reply::Rejected { .. }) => return Response::Rejected,
-            Ok(Reply::DurabilityUnknown { .. }) | Err(_) => {
-                tracing::warn!("Could not confirm the server queue command outcome");
-                Response::Unknown
-            }
-            Ok(_) => {
-                tracing::error!("Unexpected engine reply to a server queue command");
-                Response::Unknown
-            }
-        };
-
-        self.refresh_after_command(connection);
+        let response = command_result(submit(self, &connection.commands));
+        if response != Response::Rejected {
+            self.refresh_after_command(connection);
+        }
         response
     }
 
@@ -331,6 +484,17 @@ impl ReadModel {
             health: self.health,
             session: self.session,
             tools: self.tools,
+        }
+    }
+}
+
+fn command_result(reply: Result<Reply, crfty_engine::driver::SubmitError>) -> Response {
+    match reply {
+        Ok(Reply::Accepted) => Response::Accepted,
+        Ok(Reply::Rejected { .. }) => Response::Rejected,
+        _ => {
+            tracing::warn!("Could not confirm server command outcome");
+            Response::Unknown
         }
     }
 }
@@ -397,6 +561,7 @@ mod tests {
                 .ok_or("missing job")?;
             let spec = JobSpec {
                 slot: ExecutionSlotId(id - 1),
+                remote_platform: None,
                 item_id: item.id,
                 claim_id: ClaimId(2 * id - 1),
                 run_id: RunId(2 * id),

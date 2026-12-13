@@ -103,19 +103,56 @@ launch_library "$4" "$5" "$6"
 input_ref=$(request '{"browse":{"role":"input","directory":null,"offset":0}}' | jq -er '.listing.entries[0].id')
 output_ref=$(request '{"browse":{"role":"output","directory":null,"offset":0}}' | jq -er '.listing.entries[0].id')
 add=$(jq -nc --arg src "$input_ref" --arg dst "$output_ref" '{add:{source:$src,destination:$dst}}')
+wait_for() {
+    for _ in {1..1200}; do
+        if request "$1" | jq -e "$2" >/dev/null; then return; fi
+        kill -0 "$server"
+        sleep 0.2
+    done
+    echo "Server did not reach the expected state" >&2
+    return 1
+}
+analysis='{"analysis":{"offset":0}}'
+history='{"history":{"cursor":null,"filter":{"search":"","outcome":null,"order":"recorded","descending":true}}}'
+settings=$(request '"settings"' | jq -ce '.settings | .hardware_decode = false')
+request "{\"save_settings\":$settings}" | jq -e '. == "accepted"' >/dev/null
+request '"settings"' | jq -e '.settings.hardware_decode == false' >/dev/null
 request "$add" | jq -e '.added.added == 1' >/dev/null
 request "$view" | jq -e --arg name "$name" '.view.rows[0].name == $name' >/dev/null
+id=$(request "$view" | jq -er '.view.rows[0].id')
+request "{\"edit\":{\"remove\":{\"id\":$id}}}" | jq -e '. == "accepted"' >/dev/null
+request "$(jq -nc --arg src "$input_ref" '{discover:{source:$src}}')" | jq -e '. == "accepted"' >/dev/null
+wait_for "$analysis" '.analysis.activity == "Discovered" and .analysis.total == 1'
+generation=$(request "$analysis" | jq -er '.analysis.generation')
+scan=$(jq -nc --arg g "$generation" '{basic_scan:{generation:$g,selection:"all"}}')
+request "$scan" | jq -e '. == "accepted"' >/dev/null
+wait_for "$analysis" '.analysis.activity == "Ready"'
+request "$analysis" | jq -e --arg name "$name" '.analysis.rows[0] | .display_name.text == $name and .entry.File.scan.Scanned.metadata.width > 0' >/dev/null
+enqueue=$(jq -nc --arg g "$generation" '{enqueue:{generation:$g,selection:"all",operation:"Analyze",destination:null}}')
+request "$enqueue" | jq -e '.added.added == 1' >/dev/null
+request '"start"' | jq -e '. == "accepted"' >/dev/null
+wait_for "$view" '.view.pending == 0 and .view.session == "idle"'
+request "$view" | jq -e '.view.rows[0].status == "analyzed"' >/dev/null
+request "$history" | jq -e '.history.matched == 1' >/dev/null
+convert=$(jq -nc --arg g "$generation" --arg dst "$output_ref" '{enqueue:{generation:$g,selection:"all",operation:"Convert",destination:$dst}}')
+request "$convert" | jq -e '.added.added == 1' >/dev/null
 stop_library
 launch_library "$4" "$5" "$6"
 request "$add" | jq -e '.file_error == "expired"' >/dev/null
+request "$scan" | jq -e '. == "rejected"' >/dev/null
 request '"start"' | jq -e '. == "accepted"' >/dev/null
-for _ in {1..1200}; do
-    if request "$view" | jq -e '.view.pending == 0 and .view.session == "idle"' >/dev/null; then break; fi
-    kill -0 "$server"
-    sleep 0.2
+wait_for "$view" '.view.pending == 0 and .view.session == "idle"'
+request "$view" | jq -e '.view.rows[-1].status == "converted"' >/dev/null
+request "$history" | jq -e '.history.matched == 2 and (.history.entries | length) == 2' >/dev/null
+request '{"statistics":{"utc_offset_minutes":0}}' | jq -e '.statistics.native != null' >/dev/null
+open_window
+for tab in 2 3 4 5 1; do
+    xdotool key --clearmodifiers "ctrl+$tab"
+    sleep 0.3
+    kill -0 "$window_pid"
 done
-request "$view" | jq -e '.view.rows[0].status == "converted"' >/dev/null
+close_window
 stop_library
 cmp "$root/server/synthetic clip.mkv" "$library/Season 1/$name"
 [[ $("$6" -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$output/Season 1/$name") == av1 ]]
-echo "Server selection, restart, reference expiry and source-relative AV1 output passed"
+echo "Server Analysis, History, Statistics, settings, restart and source-relative AV1 output passed"
