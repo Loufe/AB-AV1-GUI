@@ -141,7 +141,7 @@ pub(crate) fn read_video_directory(
     contents
         .entries
         .sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(Some(contents))
+    Ok((!is_cancelled()).then_some(contents))
 }
 
 fn video_entry(
@@ -219,6 +219,7 @@ fn scanned(path: PathBuf, source_root: Option<PathBuf>) -> ScannedFile {
 #[cfg(test)]
 mod tests {
     use std::{
+        cell::Cell,
         fs,
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
@@ -226,7 +227,7 @@ mod tests {
 
     use crfty_core::VideoExtension;
 
-    use super::expand_inputs;
+    use super::{expand_inputs, read_video_directory};
 
     static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -320,6 +321,41 @@ mod tests {
         assert!(scanned.path_hash.is_some());
         assert_eq!(scanned.identity.as_ref().expect("identity").size, 4);
         fs::remove_dir_all(root).expect("remove fixture directory");
+    }
+
+    #[test]
+    fn explicit_inputs_and_complete_folders_keep_argument_order() -> std::io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let first = fixture.path().join("z-first");
+        let second = fixture.path().join("a-second");
+        let explicit = fixture.path().join("explicit.webm");
+        fs::create_dir_all(first.join("nested"))?;
+        fs::create_dir(&second)?;
+        let expected = [
+            first.join("top.MKV"),
+            first.join("nested/deep.mkv"),
+            explicit.clone(),
+            second.join("other.mkv"),
+        ];
+        for path in &expected {
+            fs::write(path, b"fixture")?;
+        }
+        let files = expand_inputs(&[first, explicit, second], &all_extensions());
+        assert!(files.into_iter().map(|file| file.path).eq(expected));
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_discards_a_directory_snapshot() -> std::io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        fs::write(fixture.path().join("movie.mkv"), b"fixture")?;
+        let checks = Cell::new(0);
+        let contents = read_video_directory(fixture.path(), &all_extensions(), || {
+            checks.set(checks.get() + 1);
+            checks.get() > 3
+        });
+        assert!(matches!(contents, Ok(None)));
+        Ok(())
     }
 
     #[test]

@@ -177,10 +177,10 @@ fn rejected_probe_carries_the_tool_diagnostic() {
     let MediaError::Rejected { diagnostic } = &error else {
         panic!("expected a typed rejection: {error}");
     };
-    assert!(
-        String::from_utf8_lossy(diagnostic.as_bytes()).contains("fixture rejected"),
-        "diagnostic must carry the tool's stderr"
-    );
+    let text = String::from_utf8_lossy(diagnostic.as_bytes());
+    assert!(text.contains("fixture rejected [input]"));
+    assert!(!text.contains("reject-secret.mkv"));
+    assert!(!diagnostic.was_truncated());
     assert!(error.diagnostic().is_some());
     assert!(!error.is_cancelled());
 }

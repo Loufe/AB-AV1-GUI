@@ -63,8 +63,8 @@ pub struct SourceObservation {
 }
 
 /// Why a media inspection produced no observation. Process-side failures
-/// carry the bounded stderr tail so the caller can journal a scrubbed
-/// diagnostic; `Io` covers the filesystem reads around the probe.
+/// carry the bounded stderr tail with the probed path and file name
+/// scrubbed. `Io` covers the filesystem reads around the probe.
 #[derive(Debug)]
 pub enum MediaError {
     Cancelled,
@@ -104,7 +104,6 @@ impl MediaError {
     }
 
     /// The bounded stderr tail of the failed tool run, when there was one.
-    /// Unscrubbed: it may quote the probed path.
     #[must_use]
     pub fn diagnostic(&self) -> Option<&BoundedOutput> {
         match self {
@@ -273,7 +272,21 @@ impl MediaInspector {
                 "json",
             ])
             .arg(path);
-        let report = process_supervisor::run(
+        // Scrub before retaining the tail so its leading edge cannot cut
+        // through a path and leave a recognizable fragment.
+        let mut redactions = Vec::new();
+        for value in [Some(path.as_os_str()), path.file_name()]
+            .into_iter()
+            .flatten()
+        {
+            let native = process_supervisor::native_diagnostic_bytes(value);
+            let display = value.to_string_lossy();
+            if native != display.as_bytes() {
+                redactions.push((display.as_bytes().to_vec(), b"[input]".to_vec()));
+            }
+            redactions.push((native, b"[input]".to_vec()));
+        }
+        let report = process_supervisor::run_streaming(
             &mut command,
             cancellation,
             ProcessLimits::new(
@@ -281,6 +294,8 @@ impl MediaInspector {
                 PROBE_STDOUT_BYTES,
                 DIAGNOSTIC_STDERR_BYTES,
             ),
+            redactions,
+            |_| Ok(()),
         );
         match report.terminal {
             ProcessTerminal::Success(_) if report.stdout.was_truncated() => {
