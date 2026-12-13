@@ -16,6 +16,16 @@ const TREE_FIXTURE: &str = "process::windows::tests::tree_fixture";
 const LEAF_FIXTURE: &str = "process::windows::tests::leaf_fixture";
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[test]
+fn core_limit_selects_the_lowest_available_cpu_bits() -> Result<(), Box<dyn std::error::Error>> {
+    let available = 0b1010_1000;
+    let two = NonZeroU16::new(2).ok_or("invalid test limit")?;
+    assert_eq!(limit_affinity(available, NonZeroU16::MIN), 0b0000_1000);
+    assert_eq!(limit_affinity(available, two), 0b0010_1000);
+    assert_eq!(limit_affinity(available, NonZeroU16::MAX), available);
+    Ok(())
+}
+
 #[derive(Debug)]
 struct FailAfterAssignment(PathBuf);
 
@@ -79,7 +89,7 @@ fn failed_setup(assigned: bool) -> Result<(), Box<dyn std::error::Error>> {
         .env(FIXTURE_DIRECTORY, directory.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut wrapped = command_wrap(TokioCommand::from(command));
+    let mut wrapped = command_wrap(TokioCommand::from(command), false);
     if assigned {
         wrapped.wrap(FailAfterAssignment(ready.clone()));
     }
@@ -244,7 +254,7 @@ fn settlement_observes_the_entire_job_with_detached_pipes() -> Result<(), Box<dy
     let directory = tempfile::tempdir()?;
     let mut command = helper(TREE_FIXTURE)?;
     command.env(FIXTURE_DIRECTORY, directory.path());
-    let mut child = WindowsChild::spawn(&mut command)?;
+    let mut child = WindowsChild::spawn(&mut command, None)?;
     wait_for_file(&directory.path().join("ready"))?;
     let before = child.accounting.query_basic_and_io_accounting_info()?;
     child.start_kill()?;

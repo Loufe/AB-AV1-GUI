@@ -78,6 +78,22 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
             thread::sleep(FIXTURE_LIFETIME);
             Ok(())
         }
+        Some(command) if command == "spawn-reported-heartbeat" => {
+            let marker = arguments.next().ok_or("heartbeat path is missing")?;
+            let report = arguments.next().ok_or("process report path is missing")?;
+            let pending_report = Path::new(&report).with_extension("pending");
+            let mut child = Command::new(env::current_exe()?)
+                .arg("heartbeat")
+                .arg(marker)
+                .spawn()?;
+            fs::write(&pending_report, format!("{} {}", process::id(), child.id()))?;
+            fs::rename(pending_report, report)?;
+            let status = child.wait()?;
+            if !status.success() {
+                return Err(format!("heartbeat exited with {status}").into());
+            }
+            Ok(())
+        }
         #[cfg(windows)]
         Some(command) if command == "exit-with-running-tree" => {
             use crfty_engine::job::CancellationSource;

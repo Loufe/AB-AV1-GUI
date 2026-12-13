@@ -11,9 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ::windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, CreationFlags, JobObject, KillOnDrop};
 use tokio::process::Command as TokioCommand;
-use win32job::{ExtendedLimitInfo, Job, PriorityClass, utils};
+use win32job::{ExtendedLimitInfo, Job, utils};
 
 const SETTLEMENT_LIMIT: Duration = Duration::from_secs(10);
 const SETTLEMENT_POLL: Duration = Duration::from_millis(10);
@@ -27,10 +28,11 @@ pub(super) struct WindowsChild {
 
 impl WindowsChild {
     pub(super) fn spawn(command: &mut Command, core_limit: Option<NonZeroU16>) -> io::Result<Self> {
-        let accounting = accounting_job(core_limit)?;
+        let affinity = core_limit.map(background_affinity).transpose()?;
+        let accounting = accounting_job(affinity)?;
         let placeholder = Command::new(command.get_program());
         let owned_command = TokioCommand::from(std::mem::replace(command, placeholder));
-        let mut wrapped = command_wrap(owned_command);
+        let mut wrapped = command_wrap(owned_command, core_limit.is_some());
         let mut stdout = None;
         let mut stderr = None;
         let cleanup = CleanupNotes::default();
@@ -41,11 +43,15 @@ impl WindowsChild {
             stdout = child.stdout.take();
             stderr = child.stderr.take();
             let native = NativeChild::new(child, cleanup.clone());
+            let process_handle = native.child.as_raw_handle() as isize;
             // The wrapper resumes the suspended child only after this hook
             // returns. Its termination Job nests inside this accounting Job.
             accounting
-                .assign_process(native.child.as_raw_handle() as isize)
+                .assign_process(process_handle)
                 .map_err(io::Error::other)?;
+            if let Some(expected) = affinity {
+                verify_affinity(process_handle, expected)?;
+            }
             Ok(Box::new(native))
         });
         *command = wrapped.into_command().into_std();
@@ -99,24 +105,27 @@ impl WindowsChild {
     }
 }
 
-fn accounting_job(core_limit: Option<NonZeroU16>) -> io::Result<Job> {
+fn accounting_job(affinity: Option<usize>) -> io::Result<Job> {
     let mut limits = ExtendedLimitInfo::new();
     limits.limit_kill_on_job_close();
-    if let Some(core_limit) = core_limit {
-        // Use the same CPU subset for simultaneous operations so their
-        // combined execution cannot exceed the cap.
-        let (available, _) = utils::get_process_affinity_mask(utils::get_current_process())
-            .map_err(|error| io::Error::other(format!("read active processor group: {error}")))?;
-        if available == 0 {
-            return Err(io::Error::other(
-                "process has no single processor-group affinity mask",
-            ));
-        }
-        limits.limit_affinity(limit_affinity(available, core_limit));
-        limits.limit_priority_class(PriorityClass::BelowNormal);
+    if let Some(affinity) = affinity {
+        limits.limit_affinity(affinity);
     }
     Job::create_with_limit_info(&limits)
         .map_err(|error| io::Error::other(format!("configure Windows accounting Job: {error}")))
+}
+
+fn background_affinity(core_limit: NonZeroU16) -> io::Result<usize> {
+    // Concurrent trees share a CPU subset so their combined execution stays
+    // within the cap even though each operation owns a cancellation Job.
+    let (available, _) = utils::get_process_affinity_mask(utils::get_current_process())
+        .map_err(|error| io::Error::other(format!("read active processor group: {error}")))?;
+    if available == 0 {
+        return Err(io::Error::other(
+            "process has no single processor-group affinity mask",
+        ));
+    }
+    Ok(limit_affinity(available, core_limit))
 }
 
 fn limit_affinity(available: usize, core_limit: NonZeroU16) -> usize {
@@ -127,13 +136,28 @@ fn limit_affinity(available: usize, core_limit: NonZeroU16) -> usize {
         .fold(0, |mask, cpu_bit| mask | cpu_bit)
 }
 
-fn command_wrap(command: TokioCommand) -> CommandWrap {
+fn verify_affinity(process_handle: isize, expected: usize) -> io::Result<()> {
+    let (actual, _) = utils::get_process_affinity_mask(process_handle)
+        .map_err(|error| io::Error::other(format!("read suspended child CPU affinity: {error}")))?;
+    if actual == 0 || actual & !expected != 0 {
+        return Err(io::Error::other(
+            "Windows Job did not restrict the suspended child to the selected CPUs",
+        ));
+    }
+    Ok(())
+}
+
+fn command_wrap(command: TokioCommand, background: bool) -> CommandWrap {
+    // Ordinary CreateProcess descendants inherit the below-normal class.
+    let flags = if background {
+        CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+    } else {
+        CREATE_NO_WINDOW
+    };
     let mut wrapped = CommandWrap::from(command);
     wrapped
         .wrap(KillOnDrop)
-        .wrap(CreationFlags(
-            ::windows::Win32::System::Threading::CREATE_NO_WINDOW,
-        ))
+        .wrap(CreationFlags(flags))
         .wrap(JobObject);
     wrapped
 }
