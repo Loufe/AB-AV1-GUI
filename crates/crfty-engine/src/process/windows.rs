@@ -3,6 +3,7 @@
 use std::{
     future::Future,
     io,
+    num::NonZeroU16,
     os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle},
     pin::Pin,
     process::{Child, ChildStderr, ChildStdout, Command, ExitStatus},
@@ -12,7 +13,7 @@ use std::{
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, CreationFlags, JobObject, KillOnDrop};
 use tokio::process::Command as TokioCommand;
-use win32job::{ExtendedLimitInfo, Job};
+use win32job::{ExtendedLimitInfo, Job, PriorityClass, utils};
 
 const SETTLEMENT_LIMIT: Duration = Duration::from_secs(10);
 const SETTLEMENT_POLL: Duration = Duration::from_millis(10);
@@ -25,10 +26,8 @@ pub(super) struct WindowsChild {
 }
 
 impl WindowsChild {
-    pub(super) fn spawn(command: &mut Command) -> io::Result<Self> {
-        let accounting =
-            Job::create_with_limit_info(ExtendedLimitInfo::new().limit_kill_on_job_close())
-                .map_err(io::Error::other)?;
+    pub(super) fn spawn(command: &mut Command, core_limit: Option<NonZeroU16>) -> io::Result<Self> {
+        let accounting = accounting_job(core_limit)?;
         let placeholder = Command::new(command.get_program());
         let owned_command = TokioCommand::from(std::mem::replace(command, placeholder));
         let mut wrapped = command_wrap(owned_command);
@@ -98,6 +97,34 @@ impl WindowsChild {
             std::thread::sleep(SETTLEMENT_POLL);
         }
     }
+}
+
+fn accounting_job(core_limit: Option<NonZeroU16>) -> io::Result<Job> {
+    let mut limits = ExtendedLimitInfo::new();
+    limits.limit_kill_on_job_close();
+    if let Some(core_limit) = core_limit {
+        // Use the same CPU subset for simultaneous operations so their
+        // combined execution cannot exceed the cap.
+        let (available, _) = utils::get_process_affinity_mask(utils::get_current_process())
+            .map_err(|error| io::Error::other(format!("read active processor group: {error}")))?;
+        if available == 0 {
+            return Err(io::Error::other(
+                "process has no single processor-group affinity mask",
+            ));
+        }
+        limits.limit_affinity(limit_affinity(available, core_limit));
+        limits.limit_priority_class(PriorityClass::BelowNormal);
+    }
+    Job::create_with_limit_info(&limits)
+        .map_err(|error| io::Error::other(format!("configure Windows accounting Job: {error}")))
+}
+
+fn limit_affinity(available: usize, core_limit: NonZeroU16) -> usize {
+    (0..usize::BITS)
+        .map(|cpu| 1 << cpu)
+        .filter(|cpu_bit| available & cpu_bit != 0)
+        .take(usize::from(core_limit.get()))
+        .fold(0, |mask, cpu_bit| mask | cpu_bit)
 }
 
 fn command_wrap(command: TokioCommand) -> CommandWrap {

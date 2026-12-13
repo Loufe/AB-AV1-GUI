@@ -1,11 +1,14 @@
 use std::{
     io,
+    num::NonZeroU16,
     process::{ChildStderr, ChildStdout, Command, ExitStatus},
 };
 
 #[cfg(not(windows))]
 use process_wrap::std::{ChildWrapper, CommandWrap};
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 pub(crate) mod windows;
 #[cfg(windows)]
@@ -23,8 +26,25 @@ pub(crate) struct ContainedChild {
 }
 
 impl ContainedChild {
-    pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
-        spawn_group(command).map(|child| Self {
+    pub(crate) fn spawn(command: &mut Command, core_limit: Option<NonZeroU16>) -> io::Result<Self> {
+        #[cfg(windows)]
+        let child = WindowsChild::spawn(command, core_limit)?;
+        #[cfg(target_os = "linux")]
+        let child = if let Some(core_limit) = core_limit {
+            linux::spawn(command, core_limit)?
+        } else {
+            spawn_group(command)?
+        };
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let child = if core_limit.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "process CPU limits are unsupported on this platform",
+            ));
+        } else {
+            spawn_group(command)?
+        };
+        Ok(Self {
             child,
             settled: false,
         })
@@ -121,11 +141,6 @@ fn spawn_group(command: &mut Command) -> io::Result<Box<dyn ChildWrapper>> {
     let result = wrapped.spawn();
     *command = wrapped.into_command();
     result
-}
-
-#[cfg(windows)]
-fn spawn_group(command: &mut Command) -> io::Result<WindowsChild> {
-    WindowsChild::spawn(command)
 }
 
 impl Drop for ContainedChild {

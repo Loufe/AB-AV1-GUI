@@ -9,6 +9,7 @@ use std::{
     collections::VecDeque,
     ffi::OsStr,
     io::Read,
+    num::NonZeroU16,
     process::{Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
@@ -35,6 +36,7 @@ pub struct ProcessLimits {
     /// Retain this many bytes from the end of stderr while continuing to drain
     /// the complete stream.
     pub stderr_tail_bytes: usize,
+    core_limit: Option<NonZeroU16>,
 }
 
 impl ProcessLimits {
@@ -48,7 +50,16 @@ impl ProcessLimits {
             timeout,
             stdout_head_bytes,
             stderr_tail_bytes,
+            core_limit: None,
         }
+    }
+
+    /// Runs the process tree at reduced scheduling priority on at most this
+    /// many logical CPUs. Limit setup must succeed before the tool starts.
+    #[must_use]
+    pub const fn with_core_limit(mut self, core_limit: Option<NonZeroU16>) -> Self {
+        self.core_limit = core_limit;
+        self
     }
 }
 
@@ -190,7 +201,7 @@ where
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = match ContainedChild::spawn(command) {
+    let mut child = match ContainedChild::spawn(command, limits.core_limit) {
         Ok(child) => child,
         #[cfg(windows)]
         Err(error) if crate::process::windows::spawn_cleanup_failed(&error) => {

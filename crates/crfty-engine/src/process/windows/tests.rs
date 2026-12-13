@@ -266,7 +266,7 @@ fn settlement_preserves_an_already_exited_leaders_status() -> Result<(), Box<dyn
 {
     let mut command = Command::new(env::current_exe()?);
     command.arg("--list").stdout(Stdio::null());
-    let mut child = super::super::ContainedChild::spawn(&mut command)?;
+    let mut child = super::super::ContainedChild::spawn(&mut command, None)?;
     let deadline = Instant::now() + READY_TIMEOUT;
     let status = loop {
         if let Some(status) = child.try_wait()? {
