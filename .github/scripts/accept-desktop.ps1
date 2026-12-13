@@ -263,13 +263,15 @@ function Complete-InteractiveWorkflow($Process, [string] $DataDirectory, $Tools)
     Click-DesktopText $window 'Media tools' $capture
     $null = Wait-DesktopText $window '\bVerified\b' (Join-Path $results "interactive-verified-tools.png")
     Send-AppKey $Process '^2' 'ctrl+2'
-    $null = Wait-DesktopText $window 'Predicted output' (Join-Path $results "interactive-prediction.png")
+    $null = Wait-DesktopText $window 'Predicted output' (Join-Path $results "interactive-prediction.png") 180
     Click-DesktopText $window 'Conversion\.mkv' $capture
     Click-DesktopPrimary $window $capture
     $null = Wait-DesktopText $window 'Added 1 to the queue' $capture
     Send-AppKey $Process '^1' 'ctrl+1'
     Send-AppKey $Process '^{ENTER}' 'ctrl+Return'
-    $null = Wait-DesktopText $window '\bConverted\b' $capture 180
+    $output = Join-Path $DataDirectory "workflow media/Conversion_av1.mkv"
+    Wait-Until { Test-Path -LiteralPath $output -PathType Leaf } 180 "the interactive AV1 output"
+    $null = Wait-DesktopText $window '\bConverted\b' $capture
 }
 
 $app = $null
