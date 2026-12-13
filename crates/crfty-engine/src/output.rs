@@ -401,6 +401,32 @@ impl<I: ArtifactInspector> OutputManager<I> {
         self.execute(transaction, action)
     }
 
+    fn publish_new(&self, source: &Path, destination: &Path) -> Result<(), OutputError> {
+        #[cfg(target_os = "linux")]
+        if self.libraries.restricted_mode() {
+            // A link/unlink fallback can leave two names after a crash.
+            // Restricted libraries cannot authorize multiply-linked media.
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            return renameat_with(CWD, source, CWD, destination, RenameFlags::NOREPLACE).map_err(
+                |error| {
+                    OutputError::new(
+                        "atomic no-replace publication failed",
+                        io::Error::from(error),
+                    )
+                },
+            );
+        }
+        let mut path = tempfile::TempPath::try_from_path(source).map_err(|error| {
+            OutputError::new("failed to open staging path for publication", error)
+        })?;
+        // The ledger owns cleanup even if persistence fails.
+        path.disable_cleanup(true);
+        path.persist_noclobber(destination).map_err(|error| {
+            OutputError::new("failed to publish output without overwriting", error.error)
+        })?;
+        Ok(())
+    }
+
     fn execute(
         &self,
         transaction: &OutputTransaction,
@@ -473,18 +499,7 @@ impl<I: ArtifactInspector> OutputManager<I> {
                 let source = self.entry(&staging)?;
                 let destination = self.entry(&final_path)?;
                 if expected_final.is_none() {
-                    let mut path =
-                        tempfile::TempPath::try_from_path(&source.path).map_err(|error| {
-                            OutputError::new("failed to open staging path for publication", error)
-                        })?;
-                    // The ledger owns cleanup even if persistence fails.
-                    path.disable_cleanup(true);
-                    path.persist_noclobber(&destination.path).map_err(|error| {
-                        OutputError::new(
-                            "failed to publish output without overwriting",
-                            error.error,
-                        )
-                    })?;
+                    self.publish_new(&source.path, &destination.path)?;
                 } else {
                     std::fs::rename(&source.path, &destination.path).map_err(|error| {
                         OutputError::new("failed to promote staging output", error)

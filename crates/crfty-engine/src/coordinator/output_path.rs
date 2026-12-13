@@ -13,7 +13,7 @@ pub(super) fn resolve_output(
     resolve_output_for(&job.spec.input, &job.spec.output_target)
 }
 
-fn resolve_output_for(
+pub(super) fn resolve_output_for(
     input: &std::path::Path,
     output_target: &OutputTarget,
 ) -> Result<(PathBuf, crfty_core::Replacement), String> {
