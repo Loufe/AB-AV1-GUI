@@ -246,16 +246,27 @@ impl Libraries {
 
     pub(crate) fn resource(&self, path: &Path) -> io::Result<crfty_core::ResourceIdentity> {
         let root = self.root(path, None)?;
-        let parent = root.open(path.parent().ok_or_else(denied)?)?;
-        let name = path.file_name().ok_or_else(denied)?;
-        let object = match beneath(&parent, Path::new(name)) {
+        let mut ancestor = path.parent().ok_or_else(denied)?;
+        // A queued subfolder may disappear before another job reserves its
+        // output. Only an absent descendant permits climbing to an anchor.
+        let parent = loop {
+            match root.open(ancestor) {
+                Ok(parent) => break parent,
+                Err(error) if error.kind() == io::ErrorKind::NotFound && ancestor != root.path => {
+                    ancestor = ancestor.parent().ok_or_else(denied)?;
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let name = path.strip_prefix(ancestor).map_err(|_| denied())?;
+        let object = match beneath(&parent, name) {
             Ok(file) => Some(identity(&file.metadata()?)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
         Ok(crfty_core::ResourceIdentity {
             parent: identity(&parent.metadata()?),
-            name: name.to_owned(),
+            name: name.as_os_str().to_owned(),
             object,
         })
     }
@@ -445,6 +456,10 @@ mod tests {
                 .is_err()
         );
         let escape = output.join("link/new/bad.mkv");
+        let missing = restricted.resource(&input.join("gone/series/clip.mkv"))?;
+        assert_eq!(missing.name, "gone/series/clip.mkv");
+        assert_eq!(missing.object, None);
+        assert!(restricted.resource(&escape).is_err());
         assert!(restricted.check_output(&escape, false).is_err());
         assert!(restricted.prepare_output(&escape).is_err());
         assert_eq!(fs::read_dir(outside)?.count(), 0);
