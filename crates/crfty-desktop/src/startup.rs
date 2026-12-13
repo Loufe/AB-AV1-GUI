@@ -59,6 +59,27 @@ fn local_slots(value: Option<&OsStr>) -> Result<LocalSlots, &'static str> {
     }
 }
 
+pub(crate) fn init_controller_logging() {
+    if let Some(path) = std::env::var_os("CRFTY_CONTROLLER_LOG_DIR") {
+        let directory = PathBuf::from(path);
+        if directory.is_absolute() {
+            crfty_engine::logging::init_masked(&directory);
+            return;
+        }
+        eprintln!("CRFTY_CONTROLLER_LOG_DIR must be absolute. Using the default log directory.");
+    }
+    if let Some(base) = directories::BaseDirs::new() {
+        let directory = base
+            .cache_dir()
+            .join(crate::APP_ID)
+            .join("controller")
+            .join("logs");
+        crfty_engine::logging::init_masked(&directory);
+    } else {
+        eprintln!("No user cache directory for controller logs.");
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn service_options(
     libraries: crfty_engine::libraries::Libraries,
@@ -90,7 +111,7 @@ pub(crate) fn worker(name: &str) -> Result<(), String> {
         .cache_dir()
         .join(crate::APP_ID)
         .join("worker");
-    crfty_engine::logging::init_worker(&base.join("logs"));
+    crfty_engine::logging::init_masked(&base.join("logs"));
     let profile = crfty_network::Profile::load_worker(name)?;
     let scratch = match std::env::var_os("CRFTY_WORKER_SCRATCH") {
         Some(path) => PathBuf::from(path),

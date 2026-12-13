@@ -559,8 +559,8 @@ fn unix_now_seconds() -> u64 {
         .unwrap_or(0)
 }
 
-/// A detached worker has no queue settings or graphical error surface.
-pub fn init_worker(directory: &Path) {
+/// A process without local queue settings always masks paths.
+pub fn init_masked(directory: &Path) {
     let mut settings = Settings::default();
     settings.privacy.anonymize_logs = true;
     init(directory, &settings);

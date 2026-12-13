@@ -119,7 +119,10 @@ fn main() -> std::process::ExitCode {
             };
         }
         Ok(LaunchMode::Connect(name)) => {
-            remote::Controller::connect(&name).and_then(|client| desktop(Some(client)))
+            startup::init_controller_logging();
+            remote::Controller::connect(&name)
+                .inspect_err(|error| tracing::warn!(%error, "Controller connection failed"))
+                .and_then(|client| desktop(Some(client)))
         }
         Err(usage) => Err(usage.to_owned()),
     };

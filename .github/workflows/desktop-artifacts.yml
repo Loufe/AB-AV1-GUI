@@ -13,6 +13,9 @@ on:
       - "tools/export_history_v3.py"
       - "docs/HISTORY_IMPORT.md"
       - "docs/REMOTE.md"
+      - ".github/scripts/accept-remote-host.sh"
+      - ".github/scripts/accept-remote-windows.ps1"
+      - ".github/scripts/install-mesa.ps1"
       - ".github/scripts/accept-desktop.ps1"
       - ".github/scripts/accept-headless.sh"
       - ".github/scripts/accept-remote.sh"
@@ -29,6 +32,9 @@ on:
       - "tools/export_history_v3.py"
       - "docs/HISTORY_IMPORT.md"
       - "docs/REMOTE.md"
+      - ".github/scripts/accept-remote-host.sh"
+      - ".github/scripts/accept-remote-windows.ps1"
+      - ".github/scripts/install-mesa.ps1"
       - ".github/scripts/accept-desktop.ps1"
       - ".github/scripts/accept-headless.sh"
       - ".github/scripts/accept-remote.sh"
@@ -120,6 +126,8 @@ jobs:
           $binary = if ($IsWindows) { "crfty-contract-fixture.exe" } else { "crfty-contract-fixture" }
           Copy-Item "target/release/$binary", ".github/scripts/accept-desktop.ps1", ".github/scripts/install-media-tools.ps1" -Destination $harness.FullName
           if ($IsLinux) { Copy-Item ".github/scripts/accept-headless.sh", ".github/scripts/accept-remote.sh" -Destination $harness.FullName }
+          if ($IsLinux) { Copy-Item ".github/scripts/accept-remote-host.sh" -Destination $harness.FullName }
+          if ($IsWindows) { Copy-Item ".github/scripts/accept-remote-windows.ps1", ".github/scripts/install-mesa.ps1" -Destination $harness.FullName }
       - name: Upload the test harness separately
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -186,3 +194,92 @@ jobs:
             "- Archive $($archive.Name) (SHA-256 $sha256)" >> $env:GITHUB_STEP_SUMMARY
           }
           "- Installed acceptance $env:TEST_RESULT" >> $env:GITHUB_STEP_SUMMARY
+
+  remote-windows:
+    name: Installed Windows controller and Linux service
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      LINUX_DISTRO: Ubuntu-24.04
+      LINUX_USER: crfty-acceptance
+      LINUX_ROOT: /home/crfty-acceptance/acceptance
+    steps:
+      - name: Download the Windows shipping archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: CRFty-Windows-x86_64
+          path: ${{ runner.temp }}/remote-archives
+      - name: Download the Linux shipping archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: CRFty-Linux-x86_64
+          path: ${{ runner.temp }}/remote-archives
+      - name: Download the Windows test harness
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: desktop-harness-Windows
+          path: ${{ runner.temp }}/remote-windows
+      - name: Download the Linux test harness
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: desktop-harness-Linux
+          path: ${{ runner.temp }}/remote-linux
+      - name: Prepare the Linux guest and GUI test tools
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install tesseract --version=5.5.0.20241111 --yes --no-progress
+          wsl.exe --set-default-version 2
+          wsl.exe --install --distribution $env:LINUX_DISTRO --web-download --no-launch
+          $kernel = wsl.exe --distribution $env:LINUX_DISTRO --user root --exec uname -r
+          if ($kernel -notmatch 'WSL2') { throw "Expected a WSL2 Linux kernel" }
+          wsl.exe --distribution $env:LINUX_DISTRO --user root --exec apt-get update
+          wsl.exe --distribution $env:LINUX_DISTRO --user root --exec apt-get install -y libdbus-1-3 libegl1 libgl1 libwayland-client0 libxkbcommon-x11-0 jq curl openssl
+          wsl.exe --distribution $env:LINUX_DISTRO --user root --exec useradd --create-home $env:LINUX_USER
+
+          function Invoke-Guest { wsl.exe --distribution $env:LINUX_DISTRO --user $env:LINUX_USER --exec @args }
+          $archives = (Invoke-Guest wslpath -a (Join-Path $env:RUNNER_TEMP "remote-archives")).Trim()
+          $harness = (Invoke-Guest wslpath -a (Join-Path $env:RUNNER_TEMP "remote-linux")).Trim()
+          $tools = Join-Path $env:RUNNER_TEMP "remote-media"
+          $null = ./remote-windows/install-media-tools.ps1 -Destination $tools -Linux
+          $media = (Invoke-Guest wslpath -a $tools).Trim()
+          Invoke-Guest mkdir -p "$env:LINUX_ROOT/media"
+          Invoke-Guest tar -xzf "$archives/CRFty-linux-x86_64.tar.gz" -C $env:LINUX_ROOT
+          Invoke-Guest cp "$harness/accept-remote-host.sh" "$harness/crfty-contract-fixture" $env:LINUX_ROOT
+          Invoke-Guest cp -r "$media/search" "$media/encode" "$env:LINUX_ROOT/media"
+          Invoke-Guest chmod +x "$env:LINUX_ROOT/crfty-contract-fixture" "$env:LINUX_ROOT/media/search/ab-av1" "$env:LINUX_ROOT/media/encode/ffmpeg" "$env:LINUX_ROOT/media/encode/ffprobe"
+      - name: Verify the Windows controller against the Linux archive
+        id: acceptance
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $test = @{
+            WindowsArchive = Join-Path $env:RUNNER_TEMP "remote-archives/CRFty-windows-x86_64.zip"
+            Root = Join-Path $env:RUNNER_TEMP "remote-acceptance"
+            Distribution = $env:LINUX_DISTRO
+            User = $env:LINUX_USER
+            LinuxRoot = $env:LINUX_ROOT
+          }
+          ./remote-windows/accept-remote-windows.ps1 @test
+      - name: Upload the Windows controller window capture
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-remote-acceptance-Windows
+          path: ${{ runner.temp }}/remote-acceptance/controller.png
+      - name: Record the remote acceptance result
+        if: always()
+        shell: pwsh
+        env:
+          TEST_RESULT: ${{ steps.acceptance.outcome }}
+        run: |
+          "### Windows controller and Linux service" >> $env:GITHUB_STEP_SUMMARY
+          "- Revision $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          $archives = Get-ChildItem (Join-Path $env:RUNNER_TEMP "remote-archives") -File -ErrorAction SilentlyContinue
+          foreach ($archive in $archives) {
+            $hash = (Get-FileHash -LiteralPath $archive.FullName).Hash
+            "- Archive $($archive.Name) (SHA-256 $hash)" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "- Remote acceptance $env:TEST_RESULT" >> $env:GITHUB_STEP_SUMMARY

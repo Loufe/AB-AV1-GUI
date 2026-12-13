@@ -72,6 +72,8 @@ Select **Start queue** to begin. **Stop after assigned jobs** finishes all assig
 
 The connected **Settings** view changes scan extensions, hardware decoding and privacy on the server. Configure library roots and media tool locations on the host. Theme and spacing affect the desktop. The controller has no local library, file reveal, or History import.
 
+Controller logs always mask paths. Find them in `io.github.loufe.crfty/controller/logs` under the user cache directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux and `%LOCALAPPDATA%` on Windows). Set `CRFTY_CONTROLLER_LOG_DIR` to an absolute path to use a different folder. The server uses its own log settings. Both record connection diagnostics without credentials or raw request bodies.
+
 ## Worker sessions and recovery
 
 With the default single server slot, the server takes the first file. A registered worker can take the next eligible conversion to a separate output folder. With only one file, the worker stays idle. Each device runs the searches, retries and entire encode for its own video. The server handles standalone analysis, remuxes, verification, final publication and History.

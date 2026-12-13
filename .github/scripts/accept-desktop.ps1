@@ -63,13 +63,7 @@ public static class InstalledResources {
             }
         } finally { $reader.Dispose() }
     }
-    # The hosted runner's OpenGL driver is test infrastructure.
-    $mesa = Join-Path $Root "mesa.7z"
-    Invoke-WebRequest "https://github.com/mmozeiko/build-mesa/releases/download/26.3.1/mesa-llvmpipe-x64-26.3.1.7z" -OutFile $mesa
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $mesa).Hash -ne "08145a3717e0c1be0d97b74b53070f14eb39cb2f7de22f84fe20d1a581299c12") {
-        throw "Unexpected Mesa archive checksum"
-    }
-    7z x $mesa "-o$package" opengl32.dll libEGL.dll
+    & (Join-Path $PSScriptRoot "install-mesa.ps1") -Package $package -Root $Root
     $keyboard = New-Object -ComObject WScript.Shell
 } else {
     desktop-file-validate (Join-Path $package "io.github.loufe.crfty.desktop")

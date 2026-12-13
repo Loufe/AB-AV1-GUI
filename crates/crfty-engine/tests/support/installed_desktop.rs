@@ -52,6 +52,15 @@ pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
                 mode == "seed-headless",
             )
         }
+        Some("seed-remote") => {
+            let input = next_path(&mut arguments)?;
+            let ffmpeg = next_path(&mut arguments)?;
+            generate_fixture(&ffmpeg, &input)?;
+            let engine = EngineRuntime::start(config)?;
+            save_settings(&engine, &data, ToolPathSettings::default())?;
+            engine.shutdown()?;
+            Ok(())
+        }
         Some("locked") => match EngineRuntime::start(config) {
             Err(EngineStartError::AlreadyRunning { .. }) => {
                 println!("A second engine could not acquire the desktop's data directory");
@@ -86,20 +95,7 @@ fn seed(
     generate_fixture(tools.ffmpeg.as_deref().ok_or("missing FFmpeg")?, &input)?;
 
     let engine = EngineRuntime::start(config)?;
-    let mut settings = Settings {
-        hardware_decode: false,
-        log_folder: Some(data.join("private logs")),
-        tools,
-        ..Settings::default()
-    };
-    settings.privacy.anonymize_history = true;
-    settings.privacy.anonymize_logs = true;
-    let reply = engine
-        .commands
-        .submit_settings(SettingsCommand::Set { settings })?;
-    if reply != Reply::Accepted {
-        return Err(format!("fixture Settings rejected: {reply:?}").into());
-    }
+    save_settings(&engine, data, tools)?;
     while !matches!(
         engine.events.recv_timeout(SNAPSHOT_TIMEOUT)?,
         DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(
@@ -162,6 +158,28 @@ fn seed(
     // Queue owns one row per path. Convert a byte-identical copy to check reuse.
     enqueue(&engine, vec![input], Operation::Convert)?;
     engine.shutdown()?;
+    Ok(())
+}
+
+fn save_settings(
+    engine: &EngineRuntime,
+    data: &Path,
+    tools: ToolPathSettings,
+) -> Result<(), Box<dyn Error>> {
+    let mut settings = Settings {
+        hardware_decode: false,
+        log_folder: Some(data.join("private logs")),
+        tools,
+        ..Settings::default()
+    };
+    settings.privacy.anonymize_history = true;
+    settings.privacy.anonymize_logs = true;
+    let reply = engine
+        .commands
+        .submit_settings(SettingsCommand::Set { settings })?;
+    if reply != Reply::Accepted {
+        return Err(format!("fixture Settings rejected: {reply:?}").into());
+    }
     Ok(())
 }
 

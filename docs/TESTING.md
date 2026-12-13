@@ -20,7 +20,9 @@ Rust tests use the production lint policy. Keep reusable JSON fixtures for domai
 
 ## Remote controller acceptance
 
-The [Linux remote harness](../.github/scripts/accept-remote.sh) runs the packaged service and controller under separate data directories. A synthetic queue starts through the desktop shortcut. The controller has an empty tool search path. The test verifies credential rejection, a live process heartbeat across a window close, reconnection to the active job, drain and clean service shutdown. The controller must leave its local data directory untouched.
+The [Linux remote harness](../.github/scripts/accept-remote.sh) runs the packaged service and controller under separate data directories. A synthetic queue starts through the desktop shortcut. The controller has an empty tool search path. The test verifies credential rejection, a live process heartbeat across a window close, reconnection to the active job, drain and clean service shutdown. It also interrupts a live connection, verifies recovery and checks both processes’ synthetic logs. The controller must leave its local data directory untouched.
+
+The [Windows controller harness](../.github/scripts/accept-remote-windows.ps1) extracts the Windows archive and connects to the packaged Linux service in an Ubuntu WSL2 guest. It rejects a wrong token, sends an incompatible request and restarts the service to exercise reconnection in the same window. It clicks through the server browser to select a Linux filename that Windows cannot create and a writable destination. The [Linux verifier](../.github/scripts/accept-remote-host.sh) checks the unchanged source, the AV1 output in the selected folder and clean shutdown. Both hosts check their synthetic diagnostics for masked paths and the absence of credentials and request bodies. The job records both archive checksums.
 
 ## Headless worker acceptance
 
