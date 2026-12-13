@@ -20,6 +20,11 @@ impl CancellationSource {
         Self::default()
     }
 
+    /// The owner may also latch this flag directly from a signal handler.
+    pub fn from_flag(flag: Arc<AtomicBool>) -> Self {
+        Self(flag)
+    }
+
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }

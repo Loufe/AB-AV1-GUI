@@ -26,9 +26,9 @@ pub(crate) fn serve() -> Result<ExitCode, String> {
 
     let profile = Profile::load_server()?;
     let libraries = Profile::load_libraries()?;
-    let stop = startup::shutdown_flag()?;
+    let (stop, options) = startup::service_options(libraries)?;
     let (owner, connection) =
-        startup::start_engine(SleepPolicy::Allow, libraries, || {})?.into_parts();
+        startup::start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
     let result = Host::start(connection).and_then(|host| {
         let host = Arc::new(host);
         let handler = Arc::clone(&host);
@@ -46,9 +46,9 @@ pub(crate) fn serve() -> Result<ExitCode, String> {
 }
 
 pub(crate) fn run() -> Result<ExitCode, String> {
-    let stop = startup::shutdown_flag()?;
+    let (stop, options) = startup::service_options(Default::default())?;
     let (owner, mut engine) =
-        startup::start_engine(SleepPolicy::Allow, Default::default(), || {})?.into_parts();
+        startup::start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
     let result = run_queue(&mut engine, &stop);
     finish(owner, result)
 }
@@ -68,6 +68,9 @@ fn finish(
 }
 
 fn run_queue(engine: &mut EngineConnection, stop: &AtomicUsize) -> Result<ExitCode, String> {
+    if let Ok(status @ 1..) = u8::try_from(stop.load(Ordering::Relaxed)) {
+        return Ok(ExitCode::from(status));
+    }
     // Startup publishes the recovered queue and any degraded state before returning.
     let mut pending = None;
     for event in engine.events.try_iter() {

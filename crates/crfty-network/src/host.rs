@@ -5,7 +5,7 @@ mod files;
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError, TryRecvError},
     },
@@ -30,12 +30,21 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(1);
 const MAX_NAME_CHARS: usize = 255;
 
+enum Control {
+    View(u64),
+    Session(SessionCommand),
+    CheckReady,
+    Refresh,
+}
+
 struct Call {
-    request: Request,
+    request: Control,
     reply: mpsc::SyncSender<Response>,
 }
 
 pub struct Host {
+    browser: Mutex<files::Browser>,
+    commands: crfty_engine::coordinator::UserCommandSender,
     requests: mpsc::SyncSender<Call>,
     stopping: Arc<AtomicBool>,
     worker: Option<JoinHandle<Result<(), String>>>,
@@ -46,11 +55,14 @@ impl Host {
         let (requests, incoming) = mpsc::sync_channel(PENDING_REQUEST_CAPACITY);
         let stopping = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopping);
+        let commands = connection.commands.clone();
         let worker = thread::Builder::new()
             .name("crfty-server-view".to_owned())
             .spawn(move || serve(connection, incoming, &stop))
             .map_err(|error| format!("Could not start server queue view: {error}"))?;
         Ok(Self {
+            browser: Mutex::default(),
+            commands,
             requests,
             stopping,
             worker: Some(worker),
@@ -58,6 +70,48 @@ impl Host {
     }
 
     pub fn handle(&self, request: Request) -> Response {
+        // The HTTP callback already runs on a blocking worker. Keep the
+        // engine subscriber and stop controls responsive during directory I/O.
+        match request {
+            Request::View { offset } => self.control(Control::View(offset)),
+            Request::Start => self.control(Control::Session(SessionCommand::Start)),
+            Request::Drain => self.control(Control::Session(SessionCommand::StopAfterCurrent)),
+            Request::Browse {
+                role,
+                directory,
+                offset,
+            } => {
+                let Ok(mut browser) = self.browser.try_lock() else {
+                    return Response::Rejected;
+                };
+                browser
+                    .list(&self.commands, role, directory, offset)
+                    .unwrap_or_else(Response::FileError)
+            }
+            Request::Add {
+                source,
+                destination,
+            } => {
+                let Ok(browser) = self.browser.try_lock() else {
+                    return Response::Rejected;
+                };
+                if self.control(Control::CheckReady) != Response::Accepted {
+                    return Response::Rejected;
+                }
+                let result = browser
+                    .add(&self.commands, &source, &destination)
+                    .unwrap_or_else(Response::FileError);
+                if matches!(result, Response::Added { .. } | Response::Unknown)
+                    && self.control(Control::Refresh) != Response::Accepted
+                {
+                    return Response::Unknown;
+                }
+                result
+            }
+        }
+    }
+
+    fn control(&self, request: Control) -> Response {
         let (reply, received) = mpsc::sync_channel(1);
         if self.requests.try_send(Call { request, reply }).is_err() {
             return Response::Rejected;
@@ -98,7 +152,6 @@ fn serve(
     stopping: &AtomicBool,
 ) -> Result<(), String> {
     let mut model = ReadModel::default();
-    let mut browser = files::Browser::default();
     while !stopping.load(Ordering::Relaxed) {
         model.pump(&mut connection);
         if model.health == Health::Unavailable {
@@ -108,33 +161,13 @@ fn serve(
             Ok(call) => {
                 model.pump(&mut connection);
                 let response = match call.request {
-                    Request::View { offset } => Response::View(model.page(offset)),
-                    Request::Browse {
-                        role,
-                        directory,
-                        offset,
-                    } => browser
-                        .list(&connection.commands, role, directory, offset)
-                        .unwrap_or_else(Response::FileError),
-                    Request::Add {
-                        source,
-                        destination,
-                    } => {
-                        if model.health != Health::Ready {
-                            Response::Rejected
-                        } else {
-                            let response = browser
-                                .add(&connection.commands, &source, &destination)
-                                .unwrap_or_else(Response::FileError);
-                            if matches!(response, Response::Added { .. } | Response::Unknown) {
-                                model.refresh_after_command(&mut connection);
-                            }
-                            response
-                        }
-                    }
-                    Request::Start => model.mutate(&mut connection, SessionCommand::Start),
-                    Request::Drain => {
-                        model.mutate(&mut connection, SessionCommand::StopAfterCurrent)
+                    Control::View(offset) => Response::View(model.page(offset)),
+                    Control::Session(command) => model.mutate(&mut connection, command),
+                    Control::CheckReady if model.health == Health::Ready => Response::Accepted,
+                    Control::CheckReady => Response::Rejected,
+                    Control::Refresh => {
+                        model.refresh_after_command(&mut connection);
+                        Response::Accepted
                     }
                 };
                 let _ = call.reply.send(response);
@@ -512,6 +545,21 @@ mod tests {
         let page = await_view(&host, |page| {
             page.health == Health::Ready && page.pending == 1
         })?;
+        {
+            let _busy = host.browser.lock().map_err(|_| "browser poisoned")?;
+            assert!(matches!(
+                host.handle(Request::View { offset: 0 }),
+                Response::View(_)
+            ));
+            assert_eq!(
+                host.handle(Request::Browse {
+                    role: crate::wire::Role::Input,
+                    directory: None,
+                    offset: 0,
+                }),
+                Response::Rejected
+            );
+        }
         assert_eq!(page.tools, Tools::Missing);
         assert_eq!(page.session, Session::Idle);
         assert_eq!(host.handle(Request::Start), Response::Rejected);

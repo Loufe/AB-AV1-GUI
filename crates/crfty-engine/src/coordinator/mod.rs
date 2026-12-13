@@ -123,6 +123,12 @@ struct RuntimeWorkers {
     recovery: crate::job::CancellationSource,
 }
 
+#[derive(Default)]
+pub struct EngineOptions {
+    pub libraries: crate::libraries::Libraries,
+    pub recovery: crate::job::CancellationSource,
+}
+
 impl EngineRuntime {
     pub fn start(config: EngineConfig) -> Result<Self, EngineStartError> {
         Self::start_with_options(config, None, SleepPolicy::Allow, Default::default(), || {})
@@ -134,11 +140,19 @@ impl EngineRuntime {
         config: EngineConfig,
         log_directory: Option<&Path>,
         sleep: SleepPolicy,
-        libraries: crate::libraries::Libraries,
+        options: EngineOptions,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, EngineStartError> {
         RuntimeWorkers::start(|workers| {
-            Self::start_inner(config, log_directory, sleep, libraries, wake, workers)
+            workers.recovery = options.recovery;
+            Self::start_inner(
+                config,
+                log_directory,
+                sleep,
+                options.libraries,
+                wake,
+                workers,
+            )
         })
     }
 

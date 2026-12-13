@@ -8,7 +8,6 @@ publish.workspace = true
 
 [dependencies]
 crfty-core = { path = "../crfty-core" }
-crfty-engine = { path = "../crfty-engine" }
 directories = "6.0.0"
 http-body-util = { version = "0.1.5", default-features = false }
 hyper = { version = "1.13.0", default-features = false, features = ["client", "http1", "server"] }
@@ -20,6 +19,7 @@ tokio = { version = "1.49.0", default-features = false, features = ["net", "rt",
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+crfty-engine = { path = "../crfty-engine" }
 getrandom = "0.4.3"
 
 [dev-dependencies]

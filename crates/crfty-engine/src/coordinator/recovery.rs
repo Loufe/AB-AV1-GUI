@@ -65,6 +65,9 @@ pub(super) fn recover_startup(
         })
         .collect();
     for (item_id, claim_id, run_id, reservation_only) in active {
+        if cancellation.is_cancelled() {
+            return state;
+        }
         if reservation_only {
             if accepted(
                 commands.submit(Command::Worker(WorkerCommand::ReleaseReservation {
