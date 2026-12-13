@@ -9,7 +9,9 @@ use crate::{
     failure::scrub_tail,
     ffmpeg_progress::{self, ProgressLines},
     job::{Cancellation, Progress},
-    process_supervisor::{self, ProcessLimits, ProcessReport, ProcessTerminal},
+    process_supervisor::{
+        self, ProcessLimits, ProcessReport, ProcessTerminal, native_diagnostic_bytes,
+    },
     tools::MediaTools,
 };
 use crfty_core::DecodeMode;
@@ -383,28 +385,22 @@ fn redactions(
 ) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut patterns: Vec<_> = labels
         .iter()
-        .map(|(path, label)| (native_bytes(path.as_os_str()), label.as_bytes().to_vec()))
+        .map(|(path, label)| {
+            (
+                native_diagnostic_bytes(path.as_os_str()),
+                label.as_bytes().to_vec(),
+            )
+        })
         .collect();
     if let Some(name) = input.file_name() {
-        patterns.push((native_bytes(name), b"<media>".to_vec()));
+        patterns.push((native_diagnostic_bytes(name), b"<media>".to_vec()));
     }
     if let Some(stem) = input.file_stem() {
-        let mut sample = native_bytes(stem);
+        let mut sample = native_diagnostic_bytes(stem);
         sample.extend_from_slice(b".sample");
         patterns.push((sample, b"<media>.sample".to_vec()));
     }
     patterns
-}
-fn native_bytes(value: &std::ffi::OsStr) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        value.as_bytes().to_vec()
-    }
-    #[cfg(windows)]
-    {
-        value.to_string_lossy().as_bytes().to_vec()
-    }
 }
 /// Any cleanup failure becomes the terminal kind so no caller retries over
 /// residue; the primary failure survives in the message and diagnostic.

@@ -178,6 +178,42 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
         stdout.write_all(b"\n")?;
         return Ok(());
     }
+    if let Some(input) = env::args_os().next_back().map(PathBuf::from) {
+        if input.ends_with("reject-noisy.mkv") {
+            let mut stderr = io::stderr().lock();
+            // Place the full path across the retained tail's leading edge
+            // before writing a second diagnostic with just its file name.
+            let message = "\nfixture rejected reject-noisy.mkv\n";
+            let padding = 4096 - message.len() - 40;
+            write!(
+                stderr,
+                "{}fixture rejection: {}{}{}",
+                "x".repeat(100),
+                input.display(),
+                "x".repeat(padding),
+                message,
+            )?;
+            std::process::exit(1);
+        }
+        if input.ends_with("invalid-probe.mkv") {
+            writeln!(
+                io::stderr().lock(),
+                "broken metadata for {}",
+                input.display()
+            )?;
+            io::stdout().write_all(b"not a probe document")?;
+            return Ok(());
+        }
+        if input.ends_with("oversized-probe.mkv") {
+            writeln!(
+                io::stderr().lock(),
+                "oversized metadata for {}",
+                input.display()
+            )?;
+            io::stdout().write_all(&vec![b' '; 1024 * 1024 + 1])?;
+            return Ok(());
+        }
+    }
     if let Some(input) = env::args_os().next_back().map(PathBuf::from)
         && input
             .file_name()

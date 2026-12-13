@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeSet, VecDeque},
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -269,12 +269,7 @@ fn scan_one_file(
         Ok(observation) => observation,
         Err(MediaError::Cancelled) => return Ok(()),
         Err(error) => {
-            return submit_scan_failure(
-                commands,
-                generation,
-                task.row_id,
-                scan_failure(error, &input.path),
-            );
+            return submit_scan_failure(commands, generation, task.row_id, scan_failure(error));
         }
     };
     // Canonical spelling can change along with a replaced/rebound path.
@@ -293,24 +288,24 @@ fn scan_one_file(
     }
 }
 
-fn scan_failure(error: MediaError, path: &Path) -> AnalysisScanFailure {
+fn scan_failure(error: MediaError) -> AnalysisScanFailure {
     match error {
         MediaError::Cancelled => AnalysisScanFailure::Unavailable {
             detail: "scan was cancelled".to_owned(),
         },
         MediaError::TimedOut { diagnostic, .. } => AnalysisScanFailure::TimedOut {
-            diagnostic: diagnostic_tail(diagnostic, path),
+            diagnostic: diagnostic_tail(diagnostic),
         },
         MediaError::Rejected { diagnostic } => AnalysisScanFailure::Rejected {
-            diagnostic: diagnostic_tail(diagnostic, path),
+            diagnostic: diagnostic_tail(diagnostic),
         },
         MediaError::InvalidOutput { detail, diagnostic } => AnalysisScanFailure::InvalidOutput {
             detail,
-            diagnostic: diagnostic_tail(diagnostic, path),
+            diagnostic: diagnostic_tail(diagnostic),
         },
         MediaError::Supervision { detail, diagnostic } => AnalysisScanFailure::Supervision {
             detail,
-            diagnostic: diagnostic_tail(diagnostic, path),
+            diagnostic: diagnostic_tail(diagnostic),
         },
         MediaError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
             AnalysisScanFailure::Missing
@@ -330,22 +325,9 @@ fn scan_failure(error: MediaError, path: &Path) -> AnalysisScanFailure {
     }
 }
 
-fn diagnostic_tail(
-    output: crate::process_supervisor::BoundedOutput,
-    path: &Path,
-) -> AnalysisDiagnosticTail {
-    let mut text = String::from_utf8_lossy(output.as_bytes()).into_owned();
-    let display_path = path.to_string_lossy();
-    if !display_path.is_empty() {
-        text = text.replace(display_path.as_ref(), "[input]");
-    }
-    if let Some(name) = path.file_name().map(|name| name.to_string_lossy())
-        && !name.is_empty()
-    {
-        text = text.replace(name.as_ref(), "[input]");
-    }
+fn diagnostic_tail(output: crate::process_supervisor::BoundedOutput) -> AnalysisDiagnosticTail {
     AnalysisDiagnosticTail {
-        text,
+        text: String::from_utf8_lossy(output.as_bytes()).into_owned(),
         truncated: output.was_truncated(),
     }
 }

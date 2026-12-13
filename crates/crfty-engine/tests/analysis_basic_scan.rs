@@ -9,8 +9,8 @@ use std::{
 
 use crfty_core::{
     AnalysisActivity, AnalysisDelta, AnalysisFileScan, AnalysisProfile, AnalysisRowEntry,
-    AnalysisSelection, AnalysisSnapshot, EphemeralDelta, ExecutionSettings, LocatedTool,
-    LocatedTools, ToolRevisions, ToolSource, fold_analysis,
+    AnalysisScanFailure, AnalysisSelection, AnalysisSnapshot, EphemeralDelta, ExecutionSettings,
+    LocatedTool, LocatedTools, ToolRevisions, ToolSource, fold_analysis,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
@@ -255,13 +255,20 @@ fn cancelling_basic_scan_drops_queued_work_and_joins_running_probes() {
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn one_probe_failure_is_typed_scrubbed_and_does_not_abort_other_files() {
+fn probe_failures_are_typed_scrubbed_and_do_not_abort_other_files() {
     let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
     let fixture = tempfile::tempdir().expect("fixture directory");
-    let media_root = fixture.path().join("private-media");
+    let media_root = fixture.path().join("private-media-sensitive-directory");
     fs::create_dir(&media_root).expect("media directory");
-    fs::write(media_root.join("good.mkv"), vec![1_u8; 8192]).expect("good media");
-    fs::write(media_root.join("reject-secret-name.mkv"), vec![2_u8; 8192]).expect("rejected media");
+    for name in [
+        "good.mkv",
+        "reject-noisy.mkv",
+        "invalid-probe.mkv",
+        "oversized-probe.mkv",
+        "disappearing.mkv",
+    ] {
+        fs::write(media_root.join(name), vec![1_u8; 8192]).expect("media fixture");
+    }
     let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
     let ffmpeg = copy_as_tool(fixture.path(), "ffmpeg");
     let engine = EngineRuntime::start(config(fixture.path(), ffmpeg, ffprobe)).expect("engine");
@@ -276,40 +283,51 @@ fn one_probe_failure_is_typed_scrubbed_and_does_not_abort_other_files() {
         generation,
         AnalysisActivity::Discovered,
     );
+    fs::remove_file(media_root.join("disappearing.mkv")).expect("remove discovered fixture");
     engine
         .commands
         .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)
         .expect("begin Basic Scan");
     wait_for_activity(&engine, &mut snapshot, generation, AnalysisActivity::Ready);
     let current = snapshot.current.as_ref().expect("Analysis generation");
-    let good = current
-        .rows
-        .values()
-        .find(|row| row.display_name.text == "good.mkv")
-        .expect("good row");
+    let scan = |name| {
+        let row = current
+            .rows
+            .values()
+            .find(|row| row.display_name.text == name)
+            .expect("media row");
+        match &row.entry {
+            AnalysisRowEntry::File { scan } => scan,
+            other => panic!("unexpected media row state: {other:?}"),
+        }
+    };
+    assert!(matches!(scan("good.mkv"), AnalysisFileScan::Scanned { .. }));
     assert!(matches!(
-        good.entry,
-        AnalysisRowEntry::File {
-            scan: AnalysisFileScan::Scanned { .. }
+        scan("disappearing.mkv"),
+        AnalysisFileScan::Failed {
+            failure: AnalysisScanFailure::Missing
         }
     ));
-    let rejected = current
-        .rows
-        .values()
-        .find(|row| row.display_name.text == "reject-secret-name.mkv")
-        .expect("rejected row");
-    let diagnostic = match &rejected.entry {
-        AnalysisRowEntry::File {
-            scan:
-                AnalysisFileScan::Failed {
-                    failure: crfty_core::AnalysisScanFailure::Rejected { diagnostic },
-                },
-        } => diagnostic,
-        other => panic!("unexpected rejected row state: {other:?}"),
-    };
-    assert!(diagnostic.text.contains("[input]"));
-    assert!(!diagnostic.text.contains("private-media"));
-    assert!(!diagnostic.text.contains("reject-secret-name.mkv"));
+    assert!(matches!(
+        scan("reject-noisy.mkv"),
+        AnalysisFileScan::Failed { failure: AnalysisScanFailure::Rejected { diagnostic } }
+            if diagnostic.truncated
+                && diagnostic.text.contains("fixture rejected [input]")
+                && !diagnostic.text.contains("sensitive-directory")
+                && !diagnostic.text.contains("reject-noisy.mkv")
+    ));
+    assert!(matches!(
+        scan("invalid-probe.mkv"),
+        AnalysisFileScan::Failed {
+            failure: AnalysisScanFailure::InvalidOutput { diagnostic, .. },
+        } if !diagnostic.truncated && diagnostic.text.contains("broken metadata for [input]")
+    ));
+    assert!(matches!(
+        scan("oversized-probe.mkv"),
+        AnalysisFileScan::Failed {
+            failure: AnalysisScanFailure::InvalidOutput { detail, diagnostic },
+        } if detail.contains("capture limit") && diagnostic.text.contains("oversized metadata for [input]")
+    ));
     engine.shutdown().expect("engine shutdown");
 }
 
