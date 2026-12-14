@@ -735,14 +735,24 @@ fn history_reconnect_fetches_a_fresh_page_and_never_replays_a_queue_edit() -> Re
 
 #[test]
 fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
-    use crfty_network::wire::{HistoryPage, ServerSettings};
+    use crfty_core::{DISPLAY_PAGE_SIZE, ObservedOutcome};
+    use crfty_network::wire::{HistoryEntry, HistoryPage, ServerSettings};
     for density in [Density::Compact, Density::Standard] {
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             let mut client = controller()?;
-            client
-                .workspace
-                .analysis
-                .receive(Some(analysis_page("host-1")));
+            let mut analysis = analysis_page("host-1");
+            analysis.total = DISPLAY_PAGE_SIZE + 1;
+            let sample = analysis.rows.pop().ok_or("missing Analysis row")?;
+            analysis.rows = (1..=DISPLAY_PAGE_SIZE)
+                .map(|id| {
+                    let mut row = sample.clone();
+                    row.id = AnalysisRowId(id);
+                    row.display_name.text = format!("clip-{id}.mkv");
+                    row.display_path.text = format!("Films/{}", row.display_name.text);
+                    row
+                })
+                .collect();
+            client.workspace.analysis.receive(Some(analysis));
             let settings = crfty_core::Settings::default();
             client.workspace.receive(
                 Request::Settings,
@@ -754,9 +764,20 @@ fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
                 }),
             );
             client.workspace.history.receive(HistoryPage {
-                entries: Vec::new(),
-                matched: 0,
-                next: None,
+                entries: (1..=DISPLAY_PAGE_SIZE)
+                    .rev()
+                    .map(|seq| HistoryEntry {
+                        seq,
+                        name: Some(format!("clip-{seq}.mkv")),
+                        observation: crate::history::tests::observation(
+                            seq,
+                            seq,
+                            ObservedOutcome::Stopped,
+                        ),
+                    })
+                    .collect(),
+                matched: DISPLAY_PAGE_SIZE + 1,
+                next: Some("next".into()),
                 revision: 0,
             });
             let mut harness = Harness::builder()
@@ -796,6 +817,22 @@ fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
                             && rect.bottom() <= height,
                         "{label} {rect:?}"
                     );
+                    if matches!(key, egui::Key::Num2 | egui::Key::Num3) {
+                        let name = if key == egui::Key::Num2 {
+                            "Analysis files"
+                        } else {
+                            "Conversion history"
+                        };
+                        let table = harness
+                            .get_by_role_and_label(egui::Role::Table, name)
+                            .rect();
+                        assert!(
+                            table.height() > 100. && table.bottom() <= height + 1.,
+                            "{name} {table:?} at {width}x{height}"
+                        );
+                        let next = harness.get_by_label("Next page").rect();
+                        assert!(next.right() <= width && next.bottom() <= height);
+                    }
                     let contribute = harness.get_by_label("Contribute").rect();
                     assert!(contribute.right() <= width && contribute.bottom() <= height);
                     for local in [

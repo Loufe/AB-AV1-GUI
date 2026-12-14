@@ -94,6 +94,24 @@ fn wait_for_rows(harness: &mut Harness<'_, Fixture>, expected: &[u64]) -> Result
     })
 }
 
+pub(crate) fn observation(run: u64, finished_at: u64, outcome: ObservedOutcome) -> Observation {
+    Observation::Native(Box::new(NativeObservation {
+        remote: None,
+        run_id: RunId(run),
+        operation: Operation::Convert,
+        throttled: false,
+        source: None,
+        revisions: ToolRevisions {
+            ab_av1: "fixture".to_owned(),
+            ffmpeg: "fixture".to_owned(),
+            encoder: "fixture".to_owned(),
+        },
+        outcome,
+        started_at: None,
+        finished_at: Some(UnixMillis(finished_at)),
+    }))
+}
+
 fn record(
     store: &mut HistoryStore,
     run: u64,
@@ -102,21 +120,7 @@ fn record(
     outcome: ObservedOutcome,
 ) -> Result<(), Box<dyn std::error::Error>> {
     store.record(
-        Observation::Native(Box::new(NativeObservation {
-            remote: None,
-            run_id: RunId(run),
-            operation: Operation::Convert,
-            throttled: false,
-            source: None,
-            revisions: ToolRevisions {
-                ab_av1: "fixture".to_owned(),
-                ffmpeg: "fixture".to_owned(),
-                encoder: "fixture".to_owned(),
-            },
-            outcome,
-            started_at: None,
-            finished_at: Some(UnixMillis(finished_at)),
-        })),
+        observation(run, finished_at, outcome),
         path.map(|source| ObservationPaths {
             source,
             output: None,

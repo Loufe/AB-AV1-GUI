@@ -712,4 +712,4 @@ impl<R: Record> TableDelegate for Rows<'_, R> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
