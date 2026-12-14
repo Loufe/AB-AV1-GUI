@@ -26,6 +26,7 @@ use serde::Deserialize;
 
 use crate::job::Cancellation;
 use crate::process_supervisor::{self, BoundedOutput, ProcessLimits, ProcessTerminal};
+use crate::redaction::KnownPaths;
 
 mod conversion;
 pub use conversion::{Av1Verification, ExpectedAv1};
@@ -330,7 +331,7 @@ impl MediaInspector {
                 PROBE_STDOUT_BYTES,
                 DIAGNOSTIC_STDERR_BYTES,
             ),
-            path_redactions(path),
+            KnownPaths::default().source(path),
             |_| Ok(()),
         );
         match report.terminal {
@@ -364,24 +365,6 @@ impl MediaInspector {
             }),
         }
     }
-}
-
-// Scrub before retaining the tail so its leading edge cannot cut through a
-// path and leave a recognizable fragment.
-fn path_redactions(path: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut redactions = Vec::new();
-    for value in [Some(path.as_os_str()), path.file_name()]
-        .into_iter()
-        .flatten()
-    {
-        let native = process_supervisor::native_diagnostic_bytes(value);
-        let display = value.to_string_lossy();
-        if native != display.as_bytes() {
-            redactions.push((display.as_bytes().to_vec(), b"[input]".to_vec()));
-        }
-        redactions.push((native, b"[input]".to_vec()));
-    }
-    redactions
 }
 
 struct ProbeInspection {

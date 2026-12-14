@@ -6,12 +6,10 @@ use super::{
 };
 use super::{JobFailureKind, ProcessFailureKind};
 use crate::{
-    failure::scrub_tail,
     ffmpeg_progress::{self, ProgressLines},
     job::{Cancellation, Progress},
-    process_supervisor::{
-        self, ProcessLimits, ProcessReport, ProcessTerminal, native_diagnostic_bytes,
-    },
+    process_supervisor::{self, ProcessLimits, ProcessReport, ProcessTerminal},
+    redaction::{KnownPaths, Placeholder},
     tools::MediaTools,
 };
 use crfty_core::DecodeMode;
@@ -67,17 +65,16 @@ pub(crate) fn run_search_limited(
             .arg("--max-crf")
             .arg((crf + 1.0).to_string());
     }
-    let labels = [
-        (request.input.as_path(), "<input>"),
-        (temporary.path(), "<temporary>"),
-    ];
+    let redactions = KnownPaths::default()
+        .source(&request.input)
+        .path(temporary.path(), Placeholder::Temporary);
     let protocol = Arc::new(Mutex::new(SearchProtocol::default()));
     let reader_protocol = Arc::clone(&protocol);
     let report = process_supervisor::run_streaming(
         &mut command,
         &cancellation,
         ProcessLimits::new(timeout, 0, STDERR_BYTES).with_core_limit(request.background_cores),
-        redactions(&request.input, &labels),
+        redactions,
         move |bytes| {
             let mut protocol = lock(&reader_protocol);
             protocol.push(bytes)?;
@@ -112,7 +109,7 @@ pub(crate) fn run_search_limited(
         },
         _ => process_failure(&report),
     };
-    let terminal = diagnostic(terminal, &report, &labels);
+    let terminal = diagnostic(terminal, &report);
     close_search_workspace(temporary, terminal)
 }
 
@@ -189,17 +186,16 @@ pub(crate) fn run_encode(
     // this encode created is removed on failure.
     let existed = request.output.exists();
     let mut command = encode_command(&tools, &request);
-    let labels = [
-        (request.input.as_path(), "<input>"),
-        (request.output.as_path(), "<staging>"),
-    ];
+    let redactions = KnownPaths::default()
+        .source(&request.input)
+        .path(&request.output, Placeholder::Staging);
     let state = Arc::new(Mutex::new(EncodeProgress::default()));
     let reader_state = Arc::clone(&state);
     let report = process_supervisor::run_streaming(
         &mut command,
         &cancellation,
         ProcessLimits::new(None, 0, STDERR_BYTES),
-        redactions(&request.input, &labels),
+        redactions,
         move |bytes| {
             let mut state = lock(&reader_state);
             state.push(bytes)?;
@@ -238,7 +234,7 @@ pub(crate) fn run_encode(
             format!("encode artifact cleanup failed: {:?}", error.kind()),
         );
     }
-    diagnostic(terminal, &report, &labels)
+    diagnostic(terminal, &report)
 }
 
 fn encode_command(tools: &MediaTools, request: &EncodeRequest) -> Command {
@@ -354,17 +350,13 @@ fn process_failure<T>(report: &ProcessReport) -> JobTerminal<T> {
     failure.kind = JobFailureKind::Process { kind };
     JobTerminal::Failed(failure)
 }
-fn diagnostic<T>(
-    terminal: JobTerminal<T>,
-    report: &ProcessReport,
-    paths: &[(&std::path::Path, &str)],
-) -> JobTerminal<T> {
+/// The stderr tail was redacted as it arrived, before it was bounded.
+fn diagnostic<T>(terminal: JobTerminal<T>, report: &ProcessReport) -> JobTerminal<T> {
     match terminal {
         JobTerminal::Failed(mut failure) => {
-            failure.diagnostic = scrub_tail(
-                &String::from_utf8_lossy(report.stderr_tail.as_bytes()),
-                paths,
-            );
+            failure.diagnostic = crfty_core::DiagnosticTail::truncated(&String::from_utf8_lossy(
+                report.stderr_tail.as_bytes(),
+            ));
             JobTerminal::Failed(failure)
         }
         terminal => terminal,
@@ -376,32 +368,6 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// ab-av1 names samples `<stem>.sample…` inside its workspace and logs them by
-/// bare file name, so the title is redacted only in those forms: a bare stem
-/// can be a short common string that would corrupt unrelated diagnostic text.
-fn redactions(
-    input: &std::path::Path,
-    labels: &[(&std::path::Path, &str)],
-) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut patterns: Vec<_> = labels
-        .iter()
-        .map(|(path, label)| {
-            (
-                native_diagnostic_bytes(path.as_os_str()),
-                label.as_bytes().to_vec(),
-            )
-        })
-        .collect();
-    if let Some(name) = input.file_name() {
-        patterns.push((native_diagnostic_bytes(name), b"<media>".to_vec()));
-    }
-    if let Some(stem) = input.file_stem() {
-        let mut sample = native_diagnostic_bytes(stem);
-        sample.extend_from_slice(b".sample");
-        patterns.push((sample, b"<media>.sample".to_vec()));
-    }
-    patterns
-}
 /// Any cleanup failure becomes the terminal kind so no caller retries over
 /// residue; the primary failure survives in the message and diagnostic.
 fn append_cleanup<T>(terminal: JobTerminal<T>, cleanup: String) -> JobTerminal<T> {
@@ -476,20 +442,6 @@ mod tests {
         assert_eq!(result.diagnostic, failure.diagnostic);
         assert!(result.message.contains(&failure.message));
         assert!(result.message.contains("workspace removal failed"));
-    }
-
-    #[test]
-    fn short_titles_redact_only_their_sample_and_file_names() {
-        let input = std::path::Path::new("/videos/a.mkv");
-        let workspace = std::path::Path::new("/tmp/crfty-search-x");
-        let redacted = process_supervisor::redact_all(
-            b"Invalid data at /tmp/crfty-search-x/.ab-av1-y/a.sample1+24f.mkv; vmaf a.sample1+24f.av1.crf30.mkv vs a.mkv",
-            redactions(input, &[(input, "<input>"), (workspace, "<temporary>")]),
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&redacted),
-            "Invalid data at <temporary>/.ab-av1-y/<media>.sample1+24f.mkv; vmaf <media>.sample1+24f.av1.crf30.mkv vs <media>"
-        );
     }
 
     #[test]

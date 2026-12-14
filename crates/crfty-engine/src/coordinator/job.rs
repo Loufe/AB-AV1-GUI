@@ -12,10 +12,10 @@ use crate::{
         attempt::{EncodeAttempt, SearchAttempt},
     },
     driver::CommandSender,
-    failure::scrub_tail,
     job::JobReport,
     media::ExpectedAv1,
     rate::RateSample,
+    redaction::{Placeholder, scrub_tail},
     remux::{self, RemuxRequest, RemuxTerminal},
 };
 
@@ -260,9 +260,9 @@ fn panicked_facts(
         Some(cleanup) => facts.with_diagnostic(scrub_tail(
             &cleanup,
             &[
-                (job.spec.input.as_path(), "<input>"),
-                (transaction.staging.as_path(), "<staging>"),
-                (transaction.final_path.as_path(), "<output>"),
+                (job.spec.input.as_path(), Placeholder::Input),
+                (transaction.staging.as_path(), Placeholder::Staging),
+                (transaction.final_path.as_path(), Placeholder::Output),
             ],
         )),
         None => facts,
@@ -389,9 +389,9 @@ pub(super) fn run_remux(
                 scrub_tail(
                     failure.stderr_tail.trim(),
                     &[
-                        (job.spec.input.as_path(), "<input>"),
-                        (transaction.staging.as_path(), "<staging>"),
-                        (transaction.final_path.as_path(), "<output>"),
+                        (job.spec.input.as_path(), Placeholder::Input),
+                        (transaction.staging.as_path(), Placeholder::Staging),
+                        (transaction.final_path.as_path(), Placeholder::Output),
                     ],
                 ),
             );
@@ -463,7 +463,7 @@ pub(super) fn search_with_fallback(
                 let facts = match cleanup_failure {
                     Some(cleanup) => facts.with_diagnostic(scrub_tail(
                         &cleanup,
-                        &[(job.spec.input.as_path(), "<input>")],
+                        &[(job.spec.input.as_path(), Placeholder::Input)],
                     )),
                     None => facts,
                 };

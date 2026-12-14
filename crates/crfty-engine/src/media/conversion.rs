@@ -14,11 +14,12 @@ use crfty_core::{ArtifactIdentity, DestructiveIdentity};
 
 use super::{
     DIAGNOSTIC_STDERR_BYTES, MILLISECONDS_PER_SECOND, MediaError, MediaInspector, ProbeInspection,
-    ProbeStream, destructive_identity, path_redactions,
+    ProbeStream, destructive_identity,
 };
 use crate::{
     job::Cancellation,
     process_supervisor::{self, ProcessLimits, ProcessTerminal},
+    redaction::KnownPaths,
 };
 
 #[cfg(test)]
@@ -158,7 +159,7 @@ impl MediaInspector {
             &mut command,
             cancellation,
             ProcessLimits::new(Some(self.packet_probe_timeout), 0, DIAGNOSTIC_STDERR_BYTES),
-            path_redactions(path),
+            KnownPaths::default().source(path),
             move |bytes| {
                 observer
                     .lock()
