@@ -85,10 +85,9 @@ pub(crate) fn select_analysis(
 /// Whether a decided verdict still describes the file that would be enqueued,
 /// without ffprobe.
 ///
-/// After a replace-mode conversion settles, `state.paths` still holds the OLD
-/// input binding (only `MediaObserved` writes path bindings, and core cannot
-/// hash paths), so recognition of the output-at-the-input-path CANNOT come
-/// from the binding. It comes from the settled output identity instead:
+/// In replace mode, `settled_output` identifies the output at the input path
+/// while `state.paths` still holds the original input binding. Bindings come
+/// from media observations during scans and claim preparation.
 /// `settled_output` is the final identity from
 /// `outputs[verdict.source_run].state` (Committed or Retired), and
 /// `current_identity` is a cheap stat-derived identity of the file now at the

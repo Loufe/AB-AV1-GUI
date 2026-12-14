@@ -376,16 +376,13 @@ fn invalid_media_and_verdicts_preserve_the_committed_generation_and_history() ->
     deltas.push(stopped());
     let mut mismatched = deltas.clone();
     for delta in &mut mismatched {
-        match delta {
-            DurableDelta::ItemPrepared { spec, observation } => {
-                if let Some(observation) = observation {
-                    observation.metadata.size_bytes += 1;
-                }
-                if let Some(source) = &mut spec.source {
-                    source.facts.size_bytes += 1;
-                }
+        if let DurableDelta::ItemPrepared { spec, observation } = delta {
+            if let Some(observation) = observation {
+                observation.metadata.size_bytes += 1;
             }
-            _ => {}
+            if let Some(source) = &mut spec.source {
+                source.facts.size_bytes += 1;
+            }
         }
     }
     assert!(store.append_operations(&mismatched, true).is_err());
