@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-mod wait;
+pub mod wait;
 use std::{
     env,
     error::Error,

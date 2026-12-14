@@ -7,6 +7,7 @@ use crfty_core::{
 use crfty_engine::coordinator::{EngineOptions, LocalSlots, SleepPolicy};
 
 use super::*;
+use scenario::{ENCODED_MEDIA, Search};
 
 #[path = "remote_slots.rs"]
 mod remote_slots;
@@ -20,7 +21,21 @@ fn cancelling_one_run_frees_its_slot_while_the_other_run_finishes() -> TestResul
     let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "cancel-search-a.mkv", 1)?;
+    scenario::set(
+        &a,
+        &MediaScenario {
+            search: Search::Hang,
+            ..MediaScenario::default()
+        },
+    )?;
     let b = media(fixture.path(), "slot-held-b.mkv", 2)?;
+    scenario::set(
+        &b,
+        &MediaScenario {
+            search: Search::WaitForRelease,
+            ..MediaScenario::default()
+        },
+    )?;
     let c = media(fixture.path(), "c.mkv", 3)?;
     let mut trace = Trace::start(fixture.path())?;
     let cap = trace.background_analysis()?;
@@ -63,7 +78,7 @@ fn cancelling_one_run_frees_its_slot_while_the_other_run_finishes() -> TestResul
     trace.idle()?;
     assert_eq!(
         fs::read(b.with_file_name("slot-held-b_converted.mkv"))?,
-        vec![0_u8; 4096]
+        ENCODED_MEDIA
     );
     let observations = crfty_core::observations(&trace.state);
     assert_eq!(observations.len(), 3);
@@ -82,6 +97,13 @@ fn shutdown_settles_background_search_and_preserves_its_provenance() -> TestResu
     let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let input = media(fixture.path(), "cancel-search-shutdown.mkv", 1)?;
+    scenario::set(
+        &input,
+        &MediaScenario {
+            search: Search::Hang,
+            ..MediaScenario::default()
+        },
+    )?;
     let mut trace = Trace::start(fixture.path())?;
     let cap = trace.background_analysis()?;
     trace.add(&[(&input, Operation::Analyze)])?;
@@ -111,7 +133,21 @@ fn drain_releases_a_hung_unassigned_probe_and_finishes_the_assigned_run() -> Tes
     let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "slot-held-a.mkv", 1)?;
+    scenario::set(
+        &a,
+        &MediaScenario {
+            search: Search::WaitForRelease,
+            ..MediaScenario::default()
+        },
+    )?;
     let b = media(fixture.path(), "hang-claim-b.mkv", 2)?;
+    scenario::set(
+        &b,
+        &MediaScenario {
+            probe: Probe::Hang,
+            ..MediaScenario::default()
+        },
+    )?;
     let c = media(fixture.path(), "c.mkv", 3)?;
     let mut trace = Trace::start(fixture.path())?;
     trace.add(&[
@@ -158,7 +194,21 @@ fn duplicate_content_is_probed_again_and_uses_the_settled_verdict() -> TestResul
     let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let original = media(fixture.path(), "slot-held-original.mkv", 1)?;
+    scenario::set(
+        &original,
+        &MediaScenario {
+            search: Search::WaitForRelease,
+            ..MediaScenario::default()
+        },
+    )?;
     let duplicate = media(fixture.path(), "slot-duplicate.mkv", 1)?;
+    scenario::set(
+        &duplicate,
+        &MediaScenario {
+            probe: Probe::Count,
+            ..MediaScenario::default()
+        },
+    )?;
     let mut trace = Trace::start(fixture.path())?;
     trace.add(&[
         (&original, Operation::Convert),
@@ -217,6 +267,13 @@ fn adding_work_wakes_the_idle_slot_during_an_active_run() -> TestResult<()> {
     let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let b = media(fixture.path(), "slot-held-b.mkv", 1)?;
+    scenario::set(
+        &b,
+        &MediaScenario {
+            search: Search::WaitForRelease,
+            ..MediaScenario::default()
+        },
+    )?;
     let c = media(fixture.path(), "c.mkv", 2)?;
     let mut trace = Trace::start(fixture.path())?;
     trace.add(&[(&b, Operation::Analyze)])?;

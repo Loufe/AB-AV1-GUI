@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+use support::scenario::{self, MediaScenario, Probe};
 
 pub mod support;
 
@@ -29,11 +30,16 @@ fn basic_scan_streams_results_with_a_bounded_parallel_probe_pool() {
     let media_root = fixture.path().join("media");
     fs::create_dir(&media_root).expect("media directory");
     for index in 0..FILE_COUNT {
-        fs::write(
-            media_root.join(format!("slow-{index:03}.mkv")),
-            vec![index as u8; 8192],
+        let input = media_root.join(format!("clip-{index:03}.mkv"));
+        fs::write(&input, vec![index as u8; 8192]).expect("media fixture");
+        scenario::set(
+            &input,
+            &MediaScenario {
+                probe: Probe::Concurrent,
+                ..MediaScenario::default()
+            },
         )
-        .expect("media fixture");
+        .expect("configure concurrent probe");
     }
     let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
@@ -189,11 +195,16 @@ fn cancelling_basic_scan_drops_queued_work_and_joins_running_probes() {
     let media_root = fixture.path().join("media");
     fs::create_dir(&media_root).expect("media directory");
     for index in 0..FILE_COUNT {
-        fs::write(
-            media_root.join(format!("slow-{index:03}.mkv")),
-            vec![index as u8; 8192],
+        let input = media_root.join(format!("clip-{index:03}.mkv"));
+        fs::write(&input, vec![index as u8; 8192]).expect("media fixture");
+        scenario::set(
+            &input,
+            &MediaScenario {
+                probe: Probe::Concurrent,
+                ..MediaScenario::default()
+            },
         )
-        .expect("media fixture");
+        .expect("configure concurrent probe");
     }
     let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
@@ -260,14 +271,23 @@ fn probe_failures_are_typed_scrubbed_and_do_not_abort_other_files() {
     let fixture = tempfile::tempdir().expect("fixture directory");
     let media_root = fixture.path().join("private-media-sensitive-directory");
     fs::create_dir(&media_root).expect("media directory");
-    for name in [
-        "good.mkv",
-        "reject-noisy.mkv",
-        "invalid-probe.mkv",
-        "oversized-probe.mkv",
-        "disappearing.mkv",
+    for (name, probe) in [
+        ("good.mkv", Probe::Pass),
+        ("reject-noisy.mkv", Probe::RejectNoisy),
+        ("invalid-probe.mkv", Probe::Invalid),
+        ("oversized-probe.mkv", Probe::Oversized),
+        ("disappearing.mkv", Probe::Pass),
     ] {
-        fs::write(media_root.join(name), vec![1_u8; 8192]).expect("media fixture");
+        let input = media_root.join(name);
+        fs::write(&input, vec![1_u8; 8192]).expect("media fixture");
+        scenario::set(
+            &input,
+            &MediaScenario {
+                probe,
+                ..MediaScenario::default()
+            },
+        )
+        .expect("configure probe result");
     }
     let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");

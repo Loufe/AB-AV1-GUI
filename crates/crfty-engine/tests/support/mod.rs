@@ -1,4 +1,5 @@
 pub mod journal;
+pub mod scenario;
 pub mod telemetry;
 pub mod wait;
 

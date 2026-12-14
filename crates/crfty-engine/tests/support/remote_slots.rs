@@ -8,15 +8,18 @@ use std::{
 
 use blake2::{Blake2b512, Digest};
 use crfty_core::{
-    Crf, ExecutionSlotId, FailureFacts, FailureKind, JobPhase, JobProgress, OutputDelta,
-    QualityScore, SearchMeasurement, WorkerArchitecture, WorkerOs, WorkerPlatform,
+    AnalysisAttempt, Crf, DEFAULT_VMAF_TARGET, DecodeMode, ExecutionSlotId, FailureFacts,
+    FailureKind, HardwareDecoder, JobPhase, JobProgress, MIN_VMAF_FALLBACK_TARGET, Observation,
+    ObservationId, ObservedOutcome, OutputDelta, QualityScore, QualityTarget, SearchMeasurement,
+    VMAF_FALLBACK_STEP, WorkerArchitecture, WorkerOs, WorkerPlatform,
 };
 use crfty_engine::worker::{
-    Capabilities, Outcome, Report, Request, Response, Session, Settlement, Shutdown, Step,
-    WorkerPool,
+    Capabilities, Operation as WorkerOperation, Outcome, Report, Request, Response, Session,
+    Settlement, Shutdown, Step, WorkerPool,
 };
 use crfty_engine::{
     ab_av1::{AbAv1Runtime, Scratch},
+    history_store::HistoryStore,
     tools::MediaTools,
     worker::executor,
 };
@@ -31,9 +34,9 @@ struct Peer {
 
 impl Peer {
     fn register(pool: WorkerPool) -> TestResult<Self> {
-        let Response::Registered { session, slot, .. } = pool.handle(Request::Register {
-            nonce: [1; 32],
-            capabilities: Capabilities {
+        Self::register_with(
+            pool,
+            Capabilities {
                 platform: WorkerPlatform {
                     os: WorkerOs::Linux,
                     architecture: WorkerArchitecture::X86_64,
@@ -42,6 +45,13 @@ impl Peer {
                 ffmpeg_digest: "b".repeat(128),
                 hardware_decoders: Default::default(),
             },
+        )
+    }
+
+    fn register_with(pool: WorkerPool, capabilities: Capabilities) -> TestResult<Self> {
+        let Response::Registered { session, slot, .. } = pool.handle(Request::Register {
+            nonce: [1; 32],
+            capabilities,
         }) else {
             return Err("worker registration failed".into());
         };
@@ -75,27 +85,30 @@ impl Peer {
         })
     }
 
-    fn step(&self, run: RunId, search: bool) -> TestResult<Step> {
+    fn attempt(&self, expected: RunId) -> TestResult<(Step, WorkerOperation, AnalysisProfile)> {
         let deadline = Instant::now() + EVENT_TIMEOUT;
         loop {
-            let Response::Attempt {
-                step, operation, ..
+            if let Response::Attempt {
+                step,
+                operation,
+                profile,
             } = self.poll()
-            else {
-                if Instant::now() >= deadline {
-                    return Err("no worker attempt arrived".into());
-                }
-                thread::sleep(Duration::from_millis(10));
-                continue;
-            };
-            let searching = matches!(operation, crfty_engine::worker::Operation::Search { .. });
-            if searching == search {
-                assert_eq!(step.run, run);
+            {
+                assert_eq!(step.run, expected);
                 assert_eq!(step.slot, self.slot);
-                return Ok(step);
+                return Ok((step, operation, profile));
             }
-            return Err("worker received an unexpected operation".into());
+            if Instant::now() >= deadline {
+                return Err("no worker attempt arrived".into());
+            }
+            thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn step(&self, run: RunId, search: bool) -> TestResult<Step> {
+        let (step, operation, _) = self.attempt(run)?;
+        assert_eq!(matches!(operation, WorkerOperation::Search { .. }), search);
+        Ok(step)
     }
 
     fn settle_search(&self, step: Step, expected: &[u8]) -> TestResult<()> {
@@ -153,6 +166,13 @@ fn draining_worker_finishes_its_unpolled_file_and_settles_the_candidate_once() -
     let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "slot-held-original.mkv", 13)?;
+    scenario::set(
+        &a,
+        &MediaScenario {
+            search: Search::WaitForRelease,
+            ..MediaScenario::default()
+        },
+    )?;
     let b = media(fixture.path(), "slot-held-b_converted.mp4", 21)?;
     let dir = fixture.path().join("output");
     let peer = Peer::register(WorkerPool::default())?;
@@ -168,7 +188,7 @@ fn draining_worker_finishes_its_unpolled_file_and_settles_the_candidate_once() -
     trace.command(SessionCommand::Start)?;
     let local = trace.prepared(&a)?;
     assert_eq!(local.slot, ExecutionSlotId::LOCAL);
-    wait_for_file(&a.with_extension("search-started"));
+    support::wait::file(&a.with_extension("search-started"), EVENT_TIMEOUT)?;
     assert!(peer.poll() == Response::Idle);
 
     trace.add_with_target(&[(&b, Operation::Convert)], separate(dir.clone()))?;
@@ -329,6 +349,13 @@ fn cancel_settles_large_stalled_upload_even_while_heartbeats_and_other_work_cont
     let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "slot-held-original.mkv", 35)?;
+    scenario::set(
+        &a,
+        &MediaScenario {
+            search: Search::WaitForRelease,
+            ..MediaScenario::default()
+        },
+    )?;
     let b = media(fixture.path(), "b.mp4", 54)?;
     let c = media(fixture.path(), "c.mp4", 91)?;
     let clock = Arc::new(AtomicU64::new(0));
@@ -417,6 +444,13 @@ fn accepted_candidate_survives_a_source_change_and_an_expired_lease() -> TestRes
     let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "slot-held-original.mkv", 1)?;
+    scenario::set(
+        &a,
+        &MediaScenario {
+            search: Search::WaitForRelease,
+            ..MediaScenario::default()
+        },
+    )?;
     let b = media(fixture.path(), "b.mp4", 2)?;
     let clock = Arc::new(AtomicU64::new(0));
     let boot = Instant::now();
@@ -440,7 +474,7 @@ fn accepted_candidate_survives_a_source_change_and_an_expired_lease() -> TestRes
     let local = trace.prepared(&a)?;
     let job = trace.prepared(&b)?;
     let step = peer.drive_to_encode(&mut trace, &job, &[2; 8192])?;
-    let bytes = [0; 4096];
+    let bytes = ENCODED_MEDIA;
     let mut upload = peer
         .pool
         .begin_upload(peer.session, step, 4096, digest(&bytes))?;
@@ -488,13 +522,37 @@ fn accepted_candidate_survives_a_source_change_and_an_expired_lease() -> TestRes
 #[test]
 fn incomplete_candidates_never_reach_publication() -> TestResult<()> {
     let _gate = support::lock_engine();
-    for (name, detail) in [
-        ("remote-short-output.mp4", "output duration"),
-        ("remote-missing-stream.mp4", "output stream"),
+    for (name, detail, source_probe, output_probe) in [
+        (
+            "remote-short-output.mp4",
+            "output duration",
+            Probe::Pass,
+            Probe::ShortAv1,
+        ),
+        (
+            "remote-missing-stream.mp4",
+            "output stream",
+            Probe::ExtraAudio,
+            Probe::Av1,
+        ),
     ] {
         let fixture = tempfile::tempdir()?;
         let held = media(fixture.path(), "slot-held-original.mkv", 1)?;
+        scenario::set(
+            &held,
+            &MediaScenario {
+                search: Search::WaitForRelease,
+                ..MediaScenario::default()
+            },
+        )?;
         let source = media(fixture.path(), name, 8)?;
+        scenario::set(
+            &source,
+            &MediaScenario {
+                probe: source_probe,
+                ..MediaScenario::default()
+            },
+        )?;
         let peer = Peer::register(WorkerPool::default())?;
         let mut trace = Trace::start_with(
             fixture.path(),
@@ -515,6 +573,18 @@ fn incomplete_candidates_never_reach_publication() -> TestResult<()> {
         let step = peer
             .drive_to_encode(&mut trace, &job, &[8; 8192])
             .map_err(|error| format!("{name}: {error}"))?;
+        let transaction = trace
+            .state
+            .outputs
+            .get(&job.run_id)
+            .ok_or("missing transaction")?;
+        scenario::set(
+            &transaction.staging,
+            &MediaScenario {
+                probe: output_probe,
+                ..MediaScenario::default()
+            },
+        )?;
         let bytes = [42; 4096];
         let mut upload = peer
             .pool
@@ -549,6 +619,13 @@ fn wrong_digest_and_stalled_transfer_revoke_the_exact_candidate() -> TestResult<
     for stall in [false, true] {
         let fixture = tempfile::tempdir()?;
         let a = media(fixture.path(), "slot-held-original.mkv", 13)?;
+        scenario::set(
+            &a,
+            &MediaScenario {
+                search: Search::WaitForRelease,
+                ..MediaScenario::default()
+            },
+        )?;
         let b = media(fixture.path(), "b.mp4", 21)?;
         let clock = Arc::new(AtomicU64::new(0));
         let boot = Instant::now();
@@ -572,7 +649,7 @@ fn wrong_digest_and_stalled_transfer_revoke_the_exact_candidate() -> TestResult<
         let local = trace.prepared(&a)?;
         let job = trace.prepared(&b)?;
         let step = peer.drive_to_encode(&mut trace, &job, &[21; 8192])?;
-        let bytes = [0_u8; 4096];
+        let bytes = ENCODED_MEDIA;
         let mut upload =
             peer.pool
                 .begin_upload(peer.session, step, bytes.len() as u64, digest(b"different"))?;
@@ -631,5 +708,163 @@ fn wrong_digest_and_stalled_transfer_revoke_the_exact_candidate() -> TestResult<
         trace.idle()?;
         trace.engine.shutdown()?;
     }
+    Ok(())
+}
+
+#[test]
+fn remote_quality_ladder_restarts_in_software_and_records_not_worthwhile() -> TestResult<()> {
+    let _gate = support::lock_engine();
+    let fixture = tempfile::tempdir()?;
+    let local_input = media(fixture.path(), "local.mkv", 1)?;
+    scenario::set(
+        &local_input,
+        &MediaScenario {
+            search: Search::WaitForRelease,
+            ..MediaScenario::default()
+        },
+    )?;
+    let remote_input = media(fixture.path(), "remote.mkv", 2)?;
+    let destination = fixture.path().join("output");
+    let remote_machine = tempfile::tempdir()?;
+    let tools = MediaTools {
+        ab_av1: support::install_contract_tool(remote_machine.path(), "ab-av1")?,
+        ffmpeg: support::install_contract_tool(remote_machine.path(), "ffmpeg")?,
+        ffprobe: support::install_contract_tool(remote_machine.path(), "ffprobe")?,
+    };
+    let cancellation = CancellationSource::new().token();
+    let peer = Peer::register_with(
+        WorkerPool::default(),
+        executor::capabilities(&tools, &cancellation)?,
+    )?;
+    let mut trace = Trace::start_with(
+        fixture.path(),
+        EngineOptions {
+            workers: peer.pool.clone(),
+            ..Default::default()
+        },
+    )?;
+    trace.add(&[(&local_input, Operation::Analyze)])?;
+    trace.command(SessionCommand::Start)?;
+    let local = trace.prepared(&local_input)?;
+    support::wait::file(&local_input.with_extension("search-started"), EVENT_TIMEOUT)?;
+    trace.add_with_target(
+        &[(&remote_input, Operation::Convert)],
+        separate(destination.clone()),
+    )?;
+    let job = trace.prepared(&remote_input)?;
+    assert_eq!(local.slot, ExecutionSlotId::LOCAL);
+    assert_eq!(job.slot, peer.slot);
+
+    let runtime = AbAv1Runtime::start()?;
+    let scratch = Scratch::open(remote_machine.path())?;
+    let (first, _, _) = peer.attempt(job.run_id)?;
+    let mut input = peer.pool.open_input(peer.session, first)?;
+    let workspace = scratch.create(input.extension, input.bytes)?;
+    io::copy(
+        &mut input.file,
+        &mut fs::File::options().write(true).open(workspace.input())?,
+    )?;
+    assert_eq!(fs::read(workspace.input())?, [2; 8192]);
+    scenario::set(
+        workspace.input(),
+        &MediaScenario {
+            search: Search::ExhaustRemoteLadder,
+            ..MediaScenario::default()
+        },
+    )?;
+
+    let start = DEFAULT_VMAF_TARGET.0;
+    let floor = MIN_VMAF_FALLBACK_TARGET.0;
+    let hardware = DecodeMode::Hardware(HardwareDecoder::H264Cuvid);
+    let expected = [(start, hardware), (start - VMAF_FALLBACK_STEP, hardware)]
+        .into_iter()
+        .chain(
+            (floor..=start)
+                .rev()
+                .step_by(usize::from(VMAF_FALLBACK_STEP))
+                .map(|target| (target, DecodeMode::Software)),
+        );
+    let mut previous: Option<Step> = None;
+    let mut software_attempts = Vec::new();
+    for (target, decode_mode) in expected {
+        let (step, operation, profile) = peer.attempt(job.run_id)?;
+        let target = QualityTarget(target);
+        assert_eq!(operation, WorkerOperation::Search { target });
+        assert_eq!(profile.decode_mode, decode_mode);
+        assert_eq!(step.claim, job.claim_id);
+        if let Some(earlier) = previous {
+            assert_eq!(step.number, earlier.number + 1);
+            assert!(peer.pool.open_input(peer.session, earlier).is_err());
+        }
+        let outcome = executor::execute(
+            &runtime,
+            &tools,
+            &workspace,
+            operation,
+            &profile,
+            &cancellation,
+            |_| {},
+        )?;
+        match (decode_mode, outcome) {
+            (
+                DecodeMode::Hardware(_),
+                Outcome::NoMatch {
+                    last: Some(measurement),
+                },
+            ) if target == DEFAULT_VMAF_TARGET => {
+                assert_eq!(measurement.score, QualityScore(8_000));
+            }
+            (DecodeMode::Hardware(_), Outcome::Failed) if target != DEFAULT_VMAF_TARGET => {}
+            (
+                DecodeMode::Software,
+                Outcome::NoMatch {
+                    last: Some(measurement),
+                },
+            ) => {
+                assert_eq!(
+                    measurement.score,
+                    QualityScore(u16::from(target.0 - 1) * 100)
+                );
+                software_attempts.push(AnalysisAttempt {
+                    target,
+                    last_measurement: Some(measurement),
+                });
+            }
+            _ => {
+                return Err(
+                    format!("unexpected remote search outcome at {target:?}: {outcome:?}").into(),
+                );
+            }
+        }
+        assert!(peer.report(step, outcome) == Response::Accepted);
+        previous = Some(step);
+    }
+    let ItemOutcome::NotWorthwhile { attempts } = trace.finished(job.run_id)? else {
+        return Err("remote search did not record a not-worthwhile result".into());
+    };
+    assert_eq!(attempts, software_attempts);
+    assert!(!trace.state.outputs.contains_key(&job.run_id));
+    assert!(fs::read_dir(destination)?.next().is_none());
+    assert!(trace.state.remote_holds.is_empty());
+    fs::write(local_input.with_extension("search-release"), b"continue")?;
+    assert_eq!(trace.finished(local.run_id)?, ItemOutcome::Analyzed);
+    trace.idle()?;
+    trace.engine.shutdown()?;
+    workspace.close()?;
+    runtime.shutdown()?;
+
+    let mut store = HistoryStore::open(fixture.path())?;
+    let entry = store
+        .detail(&ObservationId::Native(job.run_id))?
+        .ok_or("missing remote observation")?;
+    let Observation::Native(observed) = entry.observation else {
+        return Err("remote search produced no native history".into());
+    };
+    assert_eq!(observed.remote.map(|remote| remote.slot), Some(peer.slot));
+    assert!(matches!(observed.outcome, ObservedOutcome::NotWorthwhile {
+        fallback,
+        attempts: recorded,
+        ..
+    } if fallback == job.execution.fallback && recorded == attempts));
     Ok(())
 }

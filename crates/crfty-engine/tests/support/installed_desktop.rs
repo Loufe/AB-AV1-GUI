@@ -22,6 +22,7 @@ use crfty_engine::{
 };
 
 use super::native_media::{generate_fixture, probe_codec};
+use super::scenario::{self, MediaScenario, Search};
 
 const INPUT: &str = "synthetic clip.mkv";
 const OUTPUT: &str = "synthetic clip_av1.mkv";
@@ -127,6 +128,13 @@ fn seed(
     // stop one run explicitly and lose the other during an abrupt exit.
     let stopped = data.join("cancel-search-stop.mkv");
     fs::copy(&input, &stopped)?;
+    scenario::set(
+        &stopped,
+        &MediaScenario {
+            search: Search::Hang,
+            ..MediaScenario::default()
+        },
+    )?;
     if headless {
         enqueue(&engine, vec![stopped], Operation::Analyze)?;
         enqueue(&engine, vec![input], Operation::Convert)?;
@@ -140,6 +148,13 @@ fn seed(
     fs::copy(&input, media.join("prediction.mkv"))?;
     let interrupted = data.join("cancel-search-interrupt.mkv");
     fs::copy(&input, &interrupted)?;
+    scenario::set(
+        &interrupted,
+        &MediaScenario {
+            search: Search::Hang,
+            ..MediaScenario::default()
+        },
+    )?;
     enqueue(
         &engine,
         vec![stopped, interrupted, broken],

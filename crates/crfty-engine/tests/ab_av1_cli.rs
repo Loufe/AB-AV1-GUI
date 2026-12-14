@@ -27,12 +27,7 @@ fn official_cli_boundary_rejects_invalid_protocol_and_settles_descendants()
             Command::new(&fixture)
                 .arg("cli-case")
                 .arg(mode)
-                .arg(directory.path())
-                .env("CRFTY_CLI_CASE", mode)
-                .env(
-                    "CRFTY_ROUTING_MARKER",
-                    directory.path().join("routing.marker"),
-                ),
+                .arg(directory.path()),
             &CancellationSource::new().token(),
             ProcessLimits::new(Some(Duration::from_secs(10)), 4096, 4096),
         );

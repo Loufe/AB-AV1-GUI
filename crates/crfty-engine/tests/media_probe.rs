@@ -1,5 +1,6 @@
 //! Real-process contracts for supervised probes and local slot dispatch.
 #![forbid(unsafe_code)]
+use support::scenario::{self, MediaScenario, Probe};
 
 pub mod support;
 
@@ -13,7 +14,7 @@ use std::{
 use crfty_core::{
     AnalysisIntent, AnalysisProfile, DurableDelta, EphemeralDelta, ExecutionSettings, ItemOutcome,
     Operation, OutputTarget, OverwriteDecision, QueueAddRequest, QueueCommand, SessionCommand,
-    SessionState, SuccessReply, ToolRevisions, ToolSource, VideoCodec,
+    SessionState, ToolSource, VideoCodec,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
@@ -34,19 +35,25 @@ fn container_follows_the_probe_even_when_the_suffix_disagrees()
 -> Result<(), Box<dyn std::error::Error>> {
     use crfty_core::MediaContainer;
     let fixture = tempfile::tempdir()?;
-    let inspector = MediaInspector::new(
-        support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture"),
-    );
-    for (name, expected) in [
-        ("matroska-in-mp4.mp4", MediaContainer::Matroska),
-        ("descriptor", MediaContainer::Matroska),
+    let inspector = MediaInspector::new(support::install_contract_tool(fixture.path(), "ffprobe")?);
+    for (name, probe, expected) in [
+        ("matroska-in-mp4.mp4", Probe::Pass, MediaContainer::Matroska),
+        ("descriptor", Probe::Pass, MediaContainer::Matroska),
         (
             "mov-in-mkv.mkv",
+            Probe::Mp4,
             MediaContainer::Other("mov,mp4,m4a,3gp,3g2,mj2".into()),
         ),
     ] {
         let input = fixture.path().join(name);
         fs::write(&input, b"video")?;
+        scenario::set(
+            &input,
+            &MediaScenario {
+                probe,
+                ..MediaScenario::default()
+            },
+        )?;
         let observed = inspector.observe(&input, &CancellationSource::new().token())?;
         assert_eq!(observed.metadata.container, expected);
     }
@@ -56,11 +63,16 @@ fn container_follows_the_probe_even_when_the_suffix_disagrees()
 #[test]
 fn a_size_change_during_probe_rejects_the_observation() -> std::io::Result<()> {
     let fixture = tempfile::tempdir()?;
-    let inspector = MediaInspector::new(
-        support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture"),
-    );
+    let inspector = MediaInspector::new(support::install_contract_tool(fixture.path(), "ffprobe")?);
     let input = fixture.path().join("grow-during-probe.mkv");
     fs::write(&input, b"video")?;
+    scenario::set(
+        &input,
+        &MediaScenario {
+            probe: Probe::Append,
+            ..MediaScenario::default()
+        },
+    )?;
     assert!(matches!(
         inspector.observe(&input, &CancellationSource::new().token()),
         Err(MediaError::ChangedAfterProbe)
@@ -73,11 +85,16 @@ fn a_size_change_during_probe_rejects_the_observation() -> std::io::Result<()> {
 fn a_new_hard_link_during_probe_preserves_the_observation() -> Result<(), Box<dyn std::error::Error>>
 {
     let fixture = tempfile::tempdir()?;
-    let inspector = MediaInspector::new(
-        support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture"),
-    );
+    let inspector = MediaInspector::new(support::install_contract_tool(fixture.path(), "ffprobe")?);
     let input = fixture.path().join("link-during-probe.mkv");
     fs::write(&input, b"video")?;
+    scenario::set(
+        &input,
+        &MediaScenario {
+            probe: Probe::Link,
+            ..MediaScenario::default()
+        },
+    )?;
     let observed = inspector.observe(&input, &CancellationSource::new().token())?;
     assert!(input.with_extension("link").try_exists()?);
     let current = crfty_engine::media::source_observation(&input)?;
@@ -93,6 +110,14 @@ fn hung_probe_ends_at_the_deadline_with_its_descendants_dead() {
     let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let input = fixture.path().join("hang-claim.mkv");
     fs::write(&input, vec![1_u8; 8192]).expect("input fixture");
+    scenario::set(
+        &input,
+        &MediaScenario {
+            probe: Probe::Hang,
+            ..MediaScenario::default()
+        },
+    )
+    .expect("configure probe");
     let inspector = MediaInspector::new(ffprobe).with_probe_timeout(SHORT_PROBE_TIMEOUT);
 
     let started = Instant::now();
@@ -117,6 +142,14 @@ fn cancellation_interrupts_a_hung_probe_before_its_deadline() {
     let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let input = fixture.path().join("hang-claim.mkv");
     fs::write(&input, vec![1_u8; 8192]).expect("input fixture");
+    scenario::set(
+        &input,
+        &MediaScenario {
+            probe: Probe::Hang,
+            ..MediaScenario::default()
+        },
+    )
+    .expect("configure probe");
     let heartbeat = input.with_extension("heartbeat");
     let inspector = MediaInspector::new(ffprobe);
     let cancellation = CancellationSource::new();
@@ -152,6 +185,14 @@ fn verification_returns_the_identity_or_a_typed_verdict() {
 
     let av1 = fixture.path().join("already-av1.mp4");
     fs::write(&av1, vec![1_u8; 8192]).expect("av1 fixture");
+    scenario::set(
+        &av1,
+        &MediaScenario {
+            probe: Probe::Av1Mp4,
+            ..MediaScenario::default()
+        },
+    )
+    .expect("configure AV1 probe");
     let identity = inspector
         .verify_av1(&av1, MINIMUM_OUTPUT_BYTES, &cancellation.token())
         .expect("an AV1 output verifies");
@@ -174,6 +215,14 @@ fn verification_returns_the_identity_or_a_typed_verdict() {
 
     let tiny = fixture.path().join("tiny-already-av1.mp4");
     fs::write(&tiny, vec![3_u8; 16]).expect("tiny fixture");
+    scenario::set(
+        &tiny,
+        &MediaScenario {
+            probe: Probe::Av1Mp4,
+            ..MediaScenario::default()
+        },
+    )
+    .expect("configure AV1 probe");
     let error = inspector
         .verify_av1(&tiny, MINIMUM_OUTPUT_BYTES, &cancellation.token())
         .expect_err("a truncated output must not verify");
@@ -196,6 +245,14 @@ fn rejected_probe_carries_the_tool_diagnostic() {
     let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let input = fixture.path().join("reject-secret.mkv");
     fs::write(&input, vec![1_u8; 8192]).expect("input fixture");
+    scenario::set(
+        &input,
+        &MediaScenario {
+            probe: Probe::Reject,
+            ..MediaScenario::default()
+        },
+    )
+    .expect("configure probe");
     let inspector = MediaInspector::new(ffprobe);
 
     let error = inspector
@@ -221,6 +278,14 @@ fn force_stop_reaches_a_hung_claim_time_probe() {
     fs::create_dir(&media_root).expect("media directory");
     let input = media_root.join("hang-claim.mkv");
     fs::write(&input, vec![1_u8; 8192]).expect("input fixture");
+    scenario::set(
+        &input,
+        &MediaScenario {
+            probe: Probe::Hang,
+            ..MediaScenario::default()
+        },
+    )
+    .expect("configure probe");
     let heartbeat = input.with_extension("heartbeat");
     let engine = start_engine(fixture.path());
 
@@ -271,6 +336,15 @@ fn force_stop_reaches_a_hung_output_verification_probe() {
     fs::create_dir(&media_root).expect("media directory");
     let input = media_root.join("hang-verify-already-av1.mp4");
     fs::write(&input, vec![1_u8; 8192]).expect("input fixture");
+    scenario::set(
+        &input,
+        &MediaScenario {
+            probe: Probe::Av1Mp4,
+            staged_probe: Probe::Hang,
+            ..MediaScenario::default()
+        },
+    )
+    .expect("configure probe");
     let engine = start_engine(fixture.path());
 
     assert_eq!(
@@ -437,10 +511,28 @@ fn config(directory: &Path, ffmpeg: PathBuf, ffprobe: PathBuf) -> EngineConfig {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn finalization_cancellation_preserves_the_correct_files_across_restart() {
     let _gate = support::lock_engine();
-    for (name, replace, should_abandon) in [
-        ("hang-ready-already-av1.mp4", false, true),
-        ("hang-promoted-already-av1.mp4", false, false),
-        ("hang-retirement-already-av1.mp4", true, false),
+    for (name, replace, should_abandon, staged_probe, final_probe) in [
+        (
+            "hang-ready-already-av1.mp4",
+            false,
+            true,
+            Probe::HangAfterFirst,
+            Probe::Pass,
+        ),
+        (
+            "hang-promoted-already-av1.mp4",
+            false,
+            false,
+            Probe::Pass,
+            Probe::Hang,
+        ),
+        (
+            "hang-retirement-already-av1.mp4",
+            true,
+            false,
+            Probe::Pass,
+            Probe::HangAfterFirst,
+        ),
     ] {
         let fixture = tempfile::tempdir().expect("fixture directory");
         let media = fixture.path().join("media");
@@ -448,6 +540,31 @@ fn finalization_cancellation_preserves_the_correct_files_across_restart() {
         let input = media.join(name);
         let original = vec![1_u8; 8192];
         fs::write(&input, &original).expect("input");
+        scenario::set(
+            &input,
+            &MediaScenario {
+                probe: Probe::Av1Mp4,
+                staged_probe,
+                ..MediaScenario::default()
+            },
+        )
+        .expect("configure source and staged probes");
+        let final_path = if replace {
+            input.with_extension("mkv")
+        } else {
+            media.join(format!(
+                "{}_remuxed.mkv",
+                input.file_stem().expect("media stem").display()
+            ))
+        };
+        scenario::set(
+            &final_path,
+            &MediaScenario {
+                probe: final_probe,
+                ..MediaScenario::default()
+            },
+        )
+        .expect("configure final probe");
         let ffprobe =
             support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
         let ffmpeg =
@@ -548,6 +665,14 @@ fn output_verification_deadline_settles_descendants_and_returns_a_typed_timeout(
     let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let staging = fixture.path().join("hang-claim-output.mkv");
     fs::write(&staging, vec![1_u8; 8192]).expect("staging");
+    scenario::set(
+        &staging,
+        &MediaScenario {
+            probe: Probe::Hang,
+            ..MediaScenario::default()
+        },
+    )
+    .expect("configure staged probe");
     let inspector = MediaInspector::new(ffprobe).with_probe_timeout(SHORT_PROBE_TIMEOUT);
     let started = Instant::now();
     let error = inspector
@@ -571,15 +696,29 @@ fn output_verification_deadline_settles_descendants_and_returns_a_typed_timeout(
 )]
 fn shutdown_releases_reservations_and_records_prepared_work_as_stopped() {
     let _gate = support::lock_engine();
-    for (name, prepared) in [
-        ("hang-claim.mkv", false),
-        ("hang-verify-already-av1.mp4", true),
+    for (name, prepared, probe, staged_probe) in [
+        ("hang-claim.mkv", false, Probe::Hang, Probe::Pass),
+        (
+            "hang-verify-already-av1.mp4",
+            true,
+            Probe::Av1Mp4,
+            Probe::Hang,
+        ),
     ] {
         let fixture = tempfile::tempdir().expect("fixture directory");
         let media_root = fixture.path().join("media");
         fs::create_dir(&media_root).expect("media directory");
         let input = media_root.join(name);
         fs::write(&input, vec![1_u8; 8192]).expect("input fixture");
+        scenario::set(
+            &input,
+            &MediaScenario {
+                probe,
+                staged_probe,
+                ..MediaScenario::default()
+            },
+        )
+        .expect("configure shutdown probe");
         let ffprobe =
             support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
         let ffmpeg =
