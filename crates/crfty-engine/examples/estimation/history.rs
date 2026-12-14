@@ -7,8 +7,9 @@ use std::{
 };
 
 use crfty_core::{
-    ContentKey, ExecutionSettings, NativeObservation, Observation, ObservedOutcome, Operation,
-    OutputKind, RunId, ToolRevisions,
+    ContentKey, DecodeMode, DecodePreference, EncodeMeasurement, ExecutionSettings,
+    NativeObservation, Observation, ObservedOutcome, Operation, OutputKind, RunId, SearchEvidence,
+    ToolRevisions, decoder_candidates,
 };
 use crfty_engine::history_store::read_estimation_snapshot;
 use serde::Deserialize;
@@ -180,14 +181,19 @@ impl Run {
         observation: &Observation,
         native: &NativeObservation,
     ) -> Result<Label, Reason> {
-        let (search, encode) = match &native.outcome {
-            ObservedOutcome::Analyzed { search } => (search, None),
-            ObservedOutcome::Converted { search, encode } => (search, Some(encode)),
+        let (search, encode) = match (native.operation, &native.outcome) {
+            (Operation::Analyze, ObservedOutcome::Analyzed { search })
+                if target == Target::SearchMs =>
+            {
+                (search, None)
+            }
+            (Operation::Convert, ObservedOutcome::Converted { search, encode }) => {
+                (search, Some(encode))
+            }
             _ => return Err(Reason::IneligibleOutcome),
         };
         let verified = self.verified.as_ref().ok_or(Reason::UnverifiedContext)?;
-        let claim = &group.claim;
-        let profile = &claim.profile;
+        let profile = &group.claim.profile;
         // Claim revisions include proxies. Only the independent execution
         // record can establish which FFmpeg and encoder actually ran.
         if verified.executor != capture.executor
@@ -196,8 +202,17 @@ impl Run {
             || native.revisions.ab_av1 != profile.ab_av1_revision
             || native.revisions.ffmpeg != profile.ffmpeg_revision
             || native.revisions.encoder != profile.encoder_revision
-            || search.analysis.validate_for(claim).is_err()
+            || !search_matches_claim(native, search, &group.claim)
             || (target != Target::OutputBytes && (verified.constrained || native.throttled))
+        {
+            return Err(Reason::UnverifiedContext);
+        }
+        // The encode starts with the search decoder and can retry in software.
+        // Search eligibility uses its own profile and measured span.
+        if target != Target::SearchMs
+            && let Some(EncodeMeasurement::Live { decode, .. }) = encode.map(|e| &e.measurement)
+            && *decode != search.analysis.profile.decode_mode
+            && *decode != DecodeMode::Software
         {
             return Err(Reason::UnverifiedContext);
         }
@@ -205,9 +220,6 @@ impl Run {
         match target {
             Target::SearchMs | Target::EncodeMs => {
                 let operation = if target == Target::SearchMs {
-                    if search.analysis.measurement.background_cores.is_some() {
-                        return Err(Reason::UnverifiedContext);
-                    }
                     Operation::Analyze
                 } else {
                     Operation::Convert
@@ -248,6 +260,44 @@ impl Run {
             }
         }
     }
+}
+
+fn search_matches_claim(
+    native: &NativeObservation,
+    search: &SearchEvidence,
+    claim: &ExecutionSettings,
+) -> bool {
+    if let DecodeMode::Hardware(decoder) = claim.profile.decode_mode
+        && (claim.decode_preference == DecodePreference::SoftwareOnly
+            || !native
+                .source
+                .as_ref()
+                .is_some_and(|source| decoder_candidates(&source.codec).contains(&decoder)))
+    {
+        return false;
+    }
+    if native.throttled && native.operation != Operation::Analyze {
+        return false;
+    }
+    // A fresh search applies one CPU limit to the entire fallback ladder.
+    let limit = search.analysis.measurement.background_cores;
+    if search
+        .analysis
+        .failed_attempts
+        .iter()
+        .filter_map(|attempt| attempt.last_measurement)
+        .any(|measurement| measurement.background_cores != limit)
+    {
+        return false;
+    }
+    let restricted = limit.is_some();
+    if search.duration.is_some() || native.throttled {
+        return native.throttled == restricted && search.analysis.validate_for(claim).is_ok();
+    }
+    // An interrupted run can retain its fresh analysis without phase spans.
+    // Only reuse can carry a restricted prediction into an unrestricted run.
+    (!restricted && search.analysis.validate_for(claim).is_ok())
+        || search.analysis.validate_reusable_for(claim).is_ok()
 }
 
 #[cfg(test)]
