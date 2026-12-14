@@ -1,0 +1,24 @@
+[package]
+name = "crfty-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+crfty-core = { path = "../crfty-core" }
+crfty-engine = { path = "../crfty-engine" }
+crfty-network = { path = "../crfty-network" }
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+blake2 = { version = "0.10.6", default-features = false }
+serde_json.workspace = true
+tempfile = { version = "3.27.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+signal-hook = { version = "0.3.18", default-features = false }
+
+[lints]
+workspace = true

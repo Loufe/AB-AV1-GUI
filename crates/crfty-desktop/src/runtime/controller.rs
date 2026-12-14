@@ -24,9 +24,11 @@ impl Controller {
     pub(crate) fn start(context: &egui::Context, model: &mut Model) -> Self {
         let repaint = context.clone();
         match Task::spawn(context, "startup", move || {
-            crate::startup::start_engine(SleepPolicy::Inhibit, Default::default(), move || {
-                repaint.request_repaint()
-            })
+            crfty_engine::startup::start_engine(
+                SleepPolicy::Inhibit,
+                Default::default(),
+                move || repaint.request_repaint(),
+            )
         }) {
             Ok(task) => Self::Starting(Box::new(task)),
             Err(error) => {

@@ -164,7 +164,7 @@ fn root() -> Result<PathBuf, String> {
         return Ok(root);
     }
     directories::BaseDirs::new()
-        .map(|dirs| dirs.config_dir().join("io.github.loufe.crfty"))
+        .map(|dirs| dirs.config_dir().join(crfty_engine::startup::APP_ID))
         .ok_or_else(|| "No configuration directory for connection profiles.".to_owned())
 }
 

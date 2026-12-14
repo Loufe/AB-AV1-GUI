@@ -112,7 +112,7 @@ fn worker_profile(root: &Path, port: u16, token: &str) -> Result<()> {
 }
 
 fn worker_command(root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_crfty"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crfty-cli"));
     command
         .args(["--worker", "home"])
         .env_remove("DISPLAY")
@@ -123,9 +123,8 @@ fn worker_command(root: &Path) -> Command {
     command
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn incompatible_launch_modes_fail_before_opening_scratch_or_controller_logs() -> Result<()> {
+fn incompatible_launch_modes_fail_before_opening_scratch_or_logs() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     worker_profile(root, 1, &"ab".repeat(32))?;
@@ -134,15 +133,17 @@ fn incompatible_launch_modes_fail_before_opening_scratch_or_controller_logs() ->
         &["--connect", "home", "--contribute", "--serve"],
         &["--contribute"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_crfty"))
+        let output = Command::new(env!("CARGO_BIN_EXE_crfty-cli"))
             .args(args)
             .env("CRFTY_PROFILE_DIR", root)
             .env("CRFTY_DATA_DIR", root.join("data"))
             .env("CRFTY_CONTROLLER_LOG_DIR", root.join("controller-logs"))
             .env("CRFTY_WORKER_SCRATCH", root.join("scratch"))
+            .env("XDG_CACHE_HOME", root)
+            .env("LOCALAPPDATA", root)
             .output()?;
         assert!(!output.status.success());
-        assert!(String::from_utf8(output.stderr)?.contains("Usage: crfty"));
+        assert!(String::from_utf8(output.stderr)?.contains("Usage: crfty-cli"));
         assert_eq!(fs::read_dir(root)?.count(), 1);
     }
     Ok(())

@@ -1,7 +1,8 @@
 use std::{
     process::ExitCode,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::RecvTimeoutError,
     },
     time::Duration,
@@ -12,24 +13,24 @@ use crfty_core::{
     ToolAvailability, ToolVerification,
 };
 use crfty_engine::{
-    coordinator::{EngineConnection, SleepPolicy},
+    coordinator::{EngineConnection, EngineOptions, SleepPolicy},
     driver::DriverEvent,
+    job::CancellationSource,
+    libraries::Libraries,
+    startup::start_engine,
 };
-
-use crate::{runtime::accepted, startup};
+use signal_hook::consts::{SIGINT, SIGTERM};
 
 const SIGNAL_POLL: Duration = Duration::from_millis(100);
 
 pub(crate) fn serve() -> Result<ExitCode, String> {
     use crfty_network::{Profile, host::Host};
-    use std::sync::Arc;
 
     let profile = Profile::load_server()?;
     let libraries = Profile::load_libraries()?;
-    let (stop, mut options) = startup::service_options(libraries)?;
+    let (stop, mut options) = service_options(libraries)?;
     options.workers = profile.worker_pool();
-    let (owner, connection) =
-        startup::start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
+    let (owner, connection) = start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
     let result = Host::start(connection).and_then(|host| {
         let host = Arc::new(host);
         let handler = Arc::clone(&host);
@@ -47,8 +48,8 @@ pub(crate) fn serve() -> Result<ExitCode, String> {
 }
 
 pub(crate) fn confirm_stopped(run_id: crfty_core::RunId) -> Result<ExitCode, String> {
-    let (_, options) = startup::service_options(crfty_network::Profile::load_libraries()?)?;
-    let (owner, engine) = startup::start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
+    let (_, options) = service_options(crfty_network::Profile::load_libraries()?)?;
+    let (owner, engine) = start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
     let result = match engine
         .commands
         .submit_session(SessionCommand::ConfirmWorkerStopped { run_id })
@@ -61,11 +62,29 @@ pub(crate) fn confirm_stopped(run_id: crfty_core::RunId) -> Result<ExitCode, Str
 }
 
 pub(crate) fn run() -> Result<ExitCode, String> {
-    let (stop, options) = startup::service_options(Default::default())?;
-    let (owner, mut engine) =
-        startup::start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
+    let (stop, options) = service_options(Libraries::default())?;
+    let (owner, mut engine) = start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
     let result = run_queue(&mut engine, &stop);
     finish(owner, result)
+}
+
+fn service_options(libraries: Libraries) -> Result<(Arc<AtomicUsize>, EngineOptions), String> {
+    let flag = Arc::new(AtomicUsize::new(0));
+    let recovery = Arc::new(AtomicBool::new(false));
+    for (signal, status) in [(SIGINT, 130), (SIGTERM, 143)] {
+        signal_hook::flag::register(signal, Arc::clone(&recovery))
+            .map_err(|error| format!("Could not register recovery cancellation: {error}"))?;
+        signal_hook::flag::register_usize(signal, Arc::clone(&flag), status)
+            .map_err(|error| format!("Could not register shutdown signal: {error}"))?;
+    }
+    Ok((
+        flag,
+        EngineOptions {
+            libraries,
+            recovery: CancellationSource::from_flag(recovery),
+            ..EngineOptions::default()
+        },
+    ))
 }
 
 fn finish(
@@ -112,7 +131,10 @@ fn run_queue(engine: &mut EngineConnection, stop: &AtomicUsize) -> Result<ExitCo
         return Ok(ExitCode::SUCCESS);
     }
     if stop.load(Ordering::Relaxed) == 0 {
-        accepted(engine.commands.submit_session(SessionCommand::Start))?;
+        engine
+            .commands
+            .submit_session(SessionCommand::Start)
+            .map_err(|error| format!("Could not start the queue: {error}"))?;
     }
     let mut totals = SessionAggregates::default();
     loop {

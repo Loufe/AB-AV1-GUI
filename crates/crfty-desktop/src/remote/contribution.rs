@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use crfty_core::Operation;
 use crfty_network::{
     Client, WorkerFailure, WorkerLifecycle, WorkerPhase, WorkerProgress, WorkerShutdown,
-    WorkerSnapshot,
+    WorkerSnapshot, run_contribution,
     wire::{Health, QueueView, Session, Status},
 };
 use eframe::egui;
@@ -13,7 +13,6 @@ use eframe::egui;
 use crate::{
     display::{bytes, duration},
     runtime::Task,
-    startup::run_contribution,
     ui::{palette, secondary},
 };
 

@@ -32,9 +32,9 @@ use crate::{Profile, wire};
 
 mod media;
 mod worker;
+pub(super) use worker::run_worker;
 pub use worker::{
     WorkerFailure, WorkerLifecycle, WorkerPhase, WorkerProgress, WorkerShutdown, WorkerSnapshot,
-    run_worker,
 };
 
 const CONTROLLER_PATH: &str = "/controller/v1";
@@ -101,7 +101,7 @@ impl Client {
         })
     }
 
-    pub fn accepts_worker(&self, worker: &Profile) -> bool {
+    pub(crate) fn accepts_worker(&self, worker: &Profile) -> bool {
         self.profile.accepts_worker(worker)
     }
 
