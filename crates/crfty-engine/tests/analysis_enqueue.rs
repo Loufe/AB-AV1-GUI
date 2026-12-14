@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 use crfty_core::{
     AnalysisActivity, AnalysisDelta, AnalysisQueueRequest, AnalysisRowEntry, AnalysisSelection,
     AnalysisSnapshot, DefaultOutputMode, DurableDelta, EphemeralDelta, ExecutionSettings,
-    LocatedTool, LocatedTools, Operation, OutputTarget, QueueCommand, Reply, Settings,
-    SettingsCommand, ToolRevisions, ToolSource, fold_analysis,
+    LocatedTool, LocatedTools, Operation, OutputTarget, QueueCommand, Settings, SettingsCommand,
+    ToolRevisions, ToolSource, fold_analysis,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
@@ -127,12 +127,9 @@ fn captured_native_paths_committed_settings_and_concurrent_ids_survive_restart()
     let mut settings = Settings::default();
     settings.output.default_mode = DefaultOutputMode::Suffix;
     settings.output.suffix = "_current".to_owned();
-    assert_eq!(
-        engine
-            .commands
-            .submit_settings(SettingsCommand::Set { settings })?,
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_settings(SettingsCommand::Set { settings })?;
     fs::remove_dir_all(&media)?;
     let mut workers = Vec::new();
     for id in files {
@@ -200,10 +197,7 @@ fn captured_native_paths_committed_settings_and_concurrent_ids_survive_restart()
     assert!(
         matches!(stale, Err(crfty_engine::analysis::AnalysisError::Rejected(reason)) if reason.contains("stale"))
     );
-    assert_eq!(
-        engine.commands.submit_queue(QueueCommand::Clear)?,
-        Reply::Accepted
-    );
+    engine.commands.submit_queue(QueueCommand::Clear)?;
     engine.shutdown().map_err(|_| "engine shutdown failed")?;
 
     let engine = EngineRuntime::start(config(fixture.path())?)?;

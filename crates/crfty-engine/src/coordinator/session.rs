@@ -8,12 +8,12 @@ use std::{
 
 use crfty_core::{
     ClaimedJob, Command, DurationMs, ItemOutcome, JobAction, JobPhase, JobProgress, LocatedTools,
-    PhaseSpan, Reply, RunId, SystemCommand, Telemetry, ToolVerification, WorkerCommand,
+    PhaseSpan, RunId, SessionFinish, SystemCommand, Telemetry, ToolVerification, WorkerCommand,
 };
 
 use crate::{
     ab_av1::{AbAv1Runtime, attempt::MediaRun},
-    driver::CommandSender,
+    driver::{CommandError, CommandSender, Reply},
     job::CancellationSource,
     output::OutputManager,
     tools::{
@@ -109,10 +109,7 @@ pub(super) fn run_session(
     let Some(located) = located else {
         // Unreachable past the reducer's session-start gate; finish the
         // session gracefully rather than reporting a worker crash.
-        return require_accepted(
-            "finish tool-less worker session",
-            commands.submit(Command::Worker(WorkerCommand::Finished)),
-        );
+        return finish_undispatched(commands, "finish tool-less worker session");
     };
     let tools = MediaTools::from(&located);
     // The probe is the gate before the first claim (ADR-023): binaries that
@@ -134,10 +131,7 @@ pub(super) fn run_session(
             },
             ProbeOutcome::Failed(failure) => ToolVerification::Failed(failure),
             ProbeOutcome::Cancelled => {
-                return require_accepted(
-                    "finish cancelled worker session",
-                    commands.submit(Command::Worker(WorkerCommand::Finished)),
-                );
+                return finish_undispatched(commands, "finish cancelled worker session");
             }
         };
         let verified = match &verification {
@@ -150,16 +144,13 @@ pub(super) fn run_session(
         };
         require_accepted(
             "report tool verification",
-            commands.submit(Command::System(SystemCommand::ToolsProbed {
+            commands.accept(Command::System(SystemCommand::ToolsProbed {
                 tools: located.clone(),
                 verification,
             })),
         )?;
         if !verified {
-            return require_accepted(
-                "finish unverified worker session",
-                commands.submit(Command::Worker(WorkerCommand::Finished)),
-            );
+            return finish_undispatched(commands, "finish unverified worker session");
         }
     }
     super::dispatch::run(commands, runtimes, &tools, cancellation)
@@ -241,7 +232,7 @@ pub(super) fn process_job(
         };
         require_accepted(
             "record analysis",
-            commands.submit(Command::Worker(WorkerCommand::RecordAnalysis {
+            commands.accept(Command::Worker(WorkerCommand::RecordAnalysis {
                 at: crate::clock::now_millis(),
                 item_id: job.spec.item_id,
                 claim_id: job.spec.claim_id,
@@ -282,7 +273,7 @@ pub(super) fn terminal(
 ) -> Result<(), String> {
     require_accepted(
         "record terminal outcome",
-        commands.submit(Command::Worker(WorkerCommand::Terminal {
+        commands.accept(Command::Worker(WorkerCommand::Terminal {
             item_id: job.spec.item_id,
             claim_id: job.spec.claim_id,
             run_id: job.spec.run_id,
@@ -330,41 +321,48 @@ pub(super) fn publish_phase(
     });
 }
 
+/// Ends a session whose dispatcher never started, so no one remains to
+/// serve a session that continues.
+fn finish_undispatched(commands: &CommandSender, context: &str) -> Result<(), String> {
+    match commands.finish_session() {
+        Ok(SessionFinish::Ended) => Ok(()),
+        Ok(SessionFinish::Continue) => Err(format!("{context}: the session continued")),
+        Err(error) => Err(format!("{context}: {error}")),
+    }
+}
+
 pub(super) fn prepared_job(
-    reply: Result<Reply, crate::driver::SubmitError>,
+    reply: Reply<Option<Box<ClaimedJob>>>,
     record_rejection: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<Option<Box<ClaimedJob>>, String> {
     match reply {
-        Ok(Reply::Claimed(job)) => Ok(job),
-        Ok(Reply::Rejected { reason }) => {
+        Ok(job) => Ok(job),
+        Err(CommandError::Rejected { reason }) => {
             record_rejection(&reason)
                 .map_err(|error| format!("preparation rejected: {reason}; {error}"))?;
             Err(reason)
         }
-        Ok(Reply::DurabilityUnknown { reason }) => Err(reason),
-        Err(error) => Err(format!("worker preparation failed: {error}")),
-        Ok(_) => Err("preparation command returned an invalid reply".to_owned()),
+        Err(CommandError::DurabilityUnknown { reason }) => Err(reason),
+        Err(CommandError::Submit(error)) => Err(format!("worker preparation failed: {error}")),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::prepared_job;
-    use crate::driver::SubmitError;
-    use crfty_core::Reply;
+    use crate::driver::{CommandError, SubmitError};
 
     #[test]
     fn only_a_definitive_preparation_rejection_authorizes_a_failure_record() {
-        for reply in [
-            Ok(Reply::DurabilityUnknown {
+        for error in [
+            CommandError::DurabilityUnknown {
                 reason: "uncertain write".to_owned(),
-            }),
-            Err(SubmitError::Disconnected),
-            Err(SubmitError::ReplyDisconnected),
-            Ok(Reply::Accepted),
+            },
+            CommandError::Submit(SubmitError::Disconnected),
+            CommandError::Submit(SubmitError::ReplyDisconnected),
         ] {
             let mut recorded = false;
-            let result = prepared_job(reply, |_| {
+            let result = prepared_job(Err(error), |_| {
                 recorded = true;
                 Ok(())
             });
@@ -373,7 +371,7 @@ mod tests {
         }
         let mut recorded = None;
         let result = prepared_job(
-            Ok(Reply::Rejected {
+            Err(CommandError::Rejected {
                 reason: "invalid preparation".to_owned(),
             }),
             |reason| {
@@ -388,7 +386,7 @@ mod tests {
     #[test]
     fn failed_rejection_record_keeps_both_failure_contexts() {
         let result = prepared_job(
-            Ok(Reply::Rejected {
+            Err(CommandError::Rejected {
                 reason: "stale reservation".to_owned(),
             }),
             |_| Err("record rejected preparation: driver disconnected".to_owned()),

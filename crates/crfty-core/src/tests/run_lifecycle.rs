@@ -6,9 +6,9 @@ use crate::test_support::{
 use crate::{
     AppState, ClaimId, Command, ConversionRun, DurableDelta, DurationMs, Effect, FailureFacts,
     FailureKind, ItemOutcome, JobAction, JobPhase, JobProgress, JournalEnvelope, JournalSequence,
-    Operation, PhaseSpan, QualityScore, QueueCommand, QueueItemId, QueueItemState, RunId,
-    SessionState, SkipReason, SuccessReply, Telemetry, UnixMillis, WorkerCommand, encode_record,
-    encode_snapshot, observations, replay,
+    Operation, PhaseSpan, Preparation, QualityScore, QueueCommand, QueueItemId, QueueItemState,
+    RunId, SessionFinish, SessionState, SkipReason, SuccessReply, Telemetry, UnixMillis,
+    WorkerCommand, encode_record, encode_snapshot, observations, replay,
 };
 
 #[test]
@@ -20,7 +20,10 @@ fn reducer_enforces_session_claim_and_terminal_ordering() {
     let start = start_session(&mut state);
     assert_eq!(start.effects, vec![Effect::StartWorker]);
     let claim = reserve_and_prepare(&mut state);
-    assert!(matches!(claim.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        claim.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     let _stale = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::Started {
@@ -57,7 +60,7 @@ fn reducer_enforces_session_claim_and_terminal_ordering() {
     assert_eq!(terminal.reply, SuccessReply::Accepted);
     assert_eq!(state.session, SessionState::Running);
     let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
-    assert_eq!(finished.reply, SuccessReply::Accepted);
+    assert_eq!(finished.reply, SuccessReply::Finished(SessionFinish::Ended));
     assert_eq!(state.session, SessionState::Idle);
     assert!(!state.telemetry.contains_key(&RunId(2)));
 }
@@ -77,7 +80,9 @@ fn background_analysis_is_frozen_at_claim_and_checked_on_replay()
     let _started = start_session(&mut state);
     let cap = std::num::NonZeroU16::new(2);
     state.settings.background_analysis_cores = cap;
-    let SuccessReply::Claimed(Some(job)) = reserve_and_prepare(&mut state).reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(Some(job))) =
+        reserve_and_prepare(&mut state).reply
+    else {
         return Err("expected an Analyze job".into());
     };
     state.settings.background_analysis_cores = None;
@@ -200,7 +205,7 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
     let original = media_observation("synthetic-content");
     assert!(matches!(
         reserve_and_prepare_observed(&mut app, Some(original.clone())).reply,
-        SuccessReply::Claimed(Some(_))
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
     ));
     let before = app.durable.clone();
     let mut rotated = original.clone();
@@ -315,7 +320,10 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
             observation: Some(Box::new(observation)),
         }),
     );
-    assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        prepared.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     let mut malformed = prepared.durable;
     let Some(DurableDelta::ItemPrepared { spec }) = malformed.last_mut() else {
         return Err("missing preparation".into());
@@ -503,7 +511,10 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
             observation: Some(Box::new(prepared_video())),
         }),
     );
-    assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        prepared.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     assert_analysis_at_live_and_replay_boundaries(
         &mut state,
         QueueItemId(1),
@@ -551,7 +562,10 @@ fn finished_run_rejects_analysis_in_live_state_and_replay() -> Result<(), serde_
     apply_ok(&mut state, add_command("video.mkv"));
     start_session(&mut state);
     let claimed = reserve_and_prepare(&mut state);
-    assert!(matches!(claimed.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        claimed.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     assert_started_at_live_and_replay_boundaries(
         &mut state,
         QueueItemId(1),
@@ -601,7 +615,10 @@ fn started_requires_the_same_prepared_claim_in_live_state_and_replay()
             observation: None,
         }),
     );
-    assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        prepared.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     for (item, claim, run) in [(99, 1, 2), (1, 99, 2), (1, 1, 99)] {
         assert_started_at_live_and_replay_boundaries(
             &mut state,

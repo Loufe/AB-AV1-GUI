@@ -5,12 +5,12 @@ use crfty_core::{
     DestructiveIdentity, FailureFacts, FailureKind, FileSystemId, FileTimeNs, HardwareDecoder,
     ItemOutcome, LocatedTool, LocatedTools, MediaContainer, MediaObservation,
     Operation as QueueOperation, OutputTarget, OverwriteDecision, PathBinding, PathHash,
-    QualityScore, QualityTarget, QueueAddRequest, QueueCommand, Reply, SessionCommand,
+    Preparation, QualityScore, QualityTarget, QueueAddRequest, QueueCommand, SessionCommand,
     SystemCommand, TimestampReliability, ToolAvailability, ToolRevisions, ToolSource,
     ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
 };
 use crfty_engine::{
-    driver::DriverHandle,
+    driver::{CommandError, DriverHandle},
     job::CancellationSource,
     worker::{
         Capabilities, Operation, Outcome, RemoteSlot, Report, Request, Response, Shutdown,
@@ -132,12 +132,7 @@ fn add_conversion(driver: &DriverHandle, directory: &tempfile::TempDir) -> TestR
         },
         overwrite: OverwriteDecision::FollowSettings,
     };
-    let reply = driver
-        .commands
-        .submit(Command::Queue(QueueCommand::AddMany {
-            requests: vec![add],
-        }))?;
-    assert!(matches!(reply, Reply::QueueAdded(summary) if summary.added == 1));
+    assert_eq!(driver.commands.add_to_queue(vec![add])?.added, 1);
     Ok(())
 }
 
@@ -153,7 +148,7 @@ fn prepare(
         Box::new(observed()),
         cancel.clone(),
     )?;
-    let Reply::Claimed(Some(claim)) = prepared else {
+    let Preparation::Claimed(Some(claim)) = prepared else {
         return Err(format!("no assignment {prepared:?}").into());
     };
     Ok(claim)
@@ -161,13 +156,11 @@ fn prepare(
 
 fn reserve_conversion(driver: &DriverHandle) -> Result<Box<crfty_core::ReservedJob>> {
     let sender = &driver.commands;
-    sender.submit(Command::System(SystemCommand::ToolsDiscovered {
+    sender.accept(Command::System(SystemCommand::ToolsDiscovered {
         availability: local_tools(),
     }))?;
-    sender.submit(Command::Session(SessionCommand::Start))?;
-    let Reply::Reserved(Some(reserved)) =
-        sender.submit(Command::Worker(WorkerCommand::ReserveNext))?
-    else {
+    sender.accept(Command::Session(SessionCommand::Start))?;
+    let Some(reserved) = sender.reserve_next()? else {
         return Err("reservation failed".into());
     };
     Ok(reserved)
@@ -205,7 +198,7 @@ fn draining_a_reserved_slot_does_not_admit_or_cancel_the_queue_reservation() -> 
             Box::new(observed()),
             cancel.clone()
         )?,
-        Reply::RequiresLocal
+        Preparation::RequiresLocal
     );
     assert!(!cancel.is_cancelled());
     drop(owner);
@@ -225,7 +218,7 @@ fn draining_a_reserved_slot_does_not_admit_or_cancel_the_queue_reservation() -> 
         .reserve()
         .ok_or("second worker did not accept readiness")?;
     assert!(
-        matches!(next_owner.prepare(&driver.commands, &reserved, Box::new(observed()), cancel)?, Reply::Claimed(Some(job)) if job.spec.run_id == reserved.run_id)
+        matches!(next_owner.prepare(&driver.commands, &reserved, Box::new(observed()), cancel)?, Preparation::Claimed(Some(job)) if job.spec.run_id == reserved.run_id)
     );
     driver.shutdown()?;
     Ok(())
@@ -268,7 +261,7 @@ fn stopping_closes_admission_before_revoking_an_unpolled_attempt() -> TestResult
     assert!(pool.handle(Request::Report { session, report }) == Response::Accepted);
     assert_eq!(owner.take_report()?, Some(report));
     assert!(pool.handle(Request::Poll { session }) != Response::Closed);
-    assert_eq!(owner.settle()?, Reply::Accepted);
+    owner.settle()?;
     assert!(pool.handle(Request::Poll { session }) == Response::Closed);
     assert!(
         pool.handle(Request::Ready {
@@ -492,7 +485,7 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
             .authorize(Operation::Encode { crf: Crf(30000) }, DecodeMode::Software)
             .is_err()
     );
-    assert_eq!(owner.settle()?, Reply::Accepted);
+    owner.settle()?;
     assert!(pool.reserve().is_none());
     assert!(
         call(Request::Ready {
@@ -517,23 +510,20 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
 
 fn interrupt(driver: DriverHandle, claim: &ClaimedJob) -> TestResult {
     let spec = &claim.spec;
-    assert_eq!(
-        driver
-            .commands
-            .submit(Command::Worker(WorkerCommand::Terminal {
-                item_id: spec.item_id,
-                claim_id: spec.claim_id,
-                run_id: spec.run_id,
-                outcome: ItemOutcome::Failed(FailureFacts::new(
-                    FailureKind::EncodeStart,
-                    "interrupted"
-                )),
-                at: UnixMillis(2_000_000_000_000),
-                phase_spans: Vec::new(),
-                final_telemetry: None,
-            }))?,
-        Reply::Accepted
-    );
+    driver
+        .commands
+        .accept(Command::Worker(WorkerCommand::Terminal {
+            item_id: spec.item_id,
+            claim_id: spec.claim_id,
+            run_id: spec.run_id,
+            outcome: ItemOutcome::Failed(FailureFacts::new(
+                FailureKind::EncodeStart,
+                "interrupted",
+            )),
+            at: UnixMillis(2_000_000_000_000),
+            phase_spans: Vec::new(),
+            final_telemetry: None,
+        }))?;
     driver.shutdown()?;
     Ok(())
 }
@@ -621,27 +611,21 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
         target: QualityTarget(95),
         last_measurement: None,
     };
-    assert_eq!(
-        owner.record_analysis(vec![failed.clone()])?,
-        Reply::Accepted
-    );
+    owner.record_analysis(vec![failed.clone()])?;
     assert!(matches!(
-        owner.record_analysis(vec![])?,
-        Reply::Rejected { .. }
+        owner.record_analysis(vec![]),
+        Err(CommandError::Rejected { .. })
     ));
     assert_eq!(owner.authorize(encode, software), Err("worker expired"));
-    assert_eq!(owner.settle()?, Reply::Accepted);
+    owner.settle()?;
     interrupt(driver, &claim)?;
 
     for same_tools in [false, true] {
         let driver = start()?;
-        assert_eq!(
-            driver.commands.submit(Command::Queue(QueueCommand::Retry {
-                item_id: claim.spec.item_id,
-                patch: None
-            }))?,
-            Reply::Accepted
-        );
+        driver.commands.accept(Command::Queue(QueueCommand::Retry {
+            item_id: claim.spec.item_id,
+            patch: None,
+        }))?;
         let pool = WorkerPool::default();
         let mut request = register(2);
         if !same_tools && let Request::Register { capabilities, .. } = &mut request {
@@ -686,7 +670,7 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
             assert_eq!(owner.take_report()?, Some(report));
             assert!(owner.authorize(encode, software).is_err());
         }
-        assert_eq!(owner.settle()?, Reply::Accepted);
+        owner.settle()?;
         interrupt(driver, &retry)?;
     }
     Ok(())

@@ -5,7 +5,7 @@ use crate::test_support::{
 };
 use crate::{
     AnalysisProfile, AppState, Command, DecodeMode, DecodePreference, DefaultOutputMode, Effect,
-    ExecutionSettings, OverwriteDecision, QualityMetric, QualityScore, QualityTarget,
+    ExecutionSettings, OverwriteDecision, Preparation, QualityMetric, QualityScore, QualityTarget,
     QueueAddRequest, QueueCommand, Settings, SettingsCommand, SuccessReply, SystemCommand,
 };
 
@@ -99,7 +99,7 @@ fn settings_control_job_overwrite_and_hardware_decode_policy() {
         );
         let prepared =
             reserve_and_prepare_observed(&mut state, Some(media_observation("decode-content")));
-        let SuccessReply::Claimed(Some(job)) = prepared.reply else {
+        let SuccessReply::Prepared(Preparation::Claimed(Some(job))) = prepared.reply else {
             panic!("expected claimed job");
         };
         assert!(job.spec.execution.overwrite_existing);
@@ -149,7 +149,7 @@ fn base_execution_is_configured_before_claims_compose_from_it() {
     let _added = apply_ok(&mut state, add_command("video.mkv"));
     let _started = start_session(&mut state);
     let prepared = reserve_and_prepare(&mut state);
-    let SuccessReply::Claimed(Some(job)) = prepared.reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(Some(job))) = prepared.reply else {
         panic!("expected claimed job");
     };
     assert_eq!(job.spec.execution.requested_target, QualityTarget(90));
@@ -214,7 +214,7 @@ fn prepare_resolves_overwrite_from_the_item_not_the_settings() {
         assert_eq!(added.reply, added_without_skips(1));
         let _started = start_session(&mut state);
         let claimed = reserve_and_prepare(&mut state);
-        let SuccessReply::Claimed(Some(job)) = claimed.reply else {
+        let SuccessReply::Prepared(Preparation::Claimed(Some(job))) = claimed.reply else {
             panic!("expected a claim for {decision:?}");
         };
         assert_eq!(

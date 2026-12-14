@@ -53,9 +53,9 @@ pub(crate) fn confirm_stopped(run_id: crfty_core::RunId) -> Result<ExitCode, Str
         .commands
         .submit_session(SessionCommand::ConfirmWorkerStopped { run_id })
     {
-        Ok(crfty_core::Reply::Accepted) => Ok(ExitCode::SUCCESS),
-        Ok(crfty_core::Reply::Rejected { reason }) => Err(reason),
-        _ => Err("Could not confirm the worker stop. Check the queue before retrying.".into()),
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(crfty_engine::driver::CommandError::Rejected { reason }) => Err(reason),
+        Err(_) => Err("Could not confirm the worker stop. Check the queue before retrying.".into()),
     };
     finish(owner, result)
 }

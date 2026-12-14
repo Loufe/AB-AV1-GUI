@@ -7,9 +7,9 @@ use crate::test_support::{
 use crate::{
     AnalysisIntent, AppState, ClaimId, Command, DurableDelta, EncodeCompletion, FailureFacts,
     FailureKind, ItemOutcome, JournalEnvelope, JournalSequence, Operation, OutputTarget,
-    OverwriteDecision, QueueCommand, QueueItemEdit, QueueItemId, QueueItemState, RemuxCompletion,
-    RunId, SessionState, SkipReason, SuccessReply, UnixMillis, WorkerCommand, encode_record,
-    encode_snapshot, replay,
+    OverwriteDecision, Preparation, QueueCommand, QueueItemEdit, QueueItemId, QueueItemState,
+    RemuxCompletion, RunId, SessionState, SkipReason, SuccessReply, UnixMillis, WorkerCommand,
+    encode_record, encode_snapshot, replay,
 };
 
 /// A settled queue for the admin-command decision tables: items 1 (Failed)
@@ -384,7 +384,10 @@ fn retry_flows_through_the_next_reservation_and_replays() {
             observation: None,
         }),
     );
-    assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        prepared.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     let failed = apply_and_journal(
         &mut state,
         &mut bytes,

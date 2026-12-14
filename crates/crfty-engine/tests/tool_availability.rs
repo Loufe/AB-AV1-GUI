@@ -20,29 +20,27 @@ use crfty_core::{
     AnalysisIntent, AnalysisProfile, AnalysisResult, AppState, ClaimId, Command, Crf, DurableDelta,
     EphemeralDelta, ExecutionSettings, LocatedTool, LocatedTools, MediaTool, Operation,
     OutputDelta, OutputTarget, OverwriteDecision, ProbeFailure, QualityScore, QueueAddRequest,
-    QueueCommand, QueueItemId, QueueItemState, Replacement, Reply, RunId, SearchMeasurement,
-    SessionCommand, SessionState, Settings, SettingsCommand, ToolAvailability, ToolCapability,
-    ToolLocationFailure, ToolPathSettings, ToolRevisions, ToolSource, ToolVerification,
-    ToolsCommand, UnixMillis, WorkerCommand, apply,
+    QueueCommand, QueueItemId, QueueItemState, Replacement, RunId, SearchMeasurement,
+    SessionCommand, SessionState, Settings, SettingsCommand, SuccessReply, ToolAvailability,
+    ToolCapability, ToolLocationFailure, ToolPathSettings, ToolRevisions, ToolSource,
+    ToolVerification, ToolsCommand, UnixMillis, WorkerCommand, apply,
 };
 
-fn add_one(input: PathBuf) -> QueueCommand {
-    QueueCommand::AddMany {
-        requests: vec![QueueAddRequest {
-            input,
-            path_hash: None,
-            identity: None,
-            timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::FollowSettings,
-        }],
-    }
+fn add_one(input: PathBuf) -> Vec<QueueAddRequest> {
+    vec![QueueAddRequest {
+        input,
+        path_hash: None,
+        identity: None,
+        timestamp_reliability: crfty_core::TimestampReliability::Unknown,
+        operation: Operation::Convert,
+        intent: AnalysisIntent::ReuseIfFresh,
+        output_target: OutputTarget::Replace,
+        overwrite: OverwriteDecision::FollowSettings,
+    }]
 }
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
-    driver::{DriverEvent, DriverHandle},
+    driver::{CommandError, DriverEvent, DriverHandle},
     history_store::HistoryStore,
     output::{FixtureByteInspector, OutputManager},
     tools::{
@@ -172,9 +170,11 @@ fn startup_without_tools_replays_and_serves_non_media_commands() {
     assert_eq!(
         seeder
             .commands
-            .submit(Command::Queue(add_one(PathBuf::from("video.mkv"))))
+            .submit(Command::Queue(QueueCommand::AddMany {
+                requests: add_one(PathBuf::from("video.mkv")),
+            }))
             .expect("seed add reply"),
-        Reply::QueueAdded(crfty_core::QueueAddSummary {
+        SuccessReply::QueueAdded(crfty_core::QueueAddSummary {
             added: 1,
             skipped: Vec::new()
         })
@@ -186,7 +186,7 @@ fn startup_without_tools_replays_and_serves_non_media_commands() {
                 settings: settings.clone(),
             }))
             .expect("seed settings reply"),
-        Reply::Accepted
+        SuccessReply::Accepted
     );
     seeder.shutdown().expect("seeding driver shutdown");
 
@@ -226,27 +226,21 @@ fn startup_without_tools_replays_and_serves_non_media_commands() {
     assert_eq!(
         engine
             .commands
-            .submit_queue(add_one(PathBuf::from("another.mkv")))
+            .queue_add_requests(add_one(PathBuf::from("another.mkv")))
             .expect("tool-free add reply"),
-        Reply::QueueAdded(crfty_core::QueueAddSummary {
+        crfty_core::QueueAddSummary {
             added: 1,
             skipped: Vec::new()
-        })
+        }
     );
     let mut updated = settings.clone();
     updated.output.overwrite_existing = true;
-    assert_eq!(
-        engine
-            .commands
-            .submit_settings(SettingsCommand::Set { settings: updated })
-            .expect("tool-free settings reply"),
-        Reply::Accepted
-    );
-    let start = engine
+    engine
         .commands
-        .submit_session(SessionCommand::Start)
-        .expect("session start reply");
-    let Reply::Rejected { reason } = start else {
+        .submit_settings(SettingsCommand::Set { settings: updated })
+        .expect("tool-free settings reply");
+    let start = engine.commands.submit_session(SessionCommand::Start);
+    let Err(CommandError::Rejected { reason }) = start else {
         panic!("expected tool-free session start rejection: {start:?}");
     };
     assert!(
@@ -304,7 +298,9 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
     let mut state = AppState::default();
     let mut durable = Vec::new();
     for command in [
-        Command::Queue(add_one(input.clone())),
+        Command::Queue(QueueCommand::AddMany {
+            requests: add_one(input.clone()),
+        }),
         Command::System(crfty_core::SystemCommand::ToolsDiscovered {
             availability: fixture_available(),
         }),
@@ -390,17 +386,14 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
     assert!(transaction.staging.exists(), "staging must be untouched");
     assert!(matches!(
         deferred.commands.submit_session(SessionCommand::Start),
-        Ok(Reply::Rejected { .. })
+        Err(CommandError::Rejected { .. })
     ));
     let mut settings = Settings::default();
     settings.tools.ffprobe = Some(media_tools.ffprobe);
-    assert_eq!(
-        deferred
-            .commands
-            .submit_settings(SettingsCommand::Set { settings })
-            .expect("restore ffprobe"),
-        Reply::Accepted
-    );
+    deferred
+        .commands
+        .submit_settings(SettingsCommand::Set { settings })
+        .expect("restore ffprobe");
     loop {
         match deferred
             .events
@@ -726,20 +719,17 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
     assert_eq!(
         engine
             .commands
-            .submit_queue(add_one(input))
+            .queue_add_requests(add_one(input))
             .expect("add reply"),
-        Reply::QueueAdded(crfty_core::QueueAddSummary {
+        crfty_core::QueueAddSummary {
             added: 1,
             skipped: Vec::new()
-        })
+        }
     );
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::Start)
-            .expect("start reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::Start)
+        .expect("start reply");
     let verified = wait_for_tools(&engine.events, is_verified, "verified tools");
     let ToolAvailability::Located {
         verification:
@@ -811,20 +801,17 @@ fn incapable_tools_fail_verification_and_never_reserve_an_item() {
     assert_eq!(
         engine
             .commands
-            .submit_queue(add_one(input))
+            .queue_add_requests(add_one(input))
             .expect("add reply"),
-        Reply::QueueAdded(crfty_core::QueueAddSummary {
+        crfty_core::QueueAddSummary {
             added: 1,
             skipped: Vec::new()
-        })
+        }
     );
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::Start)
-            .expect("start reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::Start)
+        .expect("start reply");
     let failed = wait_for_tools(
         &engine.events,
         |tools| {
@@ -886,13 +873,10 @@ fn shutdown_terminates_a_hanging_probe_promptly() {
     ))
     .expect("engine start");
     let _pending = wait_for_tools(&engine.events, is_pending, "pending tools after startup");
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::Start)
-            .expect("start reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::Start)
+        .expect("start reply");
     wait_for_session(&engine.events, SessionState::Running);
     // Let the worker reach the hanging encoder step before pulling the plug.
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -919,24 +903,18 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
     .expect("engine start");
     let _pending = wait_for_tools(&engine.events, is_pending, "pending tools after startup");
     // An empty queue: the session only probes, then finishes.
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::Start)
-            .expect("start reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::Start)
+        .expect("start reply");
     let _verified = wait_for_tools(&engine.events, is_verified, "verified tools");
     wait_for_session(&engine.events, SessionState::Idle);
 
     // Rediscovery starts verification over on the same tools.
-    assert_eq!(
-        engine
-            .commands
-            .submit_tools(ToolsCommand::Rediscover)
-            .expect("rediscover reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_tools(ToolsCommand::Rediscover)
+        .expect("rediscover reply");
     let republished = wait_for_tools(&engine.events, is_pending, "rediscovered tools");
     assert_eq!(
         republished,
@@ -951,15 +929,12 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
     let dangling = directory.path().join("missing-ffmpeg");
     let mut settings = Settings::default();
     settings.tools.ffmpeg = Some(dangling.clone());
-    assert_eq!(
-        engine
-            .commands
-            .submit_settings(SettingsCommand::Set {
-                settings: settings.clone(),
-            })
-            .expect("settings reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_settings(SettingsCommand::Set {
+            settings: settings.clone(),
+        })
+        .expect("settings reply");
     let missing = wait_for_tools(
         &engine.events,
         |tools| matches!(tools, ToolAvailability::Missing { .. }),
@@ -974,11 +949,8 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
             }],
         }
     );
-    let start = engine
-        .commands
-        .submit_session(SessionCommand::Start)
-        .expect("start reply");
-    let Reply::Rejected { reason } = start else {
+    let start = engine.commands.submit_session(SessionCommand::Start);
+    let Err(CommandError::Rejected { reason }) = start else {
         panic!("expected a fail-closed session start: {start:?}");
     };
     assert!(reason.contains("configured ffmpeg path"), "{reason}");
@@ -992,13 +964,10 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
         ffmpeg: Some(media.ffmpeg.clone()),
         ffprobe: Some(media.ffprobe.clone()),
     };
-    assert_eq!(
-        engine
-            .commands
-            .submit_settings(SettingsCommand::Set { settings })
-            .expect("settings reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_settings(SettingsCommand::Set { settings })
+        .expect("settings reply");
     let configured = wait_for_tools(
         &engine.events,
         |tools| matches!(tools, ToolAvailability::Located { .. }),
@@ -1039,13 +1008,10 @@ fn assert_session_probe_settles(directive: &str, cancel: bool) {
     ))
     .expect("engine");
     let _pending = wait_for_tools(&engine.events, is_pending, "pending tools");
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::Start)
-            .expect("start"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::Start)
+        .expect("start");
     let heartbeat = path_dir.join("crfty-fixture-probe.heartbeat");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !heartbeat.metadata().is_ok_and(|file| file.len() > 0) {
@@ -1053,13 +1019,10 @@ fn assert_session_probe_settles(directive: &str, cancel: bool) {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     if cancel {
-        assert_eq!(
-            engine
-                .commands
-                .submit_session(SessionCommand::ForceStop)
-                .expect("stop"),
-            Reply::Accepted
-        );
+        engine
+            .commands
+            .submit_session(SessionCommand::ForceStop)
+            .expect("stop");
     } else {
         let limit = std::time::Instant::now() + std::time::Duration::from_secs(45);
         loop {
@@ -1098,13 +1061,10 @@ fn assert_session_probe_settles(directive: &str, cancel: bool) {
         );
     }
     write_probe_marker(&path_dir, "");
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::Start)
-            .expect("restart"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::Start)
+        .expect("restart");
     let _verified = wait_for_tools(
         &engine.events,
         |tools| {

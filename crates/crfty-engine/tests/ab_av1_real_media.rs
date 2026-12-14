@@ -13,24 +13,22 @@ use std::{
 use crfty_core::{
     AnalysisIntent, AnalysisProfile, DecodeMode, DecodePreference, DurableDelta, ExecutionSettings,
     Operation, OutputTarget, OverwriteDecision, QualityMetric, QualityTarget, QueueAddRequest,
-    QueueCommand, SessionCommand,
+    SessionCommand,
 };
 
-fn add_convert_with_suffix(input: &Path, suffix: &str) -> QueueCommand {
-    QueueCommand::AddMany {
-        requests: vec![QueueAddRequest {
-            input: input.to_path_buf(),
-            path_hash: None,
-            identity: None,
-            timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Suffix {
-                suffix: suffix.to_owned(),
-            },
-            overwrite: OverwriteDecision::FollowSettings,
-        }],
-    }
+fn add_convert_with_suffix(input: &Path, suffix: &str) -> Vec<QueueAddRequest> {
+    vec![QueueAddRequest {
+        input: input.to_path_buf(),
+        path_hash: None,
+        identity: None,
+        timestamp_reliability: crfty_core::TimestampReliability::Unknown,
+        operation: Operation::Convert,
+        intent: AnalysisIntent::ReuseIfFresh,
+        output_target: OutputTarget::Suffix {
+            suffix: suffix.to_owned(),
+        },
+        overwrite: OverwriteDecision::FollowSettings,
+    }]
 }
 
 const REAL_CONTRACT_TARGET: QualityTarget = QualityTarget(80);
@@ -258,7 +256,7 @@ fn real_coordinator_analyzes_encodes_verifies_and_promotes() {
     let _snapshot = engine.events.recv().expect("startup snapshot");
     engine
         .commands
-        .submit_queue(add_convert_with_suffix(&input, "_av1"))
+        .queue_add_requests(add_convert_with_suffix(&input, "_av1"))
         .expect("queue command");
     engine
         .commands
@@ -350,7 +348,7 @@ fn real_coordinator_remuxes_av1_mp4_without_reencoding() {
     let _snapshot = engine.events.recv().expect("startup snapshot");
     engine
         .commands
-        .submit_queue(add_convert_with_suffix(&input, "_remuxed"))
+        .queue_add_requests(add_convert_with_suffix(&input, "_remuxed"))
         .expect("queue remux command");
     engine
         .commands

@@ -20,8 +20,8 @@ use std::{
 use crfty_core::{
     AnalysisIntent, AnalysisProfile, DecodeMode, DecodePreference, DurableDelta, EphemeralDelta,
     ExecutionSettings, Operation, OutputTarget, OverwriteDecision, QualityTarget, QueueAddRequest,
-    QueueCommand, Reply, SessionCommand, Settings, SettingsCommand, ToolAvailability,
-    ToolLocationFailure, ToolPathSettings, ToolRevisions, ToolSource, ToolVerification,
+    SessionCommand, Settings, SettingsCommand, ToolAvailability, ToolLocationFailure,
+    ToolPathSettings, ToolRevisions, ToolSource, ToolVerification,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
@@ -83,13 +83,10 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
         },
         ..Settings::default()
     };
-    assert_eq!(
-        engine
-            .commands
-            .submit_settings(SettingsCommand::Set { settings })
-            .expect("settings reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_settings(SettingsCommand::Set { settings })
+        .expect("settings reply");
     let located = wait_for_tools(
         &engine.events,
         |tools| matches!(tools, ToolAvailability::Located { .. }),
@@ -112,33 +109,28 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     assert_eq!(
         engine
             .commands
-            .submit_queue(QueueCommand::AddMany {
-                requests: vec![QueueAddRequest {
-                    input: input.clone(),
-                    path_hash: None,
-                    identity: None,
-                    timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-                    operation: Operation::Convert,
-                    intent: AnalysisIntent::ReuseIfFresh,
-                    output_target: OutputTarget::Suffix {
-                        suffix: "_av1".to_owned(),
-                    },
-                    overwrite: OverwriteDecision::FollowSettings,
-                }],
-            })
+            .queue_add_requests(vec![QueueAddRequest {
+                input: input.clone(),
+                path_hash: None,
+                identity: None,
+                timestamp_reliability: crfty_core::TimestampReliability::Unknown,
+                operation: Operation::Convert,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Suffix {
+                    suffix: "_av1".to_owned(),
+                },
+                overwrite: OverwriteDecision::FollowSettings,
+            }])
             .expect("queue reply"),
-        Reply::QueueAdded(crfty_core::QueueAddSummary {
+        crfty_core::QueueAddSummary {
             added: 1,
             skipped: Vec::new()
-        })
+        }
     );
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::Start)
-            .expect("start reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::Start)
+        .expect("start reply");
 
     let verified = wait_for_tools(
         &engine.events,

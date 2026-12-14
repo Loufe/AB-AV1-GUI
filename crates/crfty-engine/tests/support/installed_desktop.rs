@@ -12,7 +12,7 @@ use crfty_core::{
     AnalysisActivity, AnalysisDelta, AnalysisIntent, AnalysisProfile, AnalysisQueueExclusion,
     AnalysisQueueRequest, AnalysisSelection, EncodeCompletion, EncodeMeasurement, EphemeralDelta,
     ExecutionSettings, HistoryOutcome, ItemOutcome, Observation, ObservedOutcome, Operation,
-    QueueItemState, Reply, Settings, SettingsCommand, ToolAvailability, ToolPathSettings,
+    QueueItemState, Settings, SettingsCommand, ToolAvailability, ToolPathSettings,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, EngineStartError, ToolsConfig},
@@ -194,12 +194,10 @@ fn save_settings(
     };
     settings.privacy.anonymize_history = true;
     settings.privacy.anonymize_logs = true;
-    let reply = engine
+    engine
         .commands
-        .submit_settings(SettingsCommand::Set { settings })?;
-    if reply != Reply::Accepted {
-        return Err(format!("fixture Settings rejected: {reply:?}").into());
-    }
+        .submit_settings(SettingsCommand::Set { settings })
+        .map_err(|error| format!("fixture Settings rejected: {error:?}"))?;
     Ok(())
 }
 

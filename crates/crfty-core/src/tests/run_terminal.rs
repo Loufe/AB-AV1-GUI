@@ -7,9 +7,9 @@ use crate::transition::validate_terminal_evidence;
 use crate::{
     AppState, ClaimId, Command, ConflictKind, DecodeMode, DurableDelta, DurationMs,
     EncodeCompletion, FailureFacts, FailureKind, ItemOutcome, JobAction, JobPhase, JournalEnvelope,
-    JournalSequence, MediaContainer, OutputDelta, OutputState, PhaseSpan, QualityTarget,
-    QueueItemId, RemuxCompletion, Replacement, RunId, SkipReason, SuccessReply, UnixMillis,
-    VideoCodec, WorkerCommand, encode_record, encode_snapshot, replay,
+    JournalSequence, MediaContainer, OutputDelta, OutputState, PhaseSpan, Preparation,
+    QualityTarget, QueueItemId, RemuxCompletion, Replacement, RunId, SkipReason, SuccessReply,
+    UnixMillis, VideoCodec, WorkerCommand, encode_record, encode_snapshot, replay,
 };
 
 #[test]
@@ -179,7 +179,10 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
             observation: Some(Box::new(observation)),
         }),
     );
-    assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        prepared.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     let running = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::Started {
@@ -348,7 +351,10 @@ fn failed_terminal_invariants_check_conflict_state_and_diagnostic_bound() {
             observation: Some(Box::new(media_observation("failed-content"))),
         }),
     );
-    assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        prepared.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     let run = state
         .durable
         .conversion_runs

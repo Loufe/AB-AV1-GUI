@@ -1,8 +1,8 @@
 use std::sync::mpsc::RecvTimeoutError;
 
 use crfty_core::{
-    DurableState, JobSpec, QueueAddSummary, QueueItemId, QueueItemState, ReservedJob, RunId,
-    SkipReason, TimestampReliability, fold,
+    DurableState, JobSpec, Preparation, QueueAddSummary, QueueItemId, QueueItemState, ReservedJob,
+    RunId, SkipReason, TimestampReliability, fold,
 };
 use crfty_engine::coordinator::{EngineOptions, LocalSlots, SleepPolicy};
 
@@ -257,17 +257,14 @@ struct Trace {
 impl Trace {
     fn background_analysis(&self) -> TestResult<Option<std::num::NonZeroU16>> {
         let cap = std::num::NonZeroU16::new(1);
-        assert_eq!(
-            self.engine
-                .commands
-                .submit_settings(crfty_core::SettingsCommand::SetPreferences {
-                    settings: crfty_core::Settings {
-                        background_analysis_cores: cap,
-                        ..Default::default()
-                    }
-                })?,
-            Reply::Accepted
-        );
+        self.engine
+            .commands
+            .submit_settings(crfty_core::SettingsCommand::SetPreferences {
+                settings: crfty_core::Settings {
+                    background_analysis_cores: cap,
+                    ..Default::default()
+                },
+            })?;
         Ok(cap)
     }
 
@@ -328,22 +325,17 @@ impl Trace {
             })
             .collect();
         assert_eq!(
-            self.engine
-                .commands
-                .submit_queue(QueueCommand::AddMany { requests })?,
-            Reply::QueueAdded(QueueAddSummary {
+            self.engine.commands.queue_add_requests(requests)?,
+            QueueAddSummary {
                 added: u32::try_from(files.len())?,
                 skipped: Vec::new(),
-            })
+            }
         );
         Ok(())
     }
 
     fn command(&self, command: SessionCommand) -> TestResult<()> {
-        assert_eq!(
-            self.engine.commands.submit_session(command)?,
-            Reply::Accepted
-        );
+        self.engine.commands.submit_session(command)?;
         Ok(())
     }
 
@@ -469,7 +461,7 @@ fn interrupt_remote_encode(directory: &Path, input: &Path) -> TestResult<RunId> 
                 }
             },
         }))?,
-        Reply::Accepted
+        SuccessReply::Accepted
     );
     let request = QueueAddRequest {
         input: input.to_owned(),
@@ -488,13 +480,14 @@ fn interrupt_remote_encode(directory: &Path, input: &Path) -> TestResult<RunId> 
         submit(Command::Queue(QueueCommand::AddMany {
             requests: vec![request]
         }))?,
-        Reply::QueueAdded(_)
+        SuccessReply::QueueAdded(_)
     ));
     assert_eq!(
         submit(Command::Session(SessionCommand::Start))?,
-        Reply::Accepted
+        SuccessReply::Accepted
     );
-    let Reply::Reserved(Some(job)) = submit(Command::Worker(WorkerCommand::ReserveNext))? else {
+    let SuccessReply::Reserved(Some(job)) = submit(Command::Worker(WorkerCommand::ReserveNext))?
+    else {
         return Err("no reservation".into());
     };
     let reply = submit(Command::Worker(WorkerCommand::PrepareRemote {
@@ -510,7 +503,10 @@ fn interrupt_remote_encode(directory: &Path, input: &Path) -> TestResult<RunId> 
         revisions: tools.revisions,
         hardware_decoders: tools.hardware_decoders,
     }))?;
-    assert!(matches!(reply, Reply::Claimed(Some(_))), "{reply:?}");
+    assert!(
+        matches!(reply, SuccessReply::Prepared(Preparation::Claimed(Some(_)))),
+        "{reply:?}"
+    );
     assert_eq!(
         submit(Command::Worker(WorkerCommand::Started {
             item_id: job.item_id,
@@ -518,7 +514,7 @@ fn interrupt_remote_encode(directory: &Path, input: &Path) -> TestResult<RunId> 
             run_id: job.run_id,
             at: UnixMillis(1_000),
         }))?,
-        Reply::Accepted
+        SuccessReply::Accepted
     );
     driver.shutdown()?;
     Ok(job.run_id)
@@ -567,13 +563,10 @@ fn restart_blocks_remote_retry_and_hard_link_while_an_unrelated_local_job_runs()
 
     let mut trace = Trace::start(fixture.path())?;
     assert_eq!(trace.state.remote_holds, [remote].into());
-    assert_eq!(
-        trace.engine.commands.submit_queue(QueueCommand::Retry {
-            item_id: QueueItemId(1),
-            patch: None,
-        })?,
-        Reply::Accepted
-    );
+    trace.engine.commands.submit_queue(QueueCommand::Retry {
+        item_id: QueueItemId(1),
+        patch: None,
+    })?;
     trace.add(&[(&alias, Operation::Analyze), (&b, Operation::Analyze)])?;
     trace.command(SessionCommand::Start)?;
     let assigned = trace.prepared(&b)?;
@@ -591,13 +584,10 @@ fn restart_blocks_remote_retry_and_hard_link_while_an_unrelated_local_job_runs()
 
     let mut trace = Trace::start(fixture.path())?;
     assert!(trace.state.remote_holds.is_empty());
-    assert_eq!(
-        trace.engine.commands.submit_queue(QueueCommand::Retry {
-            item_id: QueueItemId(2),
-            patch: None,
-        })?,
-        Reply::Accepted
-    );
+    trace.engine.commands.submit_queue(QueueCommand::Retry {
+        item_id: QueueItemId(2),
+        patch: None,
+    })?;
     trace.command(SessionCommand::Start)?;
     let assigned = trace.prepared(&alias)?;
     assert_eq!(trace.finished(assigned.run_id)?, ItemOutcome::Analyzed);

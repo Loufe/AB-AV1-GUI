@@ -4,9 +4,9 @@
 use crfty_core::{
     AnalysisActivity, AnalysisDirectoryFailure, AnalysisFileScan, AnalysisGeneration,
     AnalysisGenerationId, AnalysisQueueRequest, AnalysisRow, AnalysisRowEntry, AnalysisRowId,
-    AnalysisScanFailure, AnalysisSelection, Operation, Reply,
+    AnalysisScanFailure, AnalysisSelection, Operation,
 };
-use crfty_engine::{analysis::AnalysisError, libraries::LibraryRole};
+use crfty_engine::{analysis::AnalysisError, driver::CommandError, libraries::LibraryRole};
 
 use super::{Control, Host, files::file_error};
 use crate::{
@@ -95,11 +95,11 @@ impl Host {
             .commands
             .enqueue_library_analysis(request, destination.as_ref());
         match result {
-            Ok(Reply::AnalysisQueued(summary)) => {
-                self.after_change(Response::Added(analysis_add_summary(&summary)))
+            Ok(Ok(summary)) => self.after_change(Response::Added(analysis_add_summary(&summary))),
+            Ok(Err(CommandError::Rejected { .. })) => Response::Rejected,
+            Ok(Err(CommandError::DurabilityUnknown { .. } | CommandError::Submit(_))) => {
+                self.after_change(Response::Unknown)
             }
-            Ok(Reply::Rejected { .. }) => Response::Rejected,
-            Ok(_) => self.after_change(Response::Unknown),
             Err(error) => Response::FileError(file_error(error)),
         }
     }

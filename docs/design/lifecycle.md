@@ -28,7 +28,7 @@ Force Stop requests sticky cancellation for the active work and applies it to a 
 
 The [Queue contract](../QUEUE.md#restart-and-interrupted-work) owns reservation release, prepared-run recovery, terminal classification, and retry after interruption. [ADR-020, own output promotion as a journaled transaction](../adr/020-own-output-promotion-as-a-journaled-transaction.md) owns recovery's filesystem authority.
 
-A definitive preparation rejection records its reason as an internal failure before the worker reports the fatal protocol error. Unknown durability, disconnection, or an unexpected reply does not authorize another terminal write.
+A definitive preparation rejection records its reason as an internal failure before the worker reports the fatal protocol error. Unknown durability or disconnection does not authorize another terminal write.
 
 ## Containment and guards
 

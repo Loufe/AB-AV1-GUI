@@ -2,8 +2,8 @@ use crate::test_support::{active_state, add_command, apply_ok, apply_rejected, s
 use crate::{
     AppState, ClaimId, Command, DecodeMode, DurationMs, Effect, EncodeCompletion, EphemeralDelta,
     FailureFacts, FailureKind, ItemOutcome, JobPhase, PhaseSpan, QueueItemId, RemuxCompletion,
-    RunId, SessionAggregates, SessionCommand, SessionState, SkipReason, SuccessReply, UnixMillis,
-    WorkerCommand,
+    RunId, SessionAggregates, SessionCommand, SessionFinish, SessionState, SkipReason,
+    SuccessReply, UnixMillis, WorkerCommand,
 };
 
 #[test]
@@ -177,7 +177,7 @@ fn force_stop_without_a_reserved_run_still_cancels_session_work() {
     let _restart = apply_rejected(&mut state, Command::Session(SessionCommand::Start));
 
     let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
-    assert_eq!(finished.reply, SuccessReply::Accepted);
+    assert_eq!(finished.reply, SuccessReply::Finished(SessionFinish::Ended));
     assert_eq!(state.session, SessionState::Idle);
 }
 
@@ -197,6 +197,6 @@ fn graceful_stop_before_a_run_waits_for_worker_completion() {
     let _restart = apply_rejected(&mut state, Command::Session(SessionCommand::Start));
 
     let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
-    assert_eq!(finished.reply, SuccessReply::Accepted);
+    assert_eq!(finished.reply, SuccessReply::Finished(SessionFinish::Ended));
     assert_eq!(state.session, SessionState::Idle);
 }

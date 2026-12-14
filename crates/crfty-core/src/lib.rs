@@ -103,10 +103,10 @@ pub(crate) use queue_actions::{
     rewrites_pending_work, start_rejection, stops_after_current,
 };
 pub use reducer::{
-    Applied, Command, Effect, EphemeralDelta, ProjectionCommand, QueueAddRequest, QueueAddSummary,
-    QueueCommand, QueueItemEdit, Rejection, Reply, ReservationDisposition, SessionCommand,
-    SettingsCommand, SuccessReply, SystemCommand, ToolsCommand, WorkerCommand, apply,
-    apply_with_resources,
+    Applied, Command, Effect, EphemeralDelta, Preparation, ProjectionCommand, QueueAddRequest,
+    QueueAddSummary, QueueCommand, QueueItemEdit, Rejection, ReservationDisposition,
+    SessionCommand, SessionFinish, SettingsCommand, SuccessReply, SystemCommand, ToolsCommand,
+    WorkerCommand, apply, apply_with_resources,
 };
 pub use resources::{ResourceFacts, ResourceIdentity};
 pub use search_ladder::SearchLadder;

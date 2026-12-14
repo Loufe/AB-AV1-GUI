@@ -172,12 +172,12 @@ impl<'a> OutputRun<'a> {
         // after this submit is recovered from the journal (staging absent →
         // abandoned), whereas a file created before the journal record would
         // leak with no record to recover it from.
-        match commands.submit(Command::Worker(WorkerCommand::Output(
+        match commands.accept(Command::Worker(WorkerCommand::Output(
             OutputDelta::OutputStarted {
                 transaction: Box::new(transaction.clone()),
             },
         ))) {
-            Ok(crfty_core::Reply::Rejected { reason }) => {
+            Err(crate::driver::CommandError::Rejected { reason }) => {
                 return Ok(Err(output_prepare_failure(reason)));
             }
             reply => require_accepted("begin output transaction", reply)?,
@@ -563,7 +563,7 @@ pub(super) fn settled_outcome(
 pub(super) fn submit_output(commands: &CommandSender, delta: OutputDelta) -> Result<(), String> {
     require_accepted(
         "record output transition",
-        commands.submit(Command::Worker(WorkerCommand::Output(delta))),
+        commands.accept(Command::Worker(WorkerCommand::Output(delta))),
     )
 }
 

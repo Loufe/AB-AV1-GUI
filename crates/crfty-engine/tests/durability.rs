@@ -17,17 +17,17 @@ use crfty_core::{
     DurableState, EphemeralDelta, ExecutionSettings, FailureFacts, FailureKind, FileSystemId,
     FileTimeNs, ItemOutcome, JobPhase, JobProgress, LocatedTool, LocatedTools, MediaContainer,
     MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision, PathBinding,
-    PathHash, QualityScore, QueueAddRequest, QueueCommand, QueueItemId, Replacement, Reply, RunId,
-    SearchMeasurement, SessionCommand, SessionState, Settings, SettingsCommand, SystemCommand,
-    Telemetry, ToolAvailability, ToolRevisions, ToolSource, ToolVerification, UnixMillis,
-    VideoCodec, VideoMeta, WorkerCommand, apply, fold, replay,
+    PathHash, Preparation, QualityScore, QueueAddRequest, QueueCommand, QueueItemId, Replacement,
+    RunId, SearchMeasurement, SessionCommand, SessionState, Settings, SettingsCommand,
+    SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolRevisions, ToolSource,
+    ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand, apply, fold, replay,
 };
 use crfty_engine::{
     coordinator::{
         EngineConfig, EngineOptions, EngineRuntime, EngineStartError, FixedTools,
         PUBLIC_EVENT_CHANNEL_CAPACITY, SleepPolicy, ToolsConfig,
     },
-    driver::{DriverEvent, DriverHandle},
+    driver::{CommandError, DriverEvent, DriverHandle},
     history_store::{Direction, HistoryStore, OperationalState, Order, OutcomeClass, PageRequest},
     job::CancellationSource,
     libraries::Libraries,
@@ -215,11 +215,8 @@ fn damaged_operations_preserve_history_and_reject_mutation() {
         DriverEvent::Degraded(reason) if reason.contains("operational row")
     ));
     assert!(matches!(
-        engine
-            .commands
-            .submit_queue(QueueCommand::Clear)
-            .expect("reply"),
-        Reply::Rejected { .. }
+        engine.commands.submit_queue(QueueCommand::Clear),
+        Err(CommandError::Rejected { .. })
     ));
     let page = engine
         .history_reader()
@@ -287,7 +284,7 @@ fn crash_sentinel_reports_an_abnormal_previous_run_and_only_that_run() {
         .commands
         .submit(add("video-1.mkv"))
         .expect("driver reply");
-    assert!(matches!(reply, Reply::QueueAdded(summary) if summary.added == 1));
+    assert!(matches!(reply, SuccessReply::QueueAdded(summary) if summary.added == 1));
     assert!(matches!(
         driver
             .events()
@@ -345,7 +342,7 @@ fn driver_persists_before_emitting_and_replays_after_restart() {
         .commands
         .submit(add("video-1.mkv"))
         .expect("driver reply");
-    assert!(matches!(reply, Reply::QueueAdded(summary) if summary.added == 1));
+    assert!(matches!(reply, SuccessReply::QueueAdded(summary) if summary.added == 1));
     assert!(matches!(
         driver
             .events()
@@ -401,7 +398,7 @@ fn driver_persists_settings_and_restores_them_after_restart() {
                 settings: settings.clone(),
             }))
             .expect("settings reply"),
-        Reply::Accepted
+        SuccessReply::Accepted
     );
     assert!(matches!(
         driver
@@ -524,12 +521,9 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
     let engine = start()?;
     let mut settings = Settings::default();
     settings.privacy.anonymize_history = false;
-    assert_eq!(
-        engine.commands.submit_settings(SettingsCommand::Set {
-            settings: settings.clone()
-        })?,
-        Reply::Accepted
-    );
+    engine.commands.submit_settings(SettingsCommand::Set {
+        settings: settings.clone(),
+    })?;
     for invalid in [
         IMPORT_JSON.replace("1123456789abcdef", "invalid"),
         IMPORT_JSON.replace(
@@ -616,12 +610,9 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
     assert_eq!(page(&engine)?.entries, scrubbed.entries);
     assert_eq!(page(&engine)?.revision, scrubbed.revision);
     settings.privacy.anonymize_history = true;
-    assert_eq!(
-        engine.commands.submit_settings(SettingsCommand::Set {
-            settings: settings.clone()
-        })?,
-        Reply::Accepted
-    );
+    engine.commands.submit_settings(SettingsCommand::Set {
+        settings: settings.clone(),
+    })?;
     let config = path.join("config.json");
     let saved = path.join("saved-config.json");
     fs::rename(&config, &saved)?;
@@ -630,8 +621,8 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
     assert!(matches!(
         engine
             .commands
-            .submit_settings(SettingsCommand::Set { settings })?,
-        Reply::Rejected { .. }
+            .submit_settings(SettingsCommand::Set { settings }),
+        Err(CommandError::Rejected { .. })
     ));
     fs::remove_dir(&config)?;
     fs::rename(saved, config)?;
@@ -700,7 +691,7 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
             .commands
             .submit(add("video-1.mkv"))
             .expect("add reply"),
-        Reply::QueueAdded(crfty_core::QueueAddSummary {
+        SuccessReply::QueueAdded(crfty_core::QueueAddSummary {
             added: 1,
             skipped: Vec::new()
         })
@@ -712,21 +703,21 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
                 availability: fixture_available(),
             }))
             .expect("discovery reply"),
-        Reply::Accepted
+        SuccessReply::Accepted
     );
     assert_eq!(
         driver
             .commands
             .submit(Command::Session(SessionCommand::Start))
             .expect("start reply"),
-        Reply::Accepted
+        SuccessReply::Accepted
     );
     assert!(matches!(
         driver
             .commands
             .submit(Command::Worker(WorkerCommand::ReserveNext))
             .expect("reservation reply"),
-        Reply::Reserved(Some(_))
+        SuccessReply::Reserved(Some(_))
     ));
     assert!(matches!(
         driver
@@ -739,7 +730,7 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
                 observation: None,
             }))
             .expect("preparation reply"),
-        Reply::Claimed(Some(_))
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
     ));
     for sequence in 0..100_000 {
         driver.commands.publish_telemetry(Telemetry {
@@ -773,7 +764,7 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
                 }),
             }))
             .expect("terminal reply"),
-        Reply::Accepted
+        SuccessReply::Accepted
     );
     let mut maximum = 0;
     while let Ok(event) = driver.events().expect("event receiver").try_recv() {
@@ -806,8 +797,11 @@ fn terminal_publishes_final_telemetry_and_clear_before_item_finished() {
             observation: None,
         }),
     ] {
-        let reply = driver.commands.submit(command).expect("setup reply");
-        assert!(!matches!(reply, Reply::Rejected { .. }));
+        let reply = driver.commands.submit(command);
+        assert!(
+            !matches!(reply, Err(CommandError::Rejected { .. })),
+            "{reply:?}"
+        );
     }
     while driver.events().expect("event receiver").try_recv().is_ok() {}
 
@@ -832,7 +826,7 @@ fn terminal_publishes_final_telemetry_and_clear_before_item_finished() {
                 }),
             }))
             .expect("terminal reply"),
-        Reply::Accepted
+        SuccessReply::Accepted
     );
     let events: Vec<DriverEvent> = driver
         .events()
@@ -1460,11 +1454,8 @@ fn degraded_operations_preserve_unsettled_output() {
     assert!(transaction.staging.exists());
     assert!(input.exists());
     assert!(matches!(
-        engine
-            .commands
-            .submit_queue(QueueCommand::Clear)
-            .expect("queue reply"),
-        Reply::Rejected { .. }
+        engine.commands.submit_queue(QueueCommand::Clear),
+        Err(CommandError::Rejected { .. })
     ));
     engine.shutdown().expect("engine shutdown");
 }
@@ -1491,21 +1482,19 @@ fn bulk_queue_add_reaches_a_paused_event_consumer_as_one_delta() {
     let requests = (1..=flood).map(overflow_request).collect();
     let reply = engine
         .commands
-        .submit_queue(QueueCommand::AddMany { requests })
+        .queue_add_requests(requests)
         .expect("flood submit");
     assert!(
-        matches!(&reply, Reply::QueueAdded(summary) if u64::from(summary.added) == flood && summary.skipped.is_empty()),
+        matches!(&reply, summary if u64::from(summary.added) == flood && summary.skipped.is_empty()),
         "flood rejected: {reply:?}"
     );
 
     let reply = engine
         .commands
-        .submit_queue(QueueCommand::AddMany {
-            requests: vec![overflow_request(flood + 1)],
-        })
+        .queue_add_requests(vec![overflow_request(flood + 1)])
         .expect("follow-up submit");
     assert!(
-        matches!(&reply, Reply::QueueAdded(summary) if summary.added == 1 && summary.skipped.is_empty()),
+        matches!(&reply, summary if summary.added == 1 && summary.skipped.is_empty()),
         "follow-up add rejected: {reply:?}"
     );
 
@@ -1560,12 +1549,12 @@ fn a_stalled_desktop_resubscribes_after_its_wake_callback_panics() {
 
     let flood = PUBLIC_EVENT_CHANNEL_CAPACITY as u64 + 2;
     for id in 1..=flood {
-        assert!(matches!(
-            engine.commands.submit_queue(QueueCommand::AddMany {
-                requests: vec![overflow_request(id)],
-            }),
-            Ok(Reply::QueueAdded(_))
-        ));
+        assert!(
+            engine
+                .commands
+                .queue_add_requests(vec![overflow_request(id)])
+                .is_ok()
+        );
     }
     // Startup buffered at least the snapshot and tool report before the bridge.
     for _ in 0..PUBLIC_EVENT_CHANNEL_CAPACITY - 1 {
@@ -1594,12 +1583,12 @@ fn a_stalled_desktop_resubscribes_after_its_wake_callback_panics() {
         panic!("expected a fresh snapshot");
     };
     assert_eq!(snapshot.app.durable.queue.len(), flood as usize);
-    assert!(matches!(
-        engine.commands.submit_queue(QueueCommand::AddMany {
-            requests: vec![overflow_request(flood + 1)],
-        }),
-        Ok(Reply::QueueAdded(_))
-    ));
+    assert!(
+        engine
+            .commands
+            .queue_add_requests(vec![overflow_request(flood + 1)])
+            .is_ok()
+    );
     assert!(matches!(
         engine.events.recv_timeout(Duration::from_secs(5)),
         Ok(DriverEvent::Durable(DurableDelta::QueueAdded { .. }))
@@ -2126,23 +2115,14 @@ fn startup_abandons_partial_remote_candidate_and_waits_for_explicit_retry()
     assert_eq!(fs::read(retained)?, b"other run");
     assert!(!fixture.final_path.exists());
     assert_eq!(fs::read(&fixture.input)?, b"input bytes");
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::ConfirmWorkerStopped { run_id: RunId(2) })?,
-        Reply::Accepted
-    );
-    assert_eq!(
-        engine.commands.submit_queue(QueueCommand::Retry {
-            item_id: item.id,
-            patch: None
-        })?,
-        Reply::Accepted
-    );
-    assert_eq!(
-        engine.commands.submit_session(SessionCommand::Start)?,
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::ConfirmWorkerStopped { run_id: RunId(2) })?;
+    engine.commands.submit_queue(QueueCommand::Retry {
+        item_id: item.id,
+        patch: None,
+    })?;
+    engine.commands.submit_session(SessionCommand::Start)?;
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         let event = engine
@@ -3127,16 +3107,14 @@ fn exhausted_runtime_ids_do_not_prevent_engine_startup_or_queue_edits() {
     );
     let added = engine
         .commands
-        .submit_queue(QueueCommand::AddMany {
-            requests: vec![overflow_request(1)],
-        })
+        .queue_add_requests(vec![overflow_request(1)])
         .expect("queue edit");
     assert_eq!(
         added,
-        Reply::QueueAdded(crfty_core::QueueAddSummary {
+        crfty_core::QueueAddSummary {
             added: 1,
             skipped: Vec::new()
-        })
+        }
     );
     engine.shutdown().expect("engine shutdown");
 }
@@ -3214,14 +3192,8 @@ fn resources_protect_late_adds_and_retries_until_settlement()
             transaction: Box::new(transaction),
         })),
     ] {
-        let reply = sender.submit(command)?;
-        assert!(
-            !matches!(
-                reply,
-                Reply::Rejected { .. } | Reply::DurabilityUnknown { .. }
-            ),
-            "{reply:?}"
-        );
+        let reply = sender.submit(command);
+        assert!(reply.is_ok(), "{reply:?}");
     }
     let retry = Command::Queue(QueueCommand::Retry {
         item_id: QueueItemId(1),
@@ -3229,19 +3201,16 @@ fn resources_protect_late_adds_and_retries_until_settlement()
     });
     for command in [retry.clone(), add_input(alias)] {
         assert!(
-            matches!(sender.submit(command)?, Reply::Rejected { reason } if reason == "input is reserved by an active output")
+            matches!(sender.submit(command), Err(CommandError::Rejected { reason }) if reason == "input is reserved by an active output")
         );
     }
     assert!(
-        matches!(sender.submit(add_input(root.join("unrelated.mkv")))?, Reply::QueueAdded(summary) if summary.added == 1)
+        matches!(sender.submit(add_input(root.join("unrelated.mkv")))?, SuccessReply::QueueAdded(summary) if summary.added == 1)
     );
-    assert_eq!(
-        sender.submit(Command::Worker(WorkerCommand::Output(
-            OutputDelta::Abandoned { run_id }
-        )))?,
-        Reply::Accepted
-    );
-    assert_eq!(sender.submit(retry)?, Reply::Accepted);
+    sender.accept(Command::Worker(WorkerCommand::Output(
+        OutputDelta::Abandoned { run_id },
+    )))?;
+    sender.accept(retry)?;
     driver.shutdown()?;
     Ok(())
 }

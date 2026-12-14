@@ -9,10 +9,10 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisSnapshot, AppSnapshot, DurableDelta, EphemeralDelta, Reply, RunId, SessionAggregates,
+    AnalysisSnapshot, AppSnapshot, DurableDelta, EphemeralDelta, RunId, SessionAggregates,
     SessionState, Telemetry, ToolAvailability, fold, fold_analysis, fold_config,
 };
-use crfty_engine::driver::{DriverEvent, SubmitError};
+use crfty_engine::driver::{CommandError, DriverEvent, Reply};
 use eframe::egui;
 
 use crate::statistics::Statistics;
@@ -274,18 +274,13 @@ impl Model {
     }
 }
 
-pub(crate) fn accepted(reply: Result<Reply, SubmitError>) -> Result<(), String> {
-    match reply.map_err(|error| error.to_string())? {
-        Reply::Accepted => Ok(()),
-        Reply::Rejected { reason } => Err(reason),
-        Reply::DurabilityUnknown { reason } => {
-            Err(format!("Commit could not be verified. {reason}"))
+pub(crate) fn accepted(reply: Reply<()>) -> Result<(), String> {
+    reply.map_err(|error| match error {
+        CommandError::DurabilityUnknown { reason } => {
+            format!("Commit could not be verified. {reason}")
         }
-        other => {
-            tracing::error!(?other, "Unexpected reply to a desktop command");
-            Err("The engine returned an unexpected reply".to_owned())
-        }
-    }
+        CommandError::Rejected { .. } | CommandError::Submit(_) => error.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -393,10 +388,10 @@ mod tests {
         assert_eq!(item.input, source);
         let item_id = item.id;
 
-        let reply = sender
-            .submit_session(SessionCommand::Start)
-            .map_err(|error| error.to_string())?;
-        assert!(matches!(reply, Reply::Rejected { .. }));
+        assert!(matches!(
+            sender.submit_session(SessionCommand::Start),
+            Err(CommandError::Rejected { .. })
+        ));
         let statistics = sender.read_statistics(60)?;
         assert_eq!(statistics.utc_offset_minutes, 60);
         assert_eq!(statistics.converted_files, 0);

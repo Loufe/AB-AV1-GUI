@@ -11,9 +11,9 @@ use std::{
 
 use crfty_core::{
     AnalysisSnapshot, AppSnapshot, AppState, Applied, COMPACTION_IDLE_MIN_JOURNAL_BYTES, Command,
-    ConfigDelta, DurableDelta, DurableState, Effect, EphemeralDelta, Rejection, Reply, RunId,
-    Settings, SuccessReply, SystemCommand, Telemetry, ToolPathSettings, apply_with_resources,
-    compaction_due, compaction_quiescent,
+    ConfigDelta, DurableDelta, DurableState, Effect, EphemeralDelta, Rejection, RunId, Settings,
+    SuccessReply, SystemCommand, Telemetry, ToolPathSettings, apply_with_resources, compaction_due,
+    compaction_quiescent,
 };
 
 use crate::{
@@ -62,7 +62,7 @@ pub struct DesktopSnapshot {
     pub degraded: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmitError {
     Disconnected,
     ReplyDisconnected,
@@ -79,10 +79,137 @@ impl fmt::Display for SubmitError {
 
 impl std::error::Error for SubmitError {}
 
+/// The answer to a submitted command. `S` is the payload that command
+/// succeeds with, so a submitter never matches another command's success.
+pub type Reply<S> = Result<S, CommandError>;
+
+/// Why a submitted command has no confirmed success.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandError {
+    /// Refused before anything changed.
+    Rejected { reason: String },
+    /// The driver may have persisted part of the command before stopping.
+    DurabilityUnknown { reason: String },
+    /// The command or its answer did not cross the driver channel.
+    Submit(SubmitError),
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rejected { reason } | Self::DurabilityUnknown { reason } => {
+                formatter.write_str(reason)
+            }
+            Self::Submit(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+impl From<SubmitError> for CommandError {
+    fn from(error: SubmitError) -> Self {
+        Self::Submit(error)
+    }
+}
+
+/// A command payload, read from the one [`SuccessReply`] variant the reducer
+/// answers its commands with.
+trait Success: Sized {
+    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply>;
+}
+
+impl Success for SuccessReply {
+    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
+        Ok(reply)
+    }
+}
+
+impl Success for () {
+    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
+        match reply {
+            SuccessReply::Accepted => Ok(()),
+            other => Err(other),
+        }
+    }
+}
+
+impl Success for crfty_core::QueueAddSummary {
+    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
+        match reply {
+            SuccessReply::QueueAdded(summary) => Ok(summary),
+            other => Err(other),
+        }
+    }
+}
+
+impl Success for crfty_core::AnalysisQueueSummary {
+    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
+        match reply {
+            SuccessReply::AnalysisQueued(summary) => Ok(summary),
+            other => Err(other),
+        }
+    }
+}
+
+impl Success for crfty_core::AnalysisGenerationId {
+    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
+        match reply {
+            SuccessReply::AnalysisStarted { generation } => Ok(generation),
+            other => Err(other),
+        }
+    }
+}
+
+impl Success for crfty_core::BasicScanDisposition {
+    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
+        match reply {
+            SuccessReply::BasicScan(disposition) => Ok(disposition),
+            other => Err(other),
+        }
+    }
+}
+
+impl Success for Option<Box<crfty_core::ReservedJob>> {
+    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
+        match reply {
+            SuccessReply::Reserved(job) => Ok(job),
+            other => Err(other),
+        }
+    }
+}
+
+impl Success for crfty_core::Preparation {
+    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
+        match reply {
+            SuccessReply::Prepared(preparation) => Ok(preparation),
+            other => Err(other),
+        }
+    }
+}
+
+impl Success for crfty_core::SessionFinish {
+    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
+        match reply {
+            SuccessReply::Finished(finish) => Ok(finish),
+            other => Err(other),
+        }
+    }
+}
+
+impl Success for Box<crfty_core::StatisticsPayload> {
+    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
+        match reply {
+            SuccessReply::Statistics(payload) => Ok(payload),
+            other => Err(other),
+        }
+    }
+}
+
 struct Envelope<C = DriverCommand> {
     resources: crfty_core::ResourceFacts,
     command: C,
-    reply: mpsc::SyncSender<Reply>,
+    reply: mpsc::SyncSender<Reply<SuccessReply>>,
 }
 
 /// Reads and History transactions observe only committed state, so each runs
@@ -184,7 +311,12 @@ impl HistoryWrite {
 impl DriverRead {
     /// Delivers the value before the command reply, so a requester that
     /// holds the reply also holds the value.
-    fn answer(self, state: &AppState, degraded: bool, reply: mpsc::SyncSender<Reply>) {
+    fn answer(
+        self,
+        state: &AppState,
+        degraded: bool,
+        reply: mpsc::SyncSender<Reply<SuccessReply>>,
+    ) {
         match self {
             Self::Resources { inspection, reply } => {
                 if reply.send(inspection.paths(&state.durable)).is_err() {
@@ -214,7 +346,7 @@ impl DriverRead {
                 }
             }
         }
-        let _result = reply.send(Reply::Accepted);
+        let _result = reply.send(Ok(SuccessReply::Accepted));
     }
 }
 
@@ -382,8 +514,70 @@ pub struct CommandSender {
 }
 
 impl CommandSender {
-    pub fn submit(&self, command: Command) -> Result<Reply, SubmitError> {
-        self.submit_write(command.into())
+    /// Submits any command and answers with whatever it succeeded with.
+    /// A caller that knows its command uses that command's typed method.
+    pub fn submit(&self, command: Command) -> Reply<SuccessReply> {
+        self.request(command.into())
+    }
+
+    /// Submits a command that succeeds without a payload.
+    pub fn accept(&self, command: Command) -> Reply<()> {
+        self.request(command.into())
+    }
+
+    pub fn begin_analysis(
+        &self,
+        roots: Vec<crfty_core::AnalysisDisplayText>,
+    ) -> Reply<crfty_core::AnalysisGenerationId> {
+        self.request(Command::Analysis(crfty_core::AnalysisCommand::Begin { roots }).into())
+    }
+
+    pub(crate) fn inspect_analysis_file(
+        &self,
+        generation: crfty_core::AnalysisGenerationId,
+        row_id: crfty_core::AnalysisRowId,
+        path_hash: crfty_core::PathHash,
+        current: crfty_core::CurrentFileIdentity,
+        timestamp_reliability: crfty_core::TimestampReliability,
+    ) -> Reply<crfty_core::BasicScanDisposition> {
+        self.request(
+            Command::Analysis(crfty_core::AnalysisCommand::InspectFile {
+                generation,
+                row_id,
+                path_hash,
+                current,
+                timestamp_reliability,
+            })
+            .into(),
+        )
+    }
+
+    pub fn reserve_next(&self) -> Reply<Option<Box<crfty_core::ReservedJob>>> {
+        self.request(Command::Worker(crfty_core::WorkerCommand::ReserveNext).into())
+    }
+
+    /// `preparation` is a `PrepareReserved` or `PrepareRemote` command.
+    pub fn prepare(
+        &self,
+        preparation: crfty_core::WorkerCommand,
+    ) -> Reply<crfty_core::Preparation> {
+        self.request(Command::Worker(preparation).into())
+    }
+
+    pub fn finish_session(&self) -> Reply<crfty_core::SessionFinish> {
+        self.request(Command::Worker(crfty_core::WorkerCommand::Finished).into())
+    }
+
+    pub(crate) fn request_statistics(
+        &self,
+        utc_offset_minutes: i32,
+    ) -> Reply<Box<crfty_core::StatisticsPayload>> {
+        self.request(
+            Command::Projection(crfty_core::ProjectionCommand::RequestStatistics {
+                utc_offset_minutes,
+            })
+            .into(),
+        )
     }
 
     pub(crate) fn request_view_snapshot(&self) -> Result<bool, SubmitError> {
@@ -404,27 +598,29 @@ impl CommandSender {
         records: Vec<crfty_core::ImportCandidate>,
     ) -> Result<crfty_core::ImportReport, ImportFailure> {
         let (result, receiver) = mpsc::sync_channel(1);
-        self.send_driver(
-            DriverCommand::History(HistoryWrite::Import { records, result }),
-            Default::default(),
-        )
-        .map_err(|error| match error {
-            SubmitError::Disconnected => ImportFailure::Unavailable,
-            SubmitError::ReplyDisconnected => ImportFailure::Uncertain,
-        })?;
+        let _acknowledged = self
+            .send_driver(
+                DriverCommand::History(HistoryWrite::Import { records, result }),
+                Default::default(),
+            )
+            .map_err(|error| match error {
+                SubmitError::Disconnected => ImportFailure::Unavailable,
+                SubmitError::ReplyDisconnected => ImportFailure::Uncertain,
+            })?;
         receiver.recv().map_err(|_| ImportFailure::Uncertain)?
     }
 
     pub(crate) fn scrub_history(&self) -> Result<ScrubReport, ScrubFailure> {
         let (result, receiver) = mpsc::sync_channel(1);
-        self.send_driver(
-            DriverCommand::History(HistoryWrite::Scrub { result }),
-            Default::default(),
-        )
-        .map_err(|error| match error {
-            SubmitError::Disconnected => ScrubFailure::Unavailable,
-            SubmitError::ReplyDisconnected => ScrubFailure::Uncertain,
-        })?;
+        let _acknowledged = self
+            .send_driver(
+                DriverCommand::History(HistoryWrite::Scrub { result }),
+                Default::default(),
+            )
+            .map_err(|error| match error {
+                SubmitError::Disconnected => ScrubFailure::Unavailable,
+                SubmitError::ReplyDisconnected => ScrubFailure::Uncertain,
+            })?;
         receiver.recv().map_err(|_| ScrubFailure::Uncertain)?
     }
 
@@ -442,14 +638,21 @@ impl CommandSender {
         self.read(|reply| DriverRead::Snapshot { reply })
     }
 
+    pub fn add_to_queue(
+        &self,
+        requests: Vec<crfty_core::QueueAddRequest>,
+    ) -> Reply<crfty_core::QueueAddSummary> {
+        self.request(Command::Queue(crfty_core::QueueCommand::AddMany { requests }).into())
+    }
+
     pub(crate) fn enqueue_paths(
         &self,
         files: Vec<crate::scan::ScannedFile>,
         destination: Option<std::path::PathBuf>,
         operation: crfty_core::Operation,
         intent: crfty_core::AnalysisIntent,
-    ) -> Result<Reply, SubmitError> {
-        self.submit_write(CoreRequest::QueuePaths {
+    ) -> Reply<crfty_core::QueueAddSummary> {
+        self.request(CoreRequest::QueuePaths {
             files,
             destination,
             operation,
@@ -461,16 +664,43 @@ impl CommandSender {
         &self,
         request: crfty_core::AnalysisQueueRequest,
         registry: Arc<Mutex<crate::analysis::AnalysisGenerationRegistry>>,
-    ) -> Result<Reply, SubmitError> {
-        self.submit_write(CoreRequest::AnalysisQueue { request, registry })
+    ) -> Reply<crfty_core::AnalysisQueueSummary> {
+        self.request(CoreRequest::AnalysisQueue { request, registry })
     }
 
-    fn submit_write(&self, request: CoreRequest) -> Result<Reply, SubmitError> {
+    /// Enqueues Analysis rows whose native paths the caller already resolved.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn enqueue_analysis_files(
+        &self,
+        request: crfty_core::AnalysisQueueRequest,
+        files: Vec<crfty_core::AnalysisQueueFile>,
+    ) -> Reply<crfty_core::AnalysisQueueSummary> {
+        self.request(
+            Command::Analysis(crfty_core::AnalysisCommand::Enqueue { request, files }).into(),
+        )
+    }
+
+    /// The reducer answers each command with one fixed variant, so a reply
+    /// of another shape is a writer defect. Its effects may have committed,
+    /// which leaves the caller as uncertain as a lost commit.
+    fn request<S: Success>(&self, request: CoreRequest) -> Reply<S> {
+        S::from_reply(self.submit_write(request)?).map_err(|reply| {
+            tracing::error!(
+                ?reply,
+                "The writer answered a command with another command's reply"
+            );
+            CommandError::DurabilityUnknown {
+                reason: "The engine returned an unexpected reply".to_owned(),
+            }
+        })
+    }
+
+    fn submit_write(&self, request: CoreRequest) -> Reply<SuccessReply> {
         let Some(inspection) = resources::Inspection::for_request(&request) else {
             return self.send_driver(
                 DriverCommand::Batch(BatchCommand::Write(request)),
                 Default::default(),
-            );
+            )?;
         };
         // Two simultaneous reservations must not inspect the same old set
         // of paths. Only resource acquisitions serialize here. Cancellation,
@@ -480,7 +710,7 @@ impl CommandSender {
         self.send_driver(
             DriverCommand::Batch(BatchCommand::Write(request)),
             resources,
-        )
+        )?
     }
 
     fn read<T>(
@@ -488,7 +718,8 @@ impl CommandSender {
         request: impl FnOnce(mpsc::SyncSender<T>) -> DriverRead,
     ) -> Result<T, SubmitError> {
         let (reply, receiver) = mpsc::sync_channel(1);
-        self.send_driver(DriverCommand::Read(request(reply)), Default::default())?;
+        let _acknowledged =
+            self.send_driver(DriverCommand::Read(request(reply)), Default::default())?;
         receiver.recv().map_err(|_| SubmitError::ReplyDisconnected)
     }
 
@@ -496,7 +727,7 @@ impl CommandSender {
         &self,
         command: DriverCommand,
         resources: crfty_core::ResourceFacts,
-    ) -> Result<Reply, SubmitError> {
+    ) -> Result<Reply<SuccessReply>, SubmitError> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(COMMAND_REPLY_CHANNEL_CAPACITY);
         self.sender
             .send(Envelope {
@@ -662,9 +893,9 @@ impl DriverHandle {
 
     fn stop_and_join(&mut self) -> Result<(), EngineStartError> {
         if self.worker.is_some()
-            && let Err(error) = self
+            && let Err(CommandError::Submit(error)) = self
                 .commands
-                .submit(Command::System(SystemCommand::Shutdown))
+                .accept(Command::System(SystemCommand::Shutdown))
         {
             tracing::warn!(%error, "driver disconnected during shutdown");
         }
@@ -750,7 +981,7 @@ fn run_driver(
                 // Preceding privacy edits have already committed or rolled back.
                 Group::History { write, reply } => {
                     write.commit(&state, &mut persistence.store, degraded.is_some(), &events);
-                    if reply.send(Reply::Accepted).is_err() {
+                    if reply.send(Ok(SuccessReply::Accepted)).is_err() {
                         tracing::warn!("History write reply disconnected");
                     }
                     continue;
@@ -910,11 +1141,11 @@ fn notify_history_changed(events: &mpsc::Sender<DriverEvent>) {
 enum Group {
     Read {
         read: DriverRead,
-        reply: mpsc::SyncSender<Reply>,
+        reply: mpsc::SyncSender<Reply<SuccessReply>>,
     },
     History {
         write: HistoryWrite,
-        reply: mpsc::SyncSender<Reply>,
+        reply: mpsc::SyncSender<Reply<SuccessReply>>,
     },
     Batch(Vec<Envelope<BatchCommand>>),
 }
@@ -966,7 +1197,10 @@ struct BatchOutcome {
     publish_view_snapshot: bool,
 }
 
-type Decided = (mpsc::SyncSender<Reply>, Result<Routed, Rejection>);
+type Decided = (
+    mpsc::SyncSender<Reply<SuccessReply>>,
+    Result<Routed, Rejection>,
+);
 
 fn process_batch(
     state: &mut AppState,
@@ -1172,7 +1406,7 @@ fn emit_batch(
         }
         effects.extend(applied.supervisor);
         should_stop |= applied.stop_driver;
-        let _result = reply.send(applied.reply.into());
+        let _result = reply.send(Ok(applied.reply));
     }
     for effect in reconcile_effects(effects, state) {
         if effect_sink.send(effect).is_err() {
@@ -1186,14 +1420,16 @@ fn emit_batch(
 }
 
 fn emit_rejection(
-    reply: mpsc::SyncSender<Reply>,
+    reply: mpsc::SyncSender<Reply<SuccessReply>>,
     rejection: Rejection,
     events: &mpsc::Sender<DriverEvent>,
 ) {
     let _result = events.send(DriverEvent::Ephemeral(EphemeralDelta::CommandRejected {
         reason: rejection.reason.clone(),
     }));
-    let _result = reply.send(rejection.into());
+    let _result = reply.send(Err(CommandError::Rejected {
+        reason: rejection.reason,
+    }));
 }
 
 fn reconcile_effects(effects: Vec<SupervisorEffect>, state: &AppState) -> Vec<SupervisorEffect> {
@@ -1250,9 +1486,9 @@ fn fail_batch(applied_batch: Vec<Decided>, events: &mpsc::Sender<DriverEvent>, e
     for (reply, outcome) in applied_batch {
         match outcome {
             Ok(_) => {
-                let _result = reply.send(Reply::DurabilityUnknown {
+                let _result = reply.send(Err(CommandError::DurabilityUnknown {
                     reason: message.clone(),
-                });
+                }));
             }
             Err(rejection) => emit_rejection(reply, rejection, events),
         }
@@ -1292,10 +1528,45 @@ mod tests {
     use crfty_core::{
         AnalysisDelta, AnalysisIntent, AnalysisSnapshot, ClaimId, Command, ConfigDelta,
         DurableDelta, Effect, EphemeralDelta, ItemOutcome, JobPhase, JobProgress, Operation,
-        OutputTarget, OverwriteDecision, QueueAddRequest, QueueCommand, QueueItemId, Reply, RunId,
-        SessionCommand, SessionState, Settings, SettingsCommand, SuccessReply, SystemCommand,
-        Telemetry, ToolAvailability, ToolRevisions, UnixMillis, WorkerCommand, apply,
+        OutputTarget, OverwriteDecision, QueueAddRequest, QueueCommand, QueueItemId, RunId,
+        SessionCommand, SessionFinish, SessionState, Settings, SettingsCommand, SuccessReply,
+        SystemCommand, Telemetry, ToolAvailability, ToolRevisions, UnixMillis, WorkerCommand,
+        apply,
     };
+
+    #[test]
+    fn a_reply_yields_only_its_own_command_payload() {
+        use super::Success;
+
+        assert_eq!(<()>::from_reply(SuccessReply::Accepted), Ok(()));
+        let continued = SuccessReply::Finished(SessionFinish::Continue);
+        assert_eq!(<()>::from_reply(continued.clone()), Err(continued.clone()));
+        assert_eq!(
+            SessionFinish::from_reply(continued),
+            Ok(SessionFinish::Continue)
+        );
+        assert_eq!(
+            SessionFinish::from_reply(SuccessReply::Accepted),
+            Err(SuccessReply::Accepted)
+        );
+    }
+
+    #[test]
+    fn a_command_failure_reads_as_its_reason() {
+        let reason = || "the engine is shutting down".to_owned();
+        assert_eq!(
+            CommandError::Rejected { reason: reason() }.to_string(),
+            reason()
+        );
+        assert_eq!(
+            CommandError::DurabilityUnknown { reason: reason() }.to_string(),
+            reason()
+        );
+        assert_eq!(
+            CommandError::from(super::SubmitError::Disconnected).to_string(),
+            "driver command channel disconnected"
+        );
+    }
 
     fn add_command(input: &str) -> Command {
         Command::Queue(QueueCommand::AddMany {
@@ -1313,10 +1584,10 @@ mod tests {
     }
 
     use super::{
-        AppState, BatchCommand, BatchStore, CompactionOutcome, ConfigSink, CoreRequest,
-        DriverCommand, DriverEvent, DriverPersistence, Envelope, Group, SupervisorEffect,
-        compaction_wanted, emit_batch, maybe_compact, process_batch, reconcile_effects,
-        split_batches,
+        AppState, BatchCommand, BatchStore, CommandError, CompactionOutcome, ConfigSink,
+        CoreRequest, DriverCommand, DriverEvent, DriverPersistence, Envelope, Group,
+        SupervisorEffect, compaction_wanted, emit_batch, maybe_compact, process_batch,
+        reconcile_effects, split_batches,
     };
 
     impl From<Command> for BatchCommand {
@@ -1452,14 +1723,8 @@ mod tests {
                 final_telemetry: None,
             }),
         ] {
-            let reply = driver.commands.submit(command)?;
-            assert!(
-                !matches!(
-                    reply,
-                    Reply::Rejected { .. } | Reply::DurabilityUnknown { .. }
-                ),
-                "{reply:?}"
-            );
+            let reply = driver.commands.submit(command);
+            assert!(reply.is_ok(), "{reply:?}");
         }
         Ok(())
     }
@@ -1485,7 +1750,7 @@ mod tests {
                     .submit(Command::Settings(SettingsCommand::Set {
                         settings: settings.clone(),
                     }))?,
-                Reply::Accepted
+                SuccessReply::Accepted
             );
             fs::rename(&config, &saved)?;
             fs::create_dir(&config)?;
@@ -1493,8 +1758,8 @@ mod tests {
             assert!(matches!(
                 driver
                     .commands
-                    .submit(Command::Settings(SettingsCommand::Set { settings }))?,
-                Reply::Rejected { .. }
+                    .submit(Command::Settings(SettingsCommand::Set { settings })),
+                Err(CommandError::Rejected { .. })
             ));
             fs::remove_dir(&config)?;
             fs::rename(saved, &config)?;
@@ -1679,7 +1944,7 @@ mod tests {
         assert!(stopped);
         assert!(matches!(
             reply_rx.recv().expect("failure reply"),
-            Reply::DurabilityUnknown { .. }
+            Err(CommandError::DurabilityUnknown { .. })
         ));
         assert!(matches!(
             event_rx.recv().expect("fatal event"),
@@ -1725,7 +1990,7 @@ mod tests {
         ));
         assert!(matches!(
             reply_rx.recv().expect("reply"),
-            Reply::QueueAdded(_)
+            Ok(SuccessReply::QueueAdded(_))
         ));
         let observed: Vec<&'static str> = event_rx
             .try_iter()
@@ -1823,7 +2088,10 @@ mod tests {
             )
             .should_stop
         );
-        assert_eq!(reply_rx.recv().expect("terminal reply"), Reply::Accepted);
+        assert_eq!(
+            reply_rx.recv().expect("terminal reply"),
+            Ok(SuccessReply::Accepted)
+        );
         let observed: Vec<&'static str> = event_rx
             .try_iter()
             .map(|event| match event {
@@ -1921,17 +2189,17 @@ mod tests {
                     ),
                 }
             }
-            assert_eq!(capture_rx.recv()?, Reply::Accepted);
+            assert_eq!(capture_rx.recv()?, Ok(SuccessReply::Accepted));
             assert_eq!(captured_rx.recv()?, before);
             let expected = if persistence_fails { before } else { changed };
             assert_eq!(snapshot_rx.recv()?, expected);
-            assert_eq!(read_rx.recv()?, Reply::Accepted);
+            assert_eq!(read_rx.recv()?, Ok(SuccessReply::Accepted));
             assert_eq!(
                 add_rx.recv()?,
-                Reply::QueueAdded(crfty_core::QueueAddSummary {
+                Ok(SuccessReply::QueueAdded(crfty_core::QueueAddSummary {
                     added: 1,
                     skipped: Vec::new()
-                })
+                }))
             );
             assert_eq!(
                 state.durable.queue.first().map(|item| &item.output_target),
@@ -1939,7 +2207,7 @@ mod tests {
             );
             assert_eq!(state.durable.queue.first().map(|item| item.id.0), Some(1));
             assert_eq!(
-                matches!(settings_rx.recv()?, Reply::Rejected { .. }),
+                matches!(settings_rx.recv()?, Err(CommandError::Rejected { .. })),
                 persistence_fails
             );
         }
@@ -2161,9 +2429,9 @@ mod tests {
         for reply in [first_rx, last_rx] {
             assert_eq!(
                 reply.recv()?,
-                Reply::Rejected {
+                Err(CommandError::Rejected {
                     reason: reason.clone()
-                }
+                })
             );
         }
         assert_eq!(
@@ -2231,17 +2499,17 @@ mod tests {
         for reply in [first_rx, last_rx] {
             let reply = reply.recv()?;
             if persistence_fails {
-                assert!(matches!(reply, Reply::DurabilityUnknown { .. }));
+                assert!(matches!(reply, Err(CommandError::DurabilityUnknown { .. })));
             } else {
-                assert!(matches!(reply, Reply::QueueAdded(_)));
+                assert!(matches!(reply, Ok(SuccessReply::QueueAdded(_))));
             }
         }
         let reason = "queue item does not exist".to_owned();
         assert_eq!(
             rejected_rx.recv()?,
-            Reply::Rejected {
+            Err(CommandError::Rejected {
                 reason: reason.clone()
-            }
+            })
         );
         let events: Vec<_> = event_rx.try_iter().collect();
         assert_eq!(events.iter().filter(|event| matches!(event,
@@ -2257,10 +2525,16 @@ mod tests {
             .collect();
         if persistence_fails {
             assert_eq!(order, ["rejected", "fatal"]);
-            assert!(matches!(finish_rx.recv()?, Reply::DurabilityUnknown { .. }));
+            assert!(matches!(
+                finish_rx.recv()?,
+                Err(CommandError::DurabilityUnknown { .. })
+            ));
         } else {
             assert_eq!(order, ["durable", "rejected", "durable"]);
-            assert_eq!(finish_rx.recv()?, Reply::ContinueSession);
+            assert_eq!(
+                finish_rx.recv()?,
+                Ok(SuccessReply::Finished(SessionFinish::Continue))
+            );
             assert_eq!(effect_rx.try_recv()?, SupervisorEffect::QueueChanged);
         }
         assert!(effect_rx.try_recv().is_err());
@@ -2333,10 +2607,13 @@ mod tests {
         );
         assert_eq!(config.writes, vec![second.clone()]);
         assert_eq!(state.settings, second.clone());
-        assert_eq!(first_reply_rx.recv().expect("first reply"), Reply::Accepted);
+        assert_eq!(
+            first_reply_rx.recv().expect("first reply"),
+            Ok(SuccessReply::Accepted)
+        );
         assert_eq!(
             second_reply_rx.recv().expect("second reply"),
-            Reply::Accepted
+            Ok(SuccessReply::Accepted)
         );
         assert_eq!(
             event_rx.recv().expect("config event"),
@@ -2380,7 +2657,7 @@ mod tests {
         assert_eq!(state.settings, Settings::default());
         assert!(matches!(
             reply_rx.recv().expect("rejected reply"),
-            Reply::Rejected { .. }
+            Err(CommandError::Rejected { .. })
         ));
         assert!(matches!(
             event_rx.recv().expect("rejection event"),

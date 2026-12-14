@@ -5,9 +5,9 @@ use crate::test_support::{
 };
 use crate::{
     AnalysisIntent, AppState, ClaimId, Command, DecodeMode, ExecutionSettings, FailureFacts,
-    FailureKind, FileRecord, ItemOutcome, JobAction, Operation, PathHash, QualityTarget,
-    QueueAddRequest, QueueCommand, QueueItemId, RunId, SuccessReply, UnixMillis, WorkerCommand,
-    permitted_profiles, replay, select_job_action,
+    FailureKind, FileRecord, ItemOutcome, JobAction, Operation, PathHash, Preparation,
+    QualityTarget, QueueAddRequest, QueueCommand, QueueItemId, RunId, SuccessReply, UnixMillis,
+    WorkerCommand, permitted_profiles, replay, select_job_action,
 };
 
 #[test]
@@ -29,7 +29,10 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
             observation: Some(Box::new(moved_observation)),
         }),
     );
-    assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        prepared.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     let recorded = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
@@ -70,7 +73,7 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
             observation: Some(Box::new(media_observation("same-content"))),
         }),
     );
-    let SuccessReply::Claimed(Some(job)) = prepared.reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(Some(job))) = prepared.reply else {
         panic!("expected prepared reused job");
     };
     assert_eq!(
@@ -282,7 +285,7 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
             observation: Some(Box::new(media_observation("refresh-content"))),
         }),
     );
-    let SuccessReply::Claimed(Some(job)) = prepared.reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(Some(job))) = prepared.reply else {
         panic!("expected refreshed claim");
     };
     assert_eq!(job.spec.intent, AnalysisIntent::Refresh);
@@ -348,7 +351,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
             observation: Some(Box::new(media_observation("ladder-content"))),
         }),
     );
-    let SuccessReply::Claimed(Some(job)) = prepared.reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(Some(job))) = prepared.reply else {
         panic!("expected hardware-prepared claim");
     };
     assert_eq!(
