@@ -26,7 +26,9 @@ use super::{
     supervision::RunScope,
 };
 
-const REPORT_POLL: Duration = Duration::from_millis(20);
+/// How often the coordinator checks a remote slot for the worker's report and
+/// candidate upload progress.
+const WORKER_REPORT_POLL: Duration = Duration::from_millis(20);
 
 pub(super) fn process_remote(
     commands: &CommandSender,
@@ -294,7 +296,7 @@ impl RemoteRun<'_> {
             if let Some(report) = self.owner.take_report()? {
                 return Ok((report.outcome, previous.is_some()));
             }
-            thread::sleep(REPORT_POLL);
+            thread::sleep(WORKER_REPORT_POLL);
         }
     }
 

@@ -30,7 +30,9 @@ pub use lifecycle::{
     WorkerFailure, WorkerLifecycle, WorkerPhase, WorkerProgress, WorkerShutdown, WorkerSnapshot,
 };
 
-const POLL: Duration = Duration::from_millis(500);
+/// How often an idle, closing, waiting or settling worker asks the
+/// coordinator again.
+const COORDINATOR_POLL: Duration = Duration::from_millis(500);
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const LOST: &str = "Worker authorization lost. Check the server and tunnel.";
 const STORAGE: &str = "Check the worker scratch directory, available space and ownership.";
@@ -174,18 +176,18 @@ impl Worker {
                         ready = true;
                         continue;
                     }
-                    thread::sleep(POLL);
+                    thread::sleep(COORDINATOR_POLL);
                     continue;
                 }
                 Response::Closed => break,
                 Response::Closing => {
                     self.lifecycle.phase(WorkerPhase::Settling);
-                    thread::sleep(POLL);
+                    thread::sleep(COORDINATOR_POLL);
                     continue;
                 }
                 Response::Waiting { previous: last } if previous == Some(last) => {
                     self.lifecycle.phase(WorkerPhase::Waiting);
-                    thread::sleep(POLL);
+                    thread::sleep(COORDINATOR_POLL);
                     continue;
                 }
                 Response::Cancel { step }
@@ -311,7 +313,7 @@ impl Worker {
                 Response::Settlement(status @ (Settlement::Accepted | Settlement::Rejected)) => {
                     return Ok(status);
                 }
-                Response::Settlement(Settlement::Pending) => thread::sleep(POLL),
+                Response::Settlement(Settlement::Pending) => thread::sleep(COORDINATOR_POLL),
                 _ => break,
             }
         }
@@ -368,7 +370,7 @@ impl Worker {
                 return Err(error);
             }
             Ok(
-                if cancel.token().is_cancelled() && !matches!(result, Outcome::Encoded { .. }) {
+                if cancel.is_cancelled() && !matches!(result, Outcome::Encoded { .. }) {
                     Outcome::Cancelled
                 } else {
                     result
@@ -378,7 +380,7 @@ impl Worker {
     }
 
     fn authorized(&self, assignment: &Assignment, cancel: &Cancellation) -> Result<bool, String> {
-        if cancel.is_cancelled() || self.lifecycle.stop.token().is_cancelled() {
+        if cancel.is_cancelled() || self.lifecycle.stop.is_cancelled() {
             return Ok(false);
         }
         let sent = Instant::now();
@@ -398,7 +400,7 @@ impl Worker {
                 && profile == assignment.profile
                 && sent.elapsed() < self.lease =>
             {
-                Ok(!cancel.is_cancelled() && !self.lifecycle.stop.token().is_cancelled())
+                Ok(!cancel.is_cancelled() && !self.lifecycle.stop.is_cancelled())
             }
             Response::Cancel { step } if step == assignment.step => Ok(false),
             _ => Err(LOST.into()),
@@ -412,7 +414,7 @@ impl Worker {
         cancel: &Cancellation,
     ) -> Result<Outcome, String> {
         let step = assignment.step;
-        if cancel.is_cancelled() || self.lifecycle.stop.token().is_cancelled() {
+        if cancel.is_cancelled() || self.lifecycle.stop.is_cancelled() {
             return Ok(Outcome::Cancelled);
         }
         if workspace.is_none() {
@@ -428,7 +430,7 @@ impl Worker {
                 Ok(input) => *workspace = Some(input),
                 Err(error) => {
                     tracing::warn!(%error, "Input transfer failed");
-                    if !cancel.is_cancelled() && !self.lifecycle.stop.token().is_cancelled() {
+                    if !cancel.is_cancelled() && !self.lifecycle.stop.is_cancelled() {
                         self.lifecycle.failure(&error);
                     }
                     return Ok(Outcome::Failed);
@@ -472,7 +474,7 @@ impl Worker {
                 &transfer,
             ) {
                 tracing::warn!(%error, "Checking candidate settlement after upload failure");
-                if !cancel.is_cancelled() && !self.lifecycle.stop.token().is_cancelled() {
+                if !cancel.is_cancelled() && !self.lifecycle.stop.is_cancelled() {
                     self.lifecycle.unconfirmed_upload(error);
                 }
             }

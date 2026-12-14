@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -119,7 +119,7 @@ impl WorkerLifecycle {
     pub fn snapshot(&self) -> WorkerSnapshot {
         let state = self.lock();
         let mut snapshot = state.snapshot.clone();
-        if self.stop.token().is_cancelled() {
+        if self.stop.is_cancelled() {
             snapshot.shutdown = WorkerShutdown::Stop;
         }
         snapshot.progress = state.progress();
@@ -127,7 +127,7 @@ impl WorkerLifecycle {
     }
 
     pub(super) fn shutdown(&self) -> WorkerShutdown {
-        if self.stop.token().is_cancelled() {
+        if self.stop.is_cancelled() {
             WorkerShutdown::Stop
         } else {
             self.lock().snapshot.shutdown
@@ -212,7 +212,7 @@ impl WorkerLifecycle {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crfty_engine::sync::lock(&self.state)
     }
 }
 

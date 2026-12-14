@@ -106,13 +106,7 @@ pub(super) fn run_session(
     // Snapshot the slot once: every claim in this session executes with the
     // same binaries and revisions. A rediscovery mid-session only affects
     // the next session.
-    let located = {
-        let slot = match tools_slot.lock() {
-            Ok(slot) => slot,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        slot.clone()
-    };
+    let located = crate::sync::lock(tools_slot).clone();
     let Some(located) = located else {
         // Unreachable past the reducer's session-start gate; finish the
         // session gracefully rather than reporting a worker crash.

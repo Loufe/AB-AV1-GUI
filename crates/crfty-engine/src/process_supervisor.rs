@@ -20,7 +20,9 @@ use crate::{
     redaction::KnownPaths,
 };
 
-const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// How often the supervisor checks the leader's exit status, cancellation
+/// and the deadline.
+const EXIT_STATUS_POLL: Duration = Duration::from_millis(20);
 const READ_BUFFER_BYTES: usize = 8 * 1024;
 
 /// Resource limits applied while supervising one process invocation.
@@ -297,7 +299,7 @@ pub(crate) fn run_streaming(
             {
                 break ProcessTerminal::TimedOut;
             }
-            thread::sleep(STATUS_POLL_INTERVAL);
+            thread::sleep(EXIT_STATUS_POLL);
         };
         // Leader exit fixes the result, but descendants may still own pipes.
         // Settle the group before joining either reader.
@@ -575,7 +577,7 @@ mod tests {
             |_| Ok(()),
             cancellation.clone(),
         );
-        assert!(cancellation.token().is_cancelled());
+        assert!(cancellation.is_cancelled());
         assert_eq!(result.output.as_bytes(), b"abc");
         assert_eq!(result.output.total_bytes(), 3);
         assert!(matches!(
@@ -593,7 +595,7 @@ mod tests {
             KnownPaths::default(),
             cancellation.clone(),
         );
-        assert!(cancellation.token().is_cancelled());
+        assert!(cancellation.is_cancelled());
         assert!(
             matches!(result.failure, Some(failure) if failure.stage == ProcessFailureStage::ReadStderr)
         );

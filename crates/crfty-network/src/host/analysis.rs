@@ -14,7 +14,7 @@ use crate::wire::{AddSummary, AnalysisPage, FileRef, PAGE_SIZE, Response, Select
 
 impl Host {
     pub(super) fn discover(&self, source: &FileRef) -> Response {
-        let Ok(browser) = self.browser.try_lock() else {
+        let Some(browser) = crfty_engine::sync::try_lock(&self.browser) else {
             return Response::Rejected;
         };
         let source = match browser.resolve(source, LibraryRole::Input) {
@@ -73,7 +73,7 @@ impl Host {
         else {
             return Response::Rejected;
         };
-        let Ok(browser) = self.browser.try_lock() else {
+        let Some(browser) = crfty_engine::sync::try_lock(&self.browser) else {
             return Response::Rejected;
         };
         let destination = match destination

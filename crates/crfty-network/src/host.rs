@@ -31,7 +31,9 @@ use crate::{
 
 const PENDING_REQUEST_CAPACITY: usize = 16;
 const EVENT_BATCH: usize = 256;
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// How often the host drains engine events while it waits for a call or for
+/// the snapshot a command reply requested.
+const ENGINE_EVENT_POLL: Duration = Duration::from_millis(20);
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(1);
 
 fn random_key() -> Result<String, String> {
@@ -126,7 +128,7 @@ impl Host {
                 directory,
                 offset,
             } => {
-                let Ok(mut browser) = self.browser.try_lock() else {
+                let Some(mut browser) = crfty_engine::sync::try_lock(&self.browser) else {
                     return Response::Rejected;
                 };
                 browser
@@ -242,7 +244,7 @@ fn serve(
         if model.health == Health::Unavailable {
             return Err("Server lost the engine connection".to_owned());
         }
-        match calls.recv_timeout(POLL_INTERVAL) {
+        match calls.recv_timeout(ENGINE_EVENT_POLL) {
             Ok(call) => {
                 model.pump(&mut connection);
                 let response = match call.request {
@@ -471,7 +473,7 @@ impl ReadModel {
             if self.health != Health::Reconnecting || Instant::now() >= deadline {
                 return;
             }
-            thread::sleep(POLL_INTERVAL);
+            thread::sleep(ENGINE_EVENT_POLL);
         }
     }
 
@@ -551,6 +553,9 @@ mod tests {
 
     use super::*;
     use crate::wire::{Activity, Status};
+
+    /// How often a test checks whether the host reached the state it awaits.
+    const HOST_STATE_POLL: Duration = Duration::from_millis(20);
 
     #[test]
     fn projection_bounds_pages_and_drops_paths_and_engine_diagnostics()
@@ -699,7 +704,7 @@ mod tests {
         owner.shutdown()?;
         let deadline = Instant::now() + Duration::from_secs(5);
         while !host.is_finished() && Instant::now() < deadline {
-            thread::sleep(POLL_INTERVAL);
+            thread::sleep(HOST_STATE_POLL);
         }
         assert!(host.is_finished());
         assert!(host.shutdown().is_err());
@@ -731,7 +736,7 @@ mod tests {
             page.health == Health::Ready && page.pending == 1
         })?;
         {
-            let _busy = host.browser.lock().map_err(|_| "browser poisoned")?;
+            let _busy = crfty_engine::sync::lock(&host.browser);
             assert!(matches!(
                 host.handle(Request::View { offset: 0 }),
                 Response::View(_)
@@ -811,7 +816,7 @@ mod tests {
             {
                 return Ok(page);
             }
-            thread::sleep(POLL_INTERVAL);
+            thread::sleep(HOST_STATE_POLL);
         }
         Err("Server queue view did not settle".to_owned())
     }

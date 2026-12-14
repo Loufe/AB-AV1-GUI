@@ -29,11 +29,21 @@ pub(super) struct ActiveCancellation {
 
 #[derive(Default)]
 struct CancellationState {
-    force_stopping: bool,
-    draining: bool,
+    stop: Stop,
     active: BTreeMap<RunId, ActiveRun>,
     events: Option<mpsc::Sender<Event>>,
     probe: Option<CancellationSource>,
+}
+
+/// Each stop only escalates until the next session resets it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Stop {
+    #[default]
+    Running,
+    /// Admission probes are cancelled; assigned runs continue.
+    Draining,
+    /// Every run, admission probe and later registration is cancelled.
+    Forced,
 }
 
 struct ActiveRun {
@@ -72,7 +82,7 @@ impl ActiveCancellation {
     pub(super) fn begin_run(&self, run_id: RunId) -> RunScope<'_> {
         let probes = CancellationSource::new();
         let mut state = self.lock();
-        if state.force_stopping {
+        if state.stop == Stop::Forced {
             probes.cancel();
         }
         state.active.insert(
@@ -96,7 +106,7 @@ impl ActiveCancellation {
     fn set_adapter(&self, run_id: RunId, handle: Option<CancellationSource>) {
         if let Some(run) = self.lock().active.get_mut(&run_id) {
             run.adapter = handle;
-            if run.probes.token().is_cancelled()
+            if run.probes.is_cancelled()
                 && let Some(adapter) = &run.adapter
             {
                 adapter.cancel();
@@ -112,7 +122,7 @@ impl ActiveCancellation {
     ) -> ProbeRegistration<'_> {
         let mut state = self.lock();
         state.probe = Some(cancellation.clone());
-        if state.force_stopping || state.draining {
+        if state.stop != Stop::Running {
             cancellation.cancel();
         }
         ProbeRegistration { cancellation: self }
@@ -130,13 +140,14 @@ impl ActiveCancellation {
     }
 
     pub(super) fn stopping(&self) -> bool {
-        let state = self.lock();
-        state.draining || state.force_stopping
+        self.lock().stop != Stop::Running
     }
 
     fn drain(&self) {
         let mut state = self.lock();
-        state.draining = true;
+        if state.stop == Stop::Running {
+            state.stop = Stop::Draining;
+        }
         if let Some(probe) = &state.probe {
             probe.cancel();
         }
@@ -146,7 +157,7 @@ impl ActiveCancellation {
 
     pub(super) fn force(&self) {
         let mut state = self.lock();
-        state.force_stopping = true;
+        state.stop = Stop::Forced;
         for run in state.active.values() {
             run.cancel();
         }
@@ -159,10 +170,7 @@ impl ActiveCancellation {
     }
 
     fn lock(&self) -> MutexGuard<'_, CancellationState> {
-        match self.state.lock() {
-            Ok(state) => state,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        crate::sync::lock(&self.state)
     }
 }
 
@@ -328,13 +336,7 @@ pub(super) fn supervise(
                 let (availability, ffprobe) =
                     discovery::discover_with_probe(environment, &configured);
                 recovery.ffprobe = ffprobe;
-                {
-                    let mut slot = match tools_slot.lock() {
-                        Ok(slot) => slot,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    *slot = located_tools(&availability);
-                }
+                *crate::sync::lock(&tools_slot) = located_tools(&availability);
                 match commands.submit(Command::System(SystemCommand::ToolsDiscovered {
                     availability,
                 })) {
@@ -377,16 +379,16 @@ mod tests {
         let probe = CancellationSource::new();
         let registration = cancellation.register_probe(&probe);
         cancellation.force();
-        assert!(probe.token().is_cancelled());
+        assert!(probe.is_cancelled());
         drop(registration);
         let late = CancellationSource::new();
         let late_registration = cancellation.register_probe(&late);
-        assert!(late.token().is_cancelled());
+        assert!(late.is_cancelled());
         drop(late_registration);
         cancellation.reset();
         let fresh = CancellationSource::new();
         let _fresh_registration = cancellation.register_probe(&fresh);
-        assert!(!fresh.token().is_cancelled());
+        assert!(!fresh.is_cancelled());
     }
 
     #[test]
@@ -430,12 +432,12 @@ mod tests {
         cancellation.cancel_run(other.id());
         let late = CancellationSource::new();
         let _late_registration = other.register_adapter(late.clone());
-        assert!(late.token().is_cancelled());
+        assert!(late.is_cancelled());
         assert!(!cancellation.begin_run(RunId(10)).probes().is_cancelled());
         let source = CancellationSource::new();
         let _registration = run.register_adapter(source.clone());
         assert!(!run.probes().is_cancelled());
-        assert!(!source.token().is_cancelled());
+        assert!(!source.is_cancelled());
     }
 
     #[test]
@@ -445,15 +447,24 @@ mod tests {
         let probe = CancellationSource::new();
         let guard = cancellation.register_probe(&probe);
         cancellation.drain();
-        assert!(probe.token().is_cancelled());
+        assert!(probe.is_cancelled());
         drop(guard);
         let later = CancellationSource::new();
         let _guard = cancellation.register_probe(&later);
-        assert!(later.token().is_cancelled());
+        assert!(later.is_cancelled());
         let source = CancellationSource::new();
         let _adapter = run.register_adapter(source.clone());
         assert!(!run.probes().is_cancelled());
-        assert!(!source.token().is_cancelled());
+        assert!(!source.is_cancelled());
+    }
+
+    #[test]
+    fn a_drain_after_force_stop_keeps_later_runs_cancelled() {
+        let cancellation = ActiveCancellation::new();
+        cancellation.force();
+        cancellation.drain();
+        assert!(cancellation.stopping());
+        assert!(cancellation.begin_run(RunId(2)).probes().is_cancelled());
     }
 
     #[test]

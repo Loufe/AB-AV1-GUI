@@ -2,8 +2,6 @@
 //! An error is never a report. The coordinator must keep its source hold when
 //! the worker cannot confirm that every process has stopped.
 
-use std::time::Duration;
-
 use crfty_core::{AnalysisProfile, QualityMetric, WorkerArchitecture, WorkerOs, WorkerPlatform};
 
 use super::{Capabilities, Operation, Outcome};
@@ -26,8 +24,6 @@ pub enum AttemptProgress<'a> {
     Search(&'a SearchTelemetry),
     Encode(&'a EncodeTelemetry),
 }
-
-const CANCEL_POLL: Duration = Duration::from_millis(20);
 
 pub fn capabilities(tools: &MediaTools, cancel: &Cancellation) -> Result<Capabilities, String> {
     let platform = WorkerPlatform {
@@ -170,7 +166,7 @@ fn settle<T: Send + 'static, P: Clone + PartialEq + Send + 'static>(
     };
     let mut observed = None;
     let report = job
-        .follow(CANCEL_POLL, Some(cancel), |update| {
+        .follow(Some(cancel), |update| {
             progress(update);
             observed = Some(update.clone());
         })
@@ -194,6 +190,8 @@ fn settle<T: Send + 'static, P: Clone + PartialEq + Send + 'static>(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::{
         ab_av1::{JobFailureKind, ProcessFailureKind},

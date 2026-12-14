@@ -389,12 +389,8 @@ impl EngineConnection {
     /// Replace a disconnected UI stream at a committed driver boundary.
     /// Contention on the subscriber or command queue returns false for a later frame.
     pub fn reconnect_events(&mut self) -> Result<bool, crate::driver::SubmitError> {
-        use std::sync::TryLockError;
-
-        let mut pending = match self.reconnect.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::WouldBlock) => return Ok(false),
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        let Some(mut pending) = crate::sync::try_lock(&self.reconnect) else {
+            return Ok(false);
         };
         if pending.is_some() {
             return Ok(false);
@@ -805,10 +801,7 @@ impl Drop for RuntimeWorkers {
 fn take_subscriber(
     pending: &Mutex<Option<mpsc::SyncSender<DriverEvent>>>,
 ) -> Option<mpsc::SyncSender<DriverEvent>> {
-    pending
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
+    crate::sync::lock(pending).take()
 }
 
 fn forward_events(
@@ -954,9 +947,7 @@ mod tests {
         let (owner, mut connection) = EngineRuntime::start(config)?.into_parts();
         let pending = Arc::clone(&connection.reconnect);
         let busy = thread::scope(|scope| {
-            let guard = pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = crate::sync::lock(&pending);
             let (answered, response) = mpsc::channel();
             let connection = &mut connection;
             scope.spawn(move || answered.send(connection.reconnect_events()));

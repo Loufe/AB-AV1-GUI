@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     io,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
 };
 
@@ -12,6 +12,7 @@ use crfty_core::{Reply, SkipReason};
 use crfty_engine::{
     coordinator::UserCommandSender,
     libraries::{LibraryEntry, LibraryRole},
+    sync::{lock, try_lock},
 };
 
 use super::{Control, Host, call};
@@ -157,14 +158,10 @@ fn settle(thread: Option<JoinHandle<()>>) {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Host {
     pub(super) fn add(&self, source: &FileRef, destination: &FileRef) -> Response {
         let (source, destination) = {
-            let Ok(browser) = self.browser.try_lock() else {
+            let Some(browser) = try_lock(&self.browser) else {
                 return Response::Rejected;
             };
             match (

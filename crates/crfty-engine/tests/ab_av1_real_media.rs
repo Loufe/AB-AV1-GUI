@@ -644,7 +644,5 @@ fn unique_suffix() -> u128 {
 }
 
 fn lock_real_media_tests() -> MutexGuard<'static, ()> {
-    REAL_MEDIA_TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crfty_engine::sync::lock(&REAL_MEDIA_TEST_LOCK)
 }

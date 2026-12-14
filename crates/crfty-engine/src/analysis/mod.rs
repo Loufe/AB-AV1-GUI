@@ -11,11 +11,7 @@ mod runtime;
 pub(crate) use self::runtime::AnalysisGenerationRegistry;
 pub(crate) use self::runtime::AnalysisRuntime;
 
-use std::{
-    fmt,
-    path::PathBuf,
-    sync::{Condvar, Mutex, MutexGuard},
-};
+use std::{fmt, path::PathBuf};
 
 use crfty_core::DiscoveredKind;
 
@@ -63,20 +59,6 @@ pub(crate) struct AnalysisNativeRow {
     pub(crate) path: PathBuf,
     pub(crate) source_root: PathBuf,
     pub(crate) kind: DiscoveredKind,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-fn wait<'a, T>(condvar: &Condvar, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
-    match condvar.wait(guard) {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
 }
 
 /// Fixture helpers shared by the discovery and runtime test modules.
