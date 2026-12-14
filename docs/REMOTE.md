@@ -60,6 +60,8 @@ Select **Add from server…** and open an input library. Select a video or open 
 
 The browser and add summary report [unavailable entries](LIBRARIES.md#choose-what-to-queue). Analysis counts these separately from folders it could not open. You can still work with the files that the server found.
 
+The server accepts the selection at once and reads the folder in the background, so a large library on slow storage does not time out. The queue shows **Adding the selection on the server…** until it finishes. Then a notice reports how many videos it added and skipped, or why the add failed. The server handles one add at a time. If the server restarts during an add, check the queue before adding again.
+
 The desktop needs no mounted share. If the server restarts or a selection expires, open the library again. Check the queue before repeating an action after a lost connection.
 
 Select **Start queue** to begin. **Stop after assigned jobs** finishes all assigned conversions and leaves the rest queued. Select an active row and choose **Cancel this file…** to stop just that run. An upload that the server has already accepted proceeds through verification and publication. Closing the window leaves the service running. Reopen the same connection to see the latest progress.
@@ -70,7 +72,7 @@ Select **Start queue** to begin. **Stop after assigned jobs** finishes all assig
 2. Use **Scan** to inspect media on the server. Select individual files on the current page or apply an action to all files. Filtering changes which rows you see on this page. An all-files action includes other pages and hidden rows.
 3. Use **Analyze** to queue a quality search. Start the queue and return to Analysis to review predictions. Use **Convert** to choose a writable output folder and queue conversion. The server checks whether it can reuse the earlier search.
 4. In **Queue**, select a row to move it, change its operation, remove it or retry it when available. Conversion needs an approved output folder. If a job only has an analysis request, return to Analysis and choose **Convert** to set the destination.
-5. Open **History** to filter, page through and inspect terminal observations. **Statistics** summarizes the server’s records. Reconnecting reads current state from the server. Choose the folder again if the server restarted.
+5. Open **History** to filter, page through and inspect terminal observations. The search field stops at several hundred characters, the most that one request can carry. **Statistics** summarizes the server’s records. Reconnecting reads current state from the server. Choose the folder again if the server restarted.
 
 The connected **Settings** view changes scan extensions, hardware decoding and privacy on the server. Configure library roots and media tool locations on the host. Theme and spacing affect the desktop. The controller has no local library, file reveal, or History import.
 
@@ -116,4 +118,5 @@ Remote workers write to separate output folders. Keep input and output roots sep
 - `CRFTY_PROFILE_DIR` overrides the profile root on either host. Give it an absolute directory containing `server.json` on the VM or `connections/home.json` on the desktop. Linux requires private profile files with mode 600 or 400. Restrict the Windows directory to your account.
 - Profile names can contain up to 64 ASCII letters, digits, underscores and hyphens. Avoid Windows device names. A profile contains only a numeric `port` from 1 through 65535 and a `token` of 64 hexadecimal characters. If the local port is busy, change the first port in the tunnel command and the desktop profile together.
 - The token authenticates controller requests. SSH encrypts the traffic between machines. CRFty binds and connects only on IPv4 loopback. Keep both endpoints on trusted hosts. To rotate a token, stop the service, replace both profiles with a fresh pair and restart both programs.
+- The server declines a request that exceeds its size limit, and the desktop reports it as a declined action rather than a connection or version problem.
 - If the link drops during an action, the host may have accepted it. The controller refreshes the view before enabling another action. It follows the [HTTP retry rules](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2) and never repeats an add, start or stop request automatically.
