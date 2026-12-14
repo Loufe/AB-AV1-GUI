@@ -466,6 +466,13 @@ impl DriverHandle {
         if let Some(directory) = log_directory {
             crate::logging::init(directory, &loaded.settings);
         }
+        if let Some(quarantine) = &loaded.quarantined {
+            tracing::warn!(
+                reason = %quarantine.reason,
+                moved_to = %quarantine.path.file_name().unwrap_or_default().to_string_lossy(),
+                "settings file was invalid and was set aside; starting with defaults"
+            );
+        }
         let mut store =
             HistoryStore::open_locked(data_dir, Arc::clone(&lock)).map_err(|error| {
                 DriverStartError::Failed(format!("failed to open CRFty data: {error}"))
@@ -598,6 +605,7 @@ fn run_driver(
         let _result = events.send(DriverEvent::AbnormalShutdown);
     }
     let mut compaction_backoff: u32 = 0;
+    let mut compaction_not_due_at = None;
     let mut clean_shutdown = false;
     'running: loop {
         let first = match receiver.recv_timeout(DRIVER_TICK) {
@@ -607,7 +615,12 @@ fn run_driver(
                 if compaction_backoff > 0 {
                     compaction_backoff = compaction_backoff.saturating_sub(1);
                 } else {
-                    match maybe_compact(&state, &mut persistence, degraded.is_some()) {
+                    match maybe_compact(
+                        &state,
+                        &mut persistence,
+                        degraded.is_some(),
+                        &mut compaction_not_due_at,
+                    ) {
                         CompactionOutcome::Compacted | CompactionOutcome::Skipped => {}
                         CompactionOutcome::Failed => compaction_backoff = COMPACTION_RETRY_TICKS,
                     }
@@ -687,36 +700,50 @@ enum CompactionOutcome {
     Failed,
 }
 
+/// Applies the size policy at `journal_bytes`. `not_due_at` holds the log
+/// size at which the policy last declined: durable state changes only by
+/// appending to that log, so an unchanged size means an unchanged verdict and
+/// the live state, whose measurement serializes all of it, is not measured
+/// again until the log grows.
+fn compaction_wanted<E>(
+    journal_bytes: u64,
+    not_due_at: &mut Option<u64>,
+    live_bytes: impl FnOnce() -> Result<u64, E>,
+) -> Result<bool, E> {
+    if journal_bytes < COMPACTION_IDLE_MIN_JOURNAL_BYTES || *not_due_at == Some(journal_bytes) {
+        return Ok(false);
+    }
+    let due = compaction_due(journal_bytes, live_bytes()?);
+    *not_due_at = (!due).then_some(journal_bytes);
+    Ok(due)
+}
+
 fn maybe_compact(
     state: &AppState,
     persistence: &mut DriverPersistence,
     degraded: bool,
+    not_due_at: &mut Option<u64>,
 ) -> CompactionOutcome {
     if degraded || !compaction_quiescent(state) {
         return CompactionOutcome::Skipped;
     }
-    {
-        let journal_bytes = match persistence.store.operational_tail_bytes() {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                tracing::warn!(%error, "could not measure the operational log");
-                return CompactionOutcome::Failed;
-            }
-        };
-        // Floor check first: measuring live state serializes all of it, which
-        // is not free on every idle tick.
-        if journal_bytes < COMPACTION_IDLE_MIN_JOURNAL_BYTES {
-            return CompactionOutcome::Skipped;
+    let journal_bytes = match persistence.store.operational_tail_bytes() {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(%error, "could not measure the operational log");
+            return CompactionOutcome::Failed;
         }
-        let live_bytes = match serde_json::to_vec(&state.durable) {
-            Ok(encoded) => u64::try_from(encoded.len()).unwrap_or(u64::MAX),
-            Err(error) => {
-                tracing::warn!("skipping compaction; failed to measure live state: {error}");
-                return CompactionOutcome::Failed;
-            }
-        };
-        if !compaction_due(journal_bytes, live_bytes) {
-            return CompactionOutcome::Skipped;
+    };
+    let wanted = compaction_wanted(journal_bytes, not_due_at, || {
+        serde_json::to_vec(&state.durable)
+            .map(|encoded| u64::try_from(encoded.len()).unwrap_or(u64::MAX))
+    });
+    match wanted {
+        Ok(true) => {}
+        Ok(false) => return CompactionOutcome::Skipped,
+        Err(error) => {
+            tracing::warn!("skipping compaction; failed to measure live state: {error}");
+            return CompactionOutcome::Failed;
         }
     }
     match persistence
@@ -1206,7 +1233,8 @@ mod tests {
 
     use super::{
         AppState, BatchStore, CompactionOutcome, ConfigSink, DriverEvent, DriverPersistence,
-        Envelope, emit_batch, maybe_compact, process_batch, reconcile_effects, split_batches,
+        Envelope, compaction_wanted, emit_batch, maybe_compact, process_batch, reconcile_effects,
+        split_batches,
     };
     use crate::{
         config::ConfigStore,
@@ -2325,17 +2353,17 @@ mod tests {
         };
 
         assert_eq!(
-            maybe_compact(&state, &mut persistence, true),
+            maybe_compact(&state, &mut persistence, true, &mut None),
             CompactionOutcome::Skipped
         );
         state.session = SessionState::Running;
         assert_eq!(
-            maybe_compact(&state, &mut persistence, false),
+            maybe_compact(&state, &mut persistence, false, &mut None),
             CompactionOutcome::Skipped
         );
         state.session = SessionState::Idle;
         assert_eq!(
-            maybe_compact(&state, &mut persistence, false),
+            maybe_compact(&state, &mut persistence, false, &mut None),
             CompactionOutcome::Skipped
         );
         persistence
@@ -2364,6 +2392,28 @@ mod tests {
         assert_eq!(replayed.next_sequence.0, 2);
         assert!(replayed.delta_bytes > 0);
         assert!(replayed.delta_bytes < replayed.valid_prefix_len);
+    }
+
+    #[test]
+    fn idle_compaction_measures_live_state_once_per_log_size() {
+        let floor = crfty_core::COMPACTION_IDLE_MIN_JOURNAL_BYTES;
+        let mut not_due_at = None;
+        let mut measurements = 0_u32;
+        let mut wanted = |journal_bytes, not_due_at: &mut Option<u64>, live_bytes| {
+            compaction_wanted(journal_bytes, not_due_at, || {
+                measurements += 1;
+                Ok::<_, std::convert::Infallible>(live_bytes)
+            })
+        };
+
+        assert_eq!(wanted(floor - 1, &mut not_due_at, 0), Ok(false));
+        assert_eq!(wanted(floor, &mut not_due_at, floor), Ok(false));
+        assert_eq!(not_due_at, Some(floor));
+        assert_eq!(wanted(floor, &mut not_due_at, 0), Ok(false));
+        assert_eq!(wanted(floor + 1, &mut not_due_at, floor), Ok(false));
+        assert_eq!(wanted(floor + 2, &mut not_due_at, 0), Ok(true));
+        assert_eq!(not_due_at, None);
+        assert_eq!(measurements, 3);
     }
 
     #[test]
