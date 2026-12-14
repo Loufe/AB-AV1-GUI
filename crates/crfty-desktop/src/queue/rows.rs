@@ -39,7 +39,8 @@ struct Row<'a> {
 impl Row<'_> {
     fn output(&self) -> Option<String> {
         let item = self.local?;
-        (item.operation == Operation::Convert).then(|| output(&item.output_target))
+        (item.parameters.operation == Operation::Convert)
+            .then(|| output(&item.parameters.output_target))
     }
 
     fn label(&self) -> &'static str {

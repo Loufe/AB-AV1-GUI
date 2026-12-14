@@ -60,10 +60,12 @@ fn start_session(commands: &CommandSender) -> TestResult<()> {
         path_hash: None,
         identity: None,
         timestamp_reliability: TimestampReliability::Unknown,
-        operation: Operation::Analyze,
-        intent: AnalysisIntent::Refresh,
-        output_target: OutputTarget::Replace,
-        overwrite: OverwriteDecision::FollowSettings,
+        parameters: crfty_core::JobParameters {
+            operation: Operation::Analyze,
+            intent: AnalysisIntent::Refresh,
+            output_target: OutputTarget::Replace,
+            overwrite: OverwriteDecision::FollowSettings,
+        },
     });
     assert_eq!(commands.add_to_queue(requests.into())?.added, 2);
     let tool = |path: &str| LocatedTool {

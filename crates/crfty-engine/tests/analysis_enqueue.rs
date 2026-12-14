@@ -172,11 +172,11 @@ fn captured_native_paths_committed_settings_and_concurrent_ids_survive_restart()
             engine.events.recv_timeout(Duration::from_secs(5))?
         {
             for item in items {
-                if item.operation == Operation::Analyze {
+                if item.parameters.operation == Operation::Analyze {
                     assert!(item.input.starts_with(&media));
                 }
                 assert_eq!(
-                    item.output_target,
+                    item.parameters.output_target,
                     OutputTarget::Suffix {
                         suffix: "_current".to_owned()
                     }

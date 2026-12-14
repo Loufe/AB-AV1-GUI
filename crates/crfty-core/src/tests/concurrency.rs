@@ -8,11 +8,11 @@ use crate::test_support::{
 use crate::{
     AnalysisIntent, AppState, ClaimId, Command, DecodeMode, DurableDelta, Effect, ExecutionSlotId,
     FailureFacts, FailureKind, ItemOutcome, JobPhase, JobProgress, JournalSequence,
-    MediaObservation, Operation, OutputDelta, OutputState, OutputTarget, PathHash, Preparation,
-    ProbeFailure, QueueAddRequest, QueueCommand, QueueItemId, Replacement, ReservedJob, RunId,
-    SessionAggregates, SessionCommand, SessionFinish, SessionState, SuccessReply, SystemCommand,
-    Telemetry, ToolCapability, ToolRevisions, ToolVerification, UnixMillis, VideoCodec,
-    WorkerCommand, apply_durable_transition, encode_snapshot, replay,
+    MediaObservation, Operation, OutputDelta, OutputState, OutputTarget, OverwriteDecision,
+    PathHash, Preparation, ProbeFailure, QueueAddRequest, QueueCommand, QueueItemId, Replacement,
+    ReservedJob, RunId, SessionAggregates, SessionCommand, SessionFinish, SessionState,
+    SuccessReply, SystemCommand, Telemetry, ToolCapability, ToolRevisions, ToolVerification,
+    UnixMillis, VideoCodec, WorkerCommand, apply_durable_transition, encode_snapshot, replay,
 };
 
 fn reserve(state: &mut AppState) -> Box<ReservedJob> {
@@ -36,7 +36,7 @@ fn prepare(job: &ReservedJob, slot: u64, observation: Option<MediaObservation>) 
 fn reserve_second() -> (AppState, Box<ReservedJob>) {
     let mut state = active_state();
     let mut request = add_request("other.mkv");
-    request.intent = AnalysisIntent::Refresh;
+    request.parameters.intent = AnalysisIntent::Refresh;
     apply_ok(
         &mut state,
         Command::Queue(QueueCommand::AddMany {
@@ -123,7 +123,7 @@ fn waiting_reservation_applies_its_own_reuse_policy_after_settlement() {
     for intent in [AnalysisIntent::Refresh, AnalysisIntent::ReuseIfFresh] {
         let mut state = active_state();
         let mut copy = add_request("copy.mkv");
-        copy.intent = intent;
+        copy.parameters.intent = intent;
         apply_ok(
             &mut state,
             Command::Queue(QueueCommand::AddMany {
@@ -359,6 +359,70 @@ fn replay_checks_assignment_exclusivity_and_retains_older_active_ids()
 }
 
 #[test]
+fn durable_reservations_and_preparations_preserve_the_queue_overwrite_policy()
+-> Result<(), &'static str> {
+    let mut state = AppState::default();
+    state.settings.output.overwrite_existing = true;
+    let mut request = add_request("keep-output.mkv");
+    request.parameters.overwrite = OverwriteDecision::Deny;
+    apply_ok(
+        &mut state,
+        Command::Queue(QueueCommand::AddMany {
+            requests: vec![request],
+        }),
+    );
+    start_session(&mut state);
+
+    let mut pending = state.durable.clone();
+    let job = reserve(&mut state);
+    assert_eq!(job.parameters.overwrite, OverwriteDecision::Deny);
+    let mut tampered = job.clone();
+    tampered.parameters.overwrite = OverwriteDecision::FollowSettings;
+    assert_eq!(
+        apply_durable_transition(
+            &mut pending,
+            &DurableDelta::ItemReserved { job: tampered },
+            true,
+        ),
+        Err("reservation does not match an available queue item")
+    );
+
+    let mut reserved = state.durable.clone();
+    let Some(DurableDelta::ItemPrepared {
+        mut spec,
+        observation,
+    }) = apply_ok(&mut state, prepare(&job, 0, None)).durable
+    else {
+        return Err("missing preparation");
+    };
+    assert_eq!(spec.parameters, job.parameters);
+    assert!(!spec.execution.overwrite_existing);
+    let mut wrong_execution = spec.clone();
+    wrong_execution.execution.overwrite_existing = true;
+    assert_eq!(
+        apply_durable_transition(
+            &mut reserved,
+            &DurableDelta::ItemPrepared {
+                spec: wrong_execution,
+                observation: observation.clone()
+            },
+            true,
+        ),
+        Err("prepared overwrite behavior disagrees with job parameters")
+    );
+    spec.parameters.overwrite = OverwriteDecision::FollowSettings;
+    assert_eq!(
+        apply_durable_transition(
+            &mut reserved,
+            &DurableDelta::ItemPrepared { spec, observation },
+            true
+        ),
+        Err("prepared job does not match its reservation or media record")
+    );
+    Ok(())
+}
+
+#[test]
 fn replay_cannot_skip_the_pending_head_or_reuse_a_released_pair() {
     let mut state = active_state();
     for name in ["second.mkv", "third.mkv"] {
@@ -417,7 +481,7 @@ fn prepare_remote(job: &ReservedJob, slot: ExecutionSlotId) -> Command {
 
 fn remote_request() -> QueueAddRequest {
     let mut request = add_request("remote.mkv");
-    request.output_target = OutputTarget::SeparateFolder {
+    request.parameters.output_target = OutputTarget::SeparateFolder {
         directory: "destination".into(),
         source_root: None,
     };
@@ -491,7 +555,7 @@ fn remote_preparation_binds_the_worker_profile_and_holds_the_source_until_settle
 #[test]
 fn local_only_heads_keep_their_reservation_until_local_admission() {
     let mut analysis = remote_request();
-    analysis.operation = Operation::Analyze;
+    analysis.parameters.operation = Operation::Analyze;
     for (request, codec) in [
         (analysis, VideoCodec::H264),
         (add_request("replace.mkv"), VideoCodec::H264),

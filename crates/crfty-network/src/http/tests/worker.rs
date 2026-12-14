@@ -180,13 +180,15 @@ fn add_conversion(driver: &DriverHandle, directory: &tempfile::TempDir) -> TestR
         path_hash: None,
         identity: None,
         timestamp_reliability: TimestampReliability::Unknown,
-        operation: QueueOperation::Convert,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target: OutputTarget::SeparateFolder {
-            directory: directory.path().join("output"),
-            source_root: None,
+        parameters: crfty_core::JobParameters {
+            operation: QueueOperation::Convert,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: OutputTarget::SeparateFolder {
+                directory: directory.path().join("output"),
+                source_root: None,
+            },
+            overwrite: OverwriteDecision::FollowSettings,
         },
-        overwrite: OverwriteDecision::FollowSettings,
     };
     assert_eq!(driver.commands.add_to_queue(vec![add])?.added, 1);
     Ok(())

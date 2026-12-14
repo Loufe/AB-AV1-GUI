@@ -89,11 +89,7 @@ pub fn compose_execution(
     } = tools;
     let mut execution = base.clone();
     execution.profile.revisions = revisions.clone();
-    execution.overwrite_existing = match overwrite {
-        OverwriteDecision::FollowSettings => settings.output.overwrite_existing,
-        OverwriteDecision::Allow => true,
-        OverwriteDecision::Deny => false,
-    };
+    execution.overwrite_existing = overwrite.resolve(settings.output.overwrite_existing);
     (execution.decode_preference, execution.profile.decode_mode) = if settings.hardware_decode {
         let decoder = select_hardware_decoder(codec, hardware_decoders);
         (

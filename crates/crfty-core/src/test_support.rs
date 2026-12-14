@@ -103,10 +103,13 @@ pub(crate) fn spec(run: u64, content_key: &ContentKey, operation: Operation) -> 
             content_key.clone(),
             &meta(crate::VideoCodec::Hevc, 8_000),
         ))),
-        operation,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target: OutputTarget::Suffix {
-            suffix: "-av1".to_owned(),
+        parameters: crate::JobParameters {
+            operation,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: OutputTarget::Suffix {
+                suffix: "-av1".to_owned(),
+            },
+            overwrite: crate::OverwriteDecision::FollowSettings,
         },
         execution: verified_execution(),
         action: JobAction::Encode {
@@ -270,10 +273,12 @@ pub(crate) fn add_request(input: impl Into<PathBuf>) -> QueueAddRequest {
         path_hash: None,
         identity: None,
         timestamp_reliability: crate::TimestampReliability::Unknown,
-        operation: Operation::Convert,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target: OutputTarget::Replace,
-        overwrite: OverwriteDecision::FollowSettings,
+        parameters: crate::JobParameters {
+            operation: Operation::Convert,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: OutputTarget::Replace,
+            overwrite: OverwriteDecision::FollowSettings,
+        },
     }
 }
 
@@ -573,10 +578,12 @@ pub(crate) fn queue_added_delta(id: u64, name: &str) -> DurableDelta {
         items: vec![crate::QueueItem {
             id: QueueItemId(id),
             input: PathBuf::from(name),
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::FollowSettings,
+            parameters: crate::JobParameters {
+                operation: Operation::Convert,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::FollowSettings,
+            },
             state: QueueItemState::Queued,
         }],
     }

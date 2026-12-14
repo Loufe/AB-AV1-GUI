@@ -22,12 +22,14 @@ fn add_convert_with_suffix(input: &Path, suffix: &str) -> Vec<QueueAddRequest> {
         path_hash: None,
         identity: None,
         timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-        operation: Operation::Convert,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target: OutputTarget::Suffix {
-            suffix: suffix.to_owned(),
+        parameters: crfty_core::JobParameters {
+            operation: Operation::Convert,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: OutputTarget::Suffix {
+                suffix: suffix.to_owned(),
+            },
+            overwrite: OverwriteDecision::FollowSettings,
         },
-        overwrite: OverwriteDecision::FollowSettings,
     }]
 }
 

@@ -7,17 +7,17 @@ use crate::{
     AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisFileScan, AnalysisGeneration,
     AnalysisGenerationId, AnalysisIntent, AnalysisResult, AnalysisRow, AnalysisRowEntry, AppState,
     BasicScanDisposition, ClaimId, ClaimedJob, ConfigDelta, ContentKey, CurrentFileIdentity,
-    DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome, JobSpec, LocatedTools,
-    MediaObservation, MediaTool, NativeRecording, Operation, OutputDelta, OutputTarget,
-    OverwriteDecision, PathHash, PhaseSpan, QueueAddSkipReason, QueueAdmissionSkipReason,
-    QueueItem, QueueItemId, QueueItemState, ReservedJob, RunId, ScanFacts, SessionAggregates,
-    SessionState, Settings, SkipKind, StartRejection, StatisticsPayload, Telemetry, TerminalStage,
-    ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis, VideoMeta,
-    apply_durable_transition, begin_analysis_generation, clears_as_completed, compose_execution,
-    decide_freshness, evaluate_enqueue, fold_analysis, fold_config, force_stops, is_pending,
-    is_removable, is_retryable, project_row_status, refresh_analysis_rows, refresh_scope,
-    rewrites_pending_work, select_job_action, skip::tally, start_rejection, statistics,
-    stops_after_current,
+    DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome, JobParameters, JobSpec,
+    LocatedTools, MediaObservation, MediaTool, NativeRecording, Operation, OutputDelta,
+    OutputTarget, OverwriteDecision, PathHash, PhaseSpan, QueueAddSkipReason,
+    QueueAdmissionSkipReason, QueueItem, QueueItemId, QueueItemState, ReservedJob, RunId,
+    ScanFacts, SessionAggregates, SessionState, Settings, SkipKind, StartRejection,
+    StatisticsPayload, Telemetry, TerminalStage, ToolAvailability, ToolPathSettings,
+    ToolVerification, UnixMillis, VideoMeta, apply_durable_transition, begin_analysis_generation,
+    clears_as_completed, compose_execution, decide_freshness, evaluate_enqueue, fold_analysis,
+    fold_config, force_stops, is_pending, is_removable, is_retryable, project_row_status,
+    refresh_analysis_rows, refresh_scope, rewrites_pending_work, select_job_action, skip::tally,
+    start_rejection, statistics, stops_after_current,
 };
 
 /// Sanity bound for a requester-supplied UTC offset: one day in minutes.
@@ -77,7 +77,7 @@ pub enum QueueCommand {
     /// Sends a finished item around again: state resets to `Queued` in place
     /// (no re-add) and the item moves to the end of the queue. A plain retry
     /// is allowed while running; a patched retry is idle-only and applies its
-    /// full resolved tuple in the same durable transition as the requeue.
+    /// resolved parameters in the same durable transition as the requeue.
     Retry {
         item_id: QueueItemId,
         /// `None` is a plain retry and stays available during a running
@@ -95,7 +95,7 @@ pub enum QueueCommand {
 }
 
 /// A partial edit of a queued item; `None` keeps the current value. The
-/// reducer resolves the full tuple before journaling, so the fold and replay
+/// reducer resolves the parameters before journaling, so the fold and replay
 /// never see patch semantics.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueItemEdit {
@@ -106,20 +106,26 @@ pub struct QueueItemEdit {
 }
 
 impl QueueItemEdit {
-    fn resolve(
-        self,
-        item: &QueueItem,
-    ) -> Result<(Operation, AnalysisIntent, OutputTarget, OverwriteDecision), &'static str> {
-        let output_target = self
-            .output_target
-            .unwrap_or_else(|| item.output_target.clone());
-        output_target.validate()?;
-        Ok((
-            self.operation.unwrap_or(item.operation),
-            self.intent.unwrap_or(item.intent),
-            output_target,
-            self.overwrite.unwrap_or(item.overwrite),
-        ))
+    fn resolve(self, current: &JobParameters) -> JobParameters {
+        JobParameters {
+            operation: self.operation.unwrap_or(current.operation),
+            intent: self.intent.unwrap_or(current.intent),
+            output_target: self
+                .output_target
+                .unwrap_or_else(|| current.output_target.clone()),
+            overwrite: self.overwrite.unwrap_or(current.overwrite),
+        }
+    }
+}
+
+impl From<JobParameters> for QueueItemEdit {
+    fn from(parameters: JobParameters) -> Self {
+        Self {
+            operation: Some(parameters.operation),
+            intent: Some(parameters.intent),
+            output_target: Some(parameters.output_target),
+            overwrite: Some(parameters.overwrite),
+        }
     }
 }
 
@@ -135,29 +141,14 @@ pub struct QueueAddRequest {
     pub path_hash: Option<PathHash>,
     pub identity: Option<crate::DestructiveIdentity>,
     pub timestamp_reliability: crate::TimestampReliability,
-    pub operation: Operation,
-    pub intent: AnalysisIntent,
-    pub output_target: OutputTarget,
-    pub overwrite: OverwriteDecision,
+    pub parameters: JobParameters,
 }
 
 impl QueueAddRequest {
     /// The JSON journal stores paths as strings, so a non-Unicode path
     /// cannot round trip (ADR-017).
     fn persistable(&self) -> bool {
-        let target = match &self.output_target {
-            OutputTarget::Replace | OutputTarget::Suffix { .. } => true,
-            OutputTarget::SeparateFolder {
-                directory,
-                source_root,
-            } => {
-                directory.to_str().is_some()
-                    && source_root
-                        .as_ref()
-                        .is_none_or(|root| root.to_str().is_some())
-            }
-        };
-        target && self.input.to_str().is_some()
+        self.input.to_str().is_some() && self.parameters.paths_are_persistable()
     }
 }
 
@@ -1032,8 +1023,8 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
                     request.path_hash.as_ref()?,
                     request.identity.as_ref(),
                     request.timestamp_reliability,
-                    request.operation,
-                    request.intent,
+                    request.parameters.operation,
+                    request.parameters.intent,
                 )
             })?;
             let mut applied = Applied::replying(SuccessReply::QueueAdded(QueueAddSummary {
@@ -1121,14 +1112,10 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             if !is_retryable(&item.state) {
                 return rejected("only finished items can be retried");
             }
-            let (operation, intent, output_target, overwrite) =
-                patch.unwrap_or_default().resolve(item)?;
+            let parameters = patch.unwrap_or_default().resolve(&item.parameters);
             Ok(Applied::with_durable(DurableDelta::QueueRetried {
                 item_id,
-                operation,
-                intent,
-                output_target,
-                overwrite,
+                parameters,
             }))
         }
         QueueCommand::Edit { item_id, patch } => {
@@ -1141,20 +1128,13 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             if !is_pending(&item.state) {
                 return rejected("only queued items can be edited");
             }
-            let (operation, intent, output_target, overwrite) = patch.resolve(item)?;
-            if operation == item.operation
-                && intent == item.intent
-                && output_target == item.output_target
-                && overwrite == item.overwrite
-            {
+            let parameters = patch.resolve(&item.parameters);
+            if parameters == item.parameters {
                 return Ok(Applied::accepted());
             }
             Ok(Applied::with_durable(DurableDelta::QueueEdited {
                 item_id,
-                operation,
-                intent,
-                output_target,
-                overwrite,
+                parameters,
             }))
         }
     }
@@ -1211,7 +1191,7 @@ where
     };
     let mut next_id = state.durable.queue_item_id_high_water;
     for request in requests {
-        request.output_target.validate()?;
+        request.parameters.validate()?;
         let skip = if !request.persistable() {
             Some(QueueAdmissionSkipReason::PathNotPersistable.into())
         } else if queued.contains(&request.input) {
@@ -1229,10 +1209,7 @@ where
         adds.accepted.push(QueueItem {
             id,
             input: request.input,
-            operation: request.operation,
-            intent: request.intent,
-            output_target: request.output_target,
-            overwrite: request.overwrite,
+            parameters: request.parameters,
             state: QueueItemState::Queued,
         });
     }
@@ -1372,10 +1349,16 @@ fn prepare_reserved(
         &state.execution,
         remote.map_or(local_tools, |(_, facts)| facts),
         &state.settings,
-        item.overwrite,
+        item.parameters.overwrite,
         metadata.map(|metadata| &metadata.codec),
     );
-    let action = select_job_action(metadata, record, item.operation, item.intent, &execution);
+    let action = select_job_action(
+        metadata,
+        record,
+        item.parameters.operation,
+        item.parameters.intent,
+        &execution,
+    );
     let spec = JobSpec {
         slot,
         remote_platform: remote.map(|(platform, _)| platform),
@@ -1388,9 +1371,7 @@ fn prepare_reserved(
         run_id,
         input: item.input.clone(),
         source: observation.as_deref().map(crate::PreparedSource::from),
-        operation: item.operation,
-        intent: item.intent,
-        output_target: item.output_target.clone(),
+        parameters: item.parameters.clone(),
         execution,
         action,
     };

@@ -115,10 +115,12 @@ fn add_input(input: PathBuf) -> Command {
             path_hash: None,
             identity: None,
             timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::FollowSettings,
+            parameters: crfty_core::JobParameters {
+                operation: Operation::Convert,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::FollowSettings,
+            },
         }],
     })
 }
@@ -1607,10 +1609,12 @@ fn overflow_request(id: u64) -> QueueAddRequest {
         path_hash: None,
         identity: None,
         timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-        operation: Operation::Convert,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target: OutputTarget::Replace,
-        overwrite: OverwriteDecision::FollowSettings,
+        parameters: crfty_core::JobParameters {
+            operation: Operation::Convert,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: OutputTarget::Replace,
+            overwrite: OverwriteDecision::FollowSettings,
+        },
     }
 }
 
@@ -1752,10 +1756,12 @@ fn seed_output_recovery(
                 path_hash: None,
                 identity: None,
                 timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target,
-                overwrite: OverwriteDecision::FollowSettings,
+                parameters: crfty_core::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target,
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
             }],
         }),
         Command::System(SystemCommand::ToolsDiscovered {

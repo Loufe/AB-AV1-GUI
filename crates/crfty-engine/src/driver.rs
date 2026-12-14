@@ -386,20 +386,13 @@ impl CoreRequest {
                             path_hash: file.path_hash,
                             identity: file.identity,
                             timestamp_reliability: file.timestamp_reliability,
-                            operation,
-                            intent,
-                            output_target: match &destination {
-                                Some(directory) => crfty_core::OutputTarget::SeparateFolder {
-                                    directory: directory.clone(),
-                                    source_root: file.source_root,
-                                },
-                                None => state.settings.output.target(file.source_root)?,
-                            },
-                            overwrite: if destination.is_some() {
-                                crfty_core::OverwriteDecision::Deny
-                            } else {
-                                crfty_core::OverwriteDecision::FollowSettings
-                            },
+                            parameters: crfty_core::JobParameters::for_enqueue(
+                                operation,
+                                intent,
+                                &state.settings,
+                                destination.clone(),
+                                file.source_root,
+                            )?,
                         })
                     })
                     .collect::<Result<Vec<_>, &'static str>>()?;
@@ -1598,10 +1591,12 @@ mod tests {
                 path_hash: None,
                 identity: None,
                 timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
+                parameters: crfty_core::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
             }],
         })
     }
@@ -2276,7 +2271,11 @@ mod tests {
                 }))
             );
             assert_eq!(
-                state.durable.queue.first().map(|item| &item.output_target),
+                state
+                    .durable
+                    .queue
+                    .first()
+                    .map(|item| &item.parameters.output_target),
                 Some(&expected.output.target(Some("source".into()))?)
             );
             assert_eq!(state.durable.queue.first().map(|item| item.id.0), Some(1));

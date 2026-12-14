@@ -70,7 +70,7 @@ fn background_analysis_is_frozen_at_claim_and_checked_on_replay()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut state = AppState::default();
     let mut request = add_request("background.mkv");
-    request.operation = Operation::Analyze;
+    request.parameters.operation = Operation::Analyze;
     let _added = apply_ok(
         &mut state,
         Command::Queue(QueueCommand::AddMany {

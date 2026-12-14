@@ -386,9 +386,9 @@ impl HostModel {
                     .find(|item| item.id.0 == id)?;
                 // An analysis-only submission may have no approved output.
                 if operation == crfty_core::Operation::Convert
-                    && !(item.overwrite == crfty_core::OverwriteDecision::Deny
+                    && !(item.parameters.overwrite == crfty_core::OverwriteDecision::Deny
                         && matches!(
-                            item.output_target,
+                            item.parameters.output_target,
                             crfty_core::OutputTarget::SeparateFolder { .. }
                         ))
                 {

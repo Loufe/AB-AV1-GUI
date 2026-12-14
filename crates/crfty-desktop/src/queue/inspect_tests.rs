@@ -25,10 +25,12 @@ fn converted() -> Model {
     model.read.snapshot.durable.queue.push(QueueItem {
         id: item_id,
         input: input.clone(),
-        operation: Operation::Convert,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target: output_target.clone(),
-        overwrite: OverwriteDecision::FollowSettings,
+        parameters: crfty_core::JobParameters {
+            operation: Operation::Convert,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: output_target.clone(),
+            overwrite: OverwriteDecision::FollowSettings,
+        },
         state: QueueItemState::Finished(outcome.clone()),
     });
     model.read.snapshot.durable.conversion_runs.insert(
@@ -59,9 +61,12 @@ fn converted() -> Model {
                 run_id,
                 input,
                 source: None,
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target,
+                parameters: crfty_core::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target,
+                    overwrite: crfty_core::OverwriteDecision::FollowSettings,
+                },
                 execution,
                 action: JobAction::Encode {
                     selected_analysis: None,
@@ -265,20 +270,22 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
                 .map(|id| QueueItem {
                     id: QueueItemId(id),
                     input: PathBuf::from(format!("batch/synthetic-{id}.mkv")),
-                    operation: if id == 2 {
-                        Operation::Analyze
-                    } else {
-                        Operation::Convert
+                    parameters: JobParameters {
+                        operation: if id == 2 {
+                            Operation::Analyze
+                        } else {
+                            Operation::Convert
+                        },
+                        intent: AnalysisIntent::ReuseIfFresh,
+                        output_target: if id == 3 {
+                            OutputTarget::Suffix {
+                                suffix: "-av1".to_owned(),
+                            }
+                        } else {
+                            OutputTarget::Replace
+                        },
+                        overwrite: OverwriteDecision::FollowSettings,
                     },
-                    intent: AnalysisIntent::ReuseIfFresh,
-                    output_target: if id == 3 {
-                        OutputTarget::Suffix {
-                            suffix: "-av1".to_owned(),
-                        }
-                    } else {
-                        OutputTarget::Replace
-                    },
-                    overwrite: OverwriteDecision::FollowSettings,
                     state: if id == 1 {
                         QueueItemState::Finished(ItemOutcome::Incomplete)
                     } else {
@@ -346,7 +353,7 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
                 .queue
                 .last_mut()
                 .ok_or("missing replacement")?;
-            item.operation = Operation::Analyze;
+            item.parameters.operation = Operation::Analyze;
             harness.run();
             assert!(harness.query_by_label("Review files").is_none());
 
@@ -366,7 +373,7 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
                 .queue
                 .last_mut()
                 .ok_or("missing retry")?;
-            item.output_target = OutputTarget::Suffix {
+            item.parameters.output_target = OutputTarget::Suffix {
                 suffix: "-av1".to_owned(),
             };
             harness.run_steps(3);

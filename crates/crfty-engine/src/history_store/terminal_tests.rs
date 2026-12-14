@@ -47,7 +47,7 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
     let mut analysis = None;
     if let Some(DurableDelta::ItemPrepared { spec, .. }) = deltas.last_mut() {
         if matches!(outcome, ItemOutcome::Analyzed) {
-            spec.operation = Operation::Analyze;
+            spec.parameters.operation = Operation::Analyze;
             spec.action = JobAction::Analyze {
                 selected_analysis: None,
             };
@@ -84,11 +84,11 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
         match delta {
             DurableDelta::QueueAdded { items } if matches!(outcome, ItemOutcome::Analyzed) => {
                 for item in items {
-                    item.operation = Operation::Analyze;
+                    item.parameters.operation = Operation::Analyze;
                 }
             }
             DurableDelta::ItemReserved { job } if matches!(outcome, ItemOutcome::Analyzed) => {
-                job.operation = Operation::Analyze;
+                job.parameters.operation = Operation::Analyze;
             }
             DurableDelta::ItemPrepared {
                 observation: Some(stored),

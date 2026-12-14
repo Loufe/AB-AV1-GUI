@@ -196,13 +196,13 @@ fn linux_names_and_folder_layout_survive_restart_but_references_do_not() -> Test
     assert_eq!(folder.input, input.join("series/one/show.mp4"));
     for (item, source_root) in [(single, None), (folder, Some(input.join("series")))] {
         assert_eq!(
-            item.output_target,
+            item.parameters.output_target,
             OutputTarget::SeparateFolder {
                 directory: output.join("videos"),
                 source_root
             }
         );
-        assert_eq!(item.overwrite, OverwriteDecision::Deny);
+        assert_eq!(item.parameters.overwrite, OverwriteDecision::Deny);
     }
     let mut fresh = Browser::default();
     assert_eq!(

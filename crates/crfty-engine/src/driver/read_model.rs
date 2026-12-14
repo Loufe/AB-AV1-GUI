@@ -167,10 +167,12 @@ mod tests {
         QueueItem {
             id: QueueItemId(1),
             input: "fixture.mkv".into(),
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::FollowSettings,
+            parameters: crfty_core::JobParameters {
+                operation: Operation::Convert,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::FollowSettings,
+            },
             state,
         }
     }

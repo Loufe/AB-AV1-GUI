@@ -886,7 +886,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
             slot: run.spec.slot,
             platform,
         }),
-        operation: run.spec.operation,
+        operation: run.spec.parameters.operation,
         throttled: run.spec.background_cores.is_some(),
         source: run.spec.source.as_ref().map(|source| source.facts.clone()),
         revisions: profile.revisions.clone(),
@@ -974,7 +974,7 @@ mod tests {
                 finished.phase_spans.truncate(1);
             }
             ItemOutcome::Analyzed => {
-                run.spec.operation = Operation::Analyze;
+                run.spec.parameters.operation = Operation::Analyze;
                 run.spec.action = JobAction::Analyze {
                     selected_analysis: None,
                 };

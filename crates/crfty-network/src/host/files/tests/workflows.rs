@@ -243,13 +243,13 @@ fn selected_analysis_enforces_roles_and_edits_cannot_authorize_replacement() -> 
     };
     assert_eq!(item.input, input.join("b.mkv"));
     assert_eq!(
-        item.output_target,
+        item.parameters.output_target,
         OutputTarget::SeparateFolder {
             directory: tmp.path().join("output"),
             source_root: Some(tmp.path().join("input")),
         }
     );
-    assert_eq!(item.overwrite, OverwriteDecision::Deny);
+    assert_eq!(item.parameters.overwrite, OverwriteDecision::Deny);
     owner.shutdown()?;
     Ok(())
 }

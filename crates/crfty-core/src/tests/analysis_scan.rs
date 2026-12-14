@@ -12,9 +12,9 @@ use crate::{
     BasicScanDisposition, ClaimId, Command, ContentKey, ConversionRun, Crf, CurrentFileIdentity,
     DurableDelta, EphemeralDelta, ExecutionSettings, FileTimeNs, ItemOutcome, JobAction,
     MediaObservation, MediaSkipReason, Operation, OutputState, OutputTarget, PathBinding, PathHash,
-    PolicySkipReason, Preparation, QualityMetric, QualityScore, QueueAddRequest, QueueCommand,
-    QueueItemId, Replacement, RunId, SettingsCommand, SuccessReply, SystemCommand,
-    ToolAvailability, ToolVerification, UnixMillis, VideoCodec, WorkerCommand,
+    PolicySkipReason, Preparation, QualityMetric, QualityScore, QueueCommand, QueueItemId,
+    Replacement, RunId, SettingsCommand, SuccessReply, SystemCommand, ToolAvailability,
+    ToolVerification, UnixMillis, VideoCodec, WorkerCommand,
 };
 
 #[test]
@@ -110,9 +110,12 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
                 run_id,
                 input: PathBuf::from("movie.mkv"),
                 source: Some(crate::PreparedSource::from(&source)),
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
+                parameters: crate::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: crate::OverwriteDecision::FollowSettings,
+                },
                 execution: verified_execution(),
                 action: JobAction::Skip {
                     reason: PolicySkipReason::Media(MediaSkipReason::AlreadyAv1Matroska),
@@ -474,13 +477,12 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
         SuccessReply::Accepted
     );
 
+    let mut request = add_request("movie.mkv");
+    request.parameters.operation = Operation::Analyze;
     let _added = apply_ok(
         &mut state,
         Command::Queue(QueueCommand::AddMany {
-            requests: vec![QueueAddRequest {
-                operation: Operation::Analyze,
-                ..add_request("movie.mkv")
-            }],
+            requests: vec![request],
         }),
     );
     let _started = start_session(&mut state);

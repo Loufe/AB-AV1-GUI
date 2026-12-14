@@ -6,7 +6,7 @@ use crate::test_support::{
 use crate::{
     AnalysisProfile, AppState, Command, DecodeMode, DecodePreference, DefaultOutputMode, Effect,
     ExecutionSettings, OverwriteDecision, Preparation, QualityMetric, QualityScore, QualityTarget,
-    QueueAddRequest, QueueCommand, Settings, SettingsCommand, SuccessReply, SystemCommand,
+    QueueCommand, Settings, SettingsCommand, SuccessReply, SystemCommand,
 };
 
 #[test]
@@ -191,13 +191,12 @@ fn prepare_resolves_overwrite_from_the_item_not_the_settings() {
     for (decision, settings_overwrite, expected) in cases {
         let mut state = AppState::default();
         state.settings.output.overwrite_existing = settings_overwrite;
+        let mut request = add_request("video.mkv");
+        request.parameters.overwrite = decision;
         let added = apply_ok(
             &mut state,
             Command::Queue(QueueCommand::AddMany {
-                requests: vec![QueueAddRequest {
-                    overwrite: decision,
-                    ..add_request("video.mkv")
-                }],
+                requests: vec![request],
             }),
         );
         assert_eq!(added.reply, added_without_skips(1));

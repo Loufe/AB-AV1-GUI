@@ -120,10 +120,12 @@ fn every_committed_prefix_reopens_with_dispatch_order_and_terminal_history() -> 
         path_hash: None,
         identity: None,
         timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-        operation: Operation::Analyze,
-        intent: AnalysisIntent::Refresh,
-        output_target: OutputTarget::Replace,
-        overwrite: OverwriteDecision::FollowSettings,
+        parameters: crfty_core::JobParameters {
+            operation: Operation::Analyze,
+            intent: AnalysisIntent::Refresh,
+            output_target: OutputTarget::Replace,
+            overwrite: OverwriteDecision::FollowSettings,
+        },
     });
     trace.commit(Command::Queue(QueueCommand::AddMany {
         requests: requests.into(),

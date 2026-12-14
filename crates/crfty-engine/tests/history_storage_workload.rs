@@ -98,10 +98,12 @@ fn replay_workload(directory: &Path) -> Result<()> {
             .map(|id| QueueItem {
                 id: QueueItemId(id),
                 input: format!("synthetic/batch-{batch:03}/clip-{id:06}.mkv").into(),
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
+                parameters: crfty_core::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
                 state: QueueItemState::Queued,
             })
             .collect();

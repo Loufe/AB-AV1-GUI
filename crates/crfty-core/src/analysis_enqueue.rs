@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     AnalysisFileScan, AnalysisGenerationId, AnalysisIntent, AnalysisRowEntry, AnalysisRowId,
-    AnalysisSelection, AppState, Operation, OverwriteDecision, PolicySkipReason, QueueAddRequest,
+    AnalysisSelection, AppState, JobParameters, Operation, PolicySkipReason, QueueAddRequest,
     QueueAdmissionSkipReason, RowEligibility, TimestampReliability, skip::tally,
 };
 
@@ -148,31 +148,18 @@ pub(crate) fn plan_analysis_enqueue(
                 continue;
             }
         }
-        let (output_target, overwrite) = match &file.destination {
-            Some(directory) => (
-                crate::OutputTarget::SeparateFolder {
-                    directory: directory.clone(),
-                    source_root: Some(file.source_root.clone()),
-                },
-                OverwriteDecision::Deny,
-            ),
-            None => (
-                state
-                    .settings
-                    .output
-                    .target(Some(file.source_root.clone()))?,
-                OverwriteDecision::FollowSettings,
-            ),
-        };
         requests.push(QueueAddRequest {
             input: file.input.clone(),
             path_hash: None,
             identity: None,
             timestamp_reliability: TimestampReliability::Unknown,
-            operation: request.operation,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target,
-            overwrite,
+            parameters: JobParameters::for_enqueue(
+                request.operation,
+                AnalysisIntent::ReuseIfFresh,
+                &state.settings,
+                file.destination.clone(),
+                Some(file.source_root.clone()),
+            )?,
         });
     }
     Ok(AnalysisQueuePlan { requests, summary })
@@ -189,7 +176,7 @@ mod tests {
         ReuseStanding, SettingsCommand, SuccessReply, UnixMillis, VideoCodec, encode_record,
         encode_snapshot, replay,
     };
-    use crate::{DefaultOutputMode, MediaSkipReason, OutputTarget};
+    use crate::{DefaultOutputMode, MediaSkipReason, OutputTarget, OverwriteDecision};
 
     #[test]
     fn exclusions_bucket_policy_skips_by_kind_in_first_seen_order() {
@@ -545,7 +532,11 @@ mod tests {
                     })
                 );
                 assert_eq!(
-                    state.durable.queue.first().map(|item| item.operation),
+                    state
+                        .durable
+                        .queue
+                        .first()
+                        .map(|item| item.parameters.operation),
                     Some(operation)
                 );
             }
@@ -622,9 +613,9 @@ mod tests {
         selected.destination = Some("authorized".into());
         enqueue(&mut state, AnalysisSelection::AllFiles, vec![selected]);
         let item = state.durable.queue.first().ok_or("missing item")?;
-        assert_eq!(item.overwrite, OverwriteDecision::Deny);
+        assert_eq!(item.parameters.overwrite, OverwriteDecision::Deny);
         assert_eq!(
-            item.output_target,
+            item.parameters.output_target,
             OutputTarget::SeparateFolder {
                 directory: "authorized".into(),
                 source_root: Some("native".into()),
@@ -646,7 +637,11 @@ mod tests {
         assert_eq!(changed.reply, SuccessReply::Accepted);
         enqueue(&mut state, AnalysisSelection::AllFiles, vec![file(1)]);
         assert_eq!(
-            state.durable.queue.first().map(|item| &item.output_target),
+            state
+                .durable
+                .queue
+                .first()
+                .map(|item| &item.parameters.output_target),
             Some(&OutputTarget::SeparateFolder {
                 directory: PathBuf::from("output"),
                 source_root: Some(PathBuf::from("native")),

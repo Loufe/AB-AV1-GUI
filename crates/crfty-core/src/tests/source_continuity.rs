@@ -98,7 +98,7 @@ fn source_cases(
 fn active(target: OutputTarget, input: &str, source: &MediaObservation) -> AppState {
     let mut state = AppState::default();
     let mut request = add_request(input);
-    request.output_target = target;
+    request.parameters.output_target = target;
     apply_ok(
         &mut state,
         Command::Queue(QueueCommand::AddMany {

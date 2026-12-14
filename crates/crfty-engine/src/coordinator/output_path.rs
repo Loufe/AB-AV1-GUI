@@ -10,7 +10,7 @@ const OUTPUT_CONTAINER_EXTENSION: &str = "mkv";
 pub(super) fn resolve_output(
     job: &ClaimedJob,
 ) -> Result<(PathBuf, crfty_core::Replacement), String> {
-    resolve_output_for(&job.spec.input, &job.spec.output_target)
+    resolve_output_for(&job.spec.input, &job.spec.parameters.output_target)
 }
 
 pub(super) fn resolve_output_for(

@@ -57,10 +57,12 @@ fn add_one(
         path_hash: None,
         identity: None,
         timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-        operation,
-        intent,
-        output_target,
-        overwrite: OverwriteDecision::FollowSettings,
+        parameters: crfty_core::JobParameters {
+            operation,
+            intent,
+            output_target,
+            overwrite: OverwriteDecision::FollowSettings,
+        },
     }]
 }
 
@@ -938,10 +940,12 @@ fn protect_input(config: EngineConfig) -> Result<(), Box<dyn Error>> {
         path_hash: None,
         identity: None,
         timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-        operation,
-        intent: AnalysisIntent::Refresh,
-        output_target: OutputTarget::Replace,
-        overwrite: OverwriteDecision::Allow,
+        parameters: crfty_core::JobParameters {
+            operation,
+            intent: AnalysisIntent::Refresh,
+            output_target: OutputTarget::Replace,
+            overwrite: OverwriteDecision::Allow,
+        },
     });
     engine.commands.queue_add_requests(requests.into())?;
     engine.commands.submit_session(SessionCommand::Start)?;
