@@ -16,13 +16,13 @@ fn reservation_is_atomic_and_uses_current_queue_order() {
     let moved = apply_ok(&mut state, reorder_pending_command(&[2, 1]));
     assert_eq!(moved.reply, SuccessReply::Accepted);
     let _started = start_session(&mut state);
-    let reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let reserved = apply_ok(&mut state, Command::ReserveNext);
     let SuccessReply::Reserved(Some(job)) = reserved.reply else {
         panic!("expected an atomic reservation");
     };
     assert_eq!(job.item_id, QueueItemId(2));
 
-    let _competing = apply_rejected(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let _competing = apply_rejected(&mut state, Command::ReserveNext);
 }
 
 /// Builds `[1 Finished, 2 Claimed (active), 3 Queued, 4 Queued, 5 Queued]`.

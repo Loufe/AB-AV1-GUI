@@ -6,7 +6,7 @@ use crate::test_support::{
 use crate::{
     AppState, ClaimId, Command, ConversionRun, DurableDelta, DurationMs, Effect, FailureFacts,
     FailureKind, ItemOutcome, JobAction, JobPhase, JobProgress, JournalEnvelope, JournalSequence,
-    Operation, PhaseSpan, Preparation, QualityScore, QueueCommand, QueueItemId, QueueItemState,
+    Operation, PhaseSpan, Preparation, PrepareCommand, QualityScore, QueueItemId, QueueItemState,
     RunId, SessionFinish, SessionState, SuccessReply, Telemetry, TerminalSkipReason, UnixMillis,
     WorkerCommand, encode_record, encode_snapshot, observations, replay,
 };
@@ -59,7 +59,7 @@ fn reducer_enforces_session_claim_and_terminal_ordering() {
     );
     assert_eq!(terminal.reply, SuccessReply::Accepted);
     assert_eq!(state.session, SessionState::Running);
-    let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
+    let finished = apply_ok(&mut state, Command::FinishSession);
     assert_eq!(finished.reply, SuccessReply::Finished(SessionFinish::Ended));
     assert_eq!(state.session, SessionState::Idle);
     assert!(!state.telemetry.contains_key(&RunId(2)));
@@ -73,9 +73,9 @@ fn background_analysis_is_frozen_at_claim_and_checked_on_replay()
     request.parameters.operation = Operation::Analyze;
     let _added = apply_ok(
         &mut state,
-        Command::Queue(QueueCommand::AddMany {
+        Command::AddToQueue {
             requests: vec![request],
-        }),
+        },
     );
     let _started = start_session(&mut state);
     let cap = std::num::NonZeroU16::new(2);
@@ -303,13 +303,13 @@ fn invalid_preparation_leaves_the_observation_and_reservation_unchanged()
     );
     start_session(&mut app);
     assert!(matches!(
-        apply_ok(&mut app, Command::Worker(WorkerCommand::ReserveNext)).reply,
+        apply_ok(&mut app, Command::ReserveNext).reply,
         SuccessReply::Reserved(Some(_))
     ));
     let reserved = app.clone();
     let observation = media_observation("synthetic-content");
     let prepare = |observation| {
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -365,7 +365,7 @@ fn checked_transitions_exclude_skips_and_reservation_only_terminals()
     );
     start_session(&mut app);
     assert!(matches!(
-        apply_ok(&mut app, Command::Worker(WorkerCommand::ReserveNext)).reply,
+        apply_ok(&mut app, Command::ReserveNext).reply,
         SuccessReply::Reserved(Some(_))
     ));
     let terminal = DurableDelta::ItemFinished {
@@ -499,7 +499,7 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
     let mut state = AppState::default();
     apply_ok(&mut state, add_command("video.mkv"));
     start_session(&mut state);
-    let reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let reserved = apply_ok(&mut state, Command::ReserveNext);
     assert!(matches!(reserved.reply, SuccessReply::Reserved(Some(_))));
     assert_analysis_at_live_and_replay_boundaries(
         &mut state,
@@ -510,7 +510,7 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
     )?;
     let prepared = apply_ok(
         &mut state,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -595,7 +595,7 @@ fn started_requires_the_same_prepared_claim_in_live_state_and_replay()
         RunId(2),
         false,
     )?;
-    let reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let reserved = apply_ok(&mut state, Command::ReserveNext);
     assert!(matches!(reserved.reply, SuccessReply::Reserved(Some(_))));
     assert_started_at_live_and_replay_boundaries(
         &mut state,
@@ -606,7 +606,7 @@ fn started_requires_the_same_prepared_claim_in_live_state_and_replay()
     )?;
     let prepared = apply_ok(
         &mut state,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),

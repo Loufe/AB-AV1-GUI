@@ -15,10 +15,10 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisAttempt, AnalysisProfile, AnalysisResult, CRF_FIXED_SCALE, ClaimId, Command, Crf,
-    DecodeMode, ExecutionSettings, ExecutionSlotId, HardwareDecoder, MediaObservation, Preparation,
-    QualityTarget, QueueItemId, ReservedJob, RunId, SearchMeasurement, ToolRevisions,
-    WorkerCommand,
+    AnalysisAttempt, AnalysisProfile, AnalysisResult, CRF_FIXED_SCALE, ClaimId, Crf, DecodeMode,
+    ExecutionSettings, ExecutionSlotId, HardwareDecoder, MediaObservation, Preparation,
+    PrepareCommand, QualityTarget, QueueItemId, ReservedJob, RunId, SearchMeasurement,
+    ToolRevisions, WorkerCommand,
 };
 use serde::{Deserialize, Serialize};
 
@@ -738,7 +738,7 @@ impl RemoteSlot {
         }
         let reply = commands.admit(
             job,
-            WorkerCommand::PrepareRemote {
+            PrepareCommand::Remote {
                 platform: self.capabilities.platform,
                 slot: self.slot,
                 item_id: job.item_id,
@@ -932,15 +932,13 @@ impl RemoteSlot {
         };
         result.failed_attempts = failed_attempts;
         let recorded = Analysis::recorded(&result);
-        let reply = binding
-            .writer
-            .accept(Command::Worker(WorkerCommand::RecordAnalysis {
-                at: crate::clock::now_millis(),
-                item_id: binding.item_id,
-                claim_id: binding.step.claim,
-                run_id: binding.step.run,
-                result,
-            }));
+        let reply = binding.writer.submit_worker(WorkerCommand::RecordAnalysis {
+            at: crate::clock::now_millis(),
+            item_id: binding.item_id,
+            claim_id: binding.step.claim,
+            run_id: binding.step.run,
+            result,
+        });
         if reply.is_ok() {
             binding.analysis = recorded;
         }
@@ -962,9 +960,7 @@ impl RemoteSlot {
                 reason: "no committed remote assignment".into(),
             });
         };
-        writer.accept(Command::Worker(WorkerCommand::RemoteSettled {
-            run_id: step.run,
-        }))
+        writer.submit_worker(WorkerCommand::RemoteSettled { run_id: step.run })
     }
 
     pub(crate) fn can_release_source(&self) -> bool {

@@ -12,11 +12,11 @@ use crate::{
     FileTimeNs, FinishedRun, ItemOutcome, JobAction, JobPhase, JobSpec, JournalEnvelope,
     JournalSequence, LocatedTool, LocatedTools, MediaContainer, MediaObservation, Operation,
     OutputState, OutputTarget, OutputTransaction, OverwriteDecision, PathBinding, PathHash,
-    PhaseSpan, QualityMetric, QualityScore, QualityTarget, QueueAddRequest, QueueCommand,
-    QueueItemId, QueueItemState, Replacement, ResourceIdentity, RunId, RunStage, SearchMeasurement,
-    SessionCommand, SuccessReply, SystemCommand, ToolAvailability, ToolRevisions, ToolSource,
-    ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand, encode_record,
-    encode_snapshot, observations, replay,
+    PhaseSpan, PrepareCommand, QualityMetric, QualityScore, QualityTarget, QueueAddRequest,
+    QueueCommand, QueueItemId, QueueItemState, Replacement, ResourceIdentity, RunId, RunStage,
+    SearchMeasurement, SessionCommand, SuccessReply, SystemCommand, ToolAvailability,
+    ToolRevisions, ToolSource, ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
+    encode_record, encode_snapshot, observations, replay,
 };
 
 pub(crate) fn apply_ok(state: &mut AppState, command: Command) -> Applied {
@@ -253,9 +253,9 @@ pub(crate) fn start_session_with_tools(
 }
 
 pub(crate) fn add_command(input: impl Into<PathBuf>) -> Command {
-    Command::Queue(QueueCommand::AddMany {
+    Command::AddToQueue {
         requests: vec![add_request(input)],
-    })
+    }
 }
 
 /// A convert add with no enqueue facts: absent facts fail open, so the item
@@ -419,12 +419,12 @@ pub(crate) fn basic_scan_state_with_files(
     assert!(matches!(
         apply_ok(
             &mut state,
-            Command::Analysis(AnalysisCommand::Begin {
+            Command::BeginAnalysis {
                 roots: vec![analysis_display("root")],
-            }),
+            },
         )
         .reply,
-        SuccessReply::AnalysisStarted { .. }
+        SuccessReply::AnalysisStarted(_)
     ));
     assert_eq!(
         apply_ok(
@@ -650,13 +650,13 @@ pub(crate) fn reserve_and_prepare_observed(
     state: &mut AppState,
     observation: Option<MediaObservation>,
 ) -> crate::Applied {
-    let reserved = apply_ok(state, Command::Worker(WorkerCommand::ReserveNext));
+    let reserved = apply_ok(state, Command::ReserveNext);
     let SuccessReply::Reserved(Some(job)) = reserved.reply else {
         return reserved;
     };
     apply_ok(
         state,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: job.item_id,
             claim_id: job.claim_id,

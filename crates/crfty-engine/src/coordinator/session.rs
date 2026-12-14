@@ -7,9 +7,9 @@ use std::{
 };
 
 use crfty_core::{
-    ClaimedJob, Command, DurationMs, ItemOutcome, JobAction, JobPhase, JobProgress, LocatedTools,
-    PhaseSpan, RunId, SessionFinish, SystemCommand, Telemetry, TerminalSkipReason,
-    ToolVerification, WorkerCommand,
+    ClaimedJob, DurationMs, ItemOutcome, JobAction, JobPhase, JobProgress, LocatedTools, PhaseSpan,
+    RunId, SessionFinish, SystemCommand, Telemetry, TerminalSkipReason, ToolVerification,
+    WorkerCommand,
 };
 
 use crate::{
@@ -148,10 +148,10 @@ pub(super) fn run_session(
         };
         require_accepted(
             "report tool verification",
-            commands.accept(Command::System(SystemCommand::ToolsProbed {
+            commands.submit_system(SystemCommand::ToolsProbed {
                 tools: located,
                 verification,
-            })),
+            }),
         )?;
         if !verified {
             return finish_undispatched(commands, "finish unverified worker session");
@@ -237,13 +237,13 @@ pub(super) fn process_job(
         let attempt = EncodeAttempt::from(&searched);
         require_accepted(
             "record analysis",
-            commands.accept(Command::Worker(WorkerCommand::RecordAnalysis {
+            commands.submit_worker(WorkerCommand::RecordAnalysis {
                 at: crate::clock::now_millis(),
                 item_id: job.spec.item_id,
                 claim_id: job.spec.claim_id,
                 run_id: job.spec.run_id,
                 result: Box::new(searched),
-            })),
+            }),
         )?;
         attempt
     };
@@ -278,7 +278,7 @@ pub(super) fn terminal(
 ) -> Result<(), String> {
     require_accepted(
         "record terminal outcome",
-        commands.accept(Command::Worker(WorkerCommand::Terminal {
+        commands.submit_worker(WorkerCommand::Terminal {
             item_id: job.spec.item_id,
             claim_id: job.spec.claim_id,
             run_id: job.spec.run_id,
@@ -286,7 +286,7 @@ pub(super) fn terminal(
             at: now_millis(),
             phase_spans: tracker.finish(),
             final_telemetry,
-        })),
+        }),
     )
 }
 

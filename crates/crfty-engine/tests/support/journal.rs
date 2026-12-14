@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, error::Error, path::Path};
 
 use crfty_core::{
     AnalysisResult, AppState, Command, DurableDelta, ExecutionSlotId, HardwareDecoder, ItemOutcome,
-    JobSpec, MediaObservation, Preparation, QueueAddRequest, QueueCommand, ReservedJob,
+    JobSpec, MediaObservation, Preparation, PrepareCommand, QueueAddRequest, ReservedJob,
     ResourceFacts, SessionCommand, SuccessReply, SystemCommand, Telemetry, ToolAvailability,
     ToolRevisions, UnixMillis, WorkerCommand, WorkerPlatform, apply_with_resources,
 };
@@ -48,7 +48,7 @@ pub fn begin_session(
     availability: ToolAvailability,
 ) -> Result<(), Box<dyn Error>> {
     let queued = u32::try_from(requests.len())?;
-    let reply = submit(Command::Queue(QueueCommand::AddMany { requests }))?;
+    let reply = submit(Command::AddToQueue { requests })?;
     assert!(matches!(reply, SuccessReply::QueueAdded(summary) if summary.added == queued));
     assert_eq!(
         submit(Command::System(SystemCommand::ToolsDiscovered {
@@ -66,7 +66,7 @@ pub fn begin_session(
 pub fn reserve(
     mut submit: impl FnMut(Command) -> Result<SuccessReply, Box<dyn Error>>,
 ) -> Result<Box<ReservedJob>, Box<dyn Error>> {
-    let reply = submit(Command::Worker(WorkerCommand::ReserveNext))?;
+    let reply = submit(Command::ReserveNext)?;
     let SuccessReply::Reserved(Some(reserved)) = reply else {
         return Err(format!("expected a reservation, got {reply:?}").into());
     };
@@ -85,7 +85,7 @@ pub fn prepare(
         ..
     } = *reserved;
     let assignment = match placement {
-        Placement::Local { slot, observation } => WorkerCommand::PrepareReserved {
+        Placement::Local { slot, observation } => PrepareCommand::Local {
             slot,
             item_id,
             claim_id,
@@ -98,7 +98,7 @@ pub fn prepare(
             observation,
             revisions,
             hardware_decoders,
-        } => WorkerCommand::PrepareRemote {
+        } => PrepareCommand::Remote {
             slot,
             platform,
             item_id,
@@ -109,7 +109,7 @@ pub fn prepare(
             hardware_decoders,
         },
     };
-    let reply = submit(Command::Worker(assignment))?;
+    let reply = submit(Command::Prepare(assignment))?;
     let SuccessReply::Prepared(Preparation::Claimed(Some(prepared))) = reply else {
         return Err(format!("expected an assignment, got {reply:?}").into());
     };

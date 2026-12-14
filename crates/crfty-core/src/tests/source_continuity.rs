@@ -10,10 +10,9 @@ use crate::{
     DestructiveObservation, DurableDelta, EncodeCompletion, FailureFacts, FailureKind,
     FileSystemFacts, FileTimeNs, HistoryBrowseFacts, HistoryOutcome, ItemOutcome, MediaContainer,
     MediaObservation, Observation, ObservedOutcome, OutputDelta, OutputRecoveryAction, OutputState,
-    OutputTarget, OutputTransaction, Preparation, QueueCommand, QueueItemId, QueueItemState,
-    RemuxCompletion, Replacement, RetainedArtifact, RetainedLocation, RunId, SourceAssessment,
-    SuccessReply, UnixMillis, UnqualifiedSearch, VideoCodec, WorkerCommand, observations,
-    recover_output,
+    OutputTarget, OutputTransaction, Preparation, QueueItemId, QueueItemState, RemuxCompletion,
+    Replacement, RetainedArtifact, RetainedLocation, RunId, SourceAssessment, SuccessReply,
+    UnixMillis, UnqualifiedSearch, VideoCodec, WorkerCommand, observations, recover_output,
 };
 
 const ITEM: QueueItemId = QueueItemId(1);
@@ -101,9 +100,9 @@ fn active(target: OutputTarget, input: &str, source: &MediaObservation) -> AppSt
     request.parameters.output_target = target;
     apply_ok(
         &mut state,
-        Command::Queue(QueueCommand::AddMany {
+        Command::AddToQueue {
             requests: vec![request],
-        }),
+        },
     );
     start_session(&mut state);
     let claimed = reserve_and_prepare_observed(&mut state, Some(source.clone()));

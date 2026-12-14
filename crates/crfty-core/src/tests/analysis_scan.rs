@@ -12,9 +12,9 @@ use crate::{
     BasicScanDisposition, ClaimId, Command, ContentKey, ConversionRun, Crf, CurrentFileIdentity,
     DurableDelta, EphemeralDelta, ExecutionSettings, FileTimeNs, ItemOutcome, JobAction,
     MediaObservation, MediaSkipReason, Operation, OutputState, OutputTarget, PathBinding, PathHash,
-    PolicySkipReason, Preparation, QualityMetric, QualityScore, QueueCommand, QueueItemId,
-    Replacement, RunId, SettingsCommand, SuccessReply, SystemCommand, ToolAvailability,
-    ToolVerification, UnixMillis, VideoCodec, WorkerCommand,
+    PolicySkipReason, Preparation, QualityMetric, QualityScore, QueueItemId, Replacement, RunId,
+    SettingsCommand, SuccessReply, SystemCommand, ToolAvailability, ToolVerification, UnixMillis,
+    VideoCodec, WorkerCommand,
 };
 
 #[test]
@@ -29,13 +29,13 @@ fn basic_scan_cache_hit_has_no_durable_write_and_stale_work_is_rejected() {
     );
     let applied = apply_ok(
         &mut state,
-        Command::Analysis(AnalysisCommand::InspectFile {
+        Command::InspectAnalysisFile {
             generation: AnalysisGenerationId(1),
             row_id: AnalysisRowId(2),
             path_hash: observation.path_hash.clone(),
             current: CurrentFileIdentity::Present(observation.binding.identity.clone()),
             timestamp_reliability: crate::TimestampReliability::Reliable,
-        }),
+        },
     );
     assert_eq!(
         applied.reply,
@@ -56,13 +56,13 @@ fn basic_scan_cache_hit_has_no_durable_write_and_stale_work_is_rejected() {
 
     let _stale = apply_rejected(
         &mut state,
-        Command::Analysis(AnalysisCommand::InspectFile {
+        Command::InspectAnalysisFile {
             generation: AnalysisGenerationId(2),
             row_id: AnalysisRowId(2),
             path_hash: observation.path_hash,
             current: CurrentFileIdentity::Present(observation.binding.identity),
             timestamp_reliability: crate::TimestampReliability::Reliable,
-        }),
+        },
     );
 }
 
@@ -134,13 +134,13 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
 
     let applied = apply_ok(
         &mut state,
-        Command::Analysis(AnalysisCommand::InspectFile {
+        Command::InspectAnalysisFile {
             generation: AnalysisGenerationId(1),
             row_id: AnalysisRowId(2),
             path_hash: source.path_hash,
             current: CurrentFileIdentity::Present(output.destructive.clone()),
             timestamp_reliability: crate::TimestampReliability::Reliable,
-        }),
+        },
     );
     assert_eq!(
         applied.reply,
@@ -337,25 +337,25 @@ fn basic_scan_commands_reject_a_folder_without_mutating_state() {
     let before = state.clone();
     let observation = media_observation("content");
     for command in [
-        AnalysisCommand::InspectFile {
+        Command::InspectAnalysisFile {
             generation,
             row_id,
             path_hash: observation.path_hash.clone(),
             current: CurrentFileIdentity::Present(observation.binding.identity.clone()),
             timestamp_reliability: crate::TimestampReliability::Reliable,
         },
-        AnalysisCommand::ObserveFile {
+        Command::Analysis(AnalysisCommand::ObserveFile {
             generation,
             row_id,
             observation: Box::new(observation),
-        },
-        AnalysisCommand::FailFile {
+        }),
+        Command::Analysis(AnalysisCommand::FailFile {
             generation,
             row_id,
             failure: AnalysisScanFailure::Missing,
-        },
+        }),
     ] {
-        let rejection = apply_rejected(&mut state, Command::Analysis(command));
+        let rejection = apply_rejected(&mut state, command);
         assert_eq!(rejection.reason, "Basic Scan row is not a file");
         assert_eq!(state, before);
     }
@@ -481,9 +481,9 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
     request.parameters.operation = Operation::Analyze;
     let _added = apply_ok(
         &mut state,
-        Command::Queue(QueueCommand::AddMany {
+        Command::AddToQueue {
             requests: vec![request],
-        }),
+        },
     );
     let _started = start_session(&mut state);
     let prepared = reserve_and_prepare_observed(&mut state, Some(observation));

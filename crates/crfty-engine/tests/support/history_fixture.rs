@@ -7,8 +7,8 @@ use std::{
 
 use crfty_core::{
     Command, ExecutionSlotId, ImportCandidate, ItemOutcome, LocatedTool, LocatedTools,
-    OutputTarget, QueueCommand, SessionCommand, SessionState, ToolAvailability, ToolRevisions,
-    ToolSource, ToolVerification, UnixMillis, WorkerCommand,
+    OutputTarget, SessionCommand, SessionState, ToolAvailability, ToolRevisions, ToolSource,
+    ToolVerification, UnixMillis, WorkerCommand,
 };
 use crfty_engine::history_store::HistoryStore;
 
@@ -145,22 +145,22 @@ fn run() -> Result<(), Box<dyn Error>> {
             stop_run(&mut journal, &first)?;
             store.append_operations(&std::mem::take(&mut journal.operations), true)?;
 
-            journal.submit(Command::Queue(QueueCommand::AddMany {
+            journal.submit(Command::AddToQueue {
                 requests: vec![fixtures::conversion(
                     "second.mkv".into(),
                     OutputTarget::Replace,
                 )],
-            }))?;
+            })?;
             let second = prepare_run(&mut journal)?;
             stop_run(&mut journal, &second)?;
             store.append_operations(&std::mem::take(&mut journal.operations), true)?;
 
-            journal.submit(Command::Queue(QueueCommand::AddMany {
+            journal.submit(Command::AddToQueue {
                 requests: vec![fixtures::conversion(
                     "third.mkv".into(),
                     OutputTarget::Replace,
                 )],
-            }))?;
+            })?;
             let third = journal::reserve(|command| journal.submit(command))?;
             journal.submit(Command::Worker(WorkerCommand::ReleaseReservation {
                 item_id: third.item_id,

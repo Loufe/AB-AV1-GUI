@@ -7,8 +7,8 @@ use crate::test_support::{
 use crate::{
     AnalysisIntent, AppState, ClaimId, Command, DurableDelta, EncodeCompletion, FailureFacts,
     FailureKind, ItemOutcome, JournalEnvelope, JournalSequence, MediaSkipReason, Operation,
-    OutputTarget, OverwriteDecision, PolicySkipReason, Preparation, QueueCommand, QueueItemEdit,
-    QueueItemId, QueueItemState, RemuxCompletion, RunId, SessionState, SuccessReply,
+    OutputTarget, OverwriteDecision, PolicySkipReason, Preparation, PrepareCommand, QueueCommand,
+    QueueItemEdit, QueueItemId, QueueItemState, RemuxCompletion, RunId, SessionState, SuccessReply,
     TerminalSkipReason, UnixMillis, WorkerCommand, encode_record, encode_snapshot, replay,
 };
 
@@ -395,18 +395,13 @@ fn retry_flows_through_the_next_reservation_and_replays() {
     }
     let started = start_session(&mut state);
     assert_eq!(started.reply, SuccessReply::Accepted);
-    let reserved = apply_and_journal(
-        &mut state,
-        &mut bytes,
-        &mut sequence,
-        Command::Worker(WorkerCommand::ReserveNext),
-    );
+    let reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
     assert!(matches!(reserved.reply, SuccessReply::Reserved(Some(_))));
     let prepared = apply_and_journal(
         &mut state,
         &mut bytes,
         &mut sequence,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -447,12 +442,7 @@ fn retry_flows_through_the_next_reservation_and_replays() {
     assert_queue_shape(&state, &[2, 1]);
     // The next reservation claims item 2 — the retried item waits its turn —
     // and the old run's lineage still records the failure.
-    let next = apply_and_journal(
-        &mut state,
-        &mut bytes,
-        &mut sequence,
-        Command::Worker(WorkerCommand::ReserveNext),
-    );
+    let next = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
     let SuccessReply::Reserved(Some(job)) = next.reply else {
         panic!("expected a reservation for item 2");
     };
@@ -599,9 +589,9 @@ fn queue_targets_are_validated_before_add_edit_and_patched_retry() {
         let mut state = AppState::default();
         let _added = apply_rejected(
             &mut state,
-            Command::Queue(QueueCommand::AddMany {
+            Command::AddToQueue {
                 requests: vec![request],
-            }),
+            },
         );
 
         assert!(state.durable.queue.is_empty());
@@ -925,7 +915,7 @@ fn incomplete_is_retained_and_retry_preserves_its_previous_run() {
     );
     assert_eq!(incomplete.reply, SuccessReply::Accepted);
     assert_eq!(state.aggregates.runs.incomplete, 1);
-    let _finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
+    let _finished = apply_ok(&mut state, Command::FinishSession);
     let clear = apply_ok(&mut state, Command::Queue(QueueCommand::ClearCompleted));
     assert!(clear.durable.is_none());
     let retry = apply_ok(

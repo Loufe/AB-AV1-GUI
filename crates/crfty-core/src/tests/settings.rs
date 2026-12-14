@@ -6,7 +6,7 @@ use crate::test_support::{
 use crate::{
     AnalysisProfile, AppState, Command, DecodeMode, DecodePreference, DefaultOutputMode, Effect,
     ExecutionSettings, OverwriteDecision, Preparation, QualityMetric, QualityScore, QualityTarget,
-    QueueCommand, Settings, SettingsCommand, SuccessReply, SystemCommand,
+    Settings, SettingsCommand, SuccessReply, SystemCommand,
 };
 
 #[test]
@@ -195,9 +195,9 @@ fn prepare_resolves_overwrite_from_the_item_not_the_settings() {
         request.parameters.overwrite = decision;
         let added = apply_ok(
             &mut state,
-            Command::Queue(QueueCommand::AddMany {
+            Command::AddToQueue {
                 requests: vec![request],
-            }),
+            },
         );
         assert_eq!(added.reply, added_without_skips(1));
         let _started = start_session(&mut state);

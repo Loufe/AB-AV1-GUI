@@ -4,8 +4,7 @@
 use std::path::PathBuf;
 
 use crfty_core::{
-    Command, DurableState, ItemOutcome, OutputDelta, OutputState, QueueItemState, RunId,
-    WorkerCommand,
+    DurableState, ItemOutcome, OutputDelta, OutputState, QueueItemState, RunId, WorkerCommand,
 };
 
 use crate::{driver::CommandSender, job::Cancellation, output::OutputManager};
@@ -70,13 +69,11 @@ pub(super) fn recover_interrupted(
             return;
         }
         if reservation_only {
-            accepted(
-                commands.accept(Command::Worker(WorkerCommand::ReleaseReservation {
-                    item_id,
-                    claim_id,
-                    run_id,
-                })),
-            );
+            accepted(commands.submit_worker(WorkerCommand::ReleaseReservation {
+                item_id,
+                claim_id,
+                run_id,
+            }));
             continue;
         }
         let Some(mut state) = pending_recovery(commands) else {
@@ -109,7 +106,7 @@ pub(super) fn recover_interrupted(
                     detail: format!("startup output recovery failed: {error}"),
                 },
             };
-            if !accepted(commands.accept(Command::Worker(WorkerCommand::Output(delta)))) {
+            if !accepted(commands.submit_worker(WorkerCommand::Output(delta))) {
                 return;
             }
             let Some(next) = pending_recovery(commands) else {
@@ -134,7 +131,7 @@ pub(super) fn recover_interrupted(
             };
             // Honest timestamp: this is when the outcome was decided, which
             // for a crash-recovered run is recovery time, not encode time.
-            accepted(commands.accept(Command::Worker(WorkerCommand::Terminal {
+            accepted(commands.submit_worker(WorkerCommand::Terminal {
                 item_id,
                 claim_id,
                 run_id,
@@ -142,7 +139,7 @@ pub(super) fn recover_interrupted(
                 at: now_millis(),
                 phase_spans: Vec::new(),
                 final_telemetry: None,
-            })));
+            }));
         }
     }
 }

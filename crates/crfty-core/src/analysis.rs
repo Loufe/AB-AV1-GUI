@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::{
-    AnalysisRowStatus, ContentKey, DestructiveIdentity, MediaObservation, PathHash, VideoMeta,
-};
+use crate::{AnalysisRowStatus, ContentKey, DestructiveIdentity, MediaObservation, VideoMeta};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AnalysisGenerationId(pub u64);
@@ -244,13 +242,6 @@ pub enum AnalysisDelta {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisCommand {
-    Enqueue {
-        request: crate::AnalysisQueueRequest,
-        files: Vec<crate::AnalysisQueueFile>,
-    },
-    Begin {
-        roots: Vec<AnalysisDisplayText>,
-    },
     DiscoverEntries {
         generation: AnalysisGenerationId,
         entries: Vec<DiscoveredEntry>,
@@ -269,13 +260,6 @@ pub enum AnalysisCommand {
     },
     BeginBasicScan {
         generation: AnalysisGenerationId,
-    },
-    InspectFile {
-        generation: AnalysisGenerationId,
-        row_id: AnalysisRowId,
-        path_hash: PathHash,
-        current: CurrentFileIdentity,
-        timestamp_reliability: TimestampReliability,
     },
     ObserveFile {
         generation: AnalysisGenerationId,

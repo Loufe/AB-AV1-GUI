@@ -8,8 +8,8 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisCommand, AnalysisSelection, Command, DiscoveredKind, DurableState, OutputDelta,
-    QueueCommand, QueueItemId, ResourceFacts, ResourceIdentity, RunId, WorkerCommand,
+    AnalysisSelection, Command, DiscoveredKind, DurableState, OutputDelta, QueueCommand,
+    QueueItemId, ResourceFacts, ResourceIdentity, RunId, WorkerCommand,
 };
 
 use super::{CommandSender, CoreRequest, DriverRead, SubmitError};
@@ -26,8 +26,7 @@ impl Inspection {
         match request {
             CoreRequest::QueuePaths { .. } | CoreRequest::AnalysisQueue { .. } => Some(Self::Add),
             CoreRequest::Core(command) => match command.as_ref() {
-                Command::Queue(QueueCommand::AddMany { .. })
-                | Command::Analysis(AnalysisCommand::Enqueue { .. }) => Some(Self::Add),
+                Command::AddToQueue { .. } | Command::EnqueueAnalysis { .. } => Some(Self::Add),
                 Command::Queue(QueueCommand::Retry { item_id, .. }) => Some(Self::Retry(*item_id)),
                 Command::Worker(WorkerCommand::Output(OutputDelta::OutputStarted {
                     transaction,
@@ -119,10 +118,10 @@ fn extend_paths(request: &CoreRequest, paths: &mut Vec<PathBuf>) {
             );
         }
         CoreRequest::Core(command) => match command.as_ref() {
-            Command::Queue(QueueCommand::AddMany { requests }) => {
+            Command::AddToQueue { requests } => {
                 paths.extend(requests.iter().map(|request| request.input.clone()))
             }
-            Command::Analysis(AnalysisCommand::Enqueue { files, .. }) => {
+            Command::EnqueueAnalysis { files, .. } => {
                 paths.extend(files.iter().map(|file| file.input.clone()))
             }
             Command::Worker(WorkerCommand::Output(OutputDelta::OutputStarted { transaction })) => {

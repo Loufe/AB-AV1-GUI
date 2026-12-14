@@ -7,9 +7,9 @@ use crate::test_support::{
 };
 use crate::{
     AppState, ArtifactIdentity, ClaimId, Command, ConflictKind, ContentKey, DurableDelta,
-    FileTimeNs, JournalEnvelope, JournalSequence, OutputDelta, OutputState, QueueItemId,
-    Replacement, RunId, SuccessReply, UnixMillis, WorkerCommand, encode_record, encode_snapshot,
-    replay,
+    FileTimeNs, JournalEnvelope, JournalSequence, OutputDelta, OutputState, PrepareCommand,
+    QueueItemId, Replacement, RunId, SuccessReply, UnixMillis, WorkerCommand, encode_record,
+    encode_snapshot, replay,
 };
 
 #[test]
@@ -241,8 +241,8 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
     );
     let _started = start_session(&mut state);
     for command in [
-        Command::Worker(WorkerCommand::ReserveNext),
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::ReserveNext,
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
