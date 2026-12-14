@@ -1,0 +1,41 @@
+{
+  "profile": "copy-audio",
+  "tools": [{
+    "id": "t1",
+    "claim": {
+      "requested_target": 95,
+      "fallback_floor": 90,
+      "fallback_step": 1,
+      "overwrite_existing": false,
+      "decode_preference": "HardwarePreferred",
+      "profile": {
+        "preset": 6,
+        "max_encoded_percent_basis_points": 8000,
+        "samples": null,
+        "sample_duration_ms": 20000,
+        "thorough": false,
+        "metric": "Vmaf",
+        "decode_mode": {"Hardware": "H264Cuvid"},
+        "ab_av1_revision": "ab-av1 0.10.0",
+        "ffmpeg_revision": "ffmpeg 7.1",
+        "encoder_revision": "SVT-AV1 3.0.0"
+      }
+    },
+    "executed": {"ab_av1": "ab-av1 0.10.0", "ffmpeg": "build-A", "encoder": "svt-build-A"}
+  }],
+  "runs": [{
+    "id": "c1",
+    "sequence": 1,
+    "run_id": 12,
+    "verified": {
+      "executor": "e1",
+      "executed": {"ab_av1": "ab-av1 0.10.0", "ffmpeg": "build-A", "encoder": "svt-build-A"},
+      "constrained": false
+    },
+    "streams": {
+      "input_video": 7900000,
+      "output_key": "blake2b:9a8b7c6d5e4f3a2b",
+      "output_video": 3200000
+    }
+  }]
+}

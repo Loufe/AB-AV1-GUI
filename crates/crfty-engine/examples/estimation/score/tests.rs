@@ -4,6 +4,7 @@ fn row(work: &str, candidate: Option<f64>, comparator: Option<f64>) -> Row {
     Row {
         work: work.to_owned(),
         measured: 100.0,
+        post_search: None,
         candidate: candidate.map(|point| Prediction {
             lower: point,
             point,
@@ -67,6 +68,7 @@ fn all_gates_pass_at_the_inclusive_support_and_coverage_cutoffs() -> Result<(), 
         .map(|work| Row {
             work: format!("work-{work}"),
             measured: 100.0,
+            post_search: None,
             candidate: (work < 30).then_some(Prediction {
                 lower: if work < 21 { 100.0 } else { 105.0 },
                 point: 110.0,

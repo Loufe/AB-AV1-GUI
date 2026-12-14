@@ -1,0 +1,32 @@
+{
+  "target": "output_bytes",
+  "profile": "vmaf90-svt11-video",
+  "manifest": {
+    "revision": "size-pilot-v1",
+    "stage_inputs": [
+      "codec",
+      "width",
+      "height",
+      "video_bytes",
+      "carried_bytes"
+    ],
+    "captures": [
+      { "id": "c1", "work": "vidyo", "key": "sha256-bffcd6c603538329c97ae7a0a8eed24756b80110565635f9aa4614494b1011bb", "executor": "linux-pilot", "tools": "svt-4-2-0-151", "horizon": 0, "input": { "codec": "H264", "width": 1280, "height": 720, "basis": 4528367, "carried": 0 } },
+      { "id": "c2", "work": "vidyo", "key": "sha256-d61442d79310887f681c71b701d9646dbe33a233ad7a9908ccbed209c01f2af8", "executor": "linux-pilot", "tools": "svt-4-2-0-151", "horizon": 1, "input": { "codec": "H264", "width": 1280, "height": 720, "basis": 4329934, "carried": 0 } },
+      { "id": "c3", "work": "vidyo", "key": "sha256-3cd09593d84d64b7c8021609e9b89973c5d8698be244e5f6fce47b9870b2145e", "executor": "linux-pilot", "tools": "svt-4-2-0-151", "horizon": 2, "input": { "codec": "H264", "width": 1280, "height": 720, "basis": 4275547, "carried": 0 } },
+      { "id": "c4", "work": "vidyo", "key": "sha256-bc168ab9258333e1923938b1c177774a61dde56e48518ec4bcb63d543cbd3d4a", "executor": "linux-pilot", "tools": "svt-4-2-0-151", "horizon": 3, "input": { "codec": "H264", "width": 1280, "height": 720, "basis": 4646170, "carried": 0 } },
+      { "id": "c5", "work": "vidyo", "key": "sha256-5633eebadad7d454f20940f74c3e8a269b45864014250132cb8aeeaae871a330", "executor": "linux-pilot", "tools": "svt-4-2-0-151", "horizon": 4, "input": { "codec": "H264", "width": 1280, "height": 720, "basis": 4569092, "carried": 0 } },
+      { "id": "c6", "work": "elephantsdream", "key": "sha256-c2fc4bf56c04cf2e047e9ec53a2845abbf76dbfecfc6bb4a303615df6d4c5b61", "executor": "linux-pilot", "tools": "svt-4-2-0-151", "horizon": 5, "input": { "codec": "H264", "width": 1280, "height": 720, "basis": 431580, "carried": 0 } },
+      { "id": "c7", "work": "caminandes", "key": "sha256-394b9dde703800fcdbde0435017bfef4103a4ade0ed3115bd2d09965e197996d", "executor": "linux-pilot", "tools": "svt-4-2-0-151", "horizon": 6, "input": { "codec": "H264", "width": 1280, "height": 720, "basis": 8412911, "carried": 0 } }
+    ],
+    "observations": [
+      { "sequence": 1, "work": "vidyo", "provenance": "native" },
+      { "sequence": 2, "work": "vidyo", "provenance": "native" },
+      { "sequence": 3, "work": "vidyo", "provenance": "native" },
+      { "sequence": 4, "work": "vidyo", "provenance": "native" },
+      { "sequence": 5, "work": "vidyo", "provenance": "native" },
+      { "sequence": 6, "work": "elephantsdream", "provenance": "native" },
+      { "sequence": 7, "work": "caminandes", "provenance": "native" }
+    ]
+  }
+}

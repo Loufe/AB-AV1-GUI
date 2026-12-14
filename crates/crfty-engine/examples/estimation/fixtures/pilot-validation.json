@@ -1,0 +1,9 @@
+[
+  {"id":"c1","label":{"size":{"sequence":1,"total":265850,"video":264517}},"reference":{"size_bytes":440591}},
+  {"id":"c2","label":{"size":{"sequence":2,"total":93949,"video":92616}},"reference":{"size_bytes":190844}},
+  {"id":"c3","label":{"size":{"sequence":3,"total":230912,"video":229579}},"reference":{"size_bytes":381890}},
+  {"id":"c4","label":{"size":{"sequence":4,"total":253641,"video":252308}},"reference":{"size_bytes":376014}},
+  {"id":"c5","label":{"size":{"sequence":5,"total":144588,"video":143255}},"reference":{"size_bytes":255248}},
+  {"id":"c6","label":{"size":{"sequence":6,"total":4797,"video":3448}},"reference":{"size_bytes":6580}},
+  {"id":"c7","label":{"size":{"sequence":7,"total":614633,"video":613255}},"reference":{"size_bytes":697072}}
+]

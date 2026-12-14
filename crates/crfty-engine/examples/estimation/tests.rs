@@ -1,6 +1,6 @@
 use super::*;
 
-fn fixture() -> Result<(Benchmark, Vec<Outcome>), String> {
+pub(super) fn fixture() -> Result<(Benchmark, Vec<Outcome>), String> {
     let benchmark =
         serde_json::from_str(include_str!("fixtures/manifest.json")).map_err(|e| e.to_string())?;
     let outcomes = serde_json::from_str(include_str!("fixtures/validation.json"))
@@ -63,6 +63,7 @@ fn validation_rejects_missing_duplicate_and_sealed_outcomes() -> Result<(), Stri
     for id in ["c1", "c9"] {
         let (_, mut outcomes) = fixture()?;
         outcomes.push(Outcome {
+            reference: None,
             id: id.into(),
             label: Label::Excluded(Reason::MissingMeasurement),
         });
@@ -142,6 +143,7 @@ fn validation_rows_never_train_a_later_holdout_capture() -> Result<(), String> {
     target.horizon = 8;
     outcomes.truncate(5);
     outcomes.push(Outcome {
+        reference: None,
         id: "c9".into(),
         label: Label::Size {
             sequence: 9,
@@ -155,5 +157,42 @@ fn validation_rows_never_train_a_later_holdout_capture() -> Result<(), String> {
         replay.training.keys().copied().collect::<Vec<_>>(),
         [1, 2, 3, 4, 5]
     );
+    Ok(())
+}
+
+#[test]
+fn prepared_reference_needs_a_positive_value_and_matching_target() -> Result<(), String> {
+    assert!(serde_json::from_str::<Outcome>(r#"{"id":"a","label":{"phase":{"sequence":1,"ms":10}},"reference":{"foreground_encode_ms":0}}"#).is_err());
+    let (benchmark, mut outcomes) = fixture()?;
+    outcomes.first_mut().ok_or("missing row")?.reference =
+        std::num::NonZeroU64::new(10).map(Reference::ForegroundEncodeMs);
+    assert!(benchmark.replay(Split::Validation, outcomes).is_err());
+    Ok(())
+}
+
+#[test]
+fn public_clip_replay_abstains_but_keeps_the_comparator_and_search_reference() -> Result<(), String>
+{
+    let benchmark: Benchmark = serde_json::from_str(include_str!("fixtures/pilot-manifest.json"))
+        .map_err(|e| e.to_string())?;
+    let outcomes = serde_json::from_str(include_str!("fixtures/pilot-validation.json"))
+        .map_err(|e| e.to_string())?;
+    let scopes = benchmark.replay(Split::Validation, outcomes)?;
+    let report = serde_json::to_value(&scopes.first().ok_or("missing scope")?.metrics)
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        report
+            .pointer("/candidate/returned/rows")
+            .and_then(|n| n.as_u64()),
+        Some(0)
+    );
+    for method in ["comparator", "post_search"] {
+        assert_eq!(
+            report
+                .pointer(&format!("/{method}/returned/rows"))
+                .and_then(|n| n.as_u64()),
+            Some(1)
+        );
+    }
     Ok(())
 }
