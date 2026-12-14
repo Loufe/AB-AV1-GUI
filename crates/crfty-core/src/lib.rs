@@ -23,6 +23,7 @@ mod policy;
 mod projection;
 mod reducer;
 mod resources;
+mod search_ladder;
 mod settings;
 mod state;
 mod time;
@@ -100,6 +101,7 @@ pub use reducer::{
     apply_with_resources,
 };
 pub use resources::{ResourceFacts, ResourceIdentity};
+pub use search_ladder::SearchLadder;
 pub use settings::{
     DefaultOutputMode, PrivacySettings, Settings, ToolPathSettings, VideoExtension,
 };
