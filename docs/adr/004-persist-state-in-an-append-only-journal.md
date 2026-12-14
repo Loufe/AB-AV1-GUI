@@ -28,7 +28,7 @@ Queue and History mutations must survive crashes without allowing the UI to disp
 
 ## Decision outcome
 
-Chosen option: **one database containing an append-only operational row log and relational History tables**. Each reducer batch is a log row, and reportable terminal facts enter History in the same database transaction. This preserves fold and replay while separating History's physical schema from serialized operational Rust types. Use SQLite through rusqlite. Both candidates met the Linux comparison contract, and rusqlite has the better measured performance and fits the synchronous writer.
+Chosen option: **one database containing an append-only operational row log and relational History tables**. Each durable transition occupies one log row. The driver commits all rows from a batch and their reportable terminal facts in one database transaction. This preserves fold and replay while separating History's physical schema from serialized operational Rust types. Use SQLite through rusqlite. Both candidates met the Linux comparison contract, and rusqlite has the better measured performance and fits the synchronous writer.
 
 The terminal transaction commits the operational batch, observation and child evidence, optional path row, recording sequence, History revision, and any runtime-ID reservation. The same driver commits translated History imports in standalone transactions at its idle writer boundary (ADR-025). Only a durable commit permits publication. Ephemeral telemetry is never persisted. Compaction retains an operational snapshot and tail and leaves immutable observations intact (ADR-009). A database transaction lock does not replace the data-directory lock (ADR-008).
 

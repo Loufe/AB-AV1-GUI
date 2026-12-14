@@ -71,7 +71,7 @@ Freshness uses full destructive identity. `TimestampReliability` is an engine fa
 | Missing file | `Missing` | Row becomes unavailable; no cache reuse |
 | Stat/identity inspection failure | `Unavailable` | Surface failure; no cache reuse |
 
-`PathBinding` retains the observed `DestructiveIdentity` alongside the probable `ContentKey`; queue discovery also carries full destructive identity rather than a weak `FileStamp`. The engine checks the destructive identity before and after probing, then checks the open file before and after sampling and verifies the final path. `MediaError` identifies the stage where the identity changed. Basic Scan preserves that distinction in the row failure. Because `PathBinding` is durable and `ph2` deliberately replaces the old path namespace, this change advances the journal schema to 14; schema mismatch is reported before payload decoding rather than treating an older binding shape as corruption.
+`PathBinding` retains the observed `DestructiveIdentity` alongside the probable `ContentKey`; queue discovery also carries full destructive identity rather than a weak `FileStamp`. The engine checks the destructive identity before and after probing, then checks the open file before and after sampling and verifies the final path. `MediaError` identifies the stage where the identity changed. Basic Scan preserves that distinction in the row failure. The journal schema covers the durable `PathBinding` and its `ph2` path namespace. Replay reports an unsupported schema before decoding the binding.
 
 Replace-mode handling has strict precedence:
 
