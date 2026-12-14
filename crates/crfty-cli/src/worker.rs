@@ -2,7 +2,8 @@ use crfty_engine::job::CancellationSource;
 use crfty_network::{WorkerLifecycle, run_contribution, worker_cache};
 
 pub(crate) fn run(name: &str) -> Result<(), String> {
-    crfty_engine::logging::init_masked(&worker_cache()?.join("logs"));
+    let cache = worker_cache().map_err(|error| error.to_string())?;
+    crfty_engine::logging::init_masked(&cache.join("logs"));
     #[cfg(target_os = "linux")]
     let stop = {
         use signal_hook::consts::{SIGINT, SIGTERM};
@@ -20,4 +21,5 @@ pub(crate) fn run(name: &str) -> Result<(), String> {
     #[cfg(not(target_os = "linux"))]
     let stop = CancellationSource::new();
     run_contribution(name, None, WorkerLifecycle::with_stop(stop))
+        .map_err(|error| error.to_string())
 }

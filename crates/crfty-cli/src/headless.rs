@@ -40,7 +40,8 @@ pub(crate) fn serve() -> Result<ExitCode, String> {
                 profile,
                 || stop.load(Ordering::Relaxed) != 0 || host.is_finished(),
                 move |request| handler.handle(request),
-            );
+            )
+            .map_err(|error| error.to_string());
             let shutdown = Arc::try_unwrap(host)
                 .map_err(|_| "Controller requests still active at shutdown".to_owned())
                 .and_then(|host| host.shutdown().map_err(|error| error.to_string()));

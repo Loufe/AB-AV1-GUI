@@ -54,7 +54,7 @@ impl Contribution {
     pub(super) fn start(&mut self, ctx: &egui::Context, client: Arc<Client>) {
         let name = self.name.clone();
         self.spawn(ctx, move |lifecycle| {
-            run_contribution(&name, Some(&client), lifecycle)
+            run_contribution(&name, Some(&client), lifecycle).map_err(|error| error.to_string())
         });
     }
 

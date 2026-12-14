@@ -25,7 +25,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     runtime::{Builder, Runtime},
     task::JoinSet,
-    time::{Instant, timeout, timeout_at},
+    time::timeout,
 };
 
 use crate::{Profile, wire};
@@ -34,10 +34,12 @@ mod media;
 mod worker;
 pub(super) use worker::run_worker;
 pub use worker::{
-    WorkerFailure, WorkerLifecycle, WorkerPhase, WorkerProgress, WorkerShutdown, WorkerSnapshot,
+    WorkerError, WorkerFailure, WorkerLifecycle, WorkerPhase, WorkerProgress, WorkerShutdown,
+    WorkerSnapshot,
 };
 
 const CONTROLLER_PATH: &str = "/controller/v1";
+const WORKER_PATH: &str = "/worker/v1";
 const JSON: &str = "application/json";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_REQUEST_BYTES: usize = 4096;
@@ -80,12 +82,34 @@ impl fmt::Display for RequestError {
 
 impl std::error::Error for RequestError {}
 
-fn runtime() -> Result<Runtime, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportError {
+    Runtime,
+    Bind,
+    Accept,
+}
+
+impl fmt::Display for TransportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Runtime => "Cannot start the HTTP transport.",
+            Self::Bind => "Cannot bind the coordinator's loopback port.",
+            Self::Accept => "Coordinator failed to accept a connection.",
+        })
+    }
+}
+
+impl std::error::Error for TransportError {}
+
+fn runtime() -> Result<Runtime, TransportError> {
     Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
-        .map_err(|_| "Cannot start the HTTP transport.".into())
+        .map_err(|error| {
+            tracing::warn!(kind = ?error.kind(), "Could not start HTTP runtime");
+            TransportError::Runtime
+        })
 }
 
 pub struct Client {
@@ -94,7 +118,7 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(profile: Profile) -> Result<Self, String> {
+    pub fn new(profile: Profile) -> Result<Self, TransportError> {
         Ok(Self {
             profile,
             runtime: runtime()?,
@@ -129,48 +153,54 @@ impl Client {
         if payload.len() > MAX_REQUEST_BYTES {
             return Err(RequestError::TooLarge);
         }
-        self.runtime.block_on(self.exchange(path, payload))
-    }
-
-    async fn exchange<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &str,
-        payload: Vec<u8>,
-    ) -> Result<T, RequestError> {
-        use RequestError::{Incompatible, Unavailable};
-
         let message = Request::post(path)
-            .header(HOST, self.profile.address.to_string())
-            .header(AUTHORIZATION, self.profile.authorization.clone())
             .header(CONTENT_TYPE, JSON)
-            .header(CONNECTION, "close")
             .body(Full::new(Bytes::from(payload)))
-            .map_err(|_| Incompatible)?;
-        let deadline = Instant::now() + CLIENT_DEADLINE;
-        let (mut sender, connection) = timeout_at(deadline, async {
-            let stream = TcpStream::connect(self.profile.address)
-                .await
-                .map_err(|_| Unavailable)?;
-            hyper::client::conn::http1::Builder::new()
-                .max_buf_size(MAX_HEADER_BYTES)
-                .handshake(TokioIo::new(stream))
-                .await
-                .map_err(|_| Unavailable)
+            .map_err(|_| RequestError::Incompatible)?;
+        self.runtime.block_on(async {
+            timeout(
+                CLIENT_DEADLINE,
+                exchange(&self.profile, message, read_response),
+            )
+            .await
+            .map_err(|_| RequestError::Unavailable)?
         })
-        .await
-        .map_err(|_| Unavailable)??;
-        let driver = tokio::spawn(connection);
-        let result = timeout_at(deadline, async {
-            let response = sender
-                .send_request(message)
-                .await
-                .map_err(|_| Unavailable)?;
-            read_response(response).await
-        })
-        .await;
-        driver.abort();
-        result.map_err(|_| Unavailable)?
     }
+}
+
+/// Keep the HTTP driver alive through response reading and cancel it when the
+/// caller's deadline or transfer cancellation drops this future.
+async fn exchange<B, T, E>(
+    profile: &Profile,
+    mut message: Request<B>,
+    read: impl AsyncFnOnce(Response<Incoming>) -> Result<T, E>,
+) -> Result<T, E>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    E: From<RequestError>,
+{
+    let host = HeaderValue::try_from(profile.address.to_string())
+        .map_err(|_| RequestError::Incompatible)?;
+    let headers = message.headers_mut();
+    headers.insert(HOST, host);
+    headers.insert(AUTHORIZATION, profile.authorization.clone());
+    headers.insert(CONNECTION, HeaderValue::from_static("close"));
+    let stream = TcpStream::connect(profile.address)
+        .await
+        .map_err(|_| RequestError::Unavailable)?;
+    let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
+        .max_buf_size(MAX_HEADER_BYTES)
+        .handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| RequestError::Unavailable)?;
+    let mut driver = JoinSet::new();
+    driver.spawn(connection);
+    let response = sender
+        .send_request(message)
+        .await
+        .map_err(|_| RequestError::Unavailable)?;
+    read(response).await
 }
 
 async fn read_response<T: serde::de::DeserializeOwned>(
@@ -262,11 +292,12 @@ pub fn serve(
     profile: Profile,
     stop: impl Fn() -> bool,
     handle: impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static,
-) -> Result<(), String> {
+) -> Result<(), TransportError> {
     runtime()?.block_on(async {
-        let listener = TcpListener::bind(profile.address)
-            .await
-            .map_err(|_| "Cannot bind the coordinator's loopback port.")?;
+        let listener = TcpListener::bind(profile.address).await.map_err(|error| {
+            tracing::warn!(kind = ?error.kind(), "Could not bind coordinator listener");
+            TransportError::Bind
+        })?;
         listen(listener, profile, stop, handle).await
     })
 }
@@ -276,7 +307,7 @@ async fn listen(
     profile: Profile,
     stop: impl Fn() -> bool,
     handle: impl Fn(wire::Request) -> wire::Response + Send + Sync + 'static,
-) -> Result<(), String> {
+) -> Result<(), TransportError> {
     let profile = Arc::new(profile);
     let handle = Arc::new(handle);
     let mut connections = JoinSet::new();
@@ -294,9 +325,13 @@ async fn listen(
         let Ok(accepted) = timeout(STOP_POLL, listener.accept()).await else {
             continue;
         };
-        let Ok((stream, _)) = accepted else {
-            shutdown.cancel();
-            return Err("Coordinator failed to accept a connection.".into());
+        let (stream, _) = match accepted {
+            Ok(stream) => stream,
+            Err(error) => {
+                tracing::warn!(kind = ?error.kind(), "Could not accept coordinator connection");
+                shutdown.cancel();
+                return Err(TransportError::Accept);
+            }
         };
         let profile = Arc::clone(&profile);
         let handle = Arc::clone(&handle);
@@ -381,9 +416,9 @@ async fn dispatch(
     #[cfg(not(target_os = "linux"))]
     let _ = (progress, stop);
     #[cfg(target_os = "linux")]
-    if request.uri() == "/worker/v1" {
+    if request.uri() == WORKER_PATH {
         let (credential, workers) = profile.workers.as_ref().ok_or(StatusCode::UNAUTHORIZED)?;
-        let message = decode(request, credential, "/worker/v1").await?;
+        let message = decode(request, credential, WORKER_PATH).await?;
         let response = workers.handle(message);
         if matches!(response, crfty_engine::worker::Response::Registered { .. }) {
             tracing::info!("Worker registered");

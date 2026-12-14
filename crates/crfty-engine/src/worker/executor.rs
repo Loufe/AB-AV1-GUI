@@ -2,6 +2,8 @@
 //! An error is never a report. The coordinator must keep its source hold when
 //! the worker cannot confirm that every process has stopped.
 
+use std::fmt;
+
 use crfty_core::{AnalysisProfile, QualityMetric, WorkerArchitecture, WorkerOs, WorkerPlatform};
 
 use super::{Capabilities, Operation, Outcome};
@@ -11,7 +13,7 @@ use crate::{
         StartJobError,
         attempt::{EncodeAttempt, MediaRun, RunWorkspace, SearchAttempt, SettledSearch},
     },
-    job::{Cancellation, JobHandle},
+    job::{Cancellation, JobHandle, WaitError},
     tools::{
         MediaTools, executable_revision,
         probe::{ProbeOutcome, probe_capabilities},
@@ -25,17 +27,66 @@ pub enum AttemptProgress<'a> {
     Encode(&'a EncodeTelemetry),
 }
 
-pub fn capabilities(tools: &MediaTools, cancel: &Cancellation) -> Result<Capabilities, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityError {
+    UnsupportedOs,
+    UnsupportedArchitecture,
+    VerificationCancelled,
+    VerificationFailed,
+    FfmpegIdentity,
+    DigestFormat,
+}
+
+impl fmt::Display for CapabilityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnsupportedOs => "Unsupported worker operating system.",
+            Self::UnsupportedArchitecture => "Unsupported worker architecture.",
+            Self::VerificationCancelled => "Worker tool verification cancelled.",
+            Self::VerificationFailed => "Worker media tools failed verification.",
+            Self::FfmpegIdentity => "Cannot identify the worker FFmpeg executable.",
+            Self::DigestFormat => "Unknown worker tool digest format.",
+        })
+    }
+}
+
+impl std::error::Error for CapabilityError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptError {
+    Busy,
+    Wait(WaitError),
+    SupervisorPanicked,
+    CleanupFailed,
+}
+
+impl fmt::Display for AttemptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "Worker runtime is already occupied.",
+            Self::Wait(error) => return error.fmt(f),
+            Self::SupervisorPanicked => "Worker media supervisor panicked.",
+            Self::CleanupFailed => "Worker media cleanup failed.",
+        })
+    }
+}
+
+impl std::error::Error for AttemptError {}
+
+pub fn capabilities(
+    tools: &MediaTools,
+    cancel: &Cancellation,
+) -> Result<Capabilities, CapabilityError> {
     let platform = WorkerPlatform {
         os: match std::env::consts::OS {
             "linux" => WorkerOs::Linux,
             "windows" => WorkerOs::Windows,
-            _ => return Err("Unsupported worker operating system.".into()),
+            _ => return Err(CapabilityError::UnsupportedOs),
         },
         architecture: match std::env::consts::ARCH {
             "x86_64" => WorkerArchitecture::X86_64,
             "aarch64" => WorkerArchitecture::Aarch64,
-            _ => return Err("Unsupported worker architecture.".into()),
+            _ => return Err(CapabilityError::UnsupportedArchitecture),
         },
     };
     let (revisions, hardware_decoders) = match probe_capabilities(tools, cancel) {
@@ -43,21 +94,21 @@ pub fn capabilities(tools: &MediaTools, cancel: &Cancellation) -> Result<Capabil
             revisions,
             hardware_decoders,
         } => (revisions, hardware_decoders),
-        ProbeOutcome::Cancelled => return Err("Worker tool verification cancelled.".into()),
+        ProbeOutcome::Cancelled => return Err(CapabilityError::VerificationCancelled),
         ProbeOutcome::Failed(failure) => {
             tracing::warn!(?failure, "worker media verification failed");
-            return Err("Worker media tools failed verification.".into());
+            return Err(CapabilityError::VerificationFailed);
         }
     };
     let ffmpeg = executable_revision(&tools.ffmpeg).map_err(|error| {
         tracing::warn!(%error, "could not identify worker FFmpeg executable");
-        "Cannot identify the worker FFmpeg executable."
+        CapabilityError::FfmpegIdentity
     })?;
     let digest = |revision: &str| {
         revision
             .strip_prefix("blake2b:")
             .map(str::to_owned)
-            .ok_or("Unknown worker tool digest format.")
+            .ok_or(CapabilityError::DigestFormat)
     };
     Ok(Capabilities {
         platform,
@@ -75,7 +126,7 @@ pub fn execute(
     profile: &AnalysisProfile,
     cancel: &Cancellation,
     mut progress: impl FnMut(AttemptProgress<'_>),
-) -> Result<Outcome, String> {
+) -> Result<Outcome, AttemptError> {
     if cancel.is_cancelled() {
         return Ok(Outcome::Cancelled);
     }
@@ -155,10 +206,10 @@ fn settle<T: Send + 'static, P: Clone + PartialEq + Send + 'static>(
     cancel: &Cancellation,
     mut progress: impl FnMut(&P),
     settled: impl FnOnce(Result<T, JobFailure>) -> Outcome,
-) -> Result<Outcome, String> {
+) -> Result<Outcome, AttemptError> {
     let job = match job {
         Ok(job) => job,
-        Err(StartJobError::Busy) => return Err("Worker runtime is already occupied.".into()),
+        Err(StartJobError::Busy) => return Err(AttemptError::Busy),
         Err(error) => {
             tracing::warn!(%error, "worker could not start media attempt");
             return Ok(Outcome::Failed);
@@ -170,16 +221,16 @@ fn settle<T: Send + 'static, P: Clone + PartialEq + Send + 'static>(
             progress(update);
             observed = Some(update.clone());
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(AttemptError::Wait)?;
     if let Some(update) = &report.final_telemetry
         && observed.as_ref() != Some(update)
     {
         progress(update);
     }
     match report.terminal {
-        JobTerminal::Panicked { .. } => Err("Worker media supervisor panicked.".into()),
+        JobTerminal::Panicked { .. } => Err(AttemptError::SupervisorPanicked),
         JobTerminal::Failed(failure) if failure.kind.cleanup_failed() => {
-            Err("Worker media cleanup failed.".into())
+            Err(AttemptError::CleanupFailed)
         }
         _ if cancel.is_cancelled() => Ok(Outcome::Cancelled),
         JobTerminal::Cancelled => Ok(Outcome::Cancelled),
@@ -266,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn progress_reaches_the_worker_once_including_the_final_snapshot() -> Result<(), String> {
+    fn progress_reaches_the_worker_once_including_the_final_snapshot() -> Result<(), AttemptError> {
         let source = CancellationSource::new();
         let (handle, task) = JobHandle::prepare(source.clone(), |_, telemetry| {
             telemetry.publish(7_u64);
