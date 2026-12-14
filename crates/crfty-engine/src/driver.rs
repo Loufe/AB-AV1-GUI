@@ -1219,7 +1219,6 @@ fn process_batch(
         .iter()
         .any(|envelope| envelope.command.is_settings())
         .then(|| state.analysis.clone());
-    let mut durable = Vec::new();
     let mut applied_batch: Vec<Decided> = Vec::with_capacity(batch.len());
     let mut publish_view_snapshot = false;
     let mut explicit_shutdown = false;
@@ -1243,15 +1242,21 @@ fn process_batch(
             Some(reason) if !matches!(command, Command::System(_)) => Err(Rejection::new(reason)),
             _ => apply_with_resources(state, command, &envelope.resources).map(Routed::from),
         };
-        if let Ok(applied) = &applied {
-            debug_assert!(applied.recording.is_none() || applied.durable.is_some());
-            durable.extend(applied.durable.iter().cloned());
-        }
         applied_batch.push((envelope.reply, applied));
     }
 
-    if !durable.is_empty()
-        && let Err(error) = writer.append(&durable, !settings_before.privacy.anonymize_history)
+    let transitions = applied_batch
+        .iter_mut()
+        .filter_map(|(_, result)| {
+            let applied = result.as_mut().ok()?;
+            Some(DriverTransition {
+                delta: applied.durable.as_ref()?,
+                recording: applied.recording.take(),
+            })
+        })
+        .collect::<Vec<_>>();
+    if !transitions.is_empty()
+        && let Err(error) = writer.append(transitions)
     {
         fail_batch(applied_batch, events, error);
         return BatchOutcome {
@@ -1341,26 +1346,39 @@ fn persist_settings(
     }
 }
 
+/// Only the driver can pair an accepted delta with its terminal evidence.
+/// Publication still owns the delta until the transaction commits.
+pub(crate) struct DriverTransition<'a> {
+    delta: &'a DurableDelta,
+    recording: Option<Box<crfty_core::NativeRecording>>,
+}
+
+impl<'a> DriverTransition<'a> {
+    pub(crate) fn into_parts(self) -> (&'a DurableDelta, Option<Box<crfty_core::NativeRecording>>) {
+        (self.delta, self.recording)
+    }
+}
+
 trait BatchStore {
-    fn append(&mut self, deltas: &[DurableDelta], record_paths: bool) -> Result<(), StoreError>;
+    fn append(&mut self, transitions: Vec<DriverTransition<'_>>) -> Result<(), StoreError>;
 }
 
 impl BatchStore for HistoryStore {
-    fn append(&mut self, deltas: &[DurableDelta], record_paths: bool) -> Result<(), StoreError> {
+    fn append(&mut self, transitions: Vec<DriverTransition<'_>>) -> Result<(), StoreError> {
         #[cfg(test)]
-        if deltas
+        if transitions
             .iter()
-            .any(|delta| matches!(delta, DurableDelta::ItemFinished { .. }))
+            .any(|entry| matches!(entry.delta, DurableDelta::ItemFinished { .. }))
             && let Ok(cut) = std::env::var(tests::TERMINAL_COMMIT_CUT)
         {
-            self.append_operations_with_commit_hook(deltas, record_paths, || {
+            self.append_driver(transitions, || {
                 if cut == "before" {
                     tests::abort_at("before");
                 }
             })?;
             tests::abort_at("after");
         }
-        self.append_operations(deltas, record_paths)
+        self.append_driver(transitions, || {})
     }
 }
 
@@ -1766,6 +1784,7 @@ mod tests {
             return Err("could not replay committed batch".into());
         };
         assert_eq!(replayed.state, state.durable);
+        assert_eq!(replayed.next_sequence, crfty_core::JournalSequence(5));
         let entry = reopened
             .detail(&crfty_core::ObservationId::Native(RunId(2)))?
             .ok_or("missing failure")?;
@@ -1963,8 +1982,7 @@ mod tests {
     impl BatchStore for FailingStore {
         fn append(
             &mut self,
-            _deltas: &[crfty_core::DurableDelta],
-            _record_paths: bool,
+            _transitions: Vec<super::DriverTransition<'_>>,
         ) -> Result<(), StoreError> {
             Err(StoreError::context(
                 "injected commit failure",
@@ -2013,8 +2031,7 @@ mod tests {
     impl BatchStore for NoopStore {
         fn append(
             &mut self,
-            _deltas: &[crfty_core::DurableDelta],
-            _record_paths: bool,
+            _transitions: Vec<super::DriverTransition<'_>>,
         ) -> Result<(), StoreError> {
             Ok(())
         }

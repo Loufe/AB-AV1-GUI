@@ -430,3 +430,36 @@ proptest! {
         prop_assert_eq!(replayed.state, live.durable);
     }
 }
+
+#[test]
+fn committed_rows_validate_key_and_boundary_before_mutating()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{JournalReplay, JournalRow};
+
+    let mut replayed = JournalReplay::empty();
+    let snapshot = encode_snapshot("test", UnixMillis(1), JournalSequence(7), &replayed.state)?;
+    let key = JournalRow::Delta(JournalSequence(7));
+    let record = encode_record(&JournalEnvelope {
+        sequence: JournalSequence(7),
+        delta: &queue_added_delta(1, "one.mkv"),
+    })?;
+    assert!(replayed.push_row(key, &snapshot).is_err());
+    replayed.push_row(JournalRow::Snapshot, &snapshot)?;
+    let before = replayed.clone();
+    let mut truncated = record.clone();
+    assert_eq!(truncated.pop(), Some(b'\n'));
+    let joined = [record.as_slice(), record.as_slice()].concat();
+    for (bad_key, bytes) in [
+        (JournalRow::Snapshot, &record),
+        (JournalRow::Delta(JournalSequence(8)), &record),
+        (key, &truncated),
+        (key, &joined),
+        (JournalRow::Snapshot, &snapshot),
+    ] {
+        assert!(replayed.push_row(bad_key, bytes).is_err());
+        assert_eq!(replayed, before);
+    }
+    replayed.push_row(key, &record)?;
+    assert_eq!(replayed, replay(&[snapshot, record].concat()));
+    Ok(())
+}

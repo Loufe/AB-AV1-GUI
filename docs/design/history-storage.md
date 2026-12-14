@@ -67,7 +67,7 @@ The driver commits a batch of commands in one SQLite transaction. It publishes e
 
 Core checks the transition before changing state. Claim preparation carries any changed media observation alongside the job. It checks the job against the incoming metadata and the existing record's analyses and verdict. A failed check leaves the reservation and media records untouched. A recorded analysis identifies its queue item, claim and run. A terminal identifies whether it ends a reservation or a prepared run.
 
-The live fold captures each reportable observation from the run's frozen media facts before the next command can change related state. The driver hands the checked delta and its recording to the writer together. Direct store appends and replay use the same core checks on incoming deltas. Only the active privacy setting permits a path row. Immutable failed observations retain only a typed failure kind, so deleting path rows leaves no free-form diagnostic to scrub.
+The live fold captures each reportable observation from the run's frozen media facts before the next command can change related state. The driver hands the checked delta and its recording to the writer together. Direct store appends and replay use the same core checks on incoming deltas. The writer saves paths only when the committed privacy setting permits it. Immutable failed observations retain only a typed failure kind, so deleting path rows leaves no free-form diagnostic to scrub.
 
 Runtime-ID reservations have separate exact metadata. The SQLite writer retains its validated replay at startup and advances that view only after commit. A storage failure invalidates the retained replay. Operational compaction replaces the snapshot and removes the covered rows in one transaction. Core checks each SQL row against its key and requires a single complete record of the expected kind. It rejects a split or combined record before applying it. A malformed row or unsupported operational payload leaves History queries available and refuses operational writes.
 
@@ -76,6 +76,19 @@ The [scenario runner](../../crates/crfty-engine/tests/history_storage.rs) execut
 The [process fixture](../../crates/crfty-engine/tests/history_storage_crash.rs) aborts before and after terminal, import, and compaction commits and verifies reopened state, import retry, and lock release. The compaction cuts preserve equal operational state and ordered History facts, including a runtime allocation that produced no observation. The [driver tests](../../crates/crfty-engine/src/driver.rs) also exercise publication after successful commit and settings rollback. [Recovery tests](../../crates/crfty-engine/tests/durability.rs) cover output settlement, degraded startup, and allocation of the next runtime pair after compaction. These tests run in the all-features gate. A [real-media contract](../../crates/crfty-engine/tests/ab_av1_real_media.rs) verifies the retained conversion and observation after an engine restart.
 
 Released History migrations remain a separate required proof. The store initializes its pre-release schema and rejects unsupported SQL schema versions. Migration rehearsals must preserve existing queries, identifiers, sequences, revisions, and scrubbed paths. An interrupted migration must leave either the complete old schema or the complete new schema.
+
+## Claim preparation and replay
+
+A synthetic Linux release build compared journal schemas 31 and 32. The table gives medians over three trials on the same machine. Concurrent build activity varied between trials. These measurements isolate core work in memory and exclude SQLite reads, disk latency and desktop startup.
+
+| Workload | Schema 31 | Schema 32 |
+| --- | ---: | ---: |
+| Fold 5,000 claim preparations against 10,000 existing media records | 9.78 s | 3.23 ms |
+| Decode and replay a snapshot and 20,000 journal lines | 33.11 s | 160.42 ms |
+
+The first workload applied the same decoded preparation to a reserved item, then restored the reservation and removed the inserted run, path and record on each iteration. Both timings include that reset. Schema 31 staged the observation and preparation on a copy of the full state. Schema 32 checks the combined transition before updating the affected entries in place.
+
+The second workload started with 10,000 synthetic media records. Each of 5,000 jobs added a queue item, reserved it, prepared it with a new path for an existing record and ended in a failure. The queue retained the failed items. Each trial verified that replay reproduced the live durable state. Journal generation and the equality check ran outside the timed interval.
 
 ## Production measurements
 

@@ -1,8 +1,9 @@
 use crfty_core::{
-    AppState, DurableDelta, JOURNAL_SCHEMA_VERSION, JournalEnvelope, JournalReplay, Observation,
-    UnixMillis, apply_durable_transition, compaction_quiescent, encode_record, encode_snapshot,
-    replay,
+    AppState, DurableDelta, JournalEnvelope, JournalReplay, JournalRow, Observation, UnixMillis,
+    apply_durable_transition, compaction_quiescent, encode_record, encode_snapshot, replay,
 };
+
+use crate::driver::DriverTransition;
 
 use super::{
     HistoryStore, Result, StoreError,
@@ -17,6 +18,11 @@ pub enum OperationalState {
         reason: String,
         runtime_high_water: u64,
     },
+}
+
+enum Pending<'a> {
+    Direct(&'a DurableDelta, bool),
+    Driver(DriverTransition<'a>),
 }
 
 impl HistoryStore {
@@ -72,6 +78,30 @@ impl HistoryStore {
         record_paths: bool,
         before_commit: impl FnOnce(&Database) -> Result<()>,
     ) -> Result<()> {
+        self.commit_operations(
+            deltas
+                .iter()
+                .map(|delta| Pending::Direct(delta, record_paths)),
+            before_commit,
+        )
+    }
+
+    pub(crate) fn append_driver(
+        &mut self,
+        transitions: Vec<DriverTransition<'_>>,
+        before_commit: impl FnOnce(),
+    ) -> Result<()> {
+        self.commit_operations(transitions.into_iter().map(Pending::Driver), |_| {
+            before_commit();
+            Ok(())
+        })
+    }
+
+    fn commit_operations<'a>(
+        &mut self,
+        transitions: impl ExactSizeIterator<Item = Pending<'a>>,
+        before_commit: impl FnOnce(&Database) -> Result<()>,
+    ) -> Result<()> {
         let prior = self.operations.take();
         let transaction = self.database.transaction(true)?;
         let OperationalState::Ready(mut previous) = (match prior {
@@ -82,13 +112,30 @@ impl HistoryStore {
                 "operational payload is unavailable; writes are stopped".to_owned(),
             ));
         };
-        if deltas.is_empty() {
+        if transitions.len() == 0 {
             transaction.commit()?;
             self.operations = Some(previous);
             return Ok(());
         }
         let mut inserted = false;
-        for delta in deltas {
+        for transition in transitions {
+            let (delta, recording) = match transition {
+                Pending::Direct(delta, record_paths) => {
+                    let recording =
+                        apply_durable_transition(&mut previous.state, delta, record_paths)
+                            .map_err(|reason| {
+                                StoreError::context("invalid operational transition", reason)
+                            })?;
+                    (delta, recording)
+                }
+                Pending::Driver(accepted) => {
+                    // The driver already checked this transition against the preceding
+                    // state and captured the recording before applying any later command.
+                    let (delta, recording) = accepted.into_parts();
+                    crfty_core::fold(&mut previous.state, delta);
+                    (delta, recording.map(|value| *value))
+                }
+            };
             let sequence = previous.next_sequence;
             let next_sequence = sequence
                 .0
@@ -96,8 +143,6 @@ impl HistoryStore {
                 .ok_or_else(|| StoreError("operational sequence exhausted".to_owned()))?;
             let record = encode_record(&JournalEnvelope { sequence, delta })
                 .map_err(|error| StoreError::context("encode operational transition", error))?;
-            let recording = apply_durable_transition(&mut previous.state, delta, record_paths)
-                .map_err(|reason| StoreError::context("invalid operational transition", reason))?;
             let record_len = record.len();
             transaction.database.execute(
                 "INSERT INTO operational_log(seq,record) VALUES(?,?)",
@@ -223,8 +268,8 @@ impl HistoryStore {
 fn load(database: &Database) -> Result<OperationalState> {
     let high_water = store::metadata(database, "runtime_high_water")?;
     let next_sequence = store::metadata(database, "operation_next_sequence")?;
-    let bytes = match read_records(database) {
-        Ok(bytes) => bytes,
+    let replay = match read_records(database) {
+        Ok(replay) => replay,
         Err(error) => {
             tracing::error!(error = %error, "could not replay History operational rows");
             return Ok(OperationalState::Unavailable {
@@ -233,19 +278,12 @@ fn load(database: &Database) -> Result<OperationalState> {
             });
         }
     };
-    let replay = replay(&bytes);
-    let reason = match &replay.corruption {
-        Some(corruption) => Some(corruption.reason.clone()),
-        None if replay.ignored_torn_tail => {
-            Some("incomplete operational record in a committed SQL row".to_owned())
-        }
-        None if replay.state.runtime_id_high_water != high_water => {
-            Some("runtime-ID metadata disagrees with operational state".to_owned())
-        }
-        None if replay.next_sequence.0 != next_sequence => {
-            Some("sequence metadata disagrees with operational state".to_owned())
-        }
-        None => None,
+    let reason = if replay.state.runtime_id_high_water != high_water {
+        Some("runtime-ID metadata disagrees with operational state".to_owned())
+    } else if replay.next_sequence.0 != next_sequence {
+        Some("sequence metadata disagrees with operational state".to_owned())
+    } else {
+        None
     };
     Ok(match reason {
         Some(reason) => OperationalState::Unavailable {
@@ -256,8 +294,8 @@ fn load(database: &Database) -> Result<OperationalState> {
     })
 }
 
-fn read_records(database: &Database) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
+fn read_records(database: &Database) -> Result<JournalReplay> {
+    let mut replay = JournalReplay::empty();
     for row in database.query(
         "SELECT record FROM operational_snapshot WHERE singleton=1",
         &[],
@@ -265,17 +303,9 @@ fn read_records(database: &Database) -> Result<Vec<u8>> {
         let [Value::Blob(record)] = row.as_slice() else {
             return Err(StoreError("invalid operational snapshot row".to_owned()));
         };
-        let json = record_body(record)?;
-        if json
-            .get("record")
-            .and_then(|body| body.get("Snapshot"))
-            .is_none()
-        {
-            return Err(StoreError(
-                "operational snapshot row does not contain a snapshot".to_owned(),
-            ));
-        }
-        bytes.extend_from_slice(record);
+        replay
+            .push_row(JournalRow::Snapshot, record)
+            .map_err(StoreError)?;
     }
     for row in database.query(
         "SELECT seq,record FROM operational_log ORDER BY seq ASC",
@@ -284,39 +314,10 @@ fn read_records(database: &Database) -> Result<Vec<u8>> {
         let [Value::Blob(seq), Value::Blob(record)] = row.as_slice() else {
             return Err(StoreError("invalid operational log row".to_owned()));
         };
-        let sequence = number::read_unsigned(seq)?;
-        let json = record_body(record)?;
-        let payload_sequence = json
-            .get("record")
-            .and_then(|body| body.get("Delta"))
-            .and_then(|body| body.get("sequence"))
-            .and_then(serde_json::Value::as_u64);
-        if payload_sequence != Some(sequence) {
-            return Err(StoreError(
-                "operational row sequence disagrees with its payload".to_owned(),
-            ));
-        }
-        bytes.extend_from_slice(record);
+        let sequence = crfty_core::JournalSequence(number::read_unsigned(seq)?);
+        replay
+            .push_row(JournalRow::Delta(sequence), record)
+            .map_err(StoreError)?;
     }
-    Ok(bytes)
-}
-
-// SQL row boundaries are authoritative: concatenation must not repair a
-// partial row or admit several records as one committed transition.
-fn record_body(record: &[u8]) -> Result<serde_json::Value> {
-    let line = record
-        .strip_suffix(b"\n")
-        .filter(|line| !line.contains(&b'\n'))
-        .ok_or_else(|| StoreError("operational row must contain one complete record".to_owned()))?;
-    let json: serde_json::Value = serde_json::from_slice(line)
-        .map_err(|error| StoreError::context("decode operational row identity", error))?;
-    let version = json
-        .get("schema_version")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|version| u32::try_from(version).ok())
-        .ok_or_else(|| StoreError("invalid operational record schema".to_owned()))?;
-    if version != JOURNAL_SCHEMA_VERSION {
-        return Err(StoreError(format!("unsupported journal schema {version}")));
-    }
-    Ok(json)
+    Ok(replay)
 }

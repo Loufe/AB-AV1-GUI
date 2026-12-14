@@ -172,93 +172,103 @@ fn encode_line(line: &JournalLineRef<'_>) -> Result<Vec<u8>, serde_json::Error> 
 
 #[must_use]
 pub fn replay(bytes: &[u8]) -> JournalReplay {
-    let mut state = DurableState::default();
-    let mut expected = 0_u64;
-    let mut offset = 0_usize;
-    let mut snapshot_bytes = 0;
-    let mut corruption: Option<String> = None;
-    let mut ignored_torn_tail = false;
-
+    let mut replay = JournalReplay::empty();
     for segment in bytes.split_inclusive(|byte| *byte == b'\n') {
-        let complete = segment.last() == Some(&b'\n');
-        if !complete {
-            ignored_torn_tail = true;
+        if !segment.ends_with(b"\n") {
+            replay.ignored_torn_tail = true;
             break;
         }
-        let line = segment.strip_suffix(b"\n").unwrap_or(segment);
-        if line.is_empty() {
-            corruption = Some("empty journal record".to_owned());
+        if let Err(reason) = replay.push(segment, None) {
+            replay.corruption = Some(JournalCorruption {
+                offset: replay.valid_prefix_len,
+                reason,
+            });
             break;
         }
-        match serde_json::from_slice::<JournalLineVersion>(line) {
-            Ok(probe) if probe.schema_version != JOURNAL_SCHEMA_VERSION => {
-                corruption = Some(format!(
-                    "unsupported journal schema {}",
-                    probe.schema_version
-                ));
-                break;
-            }
-            Ok(_current) => {}
-            Err(error) => {
-                corruption = Some(format!("invalid journal record: {error}"));
-                break;
-            }
+    }
+    replay
+}
+
+/// A committed row must contain one complete record matching its storage key.
+/// Byte streams alone may end with an incomplete final line.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JournalRow {
+    Snapshot,
+    Delta(JournalSequence),
+}
+
+impl JournalReplay {
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            state: DurableState::default(),
+            next_sequence: JournalSequence(0),
+            corruption: None,
+            ignored_torn_tail: false,
+            valid_prefix_len: 0,
+            delta_bytes: 0,
         }
-        let parsed = match serde_json::from_slice::<JournalLine>(line) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                corruption = Some(format!("invalid journal record: {error}"));
-                break;
-            }
-        };
-        match parsed.record {
-            JournalRecord::Snapshot(snapshot) => {
-                // A snapshot is only ever written as the head of a freshly
-                // compacted journal; one appearing later means the file was
-                // spliced or overwritten mid-stream.
-                if offset != 0 {
-                    corruption = Some("snapshot record after journal head".to_owned());
-                    break;
-                }
-                if let Err(reason) = validate_snapshot(&snapshot.state) {
-                    corruption = Some(reason.to_owned());
-                    break;
-                }
-                state = snapshot.state;
-                expected = snapshot.base_sequence.0;
-                snapshot_bytes = segment.len();
-            }
-            JournalRecord::Delta(envelope) => {
-                if envelope.sequence != JournalSequence(expected) {
-                    corruption = Some(format!(
-                        "expected journal sequence {expected}, found {}",
-                        envelope.sequence.0
-                    ));
-                    break;
-                }
-                let Some(next) = expected.checked_add(1) else {
-                    corruption = Some("journal sequence overflow".to_owned());
-                    break;
-                };
-                if let Err(reason) = fold_durable_transition(&mut state, &envelope.delta) {
-                    corruption = Some(format!("invalid durable transition: {reason}"));
-                    break;
-                }
-                expected = next;
-            }
-        }
-        offset += segment.len();
     }
 
-    let corruption = corruption.map(|reason| JournalCorruption { offset, reason });
+    pub fn push_row(&mut self, key: JournalRow, bytes: &[u8]) -> Result<(), String> {
+        if self.corruption.is_some() || self.ignored_torn_tail {
+            return Err("cannot continue an incomplete journal".to_owned());
+        }
+        self.push(bytes, Some(key))
+    }
 
-    JournalReplay {
-        state,
-        next_sequence: JournalSequence(expected),
-        corruption,
-        ignored_torn_tail,
-        valid_prefix_len: offset,
-        delta_bytes: offset.saturating_sub(snapshot_bytes),
+    fn push(&mut self, segment: &[u8], key: Option<JournalRow>) -> Result<(), String> {
+        let line = segment
+            .strip_suffix(b"\n")
+            .filter(|line| !line.contains(&b'\n'))
+            .ok_or("operational row must contain one complete record")?;
+        if line.is_empty() {
+            return Err("empty journal record".to_owned());
+        }
+        let invalid = |error| format!("invalid journal record: {error}");
+        let probe: JournalLineVersion = serde_json::from_slice(line).map_err(invalid)?;
+        if probe.schema_version != JOURNAL_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported journal schema {}",
+                probe.schema_version
+            ));
+        }
+        let parsed: JournalLine = serde_json::from_slice(line).map_err(invalid)?;
+        match parsed.record {
+            JournalRecord::Snapshot(snapshot) => {
+                if matches!(key, Some(JournalRow::Delta(_))) {
+                    return Err("operational log row contains a snapshot".to_owned());
+                }
+                if self.valid_prefix_len != 0 {
+                    return Err("snapshot record after journal head".to_owned());
+                }
+                validate_snapshot(&snapshot.state)?;
+                self.state = snapshot.state;
+                self.next_sequence = snapshot.base_sequence;
+            }
+            JournalRecord::Delta(envelope) => {
+                if key.is_some_and(|row| row != JournalRow::Delta(envelope.sequence)) {
+                    return Err("operational row key disagrees with its payload".to_owned());
+                }
+                if envelope.sequence != self.next_sequence {
+                    return Err(format!(
+                        "expected journal sequence {}, found {}",
+                        self.next_sequence.0, envelope.sequence.0
+                    ));
+                }
+                let next = self
+                    .next_sequence
+                    .0
+                    .checked_add(1)
+                    .ok_or("journal sequence overflow")?;
+                fold_durable_transition(&mut self.state, &envelope.delta)
+                    .map_err(|reason| format!("invalid durable transition: {reason}"))?;
+                self.next_sequence = JournalSequence(next);
+                self.delta_bytes = self.delta_bytes.saturating_add(segment.len());
+            }
+        }
+        self.valid_prefix_len = self.valid_prefix_len.saturating_add(segment.len());
+        Ok(())
     }
 }
 

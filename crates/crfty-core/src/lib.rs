@@ -69,7 +69,7 @@ pub use job::{
 };
 pub use journal::{
     COMPACTION_IDLE_MIN_JOURNAL_BYTES, JOURNAL_SCHEMA_VERSION, JournalEnvelope, JournalReplay,
-    compaction_due, compaction_quiescent, encode_record, encode_snapshot, replay,
+    JournalRow, compaction_due, compaction_quiescent, encode_record, encode_snapshot, replay,
 };
 pub use media::{
     AudioCodec, AudioStreamMeta, FileRecord, MediaContainer, MediaObservation, PathBinding,
