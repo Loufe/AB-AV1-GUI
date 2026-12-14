@@ -20,6 +20,8 @@ pub(super) struct Manifest {
 #[serde(deny_unknown_fields)]
 pub(super) struct Capture {
     pub(super) id: String,
+    pub(super) key: String,
+    pub(super) input: Option<super::model::Input>,
     pub(super) work: String,
     pub(super) executor: String,
     pub(super) tools: String,
@@ -113,7 +115,7 @@ impl Manifest {
         Ok(())
     }
 
-    pub(super) fn training<'a>(
+    pub(super) fn horizon<'a>(
         &'a self,
         capture: &Capture,
     ) -> impl Iterator<Item = &'a Observation> + use<'a> {
@@ -126,10 +128,6 @@ impl Manifest {
             .take(available)
             .rev()
             .take(TRAINING_HORIZON)
-            .filter(|observation| {
-                observation.provenance == Provenance::Native
-                    && split(&observation.work) == Split::Train
-            })
     }
 }
 
@@ -163,6 +161,8 @@ mod tests {
     fn capture(id: &str, horizon: u64) -> Capture {
         Capture {
             id: id.to_owned(),
+            key: id.to_owned(),
+            input: None,
             work: "work-831".to_owned(),
             executor: "executor-1".to_owned(),
             tools: "tools-1".to_owned(),
@@ -228,7 +228,7 @@ mod tests {
                 "revision": "revision-1",
                 "stage_inputs": ["basic_scan"],
                 "captures": [{
-                    "id": "target-1", "work": "work-831", "executor": "executor-1",
+                    "id": "target-1", "key":"k1", "work": "work-831", "executor": "executor-1",
                     "tools": "tools-1", "horizon": 0
                 }],
                 "observations": [observation]
@@ -297,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn training_uses_only_native_training_works_at_the_first_capture() {
+    fn raw_horizon_stays_fixed_across_later_appends() {
         let mut manifest = manifest(
             vec![
                 capture("target-1", 0),
@@ -320,13 +320,13 @@ mod tests {
                 .iter()
                 .map(|capture| {
                     manifest
-                        .training(capture)
+                        .horizon(capture)
                         .map(|observation| observation.sequence)
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>()
         };
-        let expected = [vec![], vec![5, 1], vec![8, 5, 1]];
+        let expected = [vec![], vec![5, 4, 3, 2, 1], vec![8, 5, 4, 3, 2, 1]];
         assert_eq!(training_sequences(&manifest), expected);
         manifest
             .observations
@@ -348,7 +348,8 @@ mod tests {
         let sequences = manifest
             .captures
             .iter()
-            .flat_map(|capture| manifest.training(capture))
+            .flat_map(|capture| manifest.horizon(capture))
+            .filter(|observation| observation.provenance == Provenance::Native)
             .map(|observation| observation.sequence)
             .collect::<Vec<_>>();
         assert_eq!(sequences, [10_000, 2]);

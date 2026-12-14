@@ -1,4 +1,4 @@
-use super::{Prediction, Row, bootstrap, log_error, quantile::Distribution, score};
+use super::{Prediction, Row, Tier, bootstrap, log_error, quantile::Distribution, score};
 
 fn row(work: &str, candidate: Option<f64>, comparator: Option<f64>) -> Row {
     Row {
@@ -9,7 +9,7 @@ fn row(work: &str, candidate: Option<f64>, comparator: Option<f64>) -> Row {
             point,
             upper: point,
         }),
-        comparator,
+        comparator: comparator.map(|point| (Tier::Global, point)),
     }
 }
 
@@ -39,6 +39,10 @@ fn coverage_and_error_use_their_own_group_denominators() -> Result<(), String> {
         5.0 / 9.0,
     );
     close(required(report.comparator.weighted_coverage)?, 11.0 / 36.0);
+    assert_eq!(
+        report.ladder_coverage.get(&Tier::Global),
+        Some(&report.comparator.weighted_coverage)
+    );
     let calibration = required(report.candidate.calibration)?;
     close(calibration.observed_interval_coverage, 0.625);
     close(calibration.median_interval_width_ratio, 1.0);
@@ -68,7 +72,7 @@ fn all_gates_pass_at_the_inclusive_support_and_coverage_cutoffs() -> Result<(), 
                 point: 110.0,
                 upper: 120.0,
             }),
-            comparator: (work < 30).then_some(150.0),
+            comparator: (work < 30).then_some((Tier::Global, 150.0)),
         })
         .collect();
     let report = score(&rows, 42)?;

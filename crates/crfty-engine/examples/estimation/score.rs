@@ -10,13 +10,14 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use self::quantile::{Distribution, Sum};
+use self::quantile::Distribution;
+use crate::{model::Tier, weights::Sum};
 
 pub(super) struct Row {
     pub(super) work: String,
     pub(super) measured: f64,
     pub(super) candidate: Option<Prediction>,
-    pub(super) comparator: Option<f64>,
+    pub(super) comparator: Option<(Tier, f64)>,
 }
 
 pub(super) struct Prediction {
@@ -31,6 +32,7 @@ pub(super) struct Report {
     labeled: Counts,
     candidate: CandidateMetrics,
     comparator: ModelMetrics,
+    ladder_coverage: BTreeMap<Tier, Option<f64>>,
     overlap: Overlap,
     improvement: Option<Improvement>,
     gates: Gates,
@@ -109,6 +111,7 @@ struct Work {
     labeled: usize,
     candidate: Vec<Returned>,
     comparator: Vec<f64>,
+    tiers: BTreeMap<Tier, usize>,
     overlap: Vec<Pair>,
 }
 
@@ -130,6 +133,9 @@ pub(super) fn score(rows: &[Row], seed: u64) -> Result<Report, String> {
             score_row(row).map_err(|reason| format!("scoring row {}: {reason}", index + 1))?;
         let work = works.entry(&row.work).or_default();
         work.labeled += 1;
+        if let Some((tier, _)) = row.comparator {
+            *work.tiers.entry(tier).or_default() += 1;
+        }
         if let (Some(candidate), Some(comparator)) = (&candidate, comparator) {
             work.overlap.push(Pair {
                 candidate: candidate.error,
@@ -185,7 +191,23 @@ pub(super) fn score(rows: &[Row], seed: u64) -> Result<Report, String> {
     let improvement = improvement(&overlap, &overlap_candidate, &overlap_comparator, seed);
     let gates = Gates::for_metrics(&labeled, &candidate, &overlap, improvement.as_ref());
 
+    let ladder_coverage = [Tier::CodecResolution, Tier::Codec, Tier::Global]
+        .into_iter()
+        .map(|tier| {
+            let coverage = mean_over_works(
+                works.values().map(|work| {
+                    fraction(
+                        work.tiers.get(&tier).copied().unwrap_or_default(),
+                        work.labeled,
+                    )
+                }),
+                labeled.works,
+            );
+            (tier, coverage)
+        })
+        .collect();
     Ok(Report {
+        ladder_coverage,
         seed,
         labeled,
         candidate,
@@ -203,7 +225,7 @@ fn score_row(row: &Row) -> Result<(Option<Returned>, Option<f64>), &'static str>
     if !positive(row.measured) {
         return Err("measured value must be positive and finite");
     }
-    if row.comparator.is_some_and(|point| !positive(point)) {
+    if row.comparator.is_some_and(|(_, point)| !positive(point)) {
         return Err("comparator point must be positive and finite");
     }
     let candidate = row
@@ -231,7 +253,8 @@ fn score_row(row: &Row) -> Result<(Option<Returned>, Option<f64>), &'static str>
         .transpose()?;
     Ok((
         candidate,
-        row.comparator.map(|point| log_error(point, row.measured)),
+        row.comparator
+            .map(|(_, point)| log_error(point, row.measured)),
     ))
 }
 

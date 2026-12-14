@@ -1,5 +1,6 @@
 //! Native estimators for one pre-search target and compatible cohort.
 
+use crate::weights::{Sum, quantile};
 use std::collections::BTreeMap;
 
 use crfty_core::VideoCodec;
@@ -96,21 +97,21 @@ struct WeightedRate {
 #[derive(Default)]
 struct KeyRates {
     rates: Vec<WeightedRate>,
-    total_weight: f64,
+    total_weight: Sum,
     largest_weight: f64,
     same_codec: bool,
 }
 
 impl KeyRates {
     fn insert(&mut self, rate: WeightedRate, same_codec: bool) {
-        self.total_weight += rate.weight;
+        self.total_weight.add(rate.weight);
         self.largest_weight = self.largest_weight.max(rate.weight);
         self.same_codec |= same_codec;
         self.rates.push(rate);
     }
 
     fn capped_rates(&self) -> impl Iterator<Item = WeightedRate> {
-        let scale = self.largest_weight / self.total_weight;
+        let scale = self.largest_weight / self.total_weight.total();
         self.rates.iter().map(move |rate| WeightedRate {
             ratio: rate.ratio,
             weight: rate.weight * scale,
@@ -142,18 +143,18 @@ fn kernel_quantiles(kernel: &BTreeMap<&str, KeyRates>) -> Option<[f64; 3]> {
 
     let mut rates: Vec<_> = keys.flat_map(KeyRates::capped_rates).collect();
     rates.sort_by(|a, b| a.ratio.total_cmp(&b.ratio));
-    let total: f64 = rates.iter().map(|rate| rate.weight).sum();
-    let [lower, median, upper] = [0.1, 0.5, 0.9].map(|fraction| quantile(&rates, total * fraction));
+    let mut total = Sum::default();
+    for key in kernel.values() {
+        total.add(key.largest_weight);
+    }
+    let [lower, median, upper] = [0.1, 0.5, 0.9].map(|fraction| {
+        quantile(
+            rates.iter().map(|rate| (rate.ratio, rate.weight)),
+            total.total() * fraction,
+        )
+    });
     let (lower, median, upper) = (lower?, median?, upper?);
     (upper <= MAX_INTERVAL_RATIO * lower).then_some([lower, median, upper])
-}
-
-fn quantile(sorted_rates: &[WeightedRate], threshold: f64) -> Option<f64> {
-    let mut cumulative = 0.0;
-    sorted_rates.iter().find_map(|rate| {
-        cumulative += rate.weight;
-        (cumulative >= threshold).then_some(rate.ratio)
-    })
 }
 
 #[cfg(test)]
@@ -212,6 +213,18 @@ mod tests {
                 Some((Tier::CodecResolution, 145.0))
             )
         );
+    }
+
+    #[test]
+    fn splitting_a_key_into_six_repeats_cannot_shift_the_tenth_percentile() {
+        let source = input(VideoCodec::Hevc, 1920, 1080);
+        let peers = ["b", "c", "d", "e", "f", "g", "h", "i", "j"].map(|id| (id, 2));
+        let repeats = [("a", 1); 6];
+        let (candidate, _) = predict(
+            &source,
+            samples(&source, &repeats).chain(samples(&source, &peers)),
+        );
+        assert_eq!(candidate, Some([1.0, 2.0, 2.0]));
     }
 
     #[test]

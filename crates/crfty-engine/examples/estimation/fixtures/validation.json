@@ -1,0 +1,10 @@
+[
+  {"id":"c1","label":{"size":{"sequence":1,"total":700,"video":500}}},
+  {"id":"c2","label":{"size":{"sequence":2,"total":700,"video":500}}},
+  {"id":"c3","label":{"size":{"sequence":3,"total":700,"video":500}}},
+  {"id":"c4","label":{"size":{"sequence":4,"total":700,"video":500}}},
+  {"id":"c5","label":{"size":{"sequence":5,"total":700,"video":500}}},
+  {"id":"c6","label":{"size":{"sequence":6,"total":600,"video":500}}},
+  {"id":"c7","label":{"size":{"sequence":7,"total":600,"video":500}}},
+  {"id":"c8","label":{"excluded":"missing_streams"}}
+]

@@ -18,6 +18,34 @@ Freeze the corpus, allowed stage inputs, source-work mapping, executor and tool 
 
 Tune implementation choices on training or validation only. Commit the estimator, configuration, and scoring rules before opening the held-out result. Repeatedly evaluating against an opened holdout turns it into validation. Use a fresh holdout to evaluate a changed candidate or threshold. Publish the held-out results even on failure, along with corpus counts, exclusions, coverage and storage/configuration details needed to replay them without readable paths.
 
+### Offline replay
+
+Run the [Rust example](../../crates/crfty-engine/examples/estimation/main.rs) from the workspace root. This synthetic size fixture exercises training, abstention and exclusion. Its single validation work cannot pass the support gate.
+
+```bash
+fixtures=crates/crfty-engine/examples/estimation/fixtures
+cargo run --locked -p crfty-engine --example estimation -- validation \
+  "$fixtures/manifest.json" "$fixtures/validation.json"
+```
+
+Freeze one [manifest](../../crates/crfty-engine/examples/estimation/fixtures/manifest.json) per target and intended profile. Keep the evaluator revision, configuration and the mapping from opaque IDs to verified cohorts with the benchmark. Use only pseudonyms made of ASCII letters, digits, underscores and hyphens, starting with a letter or digit. A syntactically valid ID cannot prove independence, anonymity or comparable execution.
+
+- Give each capture a unique `id`, a source `work`, a content `key`, an `executor` cohort and a `tools` cohort. Repeated content shares one key and one work. Different segments can have different keys within one work. Order captures by first request. Record the inclusive History sequence high-water mark in `horizon` at that request.
+- List all retained observations in increasing sequence order, including ineligible rows. Mark provenance as `native` or `imported`. All rows consume space in the horizon. Only matched native training outcomes in the same executor and tool cohorts contribute rates.
+- For `search_ms` or `encode_ms`, declare `stage_inputs` in order as `codec`, `width`, `height`, `duration_ms`. Set `basis` to source milliseconds and `carried` to zero. For `output_bytes`, replace `duration_ms` with `video_bytes`, `carried_bytes`. Set `basis` to source video bytes and `carried` to the pre-search estimate of copied bytes. Use a known codec (`H264`, `Hevc`, `Vp9` or `Av1`) and positive dimensions. Use `input: null` when evidence is incomplete. A labeled target with no input counts against coverage.
+
+Keep [outcomes](../../crates/crfty-engine/examples/estimation/fixtures/validation.json) separate. Supply exactly one label for each training capture and each capture in the requested partition. Use `validation` during development. Only supply `holdout` and its outcomes after freezing the candidate. Leave the other partition's outcomes out of each file.
+
+| Label | Meaning |
+| --- | --- |
+| `{"phase":{"sequence":6,"ms":300}}` | Qualified search or encode duration for the declared target. |
+| `{"size":{"sequence":6,"total":600,"video":500}}` | Settled file bytes for scoring and measured output video bytes for fitting. |
+| `{"excluded":"missing_streams"}` | No qualifying label. Other reasons are `missing_measurement`, `unverified_context` and `ineligible_outcome`. |
+
+Each measurement must refer to a distinct later observation of the same work. The supplier must verify the phase, stream basis, work assignment, execution context and profile against the source evidence. The example accepts prepared data. It cannot extract or certify those facts from History.
+
+The JSON report separates executor and tool cohorts. It reports row counts and work-weighted coverage by ladder tier, includes the zero-coverage size baseline and scores the native kernel and ladder with the same inputs. Each represented work has equal weight within each error or calibration comparison. Coverage includes all labeled works. The paired bootstrap uses SplitMix64 and the reported seed. The gates describe the selected partition only. Validation results never qualify a model for release.
+
 ### Comparators
 
 Use identical stage inputs, training horizons and eligible labels. Compare analyze and encode time separately against the existing median ladder, using its three-sample cutoffs and codec-resolution, codec, and global tiers. Train the comparator from the same retrieved evidence and report each ladder tier's coverage. Compare pre-search size to the median video-stream ratio on the ladder's same tiers with the same carried-byte policy. Also report an absence-only size baseline because the current app has no pre-search size estimator. V2's constant or mixed whole-file and video-stream formula does not represent a supported baseline. Report the applicable search’s own predicted size and foreground encode time on retained pairs as a separately scored post-search reference. A background search prediction carries its throttle provenance and stays out of the foreground time comparison. Pre-search candidates cannot use any part of the target file’s search result.
@@ -41,7 +69,7 @@ Per-file windows describe aggregate calibration across the evaluated population.
 
 ## Evidence available today
 
-Only tests compile the median-rate ladder in core. The shipped values are ab-av1 predictions after an applicable search, and live ETA derived from an active phase's progress. Their availability is independent of the historical evaluation. The applicable encode-time projection uses the search's foreground duration accessor. A raw prediction from a background search remains in History alongside its provenance.
+The offline evaluator and core tests share the median-rate ladder. The shipped values are ab-av1 predictions after an applicable search, and live ETA derived from an active phase's progress. Their availability is independent of the historical evaluation. The applicable encode-time projection uses the search's foreground duration accessor. A raw prediction from a background search remains in History alongside its provenance.
 
 V2 estimated time from duration-scaled rates grouped by codec and resolution. Its size formula learned whole-file reduction and multiplied it by video-only bytes. The historical audio share then reduced the forecast again. V2 also inferred output audio metadata from an unused conversion setting while the encode copied audio. Its output audio codec is unavailable as a measured import fact.
 

@@ -42,39 +42,12 @@ impl Distribution {
         fraction: f64,
         copies: impl Fn(usize) -> usize,
     ) -> Option<f64> {
-        // The bootstrap draws as many groups as the original sample. Leave room for
-        // rounding in the reciprocal row weights at an exact cumulative-weight tie.
-        let cutoff = (self.works as f64 * fraction).next_down().next_down();
-        let mut cumulative = Sum::default();
-        for value in &self.sorted {
-            let copies = copies(value.work);
-            if copies == 0 {
-                continue;
-            }
-            cumulative.add(value.weight * copies as f64);
-            if cumulative.total() >= cutoff {
-                return Some(value.value);
-            }
-        }
-        None
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Sum {
-    total: f64,
-    correction: f64,
-}
-
-impl Sum {
-    pub(super) fn add(&mut self, value: f64) {
-        let adjusted = value - self.correction;
-        let next = self.total + adjusted;
-        self.correction = (next - self.total) - adjusted;
-        self.total = next;
-    }
-
-    pub(super) fn total(&self) -> f64 {
-        self.total
+        // Each resample has the original number of works, including repeats.
+        crate::weights::quantile(
+            self.sorted
+                .iter()
+                .map(|v| (v.value, v.weight * copies(v.work) as f64)),
+            self.works as f64 * fraction,
+        )
     }
 }

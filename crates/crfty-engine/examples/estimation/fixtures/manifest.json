@@ -1,0 +1,36 @@
+{
+  "target": "output_bytes",
+  "profile": "copy-audio",
+  "manifest": {
+    "revision": "synthetic-v1",
+    "stage_inputs": [
+      "codec",
+      "width",
+      "height",
+      "video_bytes",
+      "carried_bytes"
+    ],
+    "captures": [
+      { "id": "c1", "work": "w1", "key": "k1", "executor": "e1", "tools": "t1", "horizon": 0, "input": { "codec": "H264", "width": 1920, "height": 1080, "basis": 1000, "carried": 100 } },
+      { "id": "c2", "work": "w2", "key": "k2", "executor": "e1", "tools": "t1", "horizon": 0, "input": { "codec": "H264", "width": 1920, "height": 1080, "basis": 1000, "carried": 100 } },
+      { "id": "c3", "work": "w3", "key": "k3", "executor": "e1", "tools": "t1", "horizon": 0, "input": { "codec": "H264", "width": 1920, "height": 1080, "basis": 1000, "carried": 100 } },
+      { "id": "c4", "work": "w4", "key": "k4", "executor": "e1", "tools": "t1", "horizon": 0, "input": { "codec": "H264", "width": 1920, "height": 1080, "basis": 1000, "carried": 100 } },
+      { "id": "c5", "work": "w5", "key": "k5", "executor": "e1", "tools": "t1", "horizon": 0, "input": { "codec": "H264", "width": 1920, "height": 1080, "basis": 1000, "carried": 100 } },
+      { "id": "c6", "work": "w9", "key": "k6", "executor": "e1", "tools": "t1", "horizon": 5, "input": { "codec": "H264", "width": 1920, "height": 1080, "basis": 1000, "carried": 100 } },
+      { "id": "c7", "work": "w9", "key": "k7", "executor": "e1", "tools": "t1", "horizon": 5, "input": null },
+      { "id": "c8", "work": "w9", "key": "k8", "executor": "e1", "tools": "t1", "horizon": 5, "input": { "codec": "H264", "width": 1920, "height": 1080, "basis": 1000, "carried": 100 } },
+      { "id": "c9", "work": "w10", "key": "k9", "executor": "e1", "tools": "t1", "horizon": 5, "input": { "codec": "H264", "width": 1920, "height": 1080, "basis": 1000, "carried": 100 } }
+    ],
+    "observations": [
+      { "sequence": 1, "work": "w1", "provenance": "native" },
+      { "sequence": 2, "work": "w2", "provenance": "native" },
+      { "sequence": 3, "work": "w3", "provenance": "native" },
+      { "sequence": 4, "work": "w4", "provenance": "native" },
+      { "sequence": 5, "work": "w5", "provenance": "native" },
+      { "sequence": 6, "work": "w9", "provenance": "native" },
+      { "sequence": 7, "work": "w9", "provenance": "native" },
+      { "sequence": 8, "work": "w9", "provenance": "native" },
+      { "sequence": 9, "work": "w10", "provenance": "native" }
+    ]
+  }
+}
