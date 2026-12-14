@@ -417,8 +417,7 @@ pub(crate) fn refresh_scope(state: &AppState, applied: &Applied, everything: boo
 /// status changed. A row this command already published is patched in place,
 /// so one `Applied` never carries two versions of a row; the rest go out in
 /// bounded batches after it. Terminal generations are left as they ended.
-/// Every refreshed row already exists in the live current generation, so
-/// these upserts pass the mutation gate by construction and fold directly.
+/// Every refreshed row already exists in the live current generation.
 pub(crate) fn refresh_analysis_rows(
     state: &mut AppState,
     applied: &mut Applied,

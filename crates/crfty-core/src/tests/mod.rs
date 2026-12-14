@@ -1,3 +1,4 @@
+mod analysis_discovery;
 mod analysis_reuse;
 mod analysis_scan;
 mod concurrency;
