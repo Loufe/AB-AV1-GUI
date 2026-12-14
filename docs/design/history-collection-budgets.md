@@ -16,13 +16,13 @@ It selects no fields and no collectors, defines no observation shapes, and measu
 
 ## What a budget binds
 
-`docs/PLAN.md` records the decided form: a collector attached to a search is capped as a share of that search, while Basic Scan, startup, and browsing carry absolute targets. Four clarifications are proposed on top of it:
+The [project plan](../PLAN.md) caps search collection as a share of search time. Basic Scan, startup and browsing have absolute targets. The following clarifications describe how to measure them.
 
 - A cap binds the aggregate of all collectors at its surface, not each collector separately. The user experiences the sum, and per-collector caps invite additive creep.
 - A cap binds the increment attributable to History collection, not work the stage already performs. Basic Scan's probe and identity sampling and startup's tool discovery are existing costs outside these budgets.
 - A share cap is evaluated at selection time as an aggregate over the representative workload, never enforced per file at runtime. Per-file share varies inversely with attempt count and search length: the window pass measured 1.37 to 3.92 percent across successful searches and 10.68 percent against a search that failed after one attempt, with nothing wrong.
 - A cap binds History collection reads, not operational streams the pipeline already consumes. The adapter's typed updates and the remux `-progress` output sit outside every cap here, including the polling prohibition.
-- An absolute time cap binds reads of memory-resident local OS accounting only; costs that vary with storage or network are governed by shape constraints and relative tripwires, never absolute times. Every recorded measurement ran on one NVMe-backed host, and no network-storage fixture exists yet.
+- The 1 ms lifecycle cap covers reads of memory-resident local OS accounting. Storage and network costs depend on the medium. The original budget measurements used one NVMe-backed host. The [hosted terminal writes](history-environment-runtime-research.md#hosted-terminal-writes) add two runner environments. Network storage remains untested.
 
 ## Candidate caps
 
@@ -60,9 +60,9 @@ The content-feature pass runs with Analyze and never during Basic Scan, so the s
 
 **Measured.** The constant-time environment reads are microseconds: the parallelism estimate about 23 µs, the limit and pressure file bundle about 65 µs.
 
-**Policy.** Ten milliseconds aggregate on the startup critical path, and no process launch on it. The one expensive candidate is the synthetic compatibility probe that runs the selected FFmpeg against a lavfi source to confirm executable identity and effective settings. The probe is unmeasured and runs after first paint or at first claim, and until it has run its facts are typed absences like any other. First paint never waits for collection.
+**Policy.** Allow ten milliseconds total on the startup critical path. Startup collection adds no file read or process launch. If selected, the compatibility probe waits for first claim. Charge it once per session and configuration against the aggregate search budget. Until verification succeeds the corresponding evidence stays absent.
 
-**Policy.** Wherever the probe runs, its budget home is the search-share aggregate, amortized once per session and configuration, because a 1 ms boundary cap cannot host a process launch and startup excludes one outright. Its cost stays unmeasured today, so a measurement precedes any collector decision that admits it.
+**Measured.** The [compatibility experiment](history-environment-runtime-research.md#compatibility-oracle-and-storage) ran FFmpeg on one generated frame. On hosted Windows its first invocation consumed 6.95% of three synthetic searches, exceeding the entire 5% allowance. File-cache residency was unknown. A warm repeat cannot establish the first-use cost.
 
 ### Browsing: one tripwire for the whole surface
 
@@ -70,7 +70,7 @@ First History paint under 100 ms at 50,000 records is decided in `docs/PLAN.md` 
 
 ## Storage is a cost these caps do not bind
 
-The caps above bind stage time. Retained sample and attempt evidence costs bytes instead: the measured corpus kept roughly one in six of the attempt observations its searches paid for, and retaining the rest multiplies durable rows per search severalfold. No byte cap is derived here, because journal growth is bounded by compaction and no record-size measurement against the representative workload exists yet. The freeze records no storage tripwire. Field selection is the natural revisit trigger: the decision that fixes the observation shape is the same one that makes a bytes-per-search measurement possible, and no collector ships ahead of it.
+The original corpus kept about one in six attempt observations. Retaining every attempt would multiply the durable rows per search. The [terminal payload experiment](history-environment-runtime-research.md#terminal-payload-and-sqlite-write) measures one candidate payload. The freeze sets no storage threshold. Measure bytes per search on the representative workload once field selection fixes the observation shape and before shipping the collector.
 
 ## The workload every tripwire assumes
 

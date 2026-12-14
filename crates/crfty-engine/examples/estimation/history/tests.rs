@@ -1,6 +1,7 @@
 use super::*;
+use crfty_core::{DurationMs, EncodeEvidence, HardwareDecoder, QualityTarget, SourceAssessment};
 use crfty_engine::history_store::HistoryStore;
-use std::error::Error;
+use std::{error::Error, num::NonZeroU16};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -42,6 +43,28 @@ fn replay(
         .into_iter()
         .next()
         .ok_or_else(|| "missing outcome".into())
+}
+
+fn conversion(
+    native: &mut NativeObservation,
+) -> TestResult<(&mut SearchEvidence, &mut EncodeEvidence)> {
+    match &mut native.outcome {
+        ObservedOutcome::Converted { search, encode } => Ok((search, encode)),
+        _ => Err("expected conversion".into()),
+    }
+}
+
+fn restrict_search(search: &mut SearchEvidence) {
+    let limit = NonZeroU16::new(2);
+    search.analysis.measurement.background_cores = limit;
+    for measurement in search
+        .analysis
+        .failed_attempts
+        .iter_mut()
+        .filter_map(|attempt| attempt.last_measurement.as_mut())
+    {
+        measurement.background_cores = limit;
+    }
 }
 
 #[test]
@@ -115,15 +138,212 @@ fn search_and_encode_use_their_own_phase_and_only_foreground_predictions() -> Te
                 .map(Reference::ForegroundEncodeMs)
         );
     }
-    let (benchmark, bindings, mut native) = fixture(Target::EncodeMs)?;
-    let ObservedOutcome::Converted { search, .. } = &mut native.outcome else {
-        return Err("expected conversion".into());
-    };
-    search.analysis.measurement.background_cores = std::num::NonZeroU16::new(2);
+    let (benchmark, mut bindings, mut native) = fixture(Target::EncodeMs)?;
+    bindings
+        .tools
+        .first_mut()
+        .ok_or("missing tools")?
+        .claim
+        .requested_target = QualityTarget(94);
+    let (search, _) = conversion(&mut native)?;
+    restrict_search(search);
     search.duration = None;
     let outcome = replay(&benchmark, bindings, native)?;
     assert!(matches!(outcome.label, Label::Phase { ms: 251000, .. }));
     assert_eq!(outcome.reference, None);
+    Ok(())
+}
+
+#[test]
+fn an_applicable_reused_search_can_label_size_and_encode_for_a_different_request() -> TestResult {
+    for target in [Target::OutputBytes, Target::EncodeMs] {
+        let (benchmark, mut bindings, mut native) = fixture(target)?;
+        let claim = &mut bindings.tools.first_mut().ok_or("missing tools")?.claim;
+        claim.requested_target = QualityTarget(94);
+        claim.fallback_step = 2;
+        let (search, _) = conversion(&mut native)?;
+        search.duration = None;
+        let outcome = replay(&benchmark, bindings, native)?;
+        assert!(matches!(
+            (target, outcome.label),
+            (Target::OutputBytes, Label::Size { sequence: 1, .. })
+                | (
+                    Target::EncodeMs,
+                    Label::Phase {
+                        sequence: 1,
+                        ms: 251000
+                    }
+                )
+        ));
+        assert!(outcome.reference.is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fresh_search_must_match_the_claim_and_reuse_must_satisfy_it() -> TestResult {
+    for (request, duration) in [(94, Some(DurationMs(61000))), (96, None)] {
+        let (benchmark, mut bindings, mut native) = fixture(Target::EncodeMs)?;
+        let claim = &mut bindings.tools.first_mut().ok_or("missing tools")?.claim;
+        claim.requested_target = QualityTarget(request);
+        let (search, _) = conversion(&mut native)?;
+        search.duration = duration;
+        let outcome = replay(&benchmark, bindings, native)?;
+        assert!(matches!(
+            outcome.label,
+            Label::Excluded(Reason::UnverifiedContext)
+        ));
+        assert_eq!(outcome.reference, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_missing_search_span_can_keep_a_fresh_search_profile_after_decode_fallback() -> TestResult {
+    for target in [Target::SearchMs, Target::EncodeMs] {
+        let (benchmark, bindings, mut native) = fixture(target)?;
+        let (search, _) = conversion(&mut native)?;
+        search.analysis.profile.decode_mode = DecodeMode::Software;
+        search.duration = None;
+        let outcome = replay(&benchmark, bindings, native)?;
+        assert!(matches!(
+            (target, outcome.label),
+            (
+                Target::SearchMs,
+                Label::Excluded(Reason::MissingMeasurement)
+            ) | (
+                Target::EncodeMs,
+                Label::Phase {
+                    sequence: 1,
+                    ms: 251000
+                }
+            )
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn analyzed_outcomes_supply_search_time_only_for_analyze_runs() -> TestResult {
+    for (target, operation) in [
+        (Target::SearchMs, Operation::Analyze),
+        (Target::SearchMs, Operation::Convert),
+        (Target::EncodeMs, Operation::Analyze),
+        (Target::OutputBytes, Operation::Analyze),
+    ] {
+        let (benchmark, bindings, mut native) = fixture(target)?;
+        let ObservedOutcome::Converted { search, .. } = native.outcome else {
+            return Err("expected conversion".into());
+        };
+        native.operation = operation;
+        native.outcome = ObservedOutcome::Analyzed { search };
+        let outcome = replay(&benchmark, bindings, native)?;
+        if target == Target::SearchMs && operation == Operation::Analyze {
+            assert!(matches!(
+                outcome.label,
+                Label::Phase {
+                    sequence: 1,
+                    ms: 61000
+                }
+            ));
+        } else {
+            assert!(matches!(
+                outcome.label,
+                Label::Excluded(Reason::IneligibleOutcome)
+            ));
+        }
+        assert_eq!(outcome.reference, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_conversion_qualifies_each_phase_using_its_own_assessment() -> TestResult {
+    for target in [Target::SearchMs, Target::EncodeMs, Target::OutputBytes] {
+        let (benchmark, bindings, mut native) = fixture(target)?;
+        let (search, encode) = conversion(&mut native)?;
+        if target == Target::SearchMs {
+            encode.assessment = Some(SourceAssessment::PropertiesChanged);
+        } else {
+            search.assessment = None;
+        }
+        let outcome = replay(&benchmark, bindings, native)?;
+        assert!(matches!(
+            (target, outcome.label),
+            (Target::SearchMs, Label::Phase { ms: 61000, .. })
+                | (Target::EncodeMs, Label::Phase { ms: 251000, .. })
+                | (
+                    Target::OutputBytes,
+                    Label::Size {
+                        total: 3_250_000,
+                        ..
+                    }
+                )
+        ));
+        assert_eq!(outcome.reference, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fresh_restricted_search_cannot_be_claimed_as_foreground() -> TestResult {
+    for target in [Target::SearchMs, Target::EncodeMs, Target::OutputBytes] {
+        let (benchmark, bindings, mut native) = fixture(target)?;
+        let (search, _) = conversion(&mut native)?;
+        restrict_search(search);
+        let outcome = replay(&benchmark, bindings, native)?;
+        assert!(matches!(
+            outcome.label,
+            Label::Excluded(Reason::UnverifiedContext)
+        ));
+        assert_eq!(outcome.reference, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn contradictory_attempt_limits_exclude_the_search_timing() -> TestResult {
+    let (benchmark, bindings, mut native) = fixture(Target::SearchMs)?;
+    let (search, _) = conversion(&mut native)?;
+    let failed = search
+        .analysis
+        .failed_attempts
+        .first_mut()
+        .ok_or("missing failed attempt")?;
+    failed
+        .last_measurement
+        .as_mut()
+        .ok_or("missing measurement")?
+        .background_cores = NonZeroU16::new(2);
+    let outcome = replay(&benchmark, bindings, native)?;
+    assert!(matches!(
+        outcome.label,
+        Label::Excluded(Reason::UnverifiedContext)
+    ));
+    Ok(())
+}
+
+#[test]
+fn an_impossible_encode_decoder_does_not_disqualify_the_search_phase() -> TestResult {
+    for target in [Target::SearchMs, Target::EncodeMs, Target::OutputBytes] {
+        let (benchmark, bindings, mut native) = fixture(target)?;
+        let (search, encode) = conversion(&mut native)?;
+        search.analysis.profile.decode_mode = DecodeMode::Software;
+        let EncodeMeasurement::Live { decode, .. } = &mut encode.measurement else {
+            return Err("expected live measurement".into());
+        };
+        *decode = DecodeMode::Hardware(HardwareDecoder::H264Cuvid);
+        let outcome = replay(&benchmark, bindings, native)?;
+        assert!(matches!(
+            (target, outcome.label),
+            (Target::SearchMs, Label::Phase { ms: 61000, .. })
+                | (
+                    Target::EncodeMs | Target::OutputBytes,
+                    Label::Excluded(Reason::UnverifiedContext)
+                )
+        ));
+        assert_eq!(outcome.reference, None);
+    }
     Ok(())
 }
 
@@ -137,6 +357,8 @@ fn matching_claims_alone_cannot_establish_execution_comparability() -> TestResul
         "throttled",
         "claim",
         "preset",
+        "decode_preference",
+        "decoder_codec",
     ] {
         let (benchmark, mut bindings, mut native) = fixture(Target::EncodeMs)?;
         let run = bindings.runs.first_mut().ok_or("missing run")?;
@@ -149,13 +371,18 @@ fn matching_claims_alone_cannot_establish_execution_comparability() -> TestResul
             "throttled" => native.throttled = true,
             "claim" => native.revisions.ffmpeg = "different".into(),
             _ => {
-                bindings
-                    .tools
-                    .first_mut()
-                    .ok_or("missing tools")?
-                    .claim
-                    .profile
-                    .preset += 1
+                let claim = &mut bindings.tools.first_mut().ok_or("missing tools")?.claim;
+                match fault {
+                    "preset" => claim.profile.preset += 1,
+                    "decode_preference" => claim.decode_preference = DecodePreference::SoftwareOnly,
+                    "decoder_codec" => {
+                        claim.profile.decode_mode =
+                            DecodeMode::Hardware(HardwareDecoder::HevcCuvid);
+                        let (search, _) = conversion(&mut native)?;
+                        search.analysis.profile.decode_mode = claim.profile.decode_mode;
+                    }
+                    _ => return Err("unknown fault".into()),
+                }
             }
         }
         assert!(
@@ -191,17 +418,16 @@ fn wrong_partition_is_rejected_before_sqlite_is_opened() -> TestResult {
 }
 
 #[test]
-fn failed_source_assessment_and_reused_search_are_not_measured_searches() -> TestResult {
-    for reused in [false, true] {
+fn search_time_requires_a_positive_span_and_matched_source() -> TestResult {
+    for (assessment, duration) in [
+        (None, Some(DurationMs(61_000))),
+        (Some(SourceAssessment::Matched), None),
+        (Some(SourceAssessment::Matched), Some(DurationMs(0))),
+    ] {
         let (benchmark, bindings, mut native) = fixture(Target::SearchMs)?;
-        let ObservedOutcome::Converted { search, .. } = &mut native.outcome else {
-            return Err("expected conversion".into());
-        };
-        if reused {
-            search.duration = None;
-        } else {
-            search.assessment = None;
-        }
+        let (search, _) = conversion(&mut native)?;
+        search.assessment = assessment;
+        search.duration = duration;
         assert!(matches!(
             replay(&benchmark, bindings, native)?.label,
             Label::Excluded(Reason::MissingMeasurement)

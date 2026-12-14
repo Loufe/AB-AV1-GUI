@@ -17,7 +17,7 @@ The labels below mean:
 
 ## Conclusions
 
-1. Execution identity is a more immediate estimator gap than exotic hardware telemetry. The evaluation comparator groups only by operation, codec, and resolution bucket even though `JobSpec` already freezes preset, sampling, decoder, target ladder, the pinned ab-av1 revision, and reported FFmpeg and encoder revision proxies. Mixing materially different settings and tool behaviour should be measured before adding temperature, clock, or device inventory.
+1. Execution identity is a more immediate estimator gap than exotic hardware telemetry. The [offline evaluator](../ESTIMATION_REPLAY.md) separates targets, profiles, executor groups and tool groups before applying the codec and resolution ladder. A claimed job alone cannot establish the effective settings or tool builds. Mixing materially different settings and tool behaviour should be measured before adding temperature, clock, or device inventory.
 2. Runtime evidence must bind to the actual process attempt. A phase total is not enough: both search and encode can retry from hardware decode to software decode, and the current `PhaseTracker` intentionally merges re-entry into the same phase. Attaching CPU, memory, or I/O to `PhaseSpan` would therefore misattribute failed work to the successful attempt.
 3. Keep both attempt cost and end-to-end user-wait cost. A clean successful attempt is useful for throughput modeling; the full run envelope, including retries and cleanup, is the truthful observation for queue-time prediction.
 4. Preserve requested and independently verified effective execution settings. All tested SVT-AV1 revisions mapped presets 12 and 13 to effective preset 11. SVT's public API has no effective configuration getter through FFmpeg. An unverified effective value cannot qualify a setting-sensitive cohort or make an analysis reusable across runs.
@@ -39,7 +39,7 @@ The rewrite already records more execution identity than the estimator uses:
 
 The revision fields are not yet equally authoritative. The session-start capability probe proves that the located FFmpeg can run `libsvtav1` and `libvmaf`, then assigns ffprobe's JSON `-show_program_version` result to both `ffmpeg_revision` and `encoder_revision`. FFmpeg and ffprobe may resolve from different tiers or builds, and a dynamically linked SVT library may change without either program version changing. Those fields are therefore proxies that can permit a stale analysis cache hit; they must not be described as exact runtime revisions until the executed FFmpeg and encoder are independently verified.
 
-The test-only `EstimationModel` reduces eligible history to phase-time per second of video and groups it by codec and resolution bucket. It does not distinguish preset, tool revision, decoder mode, fallback work, available CPU, or resource limits. This is the relevant baseline for evaluating additional evidence.
+The test-only `EstimationModel` reduces eligible history to phase-time per second of video and groups it by codec and resolution bucket. It does not distinguish preset, tool revision, decoder mode, fallback work, available CPU, or resource limits. The offline evaluator uses the same ladder within each verified cohort.
 
 Two existing fallback paths make attempt identity necessary:
 
@@ -414,9 +414,28 @@ The warmed `waitpid` and `wait4` medians were 2.73 and 2.97 µs. Across 1,008 pa
 | Collect/store terminal append, ms | 8.625 / 13.182 / 25.116 | 1.780 / 2.199 / 2.933 |
 | Full paired terminal increment, ms | 0.015 / 4.421 / 16.479 | 0.064 / 0.419 / 1.084 |
 
-The prototype's selected memory-resident collection stayed below the 1 ms boundary cap in all warm trials. Its first collect/store collection in each fresh database copy took 36–46 µs on ext4 and 29–32 µs on tmpfs before subtracting the control reap. The full paired increment exceeded 1 ms in 46 ext4 pairs and two tmpfs pairs. Mean full increments were 86.6 and 68.4 µs respectively. The ext4 collect/discard append median was lower than the disabled median, and variation in complete commits was much greater than the directly timed extra SQL. The paired differences quantify the spread under this workload. They cannot assign a particular tail event to the added payload, the default checkpoint, or the guest's storage scheduler. The 1 ms cap binds memory-resident collection. Durable storage uses shape constraints and relative tripwires. [History collection budgets](history-collection-budgets.md).
+The prototype's selected memory-resident collection stayed below the 1 ms boundary cap in all warm trials. Its first collect/store collection in each fresh database copy took 36–46 µs on ext4 and 29–32 µs on tmpfs before subtracting the control reap. The full paired increment exceeded 1 ms in 46 ext4 pairs and two tmpfs pairs. Mean full increments were 86.6 and 68.4 µs respectively. The ext4 collect/discard append median was lower than the disabled median, and variation in complete commits was much greater than the directly timed extra SQL. The paired differences quantify the spread under this workload. They cannot assign a particular tail event to the added payload, the default checkpoint, or the guest's storage scheduler. The 1 ms cap binds memory-resident collection. The policy sets no separate storage latency threshold. [History collection budgets](history-collection-budgets.md).
 
 Compact JSON occupied 297–527 bytes per terminal, averaging 354 bytes over the warm workload. After truncating the write-ahead log at the end of each database copy, the main database grew from 4,636,672 bytes in the disabled copies to 4,706,304 bytes in the collect/store copies on both media. The extra 69,632 bytes covers 172 stored terminal payloads, including warmups, or about 405 bytes per terminal with SQLite page overhead in this fixture. It measures retained database size after checkpoint and excludes cumulative write traffic. The experiment used a single writer, synthetic child exits, and these two guest filesystems. The 5% aggregate search share, final schema, real workload checkpoint pressure, slow and network storage, and Windows persistence remain unmeasured by this spike.
+
+#### Hosted terminal writes
+
+The [paired run on Ubuntu and Windows](https://github.com/Loufe/AB-AV1-GUI/actions/runs/49227100918) isolated the incremental cost of storing a payload in the existing transaction. It used SQLite 3.54.1 and the [disposable test](https://github.com/Loufe/AB-AV1-GUI/commit/89e8196ab75a2235d9dfebd482b29ba19109b3ec). The two payload lengths match the rounded mean and maximum from the Linux experiment. Neither runner collected process counters.
+
+To repeat, run `cargo +stable test --locked -p crfty-engine --lib hosted_terminal_write -- --nocapture --test-threads=1` at the test revision. Each trial rotates the order of control, 354 bytes and 527 bytes. Give each arm a fresh temporary History database with the same empty payload table and commit the synthetic Analyze setup before timing. Time the terminal append through commit. The two payload arms also time the parameter copies and insert keyed by observation identity inside that transaction. Reopen each database after timing to verify the observation, payload and foreign keys.
+
+Discard 12 warmup trials. For each of the remaining 120 trials subtract that trial’s control append from each payload append before computing nearest-rank percentiles. Each cell gives the median and P95 in that order.
+
+| Runner | Extra bytes | Append (ms) | Extra statement (µs) | Paired difference (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Ubuntu | 0 | 2.087 / 2.557 | — | — |
+| Ubuntu | 354 | 2.149 / 6.310 | 22.0 / 25.7 | +0.054 / +2.965 |
+| Ubuntu | 527 | 2.170 / 5.850 | 22.0 / 26.2 | +0.061 / +1.837 |
+| Windows | 0 | 6.013 / 8.130 | — | — |
+| Windows | 354 | 6.269 / 7.825 | 21.1 / 25.9 | +0.020 / +1.800 |
+| Windows | 527 | 6.227 / 8.056 | 20.8 / 24.5 | −0.058 / +2.159 |
+
+Commit variation dominates the added statement. The Windows 527-byte arm had a negative median difference and a maximum increase of 63.787 ms. This spread prevents a reliable speed comparison between payload lengths. The experiment covers the first terminal in each database. It cannot establish cold executable startup, recurring checkpoints, storage performance on user machines or the aggregate cost of collection during a search.
 
 ### Privacy and selection gates
 

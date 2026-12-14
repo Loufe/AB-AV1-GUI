@@ -15,6 +15,7 @@ fn size_uses_measured_video_and_target_carried_bytes() -> Result<(), String> {
     let [scope] = scopes.as_slice() else {
         return Err("expected one scope".into());
     };
+    assert_eq!(scope.abstentions.get(&Abstention::MissingInput), Some(&1));
     assert_eq!(scope.excluded.get(&Reason::MissingStreams), Some(&1));
     assert_eq!(scope.ladder_rows.get(&Tier::CodecResolution), Some(&1));
     let metrics = serde_json::to_value(&scope.metrics).map_err(|e| e.to_string())?;
@@ -178,8 +179,9 @@ fn public_clip_replay_abstains_but_keeps_the_comparator_and_search_reference() -
     let outcomes = serde_json::from_str(include_str!("fixtures/pilot-validation.json"))
         .map_err(|e| e.to_string())?;
     let scopes = benchmark.replay(Split::Validation, outcomes)?;
-    let report = serde_json::to_value(&scopes.first().ok_or("missing scope")?.metrics)
-        .map_err(|e| e.to_string())?;
+    let scope = scopes.first().ok_or("missing scope")?;
+    assert_eq!(scope.abstentions.get(&Abstention::WideInterval), Some(&1));
+    let report = serde_json::to_value(&scope.metrics).map_err(|e| e.to_string())?;
     assert_eq!(
         report
             .pointer("/candidate/returned/rows")

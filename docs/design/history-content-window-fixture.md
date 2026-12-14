@@ -30,7 +30,7 @@ done
 sha256sum ./*.mp4
 ```
 
-`key` is the SHA-256 of the full generated source file with a `sha256-` prefix. A second generation reproduced all six input files byte for byte on the recorded tools and host. Capture duration, codec, dimensions, frame rate and source packet bytes before search. The fixture stores the pre-search time and size stage inputs described in [Estimation](estimation.md#offline-replay). Source audio packet bytes are the offline carried-byte input because this fixture copies one Advanced Audio Coding (AAC) stream. This pre-search arithmetic still leaves container overhead to be scored as part of the settled file. The capture horizon counts earlier completed search and encode observations in this isolated replay.
+`key` is the SHA-256 of the full generated source file with a `sha256-` prefix. A second generation reproduced all six input files byte for byte on the recorded tools and host. Capture duration, codec, dimensions, frame rate and source packet bytes before search. The fixture stores the pre-search time and size stage inputs described in [Estimation](../ESTIMATION_REPLAY.md#prepare-the-manifest). Source audio packet bytes are the offline carried-byte input because this fixture copies one Advanced Audio Coding (AAC) stream. This pre-search arithmetic still leaves container overhead to be scored as part of the settled file. The capture horizon counts earlier completed search and encode observations in this isolated replay.
 
 ## Search, encode, and verify
 

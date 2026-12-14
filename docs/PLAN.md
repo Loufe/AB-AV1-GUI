@@ -35,7 +35,7 @@ The delivery target is the runnable alpha defined in [the alpha delivery scope](
 - Failed and stopped runs are browsable behind default-off History filters and excluded from Statistics aggregates; deliberately throttled runs carry a provenance flag and never enter unthrottled time cohorts
 - Export and the portable bundle ship post-3.0 while import stays in V3; pooled research over contributed bundles is the bundle's long-term consumer (`docs/design/history-bundle.md`)
 - Runnable alpha: the workflow and acceptance boundary in `docs/design/alpha.md`; 3.0-complete adds Statistics over first-class observations, the failed and stopped filters, wired scrub, and V2 import
-- [Historical estimation](ESTIMATION.md) uses History eligibility, kernel-weighted quantiles and point estimates subject to the evaluation gates in ADR-026. The [offline replay](design/estimation.md#offline-replay) compares the native candidate with the median ladder on prepared captures and qualified History observations.
+- [Historical estimation](ESTIMATION.md) uses History eligibility, kernel-weighted quantiles and point estimates subject to the evaluation gates in ADR-026. The [offline replay](ESTIMATION_REPLAY.md) compares the native candidate with the median ladder on prepared captures and qualified History observations.
 
 ## Open questions
 
