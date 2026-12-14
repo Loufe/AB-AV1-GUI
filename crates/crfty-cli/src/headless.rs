@@ -9,12 +9,12 @@ use std::{
 };
 
 use crfty_core::{
-    EphemeralDelta, QueueItemState, SessionAggregates, SessionCommand, SessionState,
-    ToolAvailability, ToolVerification,
+    QueueItemState, SessionAggregates, SessionCommand, SessionState, ToolAvailability,
+    ToolVerification,
 };
 use crfty_engine::{
     coordinator::{EngineConnection, EngineOptions, SleepPolicy},
-    driver::DriverEvent,
+    driver::read_model::{ReadHealth, ReadModel, ReadNotice},
     job::CancellationSource,
     libraries::Libraries,
     startup::start_engine,
@@ -106,28 +106,29 @@ fn run_queue(engine: &mut EngineConnection, stop: &AtomicUsize) -> Result<ExitCo
         return Ok(ExitCode::from(status));
     }
     // Startup publishes the recovered queue and any degraded state before returning.
-    let mut pending = None;
+    let mut model = ReadModel::default();
     for event in engine.events.try_iter() {
-        match event {
-            DriverEvent::Snapshot(snapshot) => {
-                if snapshot.durable.has_active_item() {
-                    return Err("An interrupted job still requires recovery".to_owned());
-                }
-                pending = Some(
-                    snapshot
-                        .durable
-                        .queue
-                        .iter()
-                        .any(|item| matches!(item.state, QueueItemState::Queued)),
-                );
-            }
-            DriverEvent::Degraded(_) | DriverEvent::Fatal { .. } => {
-                return Err("Engine unavailable at startup".to_owned());
-            }
-            _ => {}
-        }
+        model.apply(event);
     }
-    if !pending.ok_or("Engine startup snapshot unavailable")? {
+    if model.snapshot.durable.has_active_item() {
+        return Err("An interrupted job still requires recovery".to_owned());
+    }
+    match &model.health {
+        ReadHealth::Starting | ReadHealth::Reconnecting => {
+            return Err("Engine startup snapshot unavailable".to_owned());
+        }
+        ReadHealth::Degraded(_) | ReadHealth::Fatal(_) => {
+            return Err("Engine unavailable at startup".to_owned());
+        }
+        ReadHealth::Ready => {}
+    }
+    if !model
+        .snapshot
+        .durable
+        .queue
+        .iter()
+        .any(|item| matches!(item.state, QueueItemState::Queued))
+    {
         return Ok(ExitCode::SUCCESS);
     }
     if stop.load(Ordering::Relaxed) == 0 {
@@ -136,7 +137,6 @@ fn run_queue(engine: &mut EngineConnection, stop: &AtomicUsize) -> Result<ExitCo
             .submit_session(SessionCommand::Start)
             .map_err(|error| format!("Could not start the queue: {error}"))?;
     }
-    let mut totals = SessionAggregates::default();
     loop {
         let status = stop.load(Ordering::Relaxed);
         if status != 0 {
@@ -148,6 +148,7 @@ fn run_queue(engine: &mut EngineConnection, stop: &AtomicUsize) -> Result<ExitCo
             Ok(event) => event,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => {
+                model.health = ReadHealth::Reconnecting;
                 if !engine
                     .reconnect_events()
                     .map_err(|error| format!("Engine disconnected: {error}"))?
@@ -157,30 +158,23 @@ fn run_queue(engine: &mut EngineConnection, stop: &AtomicUsize) -> Result<ExitCo
                 continue;
             }
         };
-        match event {
-            DriverEvent::ViewSnapshot(snapshot) => {
-                if snapshot.degraded.is_some() {
-                    return Err("Engine unavailable after reconnection".to_owned());
-                }
-                check_tools(&snapshot.tools)?;
-                totals = snapshot.aggregates;
-                if snapshot.session == SessionState::Idle {
-                    return outcome(totals);
-                }
+        let reconnecting = model.health == ReadHealth::Reconnecting;
+        let changes = model.apply(event);
+        match (&model.health, changes.notice) {
+            (ReadHealth::Degraded(_), _) if reconnecting => {
+                return Err("Engine unavailable after reconnection".to_owned());
             }
-            DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(tools)) => check_tools(&tools)?,
-            DriverEvent::Ephemeral(EphemeralDelta::SessionAggregates(aggregate)) => {
-                totals = aggregate
-            }
-            DriverEvent::Ephemeral(EphemeralDelta::SessionChanged(SessionState::Idle)) => {
-                return outcome(totals);
-            }
-            DriverEvent::Ephemeral(EphemeralDelta::WorkerCrashed { .. })
-            | DriverEvent::Degraded(_)
-            | DriverEvent::Fatal { .. } => {
+            (ReadHealth::Degraded(_) | ReadHealth::Fatal(_), _)
+            | (_, Some(ReadNotice::WorkerCrashed)) => {
                 return Err("Engine failed while processing the queue".to_owned());
             }
             _ => {}
+        }
+        if changes.tools {
+            check_tools(&model.tools)?;
+        }
+        if changes.session && model.session == SessionState::Idle {
+            return outcome(model.aggregates);
         }
     }
 }
