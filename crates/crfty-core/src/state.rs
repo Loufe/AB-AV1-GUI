@@ -7,11 +7,11 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnalysisAttempt, AnalysisIntent, AnalysisResult, AnalysisSnapshot, ContentKey, Crf, DecodeMode,
-    DurationMs, ExecutionSettings, FailureFacts, FileRecord, HardwareDecoder, JobPhase, JobSpec,
-    MeasuredSizes, MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision,
-    PathBinding, PathHash, QualityScore, QualityTarget, ReservedJob, Settings, TerminalSkipReason,
-    ToolRevisions, UnixMillis, Verdict, VerdictKind, phase_duration,
+    AnalysisAttempt, AnalysisResult, AnalysisSnapshot, ContentKey, Crf, DecodeMode, DurationMs,
+    ExecutionSettings, FailureFacts, FileRecord, HardwareDecoder, JobParameters, JobPhase, JobSpec,
+    MeasuredSizes, MediaObservation, OutputDelta, PathBinding, PathHash, QualityScore,
+    QualityTarget, ReservedJob, Settings, TerminalSkipReason, ToolRevisions, UnixMillis, Verdict,
+    VerdictKind, phase_duration,
 };
 
 macro_rules! numeric_id {
@@ -55,10 +55,8 @@ impl QueueItemId {
 pub struct QueueItem {
     pub id: QueueItemId,
     pub input: PathBuf,
-    pub operation: Operation,
-    pub intent: AnalysisIntent,
-    pub output_target: OutputTarget,
-    pub overwrite: OverwriteDecision,
+    #[serde(flatten)]
+    pub parameters: JobParameters,
     pub state: QueueItemState,
 }
 
@@ -407,24 +405,20 @@ pub enum DurableDelta {
         pending_order: Vec<QueueItemId>,
     },
     /// A finished item goes around again with the reducer-resolved complete
-    /// job tuple: state resets to `Queued` and the item moves to the end of
+    /// job parameters: state resets to `Queued` and the item moves to the end of
     /// the queue atomically. The old run's lineage is untouched; fresh
     /// claim/run ids arrive at the next reservation.
     QueueRetried {
         item_id: QueueItemId,
-        operation: Operation,
-        intent: AnalysisIntent,
-        output_target: OutputTarget,
-        overwrite: OverwriteDecision,
+        #[serde(flatten)]
+        parameters: JobParameters,
     },
-    /// A pending item's job parameters, resolved to the full tuple so the
+    /// A pending item's resolved job parameters. The
     /// fold stays structural and replay needs no patch semantics.
     QueueEdited {
         item_id: QueueItemId,
-        operation: Operation,
-        intent: AnalysisIntent,
-        output_target: OutputTarget,
-        overwrite: OverwriteDecision,
+        #[serde(flatten)]
+        parameters: JobParameters,
     },
     ItemReserved {
         job: Box<ReservedJob>,
@@ -549,9 +543,7 @@ impl DurableState {
             claim_id,
             run_id,
             input: item.input.clone(),
-            operation: item.operation,
-            intent: item.intent,
-            output_target: item.output_target.clone(),
+            parameters: item.parameters.clone(),
         }))
     }
 
@@ -934,33 +926,21 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
         }
         DurableDelta::QueueRetried {
             item_id,
-            operation,
-            intent,
-            output_target,
-            overwrite,
+            parameters,
         } => {
             if let Some(source) = state.queue.iter().position(|item| item.id == *item_id) {
                 let mut item = state.queue.remove(source);
-                item.operation = *operation;
-                item.intent = *intent;
-                item.output_target = output_target.clone();
-                item.overwrite = *overwrite;
+                item.parameters.clone_from(parameters);
                 item.state = QueueItemState::Queued;
                 state.queue.push(item);
             }
         }
         DurableDelta::QueueEdited {
             item_id,
-            operation,
-            intent,
-            output_target,
-            overwrite,
+            parameters,
         } => {
             if let Some(item) = state.queue.iter_mut().find(|item| item.id == *item_id) {
-                item.operation = *operation;
-                item.intent = *intent;
-                item.output_target = output_target.clone();
-                item.overwrite = *overwrite;
+                item.parameters.clone_from(parameters);
             }
         }
         DurableDelta::ItemReserved { job } => {

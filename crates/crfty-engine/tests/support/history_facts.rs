@@ -17,10 +17,12 @@ pub(crate) fn prepared_for(
     let item = QueueItem {
         id: item_id,
         input: PathBuf::from("synthetic.mkv"),
-        operation: Operation::Convert,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target: OutputTarget::Replace,
-        overwrite: OverwriteDecision::FollowSettings,
+        parameters: crfty_core::JobParameters {
+            operation: Operation::Convert,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: OutputTarget::Replace,
+            overwrite: OverwriteDecision::FollowSettings,
+        },
         state: QueueItemState::Queued,
     };
     let reserved = ReservedJob {
@@ -28,9 +30,7 @@ pub(crate) fn prepared_for(
         claim_id,
         run_id,
         input: item.input.clone(),
-        operation: item.operation,
-        intent: item.intent,
-        output_target: item.output_target.clone(),
+        parameters: item.parameters.clone(),
     };
     let mut execution = ExecutionSettings::default();
     execution.profile.ab_av1_revision = "synthetic-ab-av1".to_owned();
@@ -45,9 +45,7 @@ pub(crate) fn prepared_for(
         run_id: reserved.run_id,
         input: item.input.clone(),
         source: None,
-        operation: item.operation,
-        intent: item.intent,
-        output_target: item.output_target.clone(),
+        parameters: item.parameters.clone(),
         execution,
         action: JobAction::Encode {
             selected_analysis: None,

@@ -356,7 +356,7 @@ fn validate_retained_queue(state: &DurableState) -> Result<(), &'static str> {
     let mut previous_run = None;
     let mut assignments: Vec<&crate::JobSpec> = Vec::new();
     for item in &state.queue {
-        item.output_target.validate()?;
+        item.parameters.validate()?;
         let (claim_id, run_id, started) = match item.state {
             QueueItemState::Queued => {
                 dispatch_closed = true;

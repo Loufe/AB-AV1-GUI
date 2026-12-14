@@ -318,10 +318,12 @@ impl Trace {
                 path_hash: None,
                 identity: None,
                 timestamp_reliability: TimestampReliability::Unknown,
-                operation: *operation,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: target.clone(),
-                overwrite: OverwriteDecision::FollowSettings,
+                parameters: crfty_core::JobParameters {
+                    operation: *operation,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: target.clone(),
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
             })
             .collect();
         assert_eq!(
@@ -470,13 +472,15 @@ fn interrupt_remote_encode(directory: &Path, input: &Path) -> TestResult<RunId> 
         path_hash: None,
         identity: None,
         timestamp_reliability: TimestampReliability::Unknown,
-        operation: Operation::Convert,
-        intent: AnalysisIntent::Refresh,
-        output_target: OutputTarget::SeparateFolder {
-            directory: directory.join("converted"),
-            source_root: None,
+        parameters: crfty_core::JobParameters {
+            operation: Operation::Convert,
+            intent: AnalysisIntent::Refresh,
+            output_target: OutputTarget::SeparateFolder {
+                directory: directory.join("converted"),
+                source_root: None,
+            },
+            overwrite: OverwriteDecision::Deny,
         },
-        overwrite: OverwriteDecision::Deny,
     };
     assert!(matches!(
         submit(Command::Queue(QueueCommand::AddMany {

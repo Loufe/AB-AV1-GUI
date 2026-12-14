@@ -17,7 +17,7 @@ fn rejection_after_a_valid_queue_request_preserves_all_application_state() {
     let mut state = basic_scan_state();
     let before = state.clone();
     let mut invalid = add_request("second.mkv");
-    invalid.output_target = OutputTarget::Suffix {
+    invalid.parameters.output_target = OutputTarget::Suffix {
         suffix: String::new(),
     };
     let rejection = apply_rejected(
@@ -355,6 +355,8 @@ fn add_many_judges_each_request_and_reports_one_summary() {
         durable,
         ..AppState::default()
     };
+    let mut refresh = add_request("known-again.mkv");
+    refresh.parameters.intent = AnalysisIntent::Refresh;
     let batch = Command::Queue(QueueCommand::AddMany {
         requests: vec![
             // Fresh binding + decisive verdict: filtered at add.
@@ -373,8 +375,7 @@ fn add_many_judges_each_request_and_reports_one_summary() {
                 path_hash: Some(path_hash),
                 identity: Some(identity),
                 timestamp_reliability: crate::TimestampReliability::Reliable,
-                intent: AnalysisIntent::Refresh,
-                ..add_request("known-again.mkv")
+                ..refresh
             },
         ],
     });
@@ -473,19 +474,18 @@ fn add_many_skips_paths_the_journal_cannot_store() {
         use std::os::windows::ffi::OsStringExt;
         std::ffi::OsString::from_wide(&[0xd800])
     };
+    let mut unsupported_output = add_request("video.mkv");
+    unsupported_output.parameters.output_target = OutputTarget::SeparateFolder {
+        directory: PathBuf::from("output"),
+        source_root: Some(PathBuf::from(unsupported.clone())),
+    };
     let mut state = AppState::default();
     let applied = apply_ok(
         &mut state,
         Command::Queue(QueueCommand::AddMany {
             requests: vec![
-                add_request(unsupported.clone()),
-                QueueAddRequest {
-                    output_target: OutputTarget::SeparateFolder {
-                        directory: PathBuf::from("output"),
-                        source_root: Some(PathBuf::from(unsupported)),
-                    },
-                    ..add_request("video.mkv")
-                },
+                add_request(unsupported),
+                unsupported_output,
                 add_request("other.mkv"),
             ],
         }),

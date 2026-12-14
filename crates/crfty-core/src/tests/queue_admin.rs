@@ -238,10 +238,12 @@ fn retry_requeues_a_finished_item_to_the_end_in_any_session_state() {
             applied.durable,
             Some(DurableDelta::QueueRetried {
                 item_id: QueueItemId(1),
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
+                parameters: crate::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
             }),
             "{session:?}"
         );
@@ -278,18 +280,20 @@ fn patched_retry_resolves_every_field_and_requeues_in_one_transition() {
             applied.durable,
             Some(DurableDelta::QueueRetried {
                 item_id: QueueItemId(1),
-                operation,
-                intent: expected_intent,
-                output_target: OutputTarget::Suffix {
-                    suffix: "_recovered".to_owned()
+                parameters: crate::JobParameters {
+                    operation,
+                    intent: expected_intent,
+                    output_target: OutputTarget::Suffix {
+                        suffix: "_recovered".to_owned()
+                    },
+                    overwrite: OverwriteDecision::Allow,
                 },
-                overwrite: OverwriteDecision::Allow,
             })
         );
         let retried = state.durable.queue.last().expect("retried item");
         assert_eq!(retried.id, QueueItemId(1));
-        assert_eq!(retried.operation, operation);
-        assert_eq!(retried.intent, expected_intent);
+        assert_eq!(retried.parameters.operation, operation);
+        assert_eq!(retried.parameters.intent, expected_intent);
         assert_eq!(retried.state, QueueItemState::Queued);
     }
 }
@@ -474,15 +478,17 @@ fn edit_resolves_partial_patches_against_the_current_tuple() {
         applied.durable,
         Some(DurableDelta::QueueEdited {
             item_id: QueueItemId(1),
-            operation: Operation::Analyze,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::Deny,
+            parameters: crate::JobParameters {
+                operation: Operation::Analyze,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::Deny,
+            },
         })
     );
     let edited_item = state.durable.queue.first().expect("edited queue item");
-    assert_eq!(edited_item.operation, Operation::Analyze);
-    assert_eq!(edited_item.overwrite, OverwriteDecision::Deny);
+    assert_eq!(edited_item.parameters.operation, Operation::Analyze);
+    assert_eq!(edited_item.parameters.overwrite, OverwriteDecision::Deny);
     // Patches that change nothing are accepted no-ops with no durable record.
     for patch in [
         QueueItemEdit::default(),
@@ -565,7 +571,7 @@ fn queue_targets_are_validated_before_add_edit_and_patched_retry() {
 
     for target in &invalid_targets {
         let mut request = add_request("video.mkv");
-        request.output_target = target.clone();
+        request.parameters.output_target = target.clone();
         let mut state = AppState::default();
         let _added = apply_rejected(
             &mut state,
@@ -595,6 +601,7 @@ fn queue_targets_are_validated_before_add_edit_and_patched_retry() {
                 .queue
                 .first()
                 .expect("retained queue item")
+                .parameters
                 .output_target,
             OutputTarget::Replace
         );
@@ -702,9 +709,12 @@ fn replay_rejects_invalid_atomic_removal_sets() {
                     claim_id: ClaimId(1),
                     run_id: RunId(2),
                     input: PathBuf::from("one.mkv"),
-                    operation: Operation::Convert,
-                    intent: AnalysisIntent::ReuseIfFresh,
-                    output_target: OutputTarget::Replace,
+                    parameters: crate::JobParameters {
+                        operation: Operation::Convert,
+                        intent: AnalysisIntent::ReuseIfFresh,
+                        output_target: OutputTarget::Replace,
+                        overwrite: crate::OverwriteDecision::FollowSettings,
+                    },
                 }),
             },
         ],
@@ -739,10 +749,12 @@ fn replay_rejects_retries_of_pending_and_edits_of_finished_items() {
             sequence: JournalSequence(1),
             delta: DurableDelta::QueueRetried {
                 item_id: QueueItemId(1),
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
+                parameters: crate::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
             },
         })
         .expect("requeue record"),
@@ -762,9 +774,12 @@ fn replay_rejects_retries_of_pending_and_edits_of_finished_items() {
                     claim_id: ClaimId(1),
                     run_id: RunId(2),
                     input: PathBuf::from("one.mkv"),
-                    operation: Operation::Convert,
-                    intent: AnalysisIntent::ReuseIfFresh,
-                    output_target: OutputTarget::Replace,
+                    parameters: crate::JobParameters {
+                        operation: Operation::Convert,
+                        intent: AnalysisIntent::ReuseIfFresh,
+                        output_target: OutputTarget::Replace,
+                        overwrite: crate::OverwriteDecision::FollowSettings,
+                    },
                 }),
             },
             DurableDelta::ItemFinished {
@@ -784,10 +799,12 @@ fn replay_rejects_retries_of_pending_and_edits_of_finished_items() {
             sequence: JournalSequence(3),
             delta: DurableDelta::QueueEdited {
                 item_id: QueueItemId(1),
-                operation: Operation::Analyze,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
+                parameters: crate::JobParameters {
+                    operation: Operation::Analyze,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
             },
         })
         .expect("edit record"),

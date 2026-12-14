@@ -237,7 +237,7 @@ pub fn queue_row(durable: &DurableState, session: &SessionState, item: &QueueIte
         blocked_by,
         id: item.id.0,
         name,
-        operation: item.operation,
+        operation: item.parameters.operation,
         status: Status::from(&item.state),
         actions: item_actions(durable, session, item),
     }
@@ -341,9 +341,7 @@ mod tests {
                 run_id: RunId(2 * id),
                 input: item.input.clone(),
                 source: None,
-                operation: item.operation,
-                intent: item.intent,
-                output_target: item.output_target.clone(),
+                parameters: item.parameters.clone(),
                 execution: ExecutionSettings::default(),
                 action: JobAction::Encode {
                     selected_analysis: None,

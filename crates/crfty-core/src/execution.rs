@@ -91,11 +91,7 @@ pub fn compose_execution(
     execution.profile.ab_av1_revision = revisions.ab_av1.clone();
     execution.profile.ffmpeg_revision = revisions.ffmpeg.clone();
     execution.profile.encoder_revision = revisions.encoder.clone();
-    execution.overwrite_existing = match overwrite {
-        OverwriteDecision::FollowSettings => settings.output.overwrite_existing,
-        OverwriteDecision::Allow => true,
-        OverwriteDecision::Deny => false,
-    };
+    execution.overwrite_existing = overwrite.resolve(settings.output.overwrite_existing);
     (execution.decode_preference, execution.profile.decode_mode) = if settings.hardware_decode {
         let decoder = select_hardware_decoder(codec, hardware_decoders);
         (

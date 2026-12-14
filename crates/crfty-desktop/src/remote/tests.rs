@@ -35,10 +35,12 @@ fn queue(items: &[(u64, &str, QueueItemState)]) -> DurableState {
             .map(|(id, name, state)| QueueItem {
                 id: QueueItemId(*id),
                 input: (*name).into(),
-                operation: Operation::Analyze,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
+                parameters: crfty_core::JobParameters {
+                    operation: Operation::Analyze,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
                 state: state.clone(),
             })
             .collect(),

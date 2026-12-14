@@ -6,8 +6,8 @@ use crate::test_support::{
 use crate::{
     AnalysisIntent, AppState, ClaimId, Command, DecodeMode, ExecutionSettings, FailureFacts,
     FailureKind, FileRecord, ItemOutcome, JobAction, Operation, PathHash, Preparation,
-    QualityTarget, QueueAddRequest, QueueCommand, QueueItemId, RunId, SuccessReply, UnixMillis,
-    WorkerCommand, permitted_profiles, replay, select_job_action,
+    QualityTarget, QueueCommand, QueueItemId, RunId, SuccessReply, UnixMillis, WorkerCommand,
+    permitted_profiles, replay, select_job_action,
 };
 
 #[test]
@@ -256,15 +256,14 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
             final_telemetry: None,
         }),
     );
+    let mut refresh = add_request("video.mkv");
+    refresh.parameters.intent = AnalysisIntent::Refresh;
     let _refresh_added = apply_and_journal(
         &mut state,
         &mut bytes,
         &mut sequence,
         Command::Queue(QueueCommand::AddMany {
-            requests: vec![QueueAddRequest {
-                intent: AnalysisIntent::Refresh,
-                ..add_request("video.mkv")
-            }],
+            requests: vec![refresh],
         }),
     );
     let _reserved = apply_and_journal(
@@ -288,7 +287,7 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
     let SuccessReply::Prepared(Preparation::Claimed(Some(job))) = prepared.reply else {
         panic!("expected refreshed claim");
     };
-    assert_eq!(job.spec.intent, AnalysisIntent::Refresh);
+    assert_eq!(job.spec.parameters.intent, AnalysisIntent::Refresh);
     assert_eq!(
         job.spec.action,
         JobAction::Encode {

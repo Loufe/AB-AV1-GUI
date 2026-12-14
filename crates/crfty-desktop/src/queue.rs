@@ -6,8 +6,8 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisIntent, ItemActions, ItemOutcome, Operation, OutputTarget, OverwriteDecision,
-    QueueActions, QueueCommand, QueueItem, QueueItemEdit, QueueItemId, QueueItemState,
+    AnalysisIntent, ItemActions, ItemOutcome, JobParameters, Operation, OutputTarget,
+    OverwriteDecision, QueueActions, QueueCommand, QueueItem, QueueItemId, QueueItemState,
     SessionCommand, SessionState,
     queue_projection::{ActiveRow, Activity, active_row},
 };
@@ -323,10 +323,10 @@ impl QueueView {
         {
             show_native_run_evidence(ui, &observation.outcome);
         }
-        if item.operation == Operation::Convert {
+        if item.parameters.operation == Operation::Convert {
             ui.label(format!(
                 "Output · {}",
-                crate::display::output(&item.output_target)
+                crate::display::output(&item.parameters.output_target)
             ));
         }
         if let QueueItemState::Finished(ItemOutcome::Failed(failure)) = &item.state {
@@ -546,8 +546,8 @@ pub(crate) fn pending(item: &QueueItem) -> bool {
 
 fn replaces_original(item: &QueueItem) -> bool {
     pending(item)
-        && item.operation == Operation::Convert
-        && item.output_target == OutputTarget::Replace
+        && item.parameters.operation == Operation::Convert
+        && item.parameters.output_target == OutputTarget::Replace
 }
 
 fn pending_order(queue: &[QueueItem]) -> Vec<QueueItemId> {
@@ -605,10 +605,7 @@ fn session_totals(ui: &mut egui::Ui, model: &Model) {
 
 struct Edit {
     id: QueueItemId,
-    operation: Operation,
-    intent: AnalysisIntent,
-    target: OutputTarget,
-    overwrite: OverwriteDecision,
+    parameters: JobParameters,
     retry: bool,
 }
 
@@ -616,10 +613,7 @@ impl Edit {
     fn new(item: &QueueItem) -> Self {
         Self {
             id: item.id,
-            operation: item.operation,
-            intent: item.intent,
-            target: item.output_target.clone(),
-            overwrite: item.overwrite,
+            parameters: item.parameters.clone(),
             retry: !pending(item),
         }
     }
@@ -639,16 +633,20 @@ impl Edit {
         egui::Modal::new(egui::Id::unique("queue-item-edit"))
             .show(ui.ctx(), |ui| {
                 ui.heading("Queue item settings");
-                operation_menu(ui, &mut self.operation);
-                intent_menu(ui, &mut self.intent);
-                if self.operation == Operation::Convert {
-                    edit_target(ui, &mut self.target, &model.read.snapshot.settings);
+                operation_menu(ui, &mut self.parameters.operation);
+                intent_menu(ui, &mut self.parameters.intent);
+                if self.parameters.operation == Operation::Convert {
+                    edit_target(
+                        ui,
+                        &mut self.parameters.output_target,
+                        &model.read.snapshot.settings,
+                    );
                     let choices = [
                         (OverwriteDecision::FollowSettings, "Use Settings"),
                         (OverwriteDecision::Allow, "Allow"),
                         (OverwriteDecision::Deny, "Prevent"),
                     ];
-                    let selected = match self.overwrite {
+                    let selected = match self.parameters.overwrite {
                         OverwriteDecision::FollowSettings => "Use Settings",
                         OverwriteDecision::Allow => "Allow",
                         OverwriteDecision::Deny => "Prevent",
@@ -657,11 +655,11 @@ impl Edit {
                         .selected_text(selected)
                         .show_ui(ui, |ui| {
                             for (choice, label) in choices {
-                                ui.selectable_value(&mut self.overwrite, choice, label);
+                                ui.selectable_value(&mut self.parameters.overwrite, choice, label);
                             }
                         });
                 }
-                let validation = self.target.validate();
+                let validation = self.parameters.validate();
                 if let Err(error) = validation {
                     status(ui, error, true);
                 }
@@ -683,12 +681,7 @@ impl Edit {
                         )
                         .clicked()
                     {
-                        let patch = QueueItemEdit {
-                            operation: Some(self.operation),
-                            intent: Some(self.intent),
-                            output_target: Some(self.target.clone()),
-                            overwrite: Some(self.overwrite),
-                        };
+                        let patch = self.parameters.clone().into();
                         let command = if self.retry {
                             QueueCommand::Retry {
                                 item_id: self.id,
@@ -778,10 +771,12 @@ mod tests {
             .map(|id| QueueItem {
                 id: QueueItemId(id),
                 input: PathBuf::from(format!("synthetic-{id}.mkv")),
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
+                parameters: crfty_core::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
                 state: QueueItemState::Queued,
             })
             .to_vec();
@@ -824,10 +819,12 @@ mod tests {
         model.read.snapshot.durable.queue.push(QueueItem {
             id: QueueItemId(42),
             input: PathBuf::from("synthetic.mkv"),
-            operation: Operation::Analyze,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::FollowSettings,
+            parameters: crfty_core::JobParameters {
+                operation: Operation::Analyze,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::FollowSettings,
+            },
             state: QueueItemState::Queued,
         });
         let mut actions = Actions::default();
@@ -889,10 +886,12 @@ mod tests {
         let item = QueueItem {
             id: QueueItemId(1),
             input: PathBuf::from("synthetic.mkv"),
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::FollowSettings,
+            parameters: crfty_core::JobParameters {
+                operation: Operation::Convert,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::FollowSettings,
+            },
             state: QueueItemState::Running {
                 claim_id: ClaimId(1),
                 run_id,
@@ -980,10 +979,12 @@ mod tests {
         .map(|(id, name, state)| QueueItem {
             id,
             input: name.into(),
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::FollowSettings,
+            parameters: crfty_core::JobParameters {
+                operation: Operation::Convert,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::FollowSettings,
+            },
             state,
         })
         .collect();
@@ -1077,10 +1078,12 @@ mod tests {
         let item = |id, operation, output_target, state| QueueItem {
             id: QueueItemId(id),
             input: PathBuf::from(format!("synthetic-{id}.mkv")),
-            operation,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target,
-            overwrite: OverwriteDecision::FollowSettings,
+            parameters: crfty_core::JobParameters {
+                operation,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target,
+                overwrite: OverwriteDecision::FollowSettings,
+            },
             state,
         };
         let suffix = OutputTarget::Suffix {

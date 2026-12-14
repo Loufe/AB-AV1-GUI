@@ -87,7 +87,7 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
                 if !matches!(item.state, QueueItemState::Queued) {
                     return Err("new queue item is not queued");
                 }
-                item.output_target.validate()?;
+                item.parameters.validate()?;
                 high_water = item.id.0;
             }
         }
@@ -120,8 +120,7 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
         }
         DurableDelta::QueueRetried {
             item_id,
-            output_target,
-            ..
+            parameters,
         } => {
             let finished = state.queue.iter().any(|item| {
                 item.id == *item_id && matches!(item.state, QueueItemState::Finished(_))
@@ -129,12 +128,11 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             if !finished {
                 return Err("retried item does not exist or is not finished");
             }
-            output_target.validate()?;
+            parameters.validate()?;
         }
         DurableDelta::QueueEdited {
             item_id,
-            output_target,
-            ..
+            parameters,
         } => {
             let queued = state
                 .queue
@@ -143,7 +141,7 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             if !queued {
                 return Err("edited item does not exist or is not queued");
             }
-            output_target.validate()?;
+            parameters.validate()?;
         }
         DurableDelta::ItemReserved { job } => {
             if (job.claim_id, job.run_id) != state.next_runtime_ids()? {
@@ -276,8 +274,8 @@ fn validate_preparation(
     let expected_action = crate::select_job_action(
         metadata,
         record,
-        spec.operation,
-        spec.intent,
+        spec.parameters.operation,
+        spec.parameters.intent,
         &spec.execution,
     );
     if !matches_item

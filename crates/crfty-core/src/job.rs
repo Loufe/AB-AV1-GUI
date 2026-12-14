@@ -121,6 +121,78 @@ pub enum OverwriteDecision {
     Deny,
 }
 
+impl OverwriteDecision {
+    pub(crate) const fn resolve(self, from_settings: bool) -> bool {
+        match self {
+            Self::FollowSettings => from_settings,
+            Self::Allow => true,
+            Self::Deny => false,
+        }
+    }
+}
+
+/// The requested work and its output policy. Claims copy these parameters
+/// unchanged and freeze the effective overwrite behavior in execution settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobParameters {
+    pub operation: Operation,
+    pub intent: AnalysisIntent,
+    pub output_target: OutputTarget,
+    pub overwrite: OverwriteDecision,
+}
+
+impl JobParameters {
+    /// Build an enqueue request from the committed defaults or the approved
+    /// separate folder. An explicit destination never allows overwrites.
+    pub fn for_enqueue(
+        operation: Operation,
+        intent: AnalysisIntent,
+        settings: &crate::Settings,
+        destination: Option<PathBuf>,
+        source_root: Option<PathBuf>,
+    ) -> Result<Self, &'static str> {
+        let (output_target, overwrite) = match destination {
+            Some(directory) => (
+                OutputTarget::SeparateFolder {
+                    directory,
+                    source_root,
+                },
+                OverwriteDecision::Deny,
+            ),
+            None => (
+                settings.output.target(source_root)?,
+                OverwriteDecision::FollowSettings,
+            ),
+        };
+        Ok(Self {
+            operation,
+            intent,
+            output_target,
+            overwrite,
+        })
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        self.output_target.validate()
+    }
+
+    /// The JSON journal stores paths as strings (ADR-017).
+    pub(crate) fn paths_are_persistable(&self) -> bool {
+        match &self.output_target {
+            OutputTarget::Replace | OutputTarget::Suffix { .. } => true,
+            OutputTarget::SeparateFolder {
+                directory,
+                source_root,
+            } => {
+                directory.to_str().is_some()
+                    && source_root
+                        .as_ref()
+                        .is_none_or(|root| root.to_str().is_some())
+            }
+        }
+    }
+}
+
 /// The quality metric a search targets and its scores measure (ADR-022).
 /// Bare [`QualityTarget`] and [`QualityScore`] values have units only under
 /// the metric of the record that holds them, so each record names its metric
@@ -560,9 +632,8 @@ pub struct JobSpec {
     /// Preparation binds media facts to their key so later scans cannot
     /// replace the source evidence of this run.
     pub source: Option<PreparedSource>,
-    pub operation: Operation,
-    pub intent: AnalysisIntent,
-    pub output_target: OutputTarget,
+    #[serde(flatten)]
+    pub parameters: JobParameters,
     pub execution: ExecutionSettings,
     pub action: JobAction,
 }
@@ -591,17 +662,16 @@ impl JobSpec {
     }
 
     pub(crate) fn matches_queue_item(&self, item: &crate::QueueItem) -> bool {
-        self.item_id == item.id
-            && self.input == item.input
-            && self.operation == item.operation
-            && self.intent == item.intent
-            && self.output_target == item.output_target
+        self.item_id == item.id && self.input == item.input && self.parameters == item.parameters
     }
 
     pub(crate) fn remote_eligible(&self) -> bool {
         self.source.is_some()
             && matches!(self.action, JobAction::Encode { .. })
-            && matches!(self.output_target, OutputTarget::SeparateFolder { .. })
+            && matches!(
+                self.parameters.output_target,
+                OutputTarget::SeparateFolder { .. }
+            )
     }
 
     pub(crate) fn validate_prepared(&self, run_id: crate::RunId) -> Result<(), &'static str> {
@@ -615,11 +685,15 @@ impl JobSpec {
             return Err("remote assignment requires an observed separate-folder encode");
         }
         if self.background_cores.is_some()
-            && (self.operation != Operation::Analyze || !self.action.is_fresh_analysis())
+            && (self.parameters.operation != Operation::Analyze || !self.action.is_fresh_analysis())
         {
             return Err("only fresh Analyze jobs can run in the background");
         }
-        self.output_target.validate()?;
+        let overwrite_existing = self.execution.overwrite_existing;
+        if self.parameters.overwrite.resolve(overwrite_existing) != overwrite_existing {
+            return Err("prepared overwrite behavior disagrees with job parameters");
+        }
+        self.parameters.validate()?;
         self.execution.validate()?;
         if let Some(source) = &self.source {
             crate::media::validate_media_identity(
@@ -652,9 +726,8 @@ pub struct ReservedJob {
     pub claim_id: ClaimId,
     pub run_id: RunId,
     pub input: PathBuf,
-    pub operation: Operation,
-    pub intent: AnalysisIntent,
-    pub output_target: OutputTarget,
+    #[serde(flatten)]
+    pub parameters: JobParameters,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

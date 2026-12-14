@@ -87,9 +87,12 @@ fn verdict_fixture(
                 run_id: RunId(run),
                 input: PathBuf::from("video.mkv"),
                 source: key.map(|key| crate::PreparedSource::from(&media_observation(key))),
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
+                parameters: crate::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: crate::OverwriteDecision::FollowSettings,
+                },
                 execution: verified_execution(),
                 action: JobAction::Encode {
                     selected_analysis: None,
@@ -260,9 +263,12 @@ fn latest_decisive_run_wins_the_verdict() {
                 run_id: RunId(9),
                 input: PathBuf::from("video.mkv"),
                 source: Some(crate::PreparedSource::from(&media_observation(key))),
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
+                parameters: crate::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: crate::OverwriteDecision::FollowSettings,
+                },
                 execution: verified_execution(),
                 action: JobAction::Encode {
                     selected_analysis: None,

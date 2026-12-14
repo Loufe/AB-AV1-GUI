@@ -32,10 +32,12 @@ fn add_one(input: PathBuf) -> Vec<QueueAddRequest> {
         path_hash: None,
         identity: None,
         timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-        operation: Operation::Convert,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target: OutputTarget::Replace,
-        overwrite: OverwriteDecision::FollowSettings,
+        parameters: crfty_core::JobParameters {
+            operation: Operation::Convert,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: OutputTarget::Replace,
+            overwrite: OverwriteDecision::FollowSettings,
+        },
     }]
 }
 use crfty_engine::{

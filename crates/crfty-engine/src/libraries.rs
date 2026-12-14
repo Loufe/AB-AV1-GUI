@@ -83,8 +83,8 @@ impl Libraries {
 
     pub(crate) fn reserve(&self, job: &crfty_core::ReservedJob) -> io::Result<PinnedPath> {
         #[cfg(target_os = "linux")]
-        if self.restricted_mode() && job.operation == crfty_core::Operation::Convert {
-            self.destination(&job.output_target)?;
+        if self.restricted_mode() && job.parameters.operation == crfty_core::Operation::Convert {
+            self.destination(&job.parameters.output_target)?;
         }
         self.tool_input(&job.input)
     }

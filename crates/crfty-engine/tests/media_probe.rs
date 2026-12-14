@@ -332,12 +332,14 @@ fn add_one(input: &Path) -> Vec<QueueAddRequest> {
         path_hash: None,
         identity: None,
         timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-        operation: Operation::Convert,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target: OutputTarget::Suffix {
-            suffix: "_remuxed".to_owned(),
+        parameters: crfty_core::JobParameters {
+            operation: Operation::Convert,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target: OutputTarget::Suffix {
+                suffix: "_remuxed".to_owned(),
+            },
+            overwrite: OverwriteDecision::FollowSettings,
         },
-        overwrite: OverwriteDecision::FollowSettings,
     }]
 }
 
@@ -501,7 +503,7 @@ fn finalization_cancellation_preserves_the_correct_files_across_restart() {
         let mut requests = add_one(&input);
         for request in &mut requests {
             if replace {
-                request.output_target = OutputTarget::Replace;
+                request.parameters.output_target = OutputTarget::Replace;
             }
         }
         assert_eq!(

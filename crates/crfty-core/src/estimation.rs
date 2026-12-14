@@ -153,10 +153,13 @@ mod tests {
                     &meta(VideoCodec::Hevc, 1920, 1080, 600_000),
                 ),
             )),
-            operation,
-            intent: crate::AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Suffix {
-                suffix: "-av1".to_owned(),
+            parameters: crate::JobParameters {
+                operation,
+                intent: crate::AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Suffix {
+                    suffix: "-av1".to_owned(),
+                },
+                overwrite: crate::OverwriteDecision::FollowSettings,
             },
             execution: ExecutionSettings::production(AnalysisProfile::production(), false),
             action: JobAction::Encode {

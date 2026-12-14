@@ -64,10 +64,12 @@ fn journal_ignores_only_an_unterminated_final_record() {
         items: vec![crate::QueueItem {
             id: QueueItemId(1),
             input: PathBuf::from("one.mkv"),
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::FollowSettings,
+            parameters: crate::JobParameters {
+                operation: Operation::Convert,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::FollowSettings,
+            },
             state: QueueItemState::Queued,
         }],
     };
@@ -101,10 +103,12 @@ fn journal_degrades_on_nonfinal_corruption() {
             items: vec![crate::QueueItem {
                 id: QueueItemId(1),
                 input: PathBuf::from("one.mkv"),
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
+                parameters: crate::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
                 state: QueueItemState::Queued,
             }],
         },
@@ -351,7 +355,11 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
     let DurableDelta::QueueAdded { items } = &mut invalid_add else {
         panic!("queue fixture must add an item");
     };
-    items.first_mut().expect("queue fixture item").output_target = invalid_target();
+    items
+        .first_mut()
+        .expect("queue fixture item")
+        .parameters
+        .output_target = invalid_target();
     let replayed = replay(
         &encode_record(&JournalEnvelope {
             sequence: JournalSequence(0),
@@ -369,10 +377,12 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
                 queue_added_delta(1, "one.mkv"),
                 DurableDelta::QueueEdited {
                     item_id: QueueItemId(1),
-                    operation: Operation::Convert,
-                    intent: AnalysisIntent::ReuseIfFresh,
-                    output_target: invalid_target(),
-                    overwrite: OverwriteDecision::FollowSettings,
+                    parameters: crate::JobParameters {
+                        operation: Operation::Convert,
+                        intent: AnalysisIntent::ReuseIfFresh,
+                        output_target: invalid_target(),
+                        overwrite: OverwriteDecision::FollowSettings,
+                    },
                 },
             ],
         )
@@ -380,7 +390,11 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
     );
     assert!(replayed.corruption.is_some());
     assert_eq!(
-        replayed.state.queue.first().map(|item| &item.output_target),
+        replayed
+            .state
+            .queue
+            .first()
+            .map(|item| &item.parameters.output_target),
         Some(&OutputTarget::Replace)
     );
 
@@ -394,9 +408,12 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
                     claim_id: ClaimId(1),
                     run_id: RunId(2),
                     input: PathBuf::from("one.mkv"),
-                    operation: Operation::Convert,
-                    intent: AnalysisIntent::ReuseIfFresh,
-                    output_target: OutputTarget::Replace,
+                    parameters: crate::JobParameters {
+                        operation: Operation::Convert,
+                        intent: AnalysisIntent::ReuseIfFresh,
+                        output_target: OutputTarget::Replace,
+                        overwrite: crate::OverwriteDecision::FollowSettings,
+                    },
                 }),
             },
             DurableDelta::ItemFinished {
@@ -416,10 +433,12 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
             sequence: JournalSequence(3),
             delta: DurableDelta::QueueRetried {
                 item_id: QueueItemId(1),
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: invalid_target(),
-                overwrite: OverwriteDecision::FollowSettings,
+                parameters: crate::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: invalid_target(),
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
             },
         })
         .expect("invalid retry record"),

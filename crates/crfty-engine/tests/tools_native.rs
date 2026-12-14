@@ -114,12 +114,14 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
                 path_hash: None,
                 identity: None,
                 timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Suffix {
-                    suffix: "_av1".to_owned(),
+                parameters: crfty_core::JobParameters {
+                    operation: Operation::Convert,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Suffix {
+                        suffix: "_av1".to_owned(),
+                    },
+                    overwrite: OverwriteDecision::FollowSettings,
                 },
-                overwrite: OverwriteDecision::FollowSettings,
             }])
             .expect("queue reply"),
         crfty_core::QueueAddSummary {

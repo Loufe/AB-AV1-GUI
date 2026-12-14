@@ -81,7 +81,7 @@ pub(super) fn search_source_failure(
         SearchBoundary::Before => "before quality search",
         SearchBoundary::After => "during quality search",
     };
-    let disposition = match job.spec.operation {
+    let disposition = match job.spec.parameters.operation {
         Operation::Convert => "Stopped before encoding.",
         Operation::Analyze => "Analysis stopped.",
     };
