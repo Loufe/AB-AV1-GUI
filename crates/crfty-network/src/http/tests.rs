@@ -97,6 +97,7 @@ fn committed_view() -> wire::Response {
         health: wire::Health::Ready,
         session: wire::Session::Running,
         tools: wire::Tools::Verified,
+        add: None,
     })
 }
 
@@ -201,6 +202,108 @@ fn client_rejects_incompatible_or_excessive_responses_without_exposing_their_con
             Err(RequestError::Incompatible)
         );
     }
+    server.join().map_err(|_| "test server panicked")??;
+    Ok(())
+}
+
+fn history(search: String) -> wire::Request {
+    wire::Request::History {
+        cursor: None,
+        filter: wire::HistoryFilter {
+            search,
+            outcome: None,
+            order: wire::HistoryOrder::Date,
+            descending: true,
+        },
+    }
+}
+
+#[test]
+fn an_oversized_request_is_reported_as_rejected() -> TestResult {
+    let (listener, port) = local_server()?;
+    let server = thread::spawn(move || -> io::Result<()> {
+        listener.set_nonblocking(false)?;
+        let (mut stream, _) = listener.accept()?;
+        stream.set_read_timeout(Some(CLIENT_DEADLINE))?;
+        let mut reader = BufReader::new(&stream);
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                return Err(io::Error::other("missing controller request"));
+            }
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().map_err(io::Error::other)?;
+            }
+        }
+        reader.read_exact(&mut vec![0; length])?;
+        write!(
+            stream,
+            "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\n\r\n"
+        )
+    });
+    let client = Client::new(Profile::new(port, "ab".repeat(32))?)?;
+    assert_eq!(
+        client.request(history("short".into()))?,
+        wire::Response::Rejected
+    );
+    server.join().map_err(|_| "test server panicked")??;
+    // The listener is gone, so only a request that is never sent can be answered.
+    assert_eq!(
+        client.request(history("a".repeat(MAX_REQUEST_BYTES)))?,
+        wire::Response::Rejected
+    );
+    Ok(())
+}
+
+#[test]
+fn the_longest_history_search_reaches_the_server() -> TestResult {
+    let (listener, port) = local_server()?;
+    let token = "cd".repeat(32);
+    let profile = Profile::new(port, token.clone())?;
+    let stop = Arc::new(AtomicUsize::new(0));
+    let searches = Arc::new(AtomicUsize::new(0));
+    let server = {
+        let stop = Arc::clone(&stop);
+        let searches = Arc::clone(&searches);
+        thread::spawn(move || {
+            runtime()?.block_on(async {
+                let listener = TcpListener::from_std(listener).map_err(|e| e.to_string())?;
+                listen(
+                    listener,
+                    profile,
+                    || stop.load(Ordering::Relaxed) != 0,
+                    move |request| {
+                        if let wire::Request::History { filter, .. } = request {
+                            searches.fetch_add(filter.search.chars().count(), Ordering::Relaxed);
+                        }
+                        wire::Response::Rejected
+                    },
+                )
+                .await
+            })
+        })
+    };
+    let client = Client::new(Profile::new(port, token)?)?;
+    // A control character has the longest JSON escape. Server cursors are
+    // 32 hexadecimal digits.
+    let longest = wire::Request::History {
+        cursor: Some("f".repeat(32)),
+        filter: wire::HistoryFilter {
+            search: "\u{1}".repeat(MAX_SEARCH_CHARS),
+            outcome: Some(crfty_core::HistoryOutcome::NotWorthwhile),
+            order: wire::HistoryOrder::Recorded,
+            descending: false,
+        },
+    };
+    assert_eq!(client.request(longest)?, wire::Response::Rejected);
+    assert_eq!(searches.load(Ordering::Relaxed), MAX_SEARCH_CHARS);
+    stop.store(1, Ordering::Relaxed);
     server.join().map_err(|_| "test server panicked")??;
     Ok(())
 }

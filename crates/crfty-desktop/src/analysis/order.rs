@@ -48,8 +48,14 @@ pub(super) fn controls(
         ui.end_row();
     }
     ui.add_space((ui.available_size_before_wrap().x - width).max(0.));
-    let mut changed =
-        crate::ui::filter_field(ui, filter_id, filter, "Filter", "Filter files or folders");
+    let mut changed = crate::ui::filter_field(
+        ui,
+        filter_id,
+        filter,
+        usize::MAX,
+        "Filter",
+        "Filter files or folders",
+    );
     if filter.is_empty() {
         ui.add_space(clear + gap);
     }

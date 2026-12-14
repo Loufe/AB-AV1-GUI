@@ -1,16 +1,19 @@
-//! A connected desktop owns no engine. One request task at a time keeps
+//! A connected desktop owns no engine. One outstanding request at a time keeps
 //! mutations ordered and a reconnect cannot overtake an outstanding read.
 
 mod analysis;
 mod browser;
 mod contribution;
 mod history;
+mod requests;
 mod view;
 mod workspace;
 
 use crfty_network::{
     Client, Profile, RequestError,
-    wire::{Health, QueueView, Request, Response, Session, Tools},
+    wire::{
+        AddOutcome, AddStatus, AddSummary, Health, QueueView, Request, Response, Session, Tools,
+    },
 };
 use eframe::egui;
 use std::{
@@ -18,17 +21,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{app::View, runtime::Task};
+use crate::app::View;
+use requests::Requests;
 pub(crate) use view::Window;
 use workspace::Workspace;
 
 const REFRESH: Duration = Duration::from_secs(1);
 const RECONNECT: Duration = Duration::from_secs(3);
+const DECLINED: &str =
+    "The server declined this action. Refresh the view and check your selection.";
+const UNCONFIRMED: &str =
+    "The server did not confirm the action. Check the refreshed view before trying again.";
 
 pub(crate) struct Controller {
     client: Arc<Client>,
     page: QueueView,
-    task: Option<Task<Update>>,
+    requests: Requests,
+    /// The server accepted an add whose outcome no view has reported yet.
+    adding: bool,
     workspace: Workspace,
     browser: Option<browser::Browser>,
     refresh_at: Option<Instant>,
@@ -109,27 +119,47 @@ fn unavailable_warning(ui: &mut eframe::egui::Ui, count: u64) {
     }
 }
 
+fn added_notice(summary: AddSummary) -> Notice {
+    let AddSummary {
+        added,
+        skipped,
+        unpersistable,
+        unavailable,
+    } = summary;
+    let mut text = format!("Added {added} · Skipped {skipped}");
+    if unavailable > 0 {
+        text.push_str(&format!(" ({unavailable} unavailable)"));
+    }
+    if unpersistable > 0 {
+        text.push_str(&format!(" · {unpersistable} paths could not be saved"));
+    }
+    if skipped == 0 && added > 0 {
+        Notice::Success(text)
+    } else {
+        Notice::Warning(text)
+    }
+}
+
+/// The server marks an add running before accepting it, so every later view
+/// reports that add until the next one starts.
+fn add_notice(status: Option<AddStatus>) -> Option<Notice> {
+    let outcome = match status {
+        Some(AddStatus::Running) => return None,
+        Some(AddStatus::Finished(outcome)) => outcome,
+        // A restarted server no longer knows the add.
+        None => AddOutcome::Unknown,
+    };
+    Some(match outcome {
+        AddOutcome::Added(summary) => added_notice(summary),
+        AddOutcome::FileError(error) => Notice::Warning(error.to_string()),
+        AddOutcome::Rejected => Notice::Warning(DECLINED.into()),
+        AddOutcome::Unknown => Notice::Warning(UNCONFIRMED.into()),
+    })
+}
+
 fn command_notice(request: &Request, response: &Response) -> Option<Notice> {
     match response {
-        Response::Added {
-            added,
-            skipped,
-            unpersistable,
-            unavailable,
-        } => {
-            let mut summary = format!("Added {added} · Skipped {skipped}");
-            if *unavailable > 0 {
-                summary.push_str(&format!(" ({unavailable} unavailable)"));
-            }
-            if *unpersistable > 0 {
-                summary.push_str(&format!(" · {unpersistable} paths could not be saved"));
-            }
-            Some(if *skipped == 0 && *added > 0 {
-                Notice::Success(summary)
-            } else {
-                Notice::Warning(summary)
-            })
-        }
+        Response::Added(summary) => Some(added_notice(*summary)),
         Response::FileError(error) => Some(Notice::Warning(error.to_string())),
         Response::Rejected
             if matches!(
@@ -145,17 +175,12 @@ fn command_notice(request: &Request, response: &Response) -> Option<Notice> {
                     .into(),
             ))
         }
-        Response::Rejected => Some(Notice::Warning(
-            "The server declined this action. Refresh the view and check your selection.".into(),
-        )),
+        Response::Rejected => Some(Notice::Warning(DECLINED.into())),
         Response::Unavailable => Some(Notice::Warning(
             "The server could not read its stored data. Try again, or check the server log if this continues."
                 .into(),
         )),
-        Response::Unknown => Some(Notice::Warning(
-            "The server did not confirm the action. Check the refreshed view before trying again."
-                .into(),
-        )),
+        Response::Unknown => Some(Notice::Warning(UNCONFIRMED.into())),
         Response::Accepted if matches!(request, Request::SaveSettings(_)) => {
             Some(Notice::Success("Server settings saved.".into()))
         }
@@ -170,10 +195,15 @@ impl Controller {
         let page = read_page(client.request(Request::View { offset: 0 }))
             .map_err(|error| error.to_string())?;
         tracing::info!("Controller connected");
+        let requests = {
+            let client = Arc::clone(&client);
+            Requests::start(move |request| client.request(request))?
+        };
         Ok(Self {
             client,
             page,
-            task: None,
+            requests,
+            adding: false,
             workspace: Workspace::default(),
             browser: None,
             refresh_at: Some(Instant::now() + REFRESH),
@@ -183,11 +213,11 @@ impl Controller {
     }
 
     fn available(&self) -> bool {
-        self.disconnected.is_none() && self.task.is_none() && !self.workspace.refresh
+        self.disconnected.is_none() && !self.requests.busy() && !self.workspace.refresh
     }
 
     fn allows(&self, request: &Request) -> bool {
-        if self.task.is_some() {
+        if self.requests.busy() {
             return false;
         }
         let ready = self.disconnected.is_none() && self.page.health == Health::Ready;
@@ -233,13 +263,8 @@ impl Controller {
         ) {
             self.notice = None;
         }
-        let client = Arc::clone(&self.client);
-        let offset = self.page.offset;
-        match Task::spawn(ctx, "remote request", move || {
-            Ok(exchange(request, offset, |req| client.request(req)))
-        }) {
-            Ok(task) => self.task = Some(task),
-            Err(message) => self.failed(message, false),
+        if let Err(message) = self.requests.submit(ctx, request, self.page.offset) {
+            self.failed(message, false);
         }
     }
 
@@ -257,6 +282,12 @@ impl Controller {
         if let Some(notice) = update.notice {
             self.notice = Some(notice);
         }
+        if matches!(
+            update.reply,
+            Some((Request::Add { .. }, Response::Accepted))
+        ) {
+            self.adding = true;
+        }
         let page = match update.page {
             Ok(page) => page,
             Err(error) => {
@@ -264,6 +295,12 @@ impl Controller {
                 return;
             }
         };
+        if self.adding
+            && let Some(notice) = add_notice(page.add)
+        {
+            self.adding = false;
+            self.notice = Some(notice);
+        }
         if self.disconnected.is_some() {
             tracing::info!("Controller reconnected");
         }
@@ -321,9 +358,10 @@ impl Controller {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        if let Some(task) = &mut self.task {
-            let Some(result) = task.poll(ctx) else { return };
-            self.task = None;
+        if self.requests.busy() {
+            let Some(result) = self.requests.poll() else {
+                return;
+            };
             match result {
                 Ok(update) => self.accept(update),
                 Err(message) => self.failed(message, false),

@@ -10,7 +10,7 @@ pub mod projection;
 pub mod wire;
 
 pub use http::{
-    Client, RequestError, WorkerFailure, WorkerLifecycle, WorkerPhase, WorkerProgress,
-    WorkerShutdown, WorkerSnapshot, run_worker, serve,
+    Client, MAX_SEARCH_CHARS, RequestError, WorkerFailure, WorkerLifecycle, WorkerPhase,
+    WorkerProgress, WorkerShutdown, WorkerSnapshot, run_worker, serve,
 };
 pub use profile::Profile;

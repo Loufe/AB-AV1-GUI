@@ -59,6 +59,7 @@ struct Call {
 }
 
 pub struct Host {
+    adds: files::Adds,
     cursors: Mutex<history::Cursors>,
     namespace: String,
     browser: Mutex<files::Browser>,
@@ -81,6 +82,7 @@ impl Host {
             .spawn(move || serve(connection, incoming, &stop, &worker_namespace))
             .map_err(|error| format!("Could not start server queue view: {error}"))?;
         Ok(Self {
+            adds: files::Adds::default(),
             browser: Mutex::default(),
             cursors: Mutex::default(),
             namespace,
@@ -95,7 +97,7 @@ impl Host {
         // The HTTP callback already runs on a blocking worker. Keep the
         // engine subscriber and stop controls responsive during directory I/O.
         match request {
-            Request::View { offset } => self.control(Control::View(offset)),
+            Request::View { offset } => self.view(offset),
             Request::Analysis { offset } => self.control(Control::Analysis(offset)),
             Request::Discover { source } => self.discover(&source),
             Request::BasicScan {
@@ -134,25 +136,24 @@ impl Host {
             Request::Add {
                 source,
                 destination,
-            } => {
-                let Ok(browser) = self.browser.try_lock() else {
-                    return Response::Rejected;
-                };
-                if self.control(Control::CheckReady) != Response::Accepted {
-                    return Response::Rejected;
-                }
-                let result = browser
-                    .add(&self.commands, &source, &destination)
-                    .unwrap_or_else(Response::FileError);
-                self.after_change(result)
-            }
+            } => self.add(&source, &destination),
+        }
+    }
+
+    fn view(&self, offset: u64) -> Response {
+        // A finished add has already refreshed the model, so reading its
+        // status first guarantees the page below includes the added rows.
+        let add = self.adds.status();
+        match self.control(Control::View(offset)) {
+            Response::View(page) => Response::View(QueueView { add, ..page }),
+            other => other,
         }
     }
 
     fn after_change(&self, result: Response) -> Response {
         if matches!(
             result,
-            Response::Accepted | Response::Added { .. } | Response::Unknown
+            Response::Accepted | Response::Added(_) | Response::Unknown
         ) && self.control(Control::Refresh) != Response::Accepted
         {
             return Response::Unknown;
@@ -189,11 +190,7 @@ impl Host {
     }
 
     fn control(&self, request: Control) -> Response {
-        let (reply, received) = mpsc::sync_channel(1);
-        if self.requests.try_send(Call { request, reply }).is_err() {
-            return Response::Rejected;
-        }
-        received.recv().unwrap_or(Response::Unknown)
+        call(&self.requests, request)
     }
 
     pub fn is_finished(&self) -> bool {
@@ -205,6 +202,8 @@ impl Host {
     }
 
     fn stop_and_join(&mut self) -> Result<(), String> {
+        // An add refreshes through the queue view, so it settles first.
+        self.adds.join();
         self.stopping.store(true, Ordering::Relaxed);
         if let Some(worker) = self.worker.take() {
             worker
@@ -221,6 +220,14 @@ impl Drop for Host {
             tracing::error!(%error, "Could not shut down server queue view");
         }
     }
+}
+
+fn call(requests: &mpsc::SyncSender<Call>, request: Control) -> Response {
+    let (reply, received) = mpsc::sync_channel(1);
+    if requests.try_send(Call { request, reply }).is_err() {
+        return Response::Rejected;
+    }
+    received.recv().unwrap_or(Response::Unknown)
 }
 
 fn serve(
@@ -491,6 +498,7 @@ impl ReadModel {
             health: self.health,
             session: self.session,
             tools: self.tools,
+            add: None,
         }
     }
 }

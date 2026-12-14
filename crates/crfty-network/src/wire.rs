@@ -72,13 +72,7 @@ pub enum Response {
     Settings(ServerSettings),
     View(QueueView),
     Listing(Listing),
-    Added {
-        added: u32,
-        skipped: u32,
-        unpersistable: u32,
-        /// Unavailable entries included in the skipped total.
-        unavailable: u32,
-    },
+    Added(AddSummary),
     FileError(FileError),
     Accepted,
     Rejected,
@@ -97,6 +91,34 @@ pub struct QueueView {
     pub health: Health,
     pub session: Session,
     pub tools: Tools,
+    /// The latest server file add. A server restart forgets it.
+    pub add: Option<AddStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddSummary {
+    pub added: u32,
+    pub skipped: u32,
+    pub unpersistable: u32,
+    /// Unavailable entries included in the skipped total.
+    pub unavailable: u32,
+}
+
+/// The server accepts one file add at a time and expands it after replying.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddStatus {
+    Running,
+    Finished(AddOutcome),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddOutcome {
+    Added(AddSummary),
+    FileError(FileError),
+    Rejected,
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

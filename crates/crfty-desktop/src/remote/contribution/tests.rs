@@ -23,6 +23,7 @@ fn idle_reason_uses_known_server_queue_facts() {
         health: Health::Ready,
         session: Session::Idle,
         tools: Tools::Verified,
+        add: None,
     };
     assert!(idle_reason(&page, true).contains("status is unavailable"));
     assert!(idle_reason(&page, false).contains("Start the server queue"));

@@ -1,5 +1,7 @@
 use crfty_core::Operation;
-use crfty_network::wire::{Health, PAGE_SIZE, QueueEdit, Request, Session, Status, Tools};
+use crfty_network::wire::{
+    AddStatus, Health, PAGE_SIZE, QueueEdit, Request, Session, Status, Tools,
+};
 use eframe::egui;
 use fastframe_ui::Table;
 use std::sync::Arc;
@@ -61,7 +63,7 @@ impl Window {
                         ui.ctx().request_repaint();
                     }
                     chrome::theme_button(ui);
-                    if controller.task.is_some() {
+                    if controller.requests.busy() {
                         ui.spinner();
                     }
                 });
@@ -90,7 +92,7 @@ impl Window {
                     ui.colored_label(colors.warning, format!("Disconnected · {message}"));
                     if secondary(
                         ui,
-                        controller.task.is_none(),
+                        !controller.requests.busy(),
                         "Reconnect",
                         "Refresh the queue without resending commands",
                     )
@@ -119,7 +121,7 @@ impl Window {
                 }
             }
             if let Some(browser) = &mut controller.browser {
-                let busy = controller.task.is_some();
+                let busy = controller.requests.busy();
                 if secondary(ui, !busy, "Cancel", "Return to the previous view").clicked() {
                     controller.browser = None;
                 } else if let Some(request) = ui.add_enabled_ui(!busy, |ui| browser.show(ui)).inner
@@ -167,6 +169,7 @@ fn queue(
     let can_start = ready && controller.allows(&Request::Start);
     let can_drain = ready && controller.allows(&Request::Drain);
     let view = &controller.page;
+    let adding = view.add == Some(AddStatus::Running);
     let mut request = None;
     let status = match view.session {
         Session::Idle => "Idle",
@@ -183,7 +186,7 @@ fn queue(
         let browser = super::browser::Browser::default();
         if secondary(
             ui,
-            ready,
+            ready && !adding,
             "Add from server…",
             "Choose a server file or folder and its output folder",
         )
@@ -222,6 +225,9 @@ fn queue(
     };
     if let Some(message) = message {
         ui.colored_label(colors.warning, message);
+    }
+    if adding {
+        ui.label("Adding the selection on the server…");
     }
     progress::show(ui, &view.active, "Server", contribution.active_run());
     if view.total == 0 {

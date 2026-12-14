@@ -136,7 +136,13 @@ impl History {
         });
         // Search remains editable while a previous request is in flight.
         // Workspace checks the filter and cursor before accepting that reply.
-        if history::filters(ui, &mut self.search, &mut self.outcome, &mut self.sort) {
+        if history::filters(
+            ui,
+            &mut self.search,
+            crfty_network::MAX_SEARCH_CHARS,
+            &mut self.outcome,
+            &mut self.sort,
+        ) {
             self.invalidate();
             self.page = None;
             changed = true;
@@ -196,6 +202,34 @@ mod tests {
         assert!(
             matches!(model.history.query(),Request::History{cursor:None,filter} if filter.search=="new")
         );
+    }
+
+    #[test]
+    fn search_text_stops_at_what_one_request_can_carry() -> Result<(), String> {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(780., 520.))
+            .build_ui_state(
+                |ui, history: &mut History| {
+                    history.show(ui, true);
+                },
+                History::default(),
+            );
+        harness
+            .get_by_role_and_label(egui::Role::TextInput, "Search file names")
+            .click();
+        harness.run_steps(3);
+        let pasted = "a".repeat(crfty_network::MAX_SEARCH_CHARS + 100);
+        harness.event(egui::Event::Text(pasted));
+        harness.run_steps(3);
+        let Request::History { filter, .. } = harness.state().query() else {
+            return Err("History must query History".into());
+        };
+        assert_eq!(
+            filter.search.chars().count(),
+            crfty_network::MAX_SEARCH_CHARS
+        );
+        Ok(())
     }
 
     #[test]
