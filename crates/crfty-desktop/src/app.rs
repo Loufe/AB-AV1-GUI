@@ -8,14 +8,16 @@ use crfty_core::{
     AnalysisGenerationId, SessionState, ToolsCommand,
     queue_projection::{AddSummary, queue_add_summary},
 };
-use crfty_engine::{coordinator::UserCommandSender, os_actions::OsActionError};
+use crfty_engine::{
+    coordinator::UserCommandSender, driver::read_model::ReadHealth, os_actions::OsActionError,
+};
 use eframe::egui;
 
 use crate::{
     analysis::AnalysisView,
     history::{HistoryView, import::ImportSummary},
     queue::QueueView,
-    runtime::{Health, Model, NoticeSeverity, Task, accepted, controller::Controller},
+    runtime::{Model, NoticeSeverity, Task, accepted, controller::Controller},
     settings::{PathField, SettingsView},
     statistics::{Statistics, StatisticsView},
 };
@@ -88,6 +90,7 @@ impl Lane {
     fn applies_to(self, model: &Model) -> bool {
         match self {
             Self::Analysis(generation) => model
+                .read
                 .analysis
                 .current
                 .as_ref()
@@ -461,19 +464,19 @@ impl Desktop {
     }
 
     fn health(&mut self, ui: &mut egui::Ui) {
-        match &self.model.health {
-            Health::Starting => {
+        match &self.model.read.health {
+            ReadHealth::Starting => {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("Opening application data…");
                 });
             }
-            Health::Ready => {}
-            Health::Reconnecting => {
+            ReadHealth::Ready => {}
+            ReadHealth::Reconnecting => {
                 ui.label("Refreshing engine state…");
             }
-            Health::Fatal(message) => crate::display::status(ui, message, true),
-            Health::Degraded(reason) => crate::display::status(
+            ReadHealth::Fatal(message) => crate::display::status(ui, message, true),
+            ReadHealth::Degraded(reason) => crate::display::status(
                 ui,
                 &format!("Queue and conversion are unavailable. {reason}"),
                 true,
@@ -625,7 +628,7 @@ impl Desktop {
                 View::History if self.actions.controller.history().is_some() => self.history.show(
                     ui,
                     &mut self.actions,
-                    self.model.writable() && self.model.session == SessionState::Idle,
+                    self.model.writable() && self.model.read.session == SessionState::Idle,
                 ),
                 View::History => {}
                 View::Statistics => self.statistics.show(ui, &self.model, &mut self.actions),
@@ -664,7 +667,10 @@ mod tests {
 
         let desktop = Desktop {
             model: Model {
-                health: Health::Fatal("Another instance holds the data lock".into()),
+                read: crfty_engine::driver::read_model::ReadModel {
+                    health: ReadHealth::Fatal("Another instance holds the data lock".into()),
+                    ..Default::default()
+                },
                 ..Model::default()
             },
             ..Desktop::default()
@@ -730,7 +736,12 @@ mod tests {
         model.drain_events(events, &context);
         settle_control(&mut actions, &context, &mut settings, &mut model);
         assert_eq!(
-            model.analysis.current.as_ref().map(|current| current.id),
+            model
+                .read
+                .analysis
+                .current
+                .as_ref()
+                .map(|current| current.id),
             Some(replacement),
         );
         assert!(!actions.feedback.contains_key(&View::Analysis));
@@ -749,7 +760,7 @@ mod tests {
         let context = egui::Context::default();
         let generation = AnalysisGenerationId(1);
         let mut model = Model::default();
-        model.analysis.current = Some(AnalysisGeneration {
+        model.read.analysis.current = Some(AnalysisGeneration {
             id: generation,
             activity: AnalysisActivity::Discovered,
             roots: Vec::new(),
@@ -868,10 +879,10 @@ mod tests {
             Err("desktop did not receive the expected tool state")
         };
         let ready = |desktop: &Desktop| {
-            !desktop.model.tools.blocks_media_work() && desktop.actions.can_control()
+            !desktop.model.read.tools.blocks_media_work() && desktop.actions.can_control()
         };
         wait_for(&mut harness, &|desktop| {
-            desktop.model.writable() && desktop.model.snapshot.durable.queue.len() == 1
+            desktop.model.writable() && desktop.model.read.snapshot.durable.queue.len() == 1
         })?;
         assert!(
             harness
@@ -910,7 +921,7 @@ mod tests {
             harness.run();
             harness.key_press(key);
             wait_for(&mut harness, &|desktop| {
-                let tools = &desktop.model.snapshot.settings.tools;
+                let tools = &desktop.model.read.snapshot.settings.tools;
                 [
                     tools.ab_av1.as_ref(),
                     tools.ffmpeg.as_ref(),
@@ -925,6 +936,7 @@ mod tests {
             harness
                 .state()
                 .model
+                .read
                 .snapshot
                 .settings
                 .last_input_folder
@@ -942,7 +954,7 @@ mod tests {
             .get_by_role_and_label(egui::Role::Button, "Recheck tool locations")
             .click();
         wait_for(&mut harness, &|desktop| {
-            desktop.model.tools.blocks_media_work() && desktop.actions.can_control()
+            desktop.model.read.tools.blocks_media_work() && desktop.actions.can_control()
         })?;
 
         harness.state_mut().view = View::Queue;
@@ -1106,7 +1118,7 @@ mod tests {
         }
         assert!(harness.state().model.statistics.is_some());
         assert!(harness.state().actions.files.is_some());
-        assert!(harness.state().model.snapshot.durable.queue.is_empty());
+        assert!(harness.state().model.read.snapshot.durable.queue.is_empty());
 
         harness
             .input_mut()
@@ -1151,7 +1163,7 @@ mod tests {
         let restarted = EngineRuntime::start(config)?;
         let mut model = Model::default();
         model.drain_events(&restarted.events, &ctx);
-        assert_eq!(model.snapshot.durable.queue.len(), FILES);
+        assert_eq!(model.read.snapshot.durable.queue.len(), FILES);
         restarted.shutdown()?;
         Ok(())
     }

@@ -12,7 +12,7 @@ use eframe::egui;
 pub(super) fn choose(ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
     let enabled = model.writable() && actions.can_use_files();
     let tip = "Discover videos in one or more folders. Choosing new folders replaces this list.";
-    let button = if model.analysis.current.is_some() {
+    let button = if model.read.analysis.current.is_some() {
         crate::ui::tool(
             ui,
             fastframe_ui::Icon::Folder,
@@ -25,7 +25,7 @@ pub(super) fn choose(ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
         primary(ui, enabled, "Choose folders…", tip)
     };
     if button.clicked() {
-        let start = model.snapshot.settings.last_input_folder.clone();
+        let start = model.read.snapshot.settings.last_input_folder.clone();
         actions.files(
             ui.ctx(),
             View::Analysis,
@@ -147,7 +147,7 @@ pub(super) fn commands(
         }
         ui.spinner();
     } else if current.activity.is_live() {
-        let blocking = model.tools.blocking_summary();
+        let blocking = model.read.tools.blocking_summary();
         if let Some(selection) = scope.action(
             ui,
             "Scan",

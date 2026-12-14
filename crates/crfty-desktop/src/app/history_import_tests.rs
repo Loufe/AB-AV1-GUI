@@ -67,10 +67,10 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
             .is_disabled()
     };
     assert!(!import_disabled(&harness));
-    harness.state_mut().model.session = SessionState::Running;
+    harness.state_mut().model.read.session = SessionState::Running;
     harness.step();
     assert!(import_disabled(&harness));
-    harness.state_mut().model.session = SessionState::Idle;
+    harness.state_mut().model.read.session = SessionState::Idle;
     harness.step();
     assert!(!import_disabled(&harness));
 

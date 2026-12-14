@@ -37,7 +37,7 @@ pub(crate) struct AnalysisView {
 
 impl AnalysisView {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
-        let current = model.analysis.current.as_ref();
+        let current = model.read.analysis.current.as_ref();
         let generation = current.map(|current| current.id);
         let filter_id = ui.make_persistent_id("analysis-filter");
         if self.generation != generation {
@@ -704,7 +704,7 @@ mod tests {
     use std::{collections::BTreeMap, sync::mpsc};
 
     use crfty_core::{AnalysisDelta, AnalysisDisplayText, AnalysisSnapshot, EphemeralDelta};
-    use crfty_engine::driver::{DesktopSnapshot, DriverEvent};
+    use crfty_engine::driver::{DriverEvent, ViewSnapshot};
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
@@ -876,7 +876,7 @@ mod tests {
             failure: Some(AnalysisDirectoryFailure::PermissionDenied),
         };
         let mut model = Model::default();
-        model.analysis.current = Some(AnalysisGeneration {
+        model.read.analysis.current = Some(AnalysisGeneration {
             id: AnalysisGenerationId(1),
             roots: Vec::new(),
             activity: AnalysisActivity::Ready,
@@ -936,7 +936,7 @@ mod tests {
         let first = AnalysisGenerationId(1);
         let replacement = AnalysisGenerationId(2);
         let rows = (4..10_004).map(|id| (AnalysisRowId(id), file(id, &format!("video-{id}.mkv"))));
-        model.analysis.current = Some(AnalysisGeneration {
+        model.read.analysis.current = Some(AnalysisGeneration {
             id: first,
             roots: Vec::new(),
             activity: AnalysisActivity::Discovering,
@@ -1000,12 +1000,12 @@ mod tests {
                 .next()
                 .is_some()
         );
-        let mut recovered = model.analysis.clone();
+        let mut recovered = model.read.analysis.clone();
         let recovered_generation = recovered.current.as_mut().ok_or("missing generation")?;
         recovered_generation
             .rows
             .insert(AnalysisRowId(10_005), file(10_005, "beta-added-later.mkv"));
-        send.send(DriverEvent::ViewSnapshot(Box::new(DesktopSnapshot {
+        send.send(DriverEvent::ViewSnapshot(Box::new(ViewSnapshot {
             app: Default::default(),
             analysis: recovered,
             tools: Default::default(),

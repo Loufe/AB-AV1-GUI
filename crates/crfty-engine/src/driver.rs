@@ -1,3 +1,4 @@
+pub mod read_model;
 mod resources;
 
 use std::{
@@ -37,7 +38,7 @@ const COMPACTION_RETRY_TICKS: u32 = 500;
 #[derive(Debug, Clone, PartialEq)]
 pub enum DriverEvent {
     Snapshot(AppSnapshot),
-    ViewSnapshot(Box<DesktopSnapshot>),
+    ViewSnapshot(Box<ViewSnapshot>),
     Durable(DurableDelta),
     Config(ConfigDelta),
     Ephemeral(EphemeralDelta),
@@ -52,7 +53,7 @@ pub enum DriverEvent {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct DesktopSnapshot {
+pub struct ViewSnapshot {
     pub app: AppSnapshot,
     pub analysis: crfty_core::AnalysisSnapshot,
     pub tools: crfty_core::ToolAvailability,
@@ -1008,7 +1009,7 @@ fn run_driver(
             }
             if outcome.publish_view_snapshot {
                 emit_latest_telemetry(&mut state, &events, &telemetry);
-                let _result = events.send(DriverEvent::ViewSnapshot(Box::new(DesktopSnapshot {
+                let _result = events.send(DriverEvent::ViewSnapshot(Box::new(ViewSnapshot {
                     app: AppSnapshot {
                         durable: state.durable.clone(),
                         settings: state.settings.clone(),

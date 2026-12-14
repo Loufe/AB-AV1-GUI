@@ -22,7 +22,7 @@ fn converted() -> Model {
     let output_target = OutputTarget::Suffix {
         suffix: "-av1".to_owned(),
     };
-    model.snapshot.durable.queue.push(QueueItem {
+    model.read.snapshot.durable.queue.push(QueueItem {
         id: item_id,
         input: input.clone(),
         operation: Operation::Convert,
@@ -31,7 +31,7 @@ fn converted() -> Model {
         overwrite: OverwriteDecision::FollowSettings,
         state: QueueItemState::Finished(outcome.clone()),
     });
-    model.snapshot.durable.conversion_runs.insert(
+    model.read.snapshot.durable.conversion_runs.insert(
         run_id,
         ConversionRun {
             analysis: Some(AnalysisResult {
@@ -118,6 +118,7 @@ fn queue_inspects_prediction_and_measurement_only_for_the_completed_attempt()
 
             let (_, model) = harness.state_mut();
             let item = model
+                .read
                 .snapshot
                 .durable
                 .queue
@@ -143,8 +144,9 @@ fn queue_offers_cancellation_for_an_assigned_run_and_dismisses_a_stale_confirmat
         for density in [Density::Standard, Density::Compact] {
             let run_id = RunId(1);
             let mut model = converted();
-            model.session = SessionState::Running;
+            model.read.session = SessionState::Running;
             let assigned = model
+                .read
                 .snapshot
                 .durable
                 .queue
@@ -161,8 +163,9 @@ fn queue_offers_cancellation_for_an_assigned_run_and_dismisses_a_stale_confirmat
                 claim_id: ClaimId(3),
                 run_id: RunId(4),
             };
-            model.snapshot.durable.queue.push(unassigned);
+            model.read.snapshot.durable.queue.push(unassigned);
             let run = model
+                .read
                 .snapshot
                 .durable
                 .conversion_runs
@@ -224,12 +227,13 @@ fn queue_offers_cancellation_for_an_assigned_run_and_dismisses_a_stale_confirmat
             let (view, model) = harness.state_mut();
             view.table.selection.set([1]);
             view.confirm = Some(QueueCommandConfirmation::CancelRun(run_id));
-            model.session = SessionState::StopAfterCurrent;
+            model.read.session = SessionState::StopAfterCurrent;
             harness.run_steps(3);
             harness.get_by_label("Cancel this file?");
 
             let (_, model) = harness.state_mut();
             let run = model
+                .read
                 .snapshot
                 .durable
                 .conversion_runs
@@ -237,6 +241,7 @@ fn queue_offers_cancellation_for_an_assigned_run_and_dismisses_a_stale_confirmat
                 .ok_or("missing run")?;
             run.stage = RunStage::Finished(finished);
             let item = model
+                .read
                 .snapshot
                 .durable
                 .queue
@@ -257,7 +262,7 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         for density in [Density::Standard, Density::Compact] {
             let mut model = Model::default();
-            model.snapshot.durable.queue = (1..=5)
+            model.read.snapshot.durable.queue = (1..=5)
                 .map(|id| QueueItem {
                     id: QueueItemId(id),
                     input: PathBuf::from(format!("batch/synthetic-{id}.mkv")),
@@ -325,7 +330,7 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
             harness.run_steps(4);
             harness.get_by_role_and_label(egui::Role::Row, "batch/synthetic-5.mkv");
             assert_eq!(harness.state().0.table.selection.cursor(), Some(2));
-            let queue = &mut harness.state_mut().1.snapshot.durable.queue;
+            let queue = &mut harness.state_mut().1.read.snapshot.durable.queue;
             queue.pop();
             harness.run_steps(3);
             assert!(harness.query_by_label("batch/synthetic-5.mkv").is_none());
@@ -336,6 +341,7 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
             let item = harness
                 .state_mut()
                 .1
+                .read
                 .snapshot
                 .durable
                 .queue
@@ -345,7 +351,7 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
             harness.run();
             assert!(harness.query_by_label("Review files").is_none());
 
-            let queue = &mut harness.state_mut().1.snapshot.durable.queue;
+            let queue = &mut harness.state_mut().1.read.snapshot.durable.queue;
             queue.rotate_left(1);
             queue.last_mut().ok_or("missing finished job")?.state = QueueItemState::Queued;
             harness.run();
@@ -355,6 +361,7 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
             let item = harness
                 .state_mut()
                 .1
+                .read
                 .snapshot
                 .durable
                 .queue

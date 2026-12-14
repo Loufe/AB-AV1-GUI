@@ -2,7 +2,9 @@ use crate::ui::keys;
 use eframe::egui::{self, KeyboardShortcut, RichText, Ui};
 use fastframe_ui::Icon;
 
-use super::{Desktop, Health, SessionState, View};
+use crfty_engine::driver::read_model::ReadHealth;
+
+use super::{Desktop, SessionState, View};
 use crate::{
     display, queue,
     ui::{Density, palette},
@@ -104,32 +106,33 @@ impl Desktop {
             )))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let tools_missing = self.model.tools.blocks_media_work();
-                    let (color, status) = match self.model.health {
-                        Health::Ready if self.model.session != SessionState::Idle => {
+                    let tools_missing = self.model.read.tools.blocks_media_work();
+                    let (color, status) = match self.model.read.health {
+                        ReadHealth::Ready if self.model.read.session != SessionState::Idle => {
                             (p.active, "Running")
                         }
-                        Health::Ready if tools_missing => (p.warning, "Tool setup required"),
-                        Health::Ready => (p.success, "Ready"),
-                        Health::Starting => (p.muted, "Starting"),
-                        Health::Reconnecting => (p.warning, "Reconnecting"),
-                        Health::Fatal(_) | Health::Degraded(_) => (p.danger, "Unavailable"),
+                        ReadHealth::Ready if tools_missing => (p.warning, "Tool setup required"),
+                        ReadHealth::Ready => (p.success, "Ready"),
+                        ReadHealth::Starting => (p.muted, "Starting"),
+                        ReadHealth::Reconnecting => (p.warning, "Reconnecting"),
+                        ReadHealth::Fatal(_) | ReadHealth::Degraded(_) => (p.danger, "Unavailable"),
                     };
                     ui.add(Icon::Circle.size(12.).color(color));
                     ui.colored_label(color, status);
-                    if self.model.session != SessionState::Idle {
+                    if self.model.read.session != SessionState::Idle {
                         let active = summary.active.len();
                         let first = summary.active.first().map(|row| row.run_id);
-                        let mut label = match (&self.model.session, active) {
+                        let mut label = match (&self.model.read.session, active) {
                             (SessionState::StopAfterCurrent, _) => queue::DRAIN_STATUS.to_owned(),
                             (SessionState::ForceStopping, _) => "Stopping".to_owned(),
                             (_, 2..) => format!("{active} active jobs"),
                             _ => "Preparing".to_owned(),
                         };
                         if active == 1
-                            && let Some(data) = first.and_then(|id| self.model.telemetry.get(&id))
+                            && let Some(data) =
+                                first.and_then(|id| self.model.read.telemetry.get(&id))
                         {
-                            if self.model.session == SessionState::Running {
+                            if self.model.read.session == SessionState::Running {
                                 label = display::phase(data.phase).to_owned();
                             }
                             if let Some(eta) = data.eta_ms {
@@ -144,7 +147,7 @@ impl Desktop {
                             self.navigate(ui.ctx(), View::Queue);
                         }
                     } else if tools_missing
-                        && matches!(self.model.health, Health::Ready)
+                        && matches!(self.model.read.health, ReadHealth::Ready)
                         && ui.link("Configure tools").clicked()
                     {
                         self.navigate(ui.ctx(), View::Settings);

@@ -21,13 +21,13 @@ impl QueueView {
         summary: &QueueSummary,
         actions: &mut Actions,
     ) {
-        let queue = &model.snapshot.durable.queue;
+        let queue = &model.read.snapshot.durable.queue;
         let control = model.writable() && actions.can_control();
         let selectable = model.writable() && actions.can_use_files();
-        let idle = model.session == SessionState::Idle;
+        let idle = model.read.session == SessionState::Idle;
         let pending_count = summary.pending;
         let blocker = (idle && model.writable())
-            .then(|| model.tools.blocking_summary())
+            .then(|| model.read.tools.blocking_summary())
             .flatten();
         let settling = idle && !summary.active.is_empty();
 
@@ -230,12 +230,12 @@ impl QueueView {
         allowed: &QueueActions,
         control: bool,
     ) {
-        if model.session == SessionState::ForceStopping {
+        if model.read.session == SessionState::ForceStopping {
             ui.spinner();
             ui.label("Stopping");
             return;
         }
-        let running = model.session == SessionState::Running;
+        let running = model.read.session == SessionState::Running;
         let button = SplitButton {
             label: if running { DRAIN_LABEL } else { DRAIN_STATUS },
             tip: DRAIN_HINT,
@@ -251,7 +251,7 @@ impl QueueView {
                 .clicked()
             {
                 self.confirm = Some(QueueCommandConfirmation::ForceStop(
-                    model.snapshot.durable.active_run_ids().collect(),
+                    model.read.snapshot.durable.active_run_ids().collect(),
                 ));
             }
         }) {
@@ -282,7 +282,7 @@ impl QueueView {
                     && runs
                         .iter()
                         .copied()
-                        .eq(model.snapshot.durable.active_run_ids()) =>
+                        .eq(model.read.snapshot.durable.active_run_ids()) =>
             {
                 (
                     "Force stop now?",
@@ -292,9 +292,10 @@ impl QueueView {
             }
             QueueCommandConfirmation::CancelRun(run_id)
                 if model
+                    .read
                     .snapshot
                     .durable
-                    .can_cancel_run(&model.session, *run_id) =>
+                    .can_cancel_run(&model.read.session, *run_id) =>
             {
                 (
                     "Cancel this file?",

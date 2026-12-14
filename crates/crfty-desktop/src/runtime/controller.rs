@@ -1,12 +1,13 @@
 //! A window owns its subscription. Only a standalone window owns engine shutdown.
 
 use crfty_core::SessionState;
-use crfty_engine::coordinator::{
-    EngineConnection, EngineOwner, EngineRuntime, SleepPolicy, UserCommandSender,
+use crfty_engine::{
+    coordinator::{EngineConnection, EngineOwner, EngineRuntime, SleepPolicy, UserCommandSender},
+    driver::read_model::ReadHealth,
 };
 use eframe::egui;
 
-use super::{EventDrain, Health, Model, Task};
+use super::{EventDrain, Model, Task};
 
 #[derive(Default)]
 pub(crate) enum Controller {
@@ -32,7 +33,7 @@ impl Controller {
         }) {
             Ok(task) => Self::Starting(Box::new(task)),
             Err(error) => {
-                model.health = Health::Fatal(error);
+                model.read.health = ReadHealth::Fatal(error);
                 Self::Offline
             }
         }
@@ -67,8 +68,8 @@ impl Controller {
 
     pub(crate) fn needs_stop(&self, model: &Model) -> bool {
         matches!(self, Self::Connected { owner: Some(_), .. })
-            && model.session != SessionState::Idle
-            && !matches!(model.health, Health::Fatal(_))
+            && model.read.session != SessionState::Idle
+            && !matches!(model.read.health, ReadHealth::Fatal(_))
     }
 
     /// True once generation-sensitive replies and close decisions can use the model.
@@ -82,7 +83,7 @@ impl Controller {
                     Self::attach(connection, Some(owner))
                 }
                 Err(error) => {
-                    model.health = Health::Fatal(error);
+                    model.read.health = ReadHealth::Fatal(error);
                     Self::Offline
                 }
             };
@@ -96,20 +97,25 @@ impl Controller {
             return true;
         };
         let drained = model.drain_events(&connection.events, context);
-        if matches!(drained, EventDrain::Disconnected) && !matches!(model.health, Health::Fatal(_))
+        if matches!(drained, EventDrain::Disconnected)
+            && !matches!(model.read.health, ReadHealth::Fatal(_))
         {
-            model.health = Health::Reconnecting;
+            model.read.health = ReadHealth::Reconnecting;
             match connection.reconnect_events() {
                 Ok(true) => {}
                 Ok(false) => context.request_repaint_after(std::time::Duration::from_millis(50)),
                 Err(error) => {
                     tracing::error!(%error, "Engine event stream could not reconnect");
-                    model.health = Health::Fatal("The engine stopped unexpectedly.".to_owned());
+                    model.read.health =
+                        ReadHealth::Fatal("The engine stopped unexpectedly.".to_owned());
                 }
             }
         }
-        *submissions_enabled = !matches!(model.health, Health::Reconnecting | Health::Fatal(_));
-        matches!(model.health, Health::Fatal(_))
+        *submissions_enabled = !matches!(
+            model.read.health,
+            ReadHealth::Reconnecting | ReadHealth::Fatal(_)
+        );
+        matches!(model.read.health, ReadHealth::Fatal(_))
             || (matches!(drained, EventDrain::CaughtUp) && *submissions_enabled)
     }
 
