@@ -3,7 +3,7 @@ use crate::{
     display::{operation, outcome, outcome_color, output, phase},
     ui::palette,
 };
-use crfty_core::{JobPhase, Operation, QueueItem};
+use crfty_core::{DurableState, JobPhase, Operation, QueueItem, SessionState, item_actions};
 use crfty_network::{
     projection::queue_row,
     wire::{ActiveRow, QueueView, Status},
@@ -21,7 +21,8 @@ pub(crate) fn columns() -> [Column<'static>; 3] {
 
 pub(crate) enum Rows<'a> {
     Local {
-        queue: &'a [QueueItem],
+        durable: &'a DurableState,
+        session: &'a SessionState,
         active: &'a [ActiveRow],
         revision: u64,
     },
@@ -53,9 +54,14 @@ impl Row<'_> {
 impl Rows<'_> {
     fn row(&self, index: usize) -> Option<Row<'_>> {
         let (row, id, active) = match self {
-            Self::Local { queue, active, .. } => {
-                let item = queue.get(index)?;
-                let row = queue_row(item);
+            Self::Local {
+                durable,
+                session,
+                active,
+                ..
+            } => {
+                let item = durable.queue.get(index)?;
+                let row = queue_row(durable, session, item);
                 (
                     Row {
                         name: std::borrow::Cow::Owned(row.name),
@@ -94,13 +100,13 @@ impl Rows<'_> {
 impl TableDelegate for Rows<'_> {
     fn row_count(&self) -> usize {
         match self {
-            Self::Local { queue, .. } => queue.len(),
+            Self::Local { durable, .. } => durable.queue.len(),
             Self::Remote(view) => view.rows.len(),
         }
     }
     fn row_key(&self, row: usize) -> u64 {
         match self {
-            Self::Local { queue, .. } => queue.get(row).map_or(0, |item| item.id.0),
+            Self::Local { durable, .. } => durable.queue.get(row).map_or(0, |item| item.id.0),
             Self::Remote(view) => view.rows.get(row).map_or(0, |item| item.id),
         }
     }
@@ -119,22 +125,28 @@ impl TableDelegate for Rows<'_> {
         Some(label)
     }
     fn row_drag_payload(&mut self, _context: &egui::Context, rows: &TableRows) -> bool {
-        let Self::Local { queue, .. } = self else {
+        let Self::Local {
+            durable, session, ..
+        } = self
+        else {
             return true;
         };
-        !rows
-            .rows
-            .iter()
-            .all(|&row| queue.get(row).is_some_and(pending))
+        !rows.rows.iter().all(|&row| {
+            durable
+                .queue
+                .get(row)
+                .is_some_and(|item| item_actions(durable, session, item).reorder)
+        })
     }
     fn accepts_drop(&self, context: &egui::Context, row: usize) -> bool {
         let Self::Local {
-            queue, revision, ..
+            durable, revision, ..
         } = self
         else {
             return false;
         };
-        queue
+        durable
+            .queue
             .iter()
             .position(pending)
             .is_some_and(|first| row >= first)

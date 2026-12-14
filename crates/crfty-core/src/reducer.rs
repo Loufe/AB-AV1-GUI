@@ -15,9 +15,9 @@ use crate::{
     PhaseSpan, QueueItem, QueueItemId, QueueItemState, ReservedJob, RunId, ScanFacts,
     SessionAggregates, SessionState, Settings, SkipReason, StatisticsPayload, Telemetry,
     ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis, VideoMeta,
-    begin_analysis_generation, compose_execution, decide_freshness, evaluate_enqueue,
-    fold_analysis, fold_config, project_row_status, refresh_analysis_rows, refresh_scope,
-    select_job_action, statistics,
+    begin_analysis_generation, cleared_as_completed, compose_execution, decide_freshness,
+    evaluate_enqueue, fold_analysis, fold_config, project_row_status, refresh_analysis_rows,
+    refresh_scope, select_job_action, statistics,
 };
 
 /// Sanity bound for a requester-supplied UTC offset: one day in minutes.
@@ -1122,7 +1122,7 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
                 .iter()
                 .filter(|item| {
                     matches!(&item.state, QueueItemState::Finished(outcome)
-                        if !matches!(outcome, ItemOutcome::Failed(_) | ItemOutcome::Incomplete))
+                        if cleared_as_completed(outcome))
                 })
                 .map(|item| item.id)
                 .collect();

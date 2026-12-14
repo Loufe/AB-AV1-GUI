@@ -18,11 +18,17 @@ fn idle_reason_uses_known_server_queue_facts() {
             name: "Synthetic.mkv".into(),
             operation: Operation::Analyze,
             status: Status::Queued,
+            actions: crfty_core::ItemActions::default(),
         }],
         active: Vec::new(),
         health: Health::Ready,
         session: Session::Idle,
         tools: Tools::Verified,
+        actions: crfty_core::queue_actions(
+            &crfty_core::DurableState::default(),
+            &crfty_core::SessionState::Idle,
+            &crfty_core::ToolAvailability::default(),
+        ),
         add: None,
     };
     assert!(idle_reason(&page, true).contains("status is unavailable"));

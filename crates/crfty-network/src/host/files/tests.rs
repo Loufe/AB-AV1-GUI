@@ -18,7 +18,10 @@ use crfty_engine::{
 };
 
 use super::*;
-use crate::{host::Host, wire::Request};
+use crate::{
+    host::Host,
+    wire::{AddSummary, Request, SkipKind},
+};
 
 /// The reply only accepts an add. Its outcome arrives through the queue view.
 fn add(host: &Host, request: Request) -> TestResult<AddOutcome> {
@@ -45,14 +48,14 @@ fn a_slow_add_is_accepted_at_once_and_reported_when_it_settles() -> TestResult {
     let (release, slow_storage) = mpsc::channel::<()>();
     let summary = AddSummary {
         added: 3,
-        skipped: 1,
-        unpersistable: 0,
+        skipped: vec![(SkipKind::AlreadyQueued, 1)],
         unavailable: 0,
     };
+    let reported = summary.clone();
     assert_eq!(
         adds.start(move || {
             let _ = slow_storage.recv();
-            AddOutcome::Added(summary)
+            AddOutcome::Added(reported)
         }),
         Response::Accepted
     );
@@ -151,9 +154,7 @@ fn linux_names_and_folder_layout_survive_restart_but_references_do_not() -> Test
         add(&host, request)?,
         AddOutcome::Added(AddSummary {
             added: 1,
-            skipped: 0,
-            unavailable: 0,
-            unpersistable: 0
+            ..AddSummary::default()
         })
     );
     let folder = select(&host, Role::Input, Some(&films), "series")?;
@@ -167,9 +168,8 @@ fn linux_names_and_folder_layout_survive_restart_but_references_do_not() -> Test
         )?,
         AddOutcome::Added(AddSummary {
             added: 1,
-            skipped: 1,
+            skipped: vec![(SkipKind::PathNotPersistable, 1)],
             unavailable: 0,
-            unpersistable: 1
         })
     );
     let Response::View(page) = host.handle(Request::View { offset: 0 }) else {
@@ -239,9 +239,8 @@ fn expansion_reports_unavailable_children_separately_from_policy_skips() -> Test
         first,
         AddOutcome::Added(AddSummary {
             added: 2 - unavailable,
-            skipped: unavailable,
+            skipped: Vec::new(),
             unavailable,
-            unpersistable: 0
         })
     );
     assert!(!serde_json::to_string(&first)?.contains("locked"));
@@ -249,9 +248,8 @@ fn expansion_reports_unavailable_children_separately_from_policy_skips() -> Test
         add(&host, request)?,
         AddOutcome::Added(AddSummary {
             added: 0,
-            skipped: 2,
+            skipped: vec![(SkipKind::AlreadyQueued, 2 - unavailable)],
             unavailable,
-            unpersistable: 0
         })
     );
     host.shutdown()?;

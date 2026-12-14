@@ -32,6 +32,56 @@ pub(super) fn desktop(engine: EngineRuntime) -> Desktop {
     desktop
 }
 
+/// Whether each labelled action is enabled in a connected local Queue view
+/// of `durable` after selecting `row`. Clear completed lives in the More
+/// menu, so it is reported last, after opening that menu.
+pub(crate) fn local_queue_actions(
+    durable: crfty_core::DurableState,
+    tools: crfty_core::ToolAvailability,
+    row: &str,
+    labels: &[&str],
+) -> Result<(Vec<bool>, bool), Box<dyn std::error::Error>> {
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+    let directory = tempfile::tempdir()?;
+    let mut desktop = desktop(EngineRuntime::start(config(directory.path()))?);
+    let context = egui::Context::default();
+    wait_until(|| {
+        desktop.poll(&context);
+        desktop.model.writable() && desktop.actions.can_control()
+    })?;
+    desktop.model.snapshot.durable = durable;
+    desktop.model.tools = tools;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 520.0))
+        .build_ui_state(
+            |ui, desktop: &mut Desktop| {
+                let summary = desktop.queue.summary(&desktop.model);
+                desktop
+                    .queue
+                    .show(ui, &desktop.model, &summary, &mut desktop.actions);
+            },
+            desktop,
+        );
+    harness.run();
+    harness.get_by_role_and_label(egui::Role::Row, row).click();
+    harness.run_steps(3);
+    let enabled = |harness: &Harness<'_, Desktop>, label: &str| {
+        harness
+            .query_by_label(label)
+            .is_some_and(|node| !node.accesskit_node().is_disabled())
+    };
+    let actions = labels
+        .iter()
+        .map(|label| enabled(&harness, label))
+        .collect();
+    harness.get_by_label("More").click();
+    harness.run_steps(3);
+    Ok((actions, enabled(&harness, "Clear completed")))
+}
+
 fn wait_until(mut step: impl FnMut() -> bool) -> Result<(), &'static str> {
     let deadline = Instant::now() + TIMEOUT;
     loop {
@@ -145,7 +195,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
                     Operation::Convert,
                     AnalysisIntent::ReuseIfFresh,
                 )
-                .map(Completion::Queued)
+                .map(Completion::queued)
         });
     // The committed queue addition overflows the buffer and triggers the last wake.
     for _ in 0..=PUBLIC_EVENT_CHANNEL_CAPACITY {
@@ -257,7 +307,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
             finish
                 .recv_timeout(TIMEOUT)
                 .map_err(|error| error.to_string())?;
-            result.map(Completion::Queued)
+            result.map(Completion::queued)
         },
     );
     committed.recv_timeout(TIMEOUT)?;

@@ -1,4 +1,4 @@
-use crfty_core::Operation;
+use crfty_core::{Operation, selection_actions};
 use crfty_network::wire::{
     AddStatus, Health, PAGE_SIZE, QueueEdit, Request, Session, Status, Tools,
 };
@@ -361,7 +361,7 @@ fn queue_edit(
         }
         if secondary(
             ui,
-            ready,
+            ready && view.actions.clear_completed,
             "Clear completed",
             "Leave History and media files untouched",
         )
@@ -374,7 +374,7 @@ fn queue_edit(
     }
     if secondary(
         ui,
-        ready && view.total > view.pending.saturating_add(view.active.len() as u64),
+        ready && view.actions.clear_completed,
         "Clear completed…",
         "Remove completed items from all pages of the queue",
     )
@@ -384,20 +384,22 @@ fn queue_edit(
     }
     let id = workspace.queue.selection.cursor()?;
     let row = view.rows.iter().find(|row| row.id == id)?;
+    let actions = selection_actions([row.actions]);
     let focused = workspace
         .queue_id
         .is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
     if row.status == Status::Active {
         return None;
     }
+    let removable = ready && actions.remove;
     if secondary(
         ui,
-        ready,
+        removable,
         "Remove selected",
         &keys::hint(ui, keys::REMOVE, "Remove this item from the server queue"),
     )
     .clicked()
-        || (focused && ready && keys::pressed(ui, keys::REMOVE))
+        || (focused && removable && keys::pressed(ui, keys::REMOVE))
     {
         return Some(QueueEdit::Remove { id });
     }
@@ -406,14 +408,15 @@ fn queue_edit(
             ("Move up", keys::UP, true),
             ("Move down", keys::DOWN, false),
         ] {
+            let movable = ready && actions.reorder;
             if secondary(
                 ui,
-                ready,
+                movable,
                 label,
                 &keys::hint(ui, key, "Reorder this pending job"),
             )
             .clicked()
-                || (focused && ready && keys::pressed(ui, key))
+                || (focused && movable && keys::pressed(ui, key))
             {
                 return Some(QueueEdit::Move { id, up });
             }
@@ -424,7 +427,7 @@ fn queue_edit(
         };
         if secondary(
             ui,
-            ready && view.session == Session::Idle,
+            ready && actions.edit,
             label,
             "Change this job while idle. Conversion requires a server output folder.",
         )
@@ -432,7 +435,14 @@ fn queue_edit(
         {
             return Some(QueueEdit::Operation { id, operation });
         }
-    } else if secondary(ui, ready, "Retry", "Queue another attempt for this file").clicked() {
+    } else if secondary(
+        ui,
+        ready && actions.retry,
+        "Retry",
+        "Queue another attempt for this file",
+    )
+    .clicked()
+    {
         return Some(QueueEdit::Retry { id });
     }
     None

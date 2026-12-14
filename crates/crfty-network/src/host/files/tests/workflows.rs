@@ -8,7 +8,7 @@ use crfty_engine::coordinator::FixedTools;
 
 use super::*;
 use crate::wire::{
-    AnalysisPage, HistoryFilter, HistoryOrder, QueueEdit, Selection, Session, Status,
+    AddSummary, AnalysisPage, HistoryFilter, HistoryOrder, QueueEdit, Selection, Session, Status,
 };
 
 fn wait_for_analysis(host: &Host, expected: AnalysisActivity) -> TestResult<AnalysisPage> {

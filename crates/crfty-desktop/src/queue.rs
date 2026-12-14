@@ -2,8 +2,9 @@ use crate::ui::keys;
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 use crfty_core::{
-    AnalysisIntent, ItemOutcome, Operation, OutputTarget, OverwriteDecision, QueueCommand,
-    QueueItem, QueueItemEdit, QueueItemId, QueueItemState, SessionCommand, SessionState,
+    AnalysisIntent, ItemActions, ItemOutcome, Operation, OutputTarget, OverwriteDecision,
+    QueueActions, QueueCommand, QueueItem, QueueItemEdit, QueueItemId, QueueItemState,
+    SessionCommand, SessionState,
 };
 use crfty_engine::os_actions::{open_path, reveal_path};
 use crfty_network::{
@@ -64,7 +65,6 @@ impl Default for QueueView {
 
 /// Queue facts the status bar and Queue view read every frame, gathered in
 /// one pass because the queue can hold tens of thousands of items.
-#[derive(Default)]
 pub(crate) struct QueueSummary {
     pub(crate) pending: usize,
     failed: usize,
@@ -72,13 +72,21 @@ pub(crate) struct QueueSummary {
     pub(crate) active: Vec<ActiveRow>,
     /// Indices into this frame's queue, in queue order.
     selected: Vec<usize>,
+    actions: QueueActions,
 }
 
 impl QueueView {
     pub(crate) fn summary(&self, model: &Model) -> QueueSummary {
         let durable = &model.snapshot.durable;
         let selection = &self.table.selection;
-        let mut summary = QueueSummary::default();
+        let mut summary = QueueSummary {
+            pending: 0,
+            failed: 0,
+            replacements: 0,
+            active: Vec::new(),
+            selected: Vec::new(),
+            actions: crfty_core::queue_actions(durable, &model.session, &model.tools),
+        };
         for (index, item) in durable.queue.iter().enumerate() {
             match &item.state {
                 QueueItemState::Queued => {
@@ -90,7 +98,7 @@ impl QueueView {
             }
             summary
                 .active
-                .extend(active_row(durable, &model.telemetry, item));
+                .extend(active_row(durable, &model.session, &model.telemetry, item));
             if !selection.is_empty() && selection.contains(item.id.0) {
                 summary.selected.push(index);
             }
@@ -111,7 +119,7 @@ impl QueueView {
             self.confirm = None;
         }
         self.toolbar(ui, model, summary, actions);
-        self.confirm_action(ui, model, actions);
+        self.confirm_action(ui, model, &summary.actions, actions);
         let active = summary.active.as_slice();
         if !active.is_empty() {
             progress::show(ui, active, "Local worker", None);
@@ -159,7 +167,15 @@ impl QueueView {
                     ui.toggle_value(&mut self.inspect, "Details")
                         .on_hover_text("Show or hide the inspector  ·  Enter to open");
                 }
-                selection_actions(ui, actions, queue, &selected_rows, control, self.table_id);
+                selection_controls(
+                    ui,
+                    actions,
+                    queue,
+                    &selected_rows,
+                    selection_verdict(model, &selected_rows),
+                    control,
+                    self.table_id,
+                );
             }
         });
         if let [item] = selected_rows.as_slice()
@@ -194,7 +210,8 @@ impl QueueView {
             .show(
                 ui,
                 &mut rows::Rows::Local {
-                    queue,
+                    durable: &model.snapshot.durable,
+                    session: &model.session,
                     active,
                     revision: model.queue_revision,
                 },
@@ -224,7 +241,8 @@ impl QueueView {
                     self.item_actions(ui, actions, model, item);
                     ui.separator();
                 }
-                selection_actions(ui, actions, queue, &selected, control, None);
+                let allowed = selection_verdict(model, &selected);
+                selection_controls(ui, actions, queue, &selected, allowed, control, None);
             });
 
         if let Some(gap) = response.dropped
@@ -239,13 +257,14 @@ impl QueueView {
             move_items(ui, actions, &order, &moved, destination);
         }
 
-        if let Some(edit) = self.edit.as_mut()
-            && (!queue
+        if let Some(edit) = self.edit.as_mut() {
+            let allowed = queue
                 .iter()
-                .any(|item| item.id == edit.id && item.state.active_run_id().is_none())
-                || edit.show(ui, actions, model))
-        {
-            self.edit = None;
+                .find(|item| item.id == edit.id && item.state.active_run_id().is_none())
+                .map(|item| verdict(model, item));
+            if allowed.is_none_or(|allowed| edit.show(ui, actions, model, allowed)) {
+                self.edit = None;
+            }
         }
     }
 
@@ -271,7 +290,7 @@ impl QueueView {
             }
             sender
                 .queue_add_paths(paths, operation, intent)
-                .map(Completion::Queued)
+                .map(Completion::queued)
         });
     }
 
@@ -369,11 +388,9 @@ impl QueueView {
         item: &QueueItem,
     ) {
         let can_edit = model.writable() && actions.can_control();
+        let allowed = verdict(model, item);
         if let Some(run_id) = item.state.active_run_id()
-            && model
-                .snapshot
-                .durable
-                .can_cancel_run(&model.session, run_id)
+            && allowed.cancel
             && secondary(
                 ui,
                 can_edit,
@@ -384,7 +401,7 @@ impl QueueView {
         {
             self.confirm = Some(QueueCommandConfirmation::CancelRun(run_id));
         }
-        if matches!(item.state, QueueItemState::Finished(_))
+        if allowed.retry
             && secondary(
                 ui,
                 can_edit,
@@ -405,7 +422,7 @@ impl QueueView {
         if item.state.active_run_id().is_none()
             && secondary(
                 ui,
-                can_edit && model.session == SessionState::Idle,
+                can_edit && (allowed.edit || allowed.edit_and_retry),
                 if pending(item) {
                     "Edit item…"
                 } else {
@@ -420,16 +437,25 @@ impl QueueView {
     }
 }
 
-fn selection_actions(
+fn verdict(model: &Model, item: &QueueItem) -> ItemActions {
+    crfty_core::item_actions(&model.snapshot.durable, &model.session, item)
+}
+
+fn selection_verdict(model: &Model, rows: &[&QueueItem]) -> ItemActions {
+    crfty_core::selection_actions(rows.iter().map(|item| verdict(model, item)))
+}
+
+fn selection_controls(
     ui: &mut egui::Ui,
     actions: &mut Actions,
     queue: &[QueueItem],
     rows: &[&QueueItem],
+    allowed: ItemActions,
     control: bool,
     table_id: Option<egui::Id>,
 ) {
     let focused = table_id.is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
-    let movable = control && !rows.is_empty() && rows.iter().all(|item| pending(item));
+    let movable = control && allowed.reorder;
     for (label, key, tip) in [
         ("Move up", keys::UP, "Move pending items up"),
         ("Move down", keys::DOWN, "Move pending items down"),
@@ -464,8 +490,7 @@ fn selection_actions(
             }
         }
     }
-    let removable =
-        control && !rows.is_empty() && rows.iter().all(|item| item.state.active_run_id().is_none());
+    let removable = control && allowed.remove;
     if secondary(
         ui,
         removable,
@@ -517,10 +542,6 @@ fn replaces_original(item: &QueueItem) -> bool {
     pending(item)
         && item.operation == Operation::Convert
         && item.output_target == OutputTarget::Replace
-}
-
-fn clearable(item: &QueueItem) -> bool {
-    matches!(&item.state, QueueItemState::Finished(outcome) if !matches!(outcome, ItemOutcome::Failed(_)))
 }
 
 fn pending_order(queue: &[QueueItem]) -> Vec<QueueItemId> {
@@ -597,7 +618,18 @@ impl Edit {
         }
     }
 
-    fn show(&mut self, ui: &egui::Ui, actions: &mut Actions, model: &Model) -> bool {
+    fn show(
+        &mut self,
+        ui: &egui::Ui,
+        actions: &mut Actions,
+        model: &Model,
+        allowed: ItemActions,
+    ) -> bool {
+        let permitted = if self.retry {
+            allowed.edit_and_retry
+        } else {
+            allowed.edit
+        };
         egui::Modal::new(egui::Id::unique("queue-item-edit"))
             .show(ui.ctx(), |ui| {
                 ui.heading("Queue item settings");
@@ -633,7 +665,10 @@ impl Edit {
                     }
                     if ui
                         .add_enabled(
-                            validation.is_ok() && model.writable() && actions.can_control(),
+                            permitted
+                                && validation.is_ok()
+                                && model.writable()
+                                && actions.can_control(),
                             egui::Button::new(if self.retry {
                                 "Retry with settings"
                             } else {

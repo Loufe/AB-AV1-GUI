@@ -8,16 +8,16 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use crfty_core::{Reply, SkipReason};
+use crfty_core::Reply;
 use crfty_engine::{
     coordinator::UserCommandSender,
     libraries::{LibraryEntry, LibraryRole},
 };
 
 use super::{Control, Host, call};
-use crate::wire::{
-    AddOutcome, AddStatus, AddSummary, Entry, FileError, FileRef, Listing, PAGE_SIZE, Response,
-    Role,
+use crate::{
+    projection::queue_add_summary,
+    wire::{AddOutcome, AddStatus, Entry, FileError, FileRef, Listing, PAGE_SIZE, Response, Role},
 };
 
 const MAX_REFERENCES: usize = 4096;
@@ -107,7 +107,7 @@ pub(super) struct Adds {
 
 impl Adds {
     pub(super) fn status(&self) -> Option<AddStatus> {
-        *lock(&self.status)
+        lock(&self.status).clone()
     }
 
     /// Accept `work` unless an earlier add is still running.
@@ -200,20 +200,7 @@ fn add_selection(
 ) -> AddOutcome {
     match commands.queue_add_selection(source, destination) {
         Ok((Reply::QueueAdded(summary), unavailable)) => {
-            let mut skipped = unavailable;
-            let mut unpersistable = 0;
-            for (reason, count) in summary.skipped {
-                skipped = skipped.saturating_add(count);
-                if reason == SkipReason::PathNotPersistable {
-                    unpersistable = count;
-                }
-            }
-            AddOutcome::Added(AddSummary {
-                added: summary.added,
-                skipped,
-                unpersistable,
-                unavailable,
-            })
+            AddOutcome::Added(queue_add_summary(&summary, unavailable))
         }
         Ok((Reply::Rejected { .. }, _)) => AddOutcome::Rejected,
         Ok(_) => {

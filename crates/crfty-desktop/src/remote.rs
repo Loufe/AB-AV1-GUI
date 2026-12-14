@@ -11,9 +11,7 @@ mod workspace;
 
 use crfty_network::{
     Client, Profile, RequestError,
-    wire::{
-        AddOutcome, AddStatus, AddSummary, Health, QueueView, Request, Response, Session, Tools,
-    },
+    wire::{AddOutcome, AddStatus, AddSummary, Health, QueueEdit, QueueView, Request, Response},
 };
 use eframe::egui;
 use std::{
@@ -119,35 +117,23 @@ fn unavailable_warning(ui: &mut eframe::egui::Ui, count: u64) {
     }
 }
 
-fn added_notice(summary: AddSummary) -> Notice {
-    let AddSummary {
-        added,
-        skipped,
-        unpersistable,
-        unavailable,
-    } = summary;
-    let mut text = format!("Added {added} · Skipped {skipped}");
-    if unavailable > 0 {
-        text.push_str(&format!(" ({unavailable} unavailable)"));
-    }
-    if unpersistable > 0 {
-        text.push_str(&format!(" · {unpersistable} paths could not be saved"));
-    }
-    if skipped == 0 && added > 0 {
-        Notice::Success(text)
+fn added_notice(summary: &AddSummary) -> Notice {
+    let report = crate::display::add_report(summary);
+    if report.attention {
+        Notice::Warning(report.text)
     } else {
-        Notice::Warning(text)
+        Notice::Success(report.text)
     }
 }
 
 /// The server marks an add running before accepting it, so every later view
 /// reports that add until the next one starts.
-fn add_notice(status: Option<AddStatus>) -> Option<Notice> {
+fn add_notice(status: Option<&AddStatus>) -> Option<Notice> {
     let outcome = match status {
         Some(AddStatus::Running) => return None,
         Some(AddStatus::Finished(outcome)) => outcome,
         // A restarted server no longer knows the add.
-        None => AddOutcome::Unknown,
+        None => &AddOutcome::Unknown,
     };
     Some(match outcome {
         AddOutcome::Added(summary) => added_notice(summary),
@@ -159,7 +145,7 @@ fn add_notice(status: Option<AddStatus>) -> Option<Notice> {
 
 fn command_notice(request: &Request, response: &Response) -> Option<Notice> {
     match response {
-        Response::Added(summary) => Some(added_notice(*summary)),
+        Response::Added(summary) => Some(added_notice(summary)),
         Response::FileError(error) => Some(Notice::Warning(error.to_string())),
         Response::Rejected
             if matches!(
@@ -221,23 +207,35 @@ impl Controller {
             return false;
         }
         let ready = self.disconnected.is_none() && self.page.health == Health::Ready;
+        let actions = &self.page.actions;
         match request {
-            Request::Start => {
-                ready
-                    && self.page.session == Session::Idle
-                    && self.page.pending > 0
-                    && self.page.active.is_empty()
-                    && self.page.tools != Tools::Missing
-            }
-            Request::Drain => ready && self.page.session == Session::Running,
+            Request::Start => ready && actions.start.is_ok(),
+            Request::Drain => ready && actions.stop_after_current,
             Request::CancelRun { run_id } => {
                 ready
-                    && matches!(self.page.session, Session::Running | Session::Draining)
                     && self
                         .page
                         .active
                         .iter()
-                        .any(|active| active.run_id == *run_id && active.slot.is_some())
+                        .any(|active| active.run_id == *run_id && active.row.actions.cancel)
+            }
+            Request::Edit(edit) => {
+                let row = |id: &u64| {
+                    self.page
+                        .rows
+                        .iter()
+                        .find(|row| row.id == *id)
+                        .map(|row| row.actions)
+                        .unwrap_or_default()
+                };
+                ready
+                    && match edit {
+                        QueueEdit::ClearCompleted => actions.clear_completed,
+                        QueueEdit::Remove { id } => row(id).remove,
+                        QueueEdit::Retry { id } => row(id).retry,
+                        QueueEdit::Operation { id, .. } => row(id).edit,
+                        QueueEdit::Move { id, .. } => row(id).reorder,
+                    }
             }
             Request::View { .. } => true,
             Request::BasicScan { generation, .. }
@@ -296,7 +294,7 @@ impl Controller {
             }
         };
         if self.adding
-            && let Some(notice) = add_notice(page.add)
+            && let Some(notice) = add_notice(page.add.as_ref())
         {
             self.adding = false;
             self.notice = Some(notice);

@@ -3,14 +3,16 @@
 
 use crfty_core::{
     AnalysisActivity, AnalysisDirectoryFailure, AnalysisFileScan, AnalysisGeneration,
-    AnalysisGenerationId, AnalysisQueueExclusion, AnalysisQueueRequest, AnalysisRow,
-    AnalysisRowEntry, AnalysisRowId, AnalysisScanFailure, AnalysisSelection, Operation, Reply,
-    SkipReason,
+    AnalysisGenerationId, AnalysisQueueRequest, AnalysisRow, AnalysisRowEntry, AnalysisRowId,
+    AnalysisScanFailure, AnalysisSelection, Operation, Reply,
 };
 use crfty_engine::{analysis::AnalysisError, libraries::LibraryRole};
 
 use super::{Control, Host, files::file_error};
-use crate::wire::{AddSummary, AnalysisPage, FileRef, PAGE_SIZE, Response, Selection};
+use crate::{
+    projection::analysis_add_summary,
+    wire::{AnalysisPage, FileRef, PAGE_SIZE, Response, Selection},
+};
 
 impl Host {
     pub(super) fn discover(&self, source: &FileRef) -> Response {
@@ -94,25 +96,7 @@ impl Host {
             .enqueue_library_analysis(request, destination.as_ref());
         match result {
             Ok(Reply::AnalysisQueued(summary)) => {
-                let mut skipped = 0u32;
-                let mut unpersistable = 0;
-                for (reason, count) in summary.excluded {
-                    skipped = skipped.saturating_add(count);
-                    if matches!(
-                        reason,
-                        AnalysisQueueExclusion::Policy {
-                            reason: SkipReason::PathNotPersistable
-                        }
-                    ) {
-                        unpersistable = count;
-                    }
-                }
-                self.after_change(Response::Added(AddSummary {
-                    added: summary.added,
-                    skipped,
-                    unpersistable,
-                    unavailable: 0,
-                }))
+                self.after_change(Response::Added(analysis_add_summary(&summary)))
             }
             Ok(Reply::Rejected { .. }) => Response::Rejected,
             Ok(_) => self.after_change(Response::Unknown),
