@@ -36,7 +36,7 @@ The candidate is a kernel-weighted quantile estimator. It uses phase millisecond
 - Require at least five distinct native content keys that match the codec and have positive weight. Require native effective sample size `(sum(w))² / sum(w²)` of at least five, using each key's combined weight. Also require the candidate's P10 through P90 interval to span at most a factor of four. All weights and ratios must be positive and finite where used.
 - A qualifying translated size prior gets at most one quarter of the corresponding native kernel weight per key. Its total weight is capped at `native_weight × 0.25 × max(0, (12 - native_effective_size) / 7)`. Imports never count toward the native support gate. Evaluate the prior against the same candidate with imports off before enabling it.
 
-The [offline replay](design/estimation.md#offline-replay) tests these calculations on prepared native evidence. The [evaluation protocol](design/estimation.md#evaluation-protocol) is the release gate for each historical target and supported execution cohort. An untested or failing cohort stays absent. Search predictions and live ETA remain independently usable.
+The [offline replay](design/estimation.md#offline-replay) accepts prepared evidence or [native History bindings](design/estimation.md#replay-from-native-observations). The [evaluation protocol](design/estimation.md#evaluation-protocol) is the release gate for each historical target and supported execution cohort. An untested or failing cohort stays absent. Search predictions and live ETA remain independently usable.
 
 ## Verdict register
 

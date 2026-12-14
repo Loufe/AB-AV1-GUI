@@ -6,17 +6,33 @@ use super::{
 
 const HISTORY_SCHEMA_VERSION: i64 = 8;
 
+pub(super) fn require_current(database: &Database) -> Result<()> {
+    if version(database)? == HISTORY_SCHEMA_VERSION {
+        Ok(())
+    } else {
+        Err(unsupported())
+    }
+}
+
+fn version(database: &Database) -> Result<i64> {
+    let rows = database.query("PRAGMA user_version", &[])?;
+    match rows.first().and_then(|row| row.first()) {
+        Some(Value::Integer(version)) => Ok(*version),
+        _ => Err(unsupported()),
+    }
+}
+
+fn unsupported() -> StoreError {
+    StoreError("unsupported History schema".to_owned())
+}
+
 pub(super) fn initialize(writer: &mut Database) -> Result<()> {
-    let version = writer.query("PRAGMA user_version", &[])?;
-    match version.first().and_then(|row| row.first()) {
-        Some(Value::Integer(version)) if *version == HISTORY_SCHEMA_VERSION => {
-            return writer.configure_writer();
-        }
-        Some(Value::Integer(0))
-            if writer
-                .query("SELECT 1 FROM sqlite_schema LIMIT 1", &[])?
-                .is_empty() => {}
-        _ => return Err(StoreError("unsupported History schema".to_owned())),
+    match version(writer)? {
+        HISTORY_SCHEMA_VERSION => return writer.configure_writer(),
+        0 if writer
+            .query("SELECT 1 FROM sqlite_schema LIMIT 1", &[])?
+            .is_empty() => {}
+        _ => return Err(unsupported()),
     }
     writer.configure_writer()?;
     let transaction = writer.transaction(true)?;

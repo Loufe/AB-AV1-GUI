@@ -1,6 +1,7 @@
 //! Offline replay over pathless, independently qualified captures.
 //! Only the selected partition and training outcomes enter a replay.
 
+mod history;
 mod manifest;
 mod model;
 mod score;
@@ -37,6 +38,14 @@ struct Benchmark {
 struct Outcome {
     id: String,
     label: Label,
+    reference: Option<Reference>,
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Reference {
+    SizeBytes(std::num::NonZeroU64),
+    ForegroundEncodeMs(std::num::NonZeroU64),
 }
 
 #[derive(Deserialize)]
@@ -68,9 +77,14 @@ struct Training<'a> {
     numerator: u64,
 }
 
+struct Measurement {
+    value: u64,
+    reference: Option<u64>,
+}
+
 struct Replay<'a> {
     training: BTreeMap<u64, Training<'a>>,
-    targets: Vec<(&'a Capture, Result<u64, Reason>)>,
+    targets: Vec<(&'a Capture, Result<Measurement, Reason>)>,
 }
 
 #[derive(Default)]
@@ -131,11 +145,39 @@ impl Benchmark {
         Ok(())
     }
 
+    fn check_sequence(
+        &self,
+        capture: &Capture,
+        sequence: u64,
+        used: &mut std::collections::BTreeSet<u64>,
+    ) -> Result<(), String> {
+        let observations = &self.manifest.observations;
+        let observation = observations
+            .binary_search_by_key(&sequence, |o| o.sequence)
+            .ok()
+            .and_then(|i| observations.get(i))
+            .ok_or("unknown observation")?;
+        if sequence <= capture.horizon
+            || observation.work != capture.work
+            || observation.provenance != manifest::Provenance::Native
+            || !used.insert(sequence)
+        {
+            return Err(
+                "measurement must reference a distinct later native observation of the same work"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     fn join(&self, partition: Split, outcomes: Vec<Outcome>) -> Result<Replay<'_>, String> {
         self.validate()?;
         let mut labels = BTreeMap::new();
         for outcome in outcomes {
-            if labels.insert(outcome.id, outcome.label).is_some() {
+            if labels
+                .insert(outcome.id, (outcome.label, outcome.reference))
+                .is_some()
+            {
                 return Err("duplicate outcome".into());
             }
         }
@@ -147,9 +189,19 @@ impl Benchmark {
             if group != Split::Train && group != partition {
                 continue;
             }
-            let label = labels
+            let (label, reference) = labels
                 .remove(&capture.id)
                 .ok_or("missing outcome or exclusion")?;
+            let reference = match (self.target, reference) {
+                (_, None) => None,
+                (Target::OutputBytes, Some(Reference::SizeBytes(n)))
+                | (Target::EncodeMs, Some(Reference::ForegroundEncodeMs(n)))
+                    if !matches!(label, Label::Excluded(_)) =>
+                {
+                    Some(n.get())
+                }
+                _ => return Err("post-search reference does not match label".into()),
+            };
             let (sequence, measured, numerator) = match label {
                 Label::Excluded(reason) => {
                     if group == partition {
@@ -169,23 +221,17 @@ impl Benchmark {
                 }
                 _ => return Err("invalid measurement for target".into()),
             };
-            let observations = &self.manifest.observations;
-            let observation = observations
-                .binary_search_by_key(&sequence, |o| o.sequence)
-                .ok()
-                .and_then(|i| observations.get(i))
-                .ok_or("unknown observation")?;
-            if sequence <= capture.horizon
-                || observation.work != capture.work
-                || observation.provenance != manifest::Provenance::Native
-                || !used.insert(sequence)
-            {
-                return Err("measurement must reference a distinct later native observation of the same work".into());
-            }
+            self.check_sequence(capture, sequence, &mut used)?;
             if group == Split::Train {
                 training.insert(sequence, Training { capture, numerator });
             } else {
-                targets.push((capture, Ok(measured)));
+                targets.push((
+                    capture,
+                    Ok(Measurement {
+                        value: measured,
+                        reference,
+                    }),
+                ));
             }
         }
         if !labels.is_empty() {
@@ -235,7 +281,8 @@ impl Benchmark {
             }
             scope.rows.push(Row {
                 work: capture.work.clone(),
-                measured: measured as f64,
+                measured: measured.value as f64,
+                post_search: measured.reference.map(|point| point as f64),
                 candidate: candidate.map(|[lower, point, upper]| Prediction {
                     lower,
                     point,
@@ -270,8 +317,8 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path, kind: &str) -> Result<T, St
 
 fn main() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [mode, manifest, outcomes] = args.as_slice() else {
-        return Err("usage: estimation validation|holdout MANIFEST OUTCOMES".into());
+    let [mode, manifest, sources @ ..] = args.as_slice() else {
+        return Err("usage: estimation validation|holdout MANIFEST (OUTCOMES | --history BINDINGS DIRECTORY)".into());
     };
     let partition = match mode.to_str() {
         Some("validation") => Split::Validation,
@@ -279,9 +326,21 @@ fn main() -> Result<(), String> {
         _ => return Err("choose validation or holdout explicitly".into()),
     };
     let benchmark: Benchmark = read(Path::new(manifest), "manifest")?;
-    let scopes = benchmark.replay(partition, read(Path::new(outcomes), "outcomes")?)?;
+    let (evidence, outcomes) = match sources {
+        [file] => ("prepared", read(Path::new(file), "outcomes")?),
+        [flag, file, directory] if flag == "--history" => {
+            let bindings: history::Bindings = read(Path::new(file), "History bindings")?;
+            (
+                "history",
+                bindings.outcomes(&benchmark, partition, Path::new(directory))?,
+            )
+        }
+        _ => return Err("provide OUTCOMES or --history BINDINGS DIRECTORY".into()),
+    };
+    let scopes = benchmark.replay(partition, outcomes)?;
     let report = serde_json::json!({
         "revision": benchmark.manifest.revision,
+        "evidence": evidence,
         "profile": benchmark.profile,
         "target": benchmark.target,
         "partition": partition,

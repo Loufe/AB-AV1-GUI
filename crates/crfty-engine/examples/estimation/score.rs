@@ -16,6 +16,7 @@ use crate::{model::Tier, weights::Sum};
 pub(super) struct Row {
     pub(super) work: String,
     pub(super) measured: f64,
+    pub(super) post_search: Option<f64>,
     pub(super) candidate: Option<Prediction>,
     pub(super) comparator: Option<(Tier, f64)>,
 }
@@ -32,6 +33,7 @@ pub(super) struct Report {
     labeled: Counts,
     candidate: CandidateMetrics,
     comparator: ModelMetrics,
+    post_search: Option<ModelMetrics>,
     ladder_coverage: BTreeMap<Tier, Option<f64>>,
     overlap: Overlap,
     improvement: Option<Improvement>,
@@ -111,6 +113,7 @@ struct Work {
     labeled: usize,
     candidate: Vec<Returned>,
     comparator: Vec<f64>,
+    post_search: Vec<f64>,
     tiers: BTreeMap<Tier, usize>,
     overlap: Vec<Pair>,
 }
@@ -133,6 +136,9 @@ pub(super) fn score(rows: &[Row], seed: u64) -> Result<Report, String> {
             score_row(row).map_err(|reason| format!("scoring row {}: {reason}", index + 1))?;
         let work = works.entry(&row.work).or_default();
         work.labeled += 1;
+        if let Some(point) = row.post_search {
+            work.post_search.push(log_error(point, row.measured));
+        }
         if let Some((tier, _)) = row.comparator {
             *work.tiers.entry(tier).or_default() += 1;
         }
@@ -151,7 +157,7 @@ pub(super) fn score(rows: &[Row], seed: u64) -> Result<Report, String> {
         rows: rows.len(),
     };
     let candidate_groups = represented(works.values().map(|work| work.candidate.as_slice()));
-    let comparator_groups = represented(works.values().map(|work| work.comparator.as_slice()));
+
     let overlap_groups = represented(works.values().map(|work| work.overlap.as_slice()));
 
     let candidate = CandidateMetrics {
@@ -167,16 +173,24 @@ pub(super) fn score(rows: &[Row], seed: u64) -> Result<Report, String> {
         },
         calibration: calibration(&candidate_groups),
     };
-    let comparator = ModelMetrics {
-        returned: Counts::of(&comparator_groups),
-        weighted_coverage: mean_over_works(
-            works
-                .values()
-                .map(|work| fraction(work.comparator.len(), work.labeled)),
-            labeled.works,
-        ),
-        error: ErrorMetrics::of(&comparator_groups, |error| *error),
+    let points = |values: fn(&Work) -> &[f64]| {
+        let groups = represented(works.values().map(values));
+        ModelMetrics {
+            returned: Counts::of(&groups),
+            weighted_coverage: mean_over_works(
+                works
+                    .values()
+                    .map(|work| fraction(values(work).len(), work.labeled)),
+                labeled.works,
+            ),
+            error: ErrorMetrics::of(&groups, |error| *error),
+        }
     };
+    let comparator = points(|work| &work.comparator);
+    let post_search = works
+        .values()
+        .any(|work| !work.post_search.is_empty())
+        .then(|| points(|work| &work.post_search));
     let overlap_candidate = Distribution::new(&overlap_groups, |row| row.candidate.abs());
     let overlap_comparator = Distribution::new(&overlap_groups, |row| row.comparator.abs());
     let overlap = Overlap {
@@ -208,6 +222,7 @@ pub(super) fn score(rows: &[Row], seed: u64) -> Result<Report, String> {
         .collect();
     Ok(Report {
         ladder_coverage,
+        post_search,
         seed,
         labeled,
         candidate,

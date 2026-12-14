@@ -139,7 +139,7 @@ pub struct BrowsePage {
     pub next: Option<super::Cursor>,
 }
 
-const DATABASE_FILE: &str = "history.db";
+pub(super) const DATABASE_FILE: &str = "history.db";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -510,14 +510,25 @@ pub(super) fn advance_revision(database: &Database) -> Result<()> {
     Ok(())
 }
 
-fn read_children(database: &Database, owners: &[Value]) -> Result<BTreeMap<u64, Children>> {
+pub(super) fn read_children(
+    database: &Database,
+    owners: &[Value],
+) -> Result<BTreeMap<u64, Children>> {
     let columns: Vec<_> = mapping::columns(true).into_keys().collect();
     let placeholders = vec!["?"; owners.len()].join(",");
-    let rows=database.query(&format!("SELECT owner,list,ordinal,{} FROM history_children WHERE owner IN ({placeholders}) ORDER BY owner,list,ordinal",columns.join(",")),owners)?;
+    let sql = format!(
+        "SELECT owner,list,ordinal,{} FROM history_children
+         WHERE owner IN ({placeholders}) ORDER BY owner,list,ordinal",
+        columns.join(",")
+    );
+    let rows = database.query(&sql, owners)?;
     decode_children(rows, &columns)
 }
 
-fn decode_children(rows: Vec<Vec<Value>>, columns: &[String]) -> Result<BTreeMap<u64, Children>> {
+pub(super) fn decode_children(
+    rows: Vec<Vec<Value>>,
+    columns: &[String],
+) -> Result<BTreeMap<u64, Children>> {
     let mut children = BTreeMap::<u64, Children>::new();
     for row in rows {
         let mut values = row.into_iter();
@@ -602,7 +613,7 @@ fn identity(id: &ObservationId) -> Result<String> {
     serde_json::to_string(id).map_err(|error| StoreError::context("encode History identity", error))
 }
 
-fn parse_identity(text: &str) -> Result<ObservationId> {
+pub(super) fn parse_identity(text: &str) -> Result<ObservationId> {
     serde_json::from_str(text)
         .map_err(|error| StoreError::context("decode History identity", error))
 }
@@ -655,7 +666,3 @@ pub(super) fn decode_windows_units(bytes: &[u8]) -> Result<Vec<u16>> {
     }
     Ok(pairs.iter().copied().map(u16::from_le_bytes).collect())
 }
-
-#[cfg(test)]
-#[path = "estimation.rs"]
-mod estimation;

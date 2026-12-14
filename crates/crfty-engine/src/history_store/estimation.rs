@@ -1,63 +1,98 @@
-//! Storage proof for the pathless, recent-observation horizon used by estimation.
+//! Pathless reads from the recent History horizon for estimation evaluation.
 
-use crfty_core::{Observation, Operation};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+use crfty_core::Observation;
 
 use super::{
-    Children, Database, HistoryReader, Result, StoreError, Value, mapping, metadata, number,
-    parse_identity,
+    Result, StoreError,
+    database::{Database, Value},
+    mapping::{self, Children},
+    number, schema,
+    store::{DATABASE_FILE, metadata, parse_identity, read_children},
 };
 
 const HORIZON: u64 = 10_000;
 const MAX_PAGE: usize = 500;
 
-#[derive(Clone, Copy)]
-struct Cursor {
-    preceding: u64,
-    through: u64,
-}
-
-struct Page {
-    observations: Vec<(u64, Observation)>,
-    next: Option<Cursor>,
-}
-
-/// The cursor bounds raw records, so pages that contain no eligible evidence
-/// still advance. Immutable facts make the horizon independent of later writes
-/// and path scrubs.
-fn read_page(reader: &HistoryReader, after: Option<Cursor>, limit: usize) -> Result<Page> {
-    if !(1..=MAX_PAGE).contains(&limit) {
-        return Err(StoreError(format!(
-            "estimation page limit must be in 1..={MAX_PAGE}"
-        )));
-    }
-    let mut database = Database::open_reader(&reader.database_path)?;
+/// Read the requested raw observations in descending recording order.
+///
+/// The directory must contain an existing, closed History database on the
+/// current schema. Every sequence must exist in its newest 10,000 raw records.
+/// Facts and child rows are read only for requested sequences in one read
+/// transaction, without loading paths or replaying the operational log.
+/// SQLite may use WAL sidecars in the database directory during the read.
+pub fn read_estimation_snapshot(
+    directory: &Path,
+    sequences: &BTreeSet<u64>,
+) -> Result<Vec<(u64, Observation)>> {
+    let mut database = Database::open_reader(&directory.join(DATABASE_FILE))?;
     let transaction = database.transaction(false)?;
     let database = transaction.database;
-    let cursor = match after {
-        Some(cursor) => cursor,
-        None => {
-            let through = metadata(database, "recording_high_water")?;
-            Cursor {
-                preceding: through.saturating_sub(HORIZON),
-                through,
-            }
-        }
-    };
+    schema::require_current(database)?;
+    let (preceding, through) = horizon(database)?;
+    if sequences
+        .first()
+        .is_some_and(|sequence| *sequence <= preceding)
+        || sequences.last().is_some_and(|sequence| *sequence > through)
+    {
+        return Err(StoreError(format!(
+            "requested History sequence is outside the newest {HORIZON} records"
+        )));
+    }
+
     let columns: Vec<_> = mapping::columns(false).into_keys().collect();
-    let rows = database.query(&select_sql(&columns), &cursor.parameters(limit)?)?;
-    let mut page = Page {
-        observations: Vec::new(),
-        next: None,
-    };
-    if let Some(last) = rows.last() {
-        let Some(Value::Blob(seq)) = last.first() else {
-            return Err(StoreError("invalid History estimation sequence".to_owned()));
-        };
-        let through = number::read_unsigned(seq)?.saturating_sub(1);
-        page.next = (through > cursor.preceding).then_some(Cursor { through, ..cursor });
-        let mut children = read_children(database, through, cursor.through)?;
-        for row in rows {
+    let mut pending = sequences.iter().rev();
+    let mut observations = Vec::with_capacity(sequences.len());
+    loop {
+        let parameters: Vec<_> = pending
+            .by_ref()
+            .take(MAX_PAGE)
+            .map(|&sequence| Value::Blob(number::unsigned(sequence)))
+            .collect();
+        if parameters.is_empty() {
+            break;
+        }
+        let placeholders = vec!["?"; parameters.len()].join(",");
+        let sql = select_sql(
+            &columns,
+            &format!("seq IN ({placeholders}) ORDER BY seq DESC"),
+        );
+        let rows = database.query(&sql, &parameters)?;
+        if rows.len() != parameters.len() {
+            return Err(StoreError(
+                "requested History sequence is missing".to_owned(),
+            ));
+        }
+        let children = read_children(database, &parameters)?;
+        observations.extend(unpack_rows(rows, &columns, children)?);
+    }
+    transaction.commit()?;
+    Ok(observations)
+}
+
+fn horizon(database: &Database) -> Result<(u64, u64)> {
+    let through = metadata(database, "recording_high_water")?;
+    Ok((through.saturating_sub(HORIZON), through))
+}
+
+fn select_sql(columns: &[String], selection: &str) -> String {
+    format!(
+        "SELECT seq,identity,{} FROM observations WHERE {selection}",
+        columns.join(",")
+    )
+}
+
+fn unpack_rows(
+    rows: Vec<Vec<Value>>,
+    columns: &[String],
+    mut children: BTreeMap<u64, Children>,
+) -> Result<Vec<(u64, Observation)>> {
+    rows.into_iter()
+        .map(|row| {
             let mut values = row.into_iter();
             let (Some(Value::Blob(sequence)), Some(Value::Text(identity))) =
                 (values.next(), values.next())
@@ -73,71 +108,11 @@ fn read_page(reader: &HistoryReader, after: Option<Cursor>, limit: usize) -> Res
                     "History identity disagrees with its facts".to_owned(),
                 ));
             }
-            if admits(&observation) {
-                page.observations.push((sequence, observation));
-            }
-        }
-    }
-    transaction.commit()?;
-    Ok(page)
+            Ok((sequence, observation))
+        })
+        .collect()
 }
 
-fn admits(observation: &Observation) -> bool {
-    observation.rate_sample(Operation::Analyze).is_some()
-        || observation.rate_sample(Operation::Convert).is_some()
-        || observation.reduction_fact().is_some()
-        || observation.prediction_pair().is_some()
-        || observation.imported_fact().is_some()
-}
-
-fn select_sql(columns: &[String]) -> String {
-    format!(
-        "SELECT seq,identity,{} FROM observations WHERE seq>? AND seq<=? ORDER BY seq DESC LIMIT ?",
-        columns.join(",")
-    )
-}
-
-fn children_sql(columns: &[String]) -> String {
-    format!(
-        "SELECT owner,list,ordinal,{} FROM history_children
-         WHERE owner>? AND owner<=? ORDER BY owner,list,ordinal",
-        columns.join(",")
-    )
-}
-
-fn read_children(
-    database: &Database,
-    preceding: u64,
-    through: u64,
-) -> Result<BTreeMap<u64, Children>> {
-    let columns: Vec<_> = mapping::columns(true).into_keys().collect();
-    let rows = database.query(
-        &children_sql(&columns),
-        &range_parameters(preceding, through),
-    )?;
-    super::decode_children(rows, &columns)
-}
-
-fn range_parameters(preceding: u64, through: u64) -> [Value; 2] {
-    [
-        Value::Blob(number::unsigned(preceding)),
-        Value::Blob(number::unsigned(through)),
-    ]
-}
-
-impl Cursor {
-    fn parameters(self, limit: usize) -> Result<[Value; 3]> {
-        let [preceding, through] = range_parameters(self.preceding, self.through);
-        Ok([
-            preceding,
-            through,
-            Value::Integer(
-                i64::try_from(limit)
-                    .map_err(|error| StoreError::context("estimation limit", error))?,
-            ),
-        ])
-    }
-}
-
+#[cfg(test)]
 #[path = "estimation_tests.rs"]
 mod tests;

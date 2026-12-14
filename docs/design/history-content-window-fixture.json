@@ -1,0 +1,1826 @@
+{
+  "fixture": "generated-content-3-window-v1",
+  "provenance": "standalone-generated-fixture",
+  "estimator_use": "collection-only",
+  "work": {
+    "id": "testsrc2-generated-family",
+    "source": "FFmpeg testsrc2 signal",
+    "variants": [
+      "static",
+      "motion",
+      "grain"
+    ]
+  },
+  "executor": {
+    "id": "linux-x86_64-5600x-tmpfs",
+    "kernel": "Linux 6.12.121+deb13-amd64",
+    "architecture": "x86_64",
+    "cpu": "AMD Ryzen 5 5600X",
+    "visible_cpus": 4,
+    "filesystem": "tmpfs",
+    "vm": "KVM",
+    "search_repetitions": 1,
+    "search_host_contention": "CPU pressure and a concurrent build observed during the search pass"
+  },
+  "tools": {
+    "id": "ab-av1-0-11-7_ffmpeg-c389840894",
+    "ab_av1": {
+      "version": "0.11.7",
+      "sha256": "c4b48724eb67d758c0de47123caca28750ff977a30de1567ab179c1638b6bb4c"
+    },
+    "ffmpeg": {
+      "version": "n8.1.3-17-gc389840894-20261011",
+      "sha256": "2e590909abcb2059cc3d1f839b53c8ffd82fe9122a5560f042e09e21ffbf50c7"
+    },
+    "ffprobe": {
+      "version": "n8.1.3-17-gc389840894-20261011",
+      "sha256": "8873050ba193b5dc82529dddb437f7423dcb4842a1a3fd21ef4eaa1856fbf33f"
+    }
+  },
+  "profile": {
+    "search_arguments": [
+      "--stdout-format",
+      "json",
+      "--encoder",
+      "libsvtav1",
+      "--preset",
+      "11",
+      "--pix-format",
+      "yuv420p10le",
+      "--keyint",
+      "240",
+      "--scd",
+      "false",
+      "--svt",
+      "lp=2",
+      "--samples",
+      "3",
+      "--sample-duration",
+      "1s",
+      "--vmaf-scale",
+      "none",
+      "--vmaf-fps",
+      "0",
+      "--vmaf",
+      "n_threads=4",
+      "--vmaf",
+      "n_subsample=2",
+      "--cache",
+      "false",
+      "--min-vmaf",
+      "90",
+      "--max-encoded-percent",
+      "1000"
+    ],
+    "encode": {
+      "encoder": "libsvtav1",
+      "preset": 11,
+      "pixel_format": "yuv420p10le",
+      "gop_frames": 240,
+      "scene_cut": false,
+      "lp": 2,
+      "quality": "terminal-crf",
+      "container": "mp4-faststart",
+      "copied_audio": true
+    },
+    "source_stream_index": 0,
+    "pre_search_carried_policy": "source-audio-packet-payload-bytes"
+  },
+  "feature_definition": {
+    "id": "direct-window-480x270-area-si-mafd-v1",
+    "graphs": {
+      "decode": "trim=end_frame=12",
+      "resize": "trim=end_frame=12,scale=480:270:flags=area+accurate_rnd:in_range=tv:out_range=tv,format=yuv420p",
+      "si": "trim=end_frame=12,scale=480:270:flags=area+accurate_rnd:in_range=tv:out_range=tv,format=yuv420p,siti,metadata=mode=print:key=lavfi.siti.si:file=-",
+      "mafd": "trim=end_frame=12,scale=480:270:flags=area+accurate_rnd:in_range=tv:out_range=tv,format=yuv420p,scdet,metadata=mode=print:key=lavfi.scd.mafd:file=-",
+      "combined": "trim=end_frame=12,scale=480:270:flags=area+accurate_rnd:in_range=tv:out_range=tv,format=yuv420p,siti,scdet,metadata=mode=print:file=-"
+    },
+    "aspect_policy": "16:9-source-to-16:9-output",
+    "cadence": "source-12-fps-passthrough",
+    "decode_threads": 2,
+    "filter_threads": 1,
+    "si_aggregation": "arithmetic mean of all 12 frames",
+    "mafd_aggregation": "arithmetic mean of 11 adjacent-frame differences",
+    "window_read_order_ms": [1000, 3000, 5000],
+    "collector_reducer": "median of each round's summed window time",
+    "collector_rounds_warmup": 1,
+    "collector_rounds_retained": 5,
+    "collector_mode_order_base": [
+      "decode",
+      "resize",
+      "si",
+      "mafd",
+      "combined"
+    ],
+    "collector_round_order": "rotate start by one mode per round, beginning with base order for warm-up"
+  },
+  "runs": [
+    {
+      "capture": {
+        "id": "1920x1080-static",
+        "work": "testsrc2-generated-family",
+        "key": "sha256-9c1274e43bc6b2aa71a8b463241efc03fa56a7d3d42c20cad03e8e2ad54fdc36",
+        "executor": "linux-x86_64-5600x-tmpfs",
+        "tools": "ab-av1-0-11-7_ffmpeg-c389840894",
+        "horizon": 0,
+        "stage_inputs": {
+          "search_ms": {
+            "codec": "H264",
+            "width": 1920,
+            "height": 1080,
+            "basis": 7000,
+            "carried": 0
+          },
+          "encode_ms": {
+            "codec": "H264",
+            "width": 1920,
+            "height": 1080,
+            "basis": 7000,
+            "carried": 0
+          },
+          "output_bytes": {
+            "codec": "H264",
+            "width": 1920,
+            "height": 1080,
+            "basis": 1350372,
+            "carried": 56488
+          }
+        }
+      },
+      "source": {
+        "frame_rate": [12, 1],
+        "frames": 84,
+        "video_color_range_tag": null,
+        "video_keyframe_seconds": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        "video_bitrate_bps": 1543282,
+        "video_bits_per_pixel_frame": 0.062021054,
+        "total_bytes": 1410774,
+        "video_bytes": 1350372,
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c"
+      },
+      "search": {
+        "phase": {
+          "sequence": 1,
+          "ms": 17172
+        },
+        "exit_code": 0,
+        "wall_ms": 17171.852,
+        "child_cpu_ms": 18792.249,
+        "trials": [
+          {
+            "crf": 37.5,
+            "from_cache": false,
+            "predicted_encode_percent": 38.93981307620292,
+            "predicted_encode_seconds": 3.0,
+            "predicted_encode_size": 515340,
+            "type": "sample-encode-done",
+            "vmaf": 96.68539428710938
+          },
+          {
+            "crf": 57.0,
+            "from_cache": false,
+            "predicted_encode_percent": 19.862901391614347,
+            "predicted_encode_seconds": 3.0,
+            "predicted_encode_size": 262871,
+            "type": "sample-encode-done",
+            "vmaf": 94.19568634033203
+          },
+          {
+            "crf": 70.0,
+            "from_cache": false,
+            "predicted_encode_percent": 3.415299823866371,
+            "predicted_encode_seconds": 2.0,
+            "predicted_encode_size": 45199,
+            "type": "sample-encode-done",
+            "vmaf": 68.24507141113281
+          },
+          {
+            "crf": 59.0,
+            "from_cache": false,
+            "predicted_encode_percent": 17.09078022437203,
+            "predicted_encode_seconds": 3.0,
+            "predicted_encode_size": 226184,
+            "type": "sample-encode-done",
+            "vmaf": 93.3312759399414
+          },
+          {
+            "crf": 60.5,
+            "from_cache": false,
+            "predicted_encode_percent": 14.444544353409746,
+            "predicted_encode_seconds": 3.0,
+            "predicted_encode_size": 191163,
+            "type": "sample-encode-done",
+            "vmaf": 91.79972076416016
+          },
+          {
+            "crf": 61.25,
+            "from_cache": false,
+            "predicted_encode_percent": 12.778944361872624,
+            "predicted_encode_seconds": 3.0,
+            "predicted_encode_size": 169120,
+            "type": "sample-encode-done",
+            "vmaf": 90.79983520507812
+          }
+        ],
+        "terminal": {
+          "crf": 61.25,
+          "from_cache": false,
+          "predicted_encode_percent": 12.778944361872624,
+          "predicted_encode_seconds": 3.0,
+          "predicted_encode_size": 169120,
+          "type": "crf-search-done",
+          "vmaf": 90.79983520507812
+        }
+      },
+      "encode": {
+        "phase": {
+          "sequence": 2,
+          "ms": 1170
+        },
+        "size": {
+          "sequence": 2,
+          "total": 95667,
+          "video": 35169
+        },
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c",
+        "exit_code": 0,
+        "ffmpeg_progress_end": true,
+        "wall_ms": 1170.087,
+        "child_cpu_ms": 1423.537
+      },
+      "windows": [
+        {
+          "request_start_ms": 1000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 74.62,
+          "si_frames": 12,
+          "mafd_mean": 0.0,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "c0b60a6bae7992dd54cf96ffaec18b118faf3745c9192ac6442efadebf0ab1e1"
+          }
+        },
+        {
+          "request_start_ms": 3000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 74.62,
+          "si_frames": 12,
+          "mafd_mean": 0.0,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "c0b60a6bae7992dd54cf96ffaec18b118faf3745c9192ac6442efadebf0ab1e1"
+          }
+        },
+        {
+          "request_start_ms": 5000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 74.62,
+          "si_frames": 12,
+          "mafd_mean": 0.0,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "c0b60a6bae7992dd54cf96ffaec18b118faf3745c9192ac6442efadebf0ab1e1"
+          }
+        }
+      ],
+      "collector_rounds": [
+        {
+          "decode": {
+            "wall_ms": [38.052, 34.61, 36.9],
+            "child_cpu_ms": [46.612, 40.677, 41.175]
+          },
+          "resize": {
+            "wall_ms": [35.208, 36.884, 35.395],
+            "child_cpu_ms": [47.94, 47.912, 46.15]
+          },
+          "si": {
+            "wall_ms": [106.285, 98.099, 99.285],
+            "child_cpu_ms": [118.052, 116.784, 118.481]
+          },
+          "mafd": {
+            "wall_ms": [36.536, 34.454, 35.053],
+            "child_cpu_ms": [48.083, 42.593, 44.542]
+          },
+          "combined": {
+            "wall_ms": [107.639, 99.045, 99.147],
+            "child_cpu_ms": [120.109, 119.377, 116.123]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [35.592, 37.875, 37.907],
+            "child_cpu_ms": [42.868, 46.425, 48.341]
+          },
+          "resize": {
+            "wall_ms": [36.66, 35.184, 37.546],
+            "child_cpu_ms": [49.872, 47.061, 51.308]
+          },
+          "si": {
+            "wall_ms": [101.493, 98.81, 107.698],
+            "child_cpu_ms": [118.206, 116.506, 122.692]
+          },
+          "mafd": {
+            "wall_ms": [35.357, 37.728, 38.031],
+            "child_cpu_ms": [48.189, 46.349, 49.818]
+          },
+          "combined": {
+            "wall_ms": [98.337, 99.272, 100.726],
+            "child_cpu_ms": [119.718, 118.704, 119.006]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [36.287, 39.129, 35.197],
+            "child_cpu_ms": [44.282, 48.914, 42.014]
+          },
+          "resize": {
+            "wall_ms": [37.36, 40.093, 37.941],
+            "child_cpu_ms": [48.278, 53.682, 50.945]
+          },
+          "si": {
+            "wall_ms": [103.339, 104.78, 103.633],
+            "child_cpu_ms": [125.076, 124.745, 123.451]
+          },
+          "mafd": {
+            "wall_ms": [38.28, 37.838, 41.223],
+            "child_cpu_ms": [49.256, 45.822, 48.608]
+          },
+          "combined": {
+            "wall_ms": [96.884, 101.679, 103.731],
+            "child_cpu_ms": [117.316, 122.691, 120.889]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [36.952, 35.782, 36.603],
+            "child_cpu_ms": [42.931, 41.769, 43.485]
+          },
+          "resize": {
+            "wall_ms": [37.0, 35.256, 35.631],
+            "child_cpu_ms": [45.897, 43.625, 43.468]
+          },
+          "si": {
+            "wall_ms": [96.068, 97.73, 94.699],
+            "child_cpu_ms": [113.926, 117.579, 114.0]
+          },
+          "mafd": {
+            "wall_ms": [39.889, 37.533, 35.174],
+            "child_cpu_ms": [52.033, 46.618, 42.175]
+          },
+          "combined": {
+            "wall_ms": [102.691, 102.014, 101.222],
+            "child_cpu_ms": [124.216, 122.693, 121.306]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [33.358, 34.127, 33.08],
+            "child_cpu_ms": [39.978, 40.71, 40.206]
+          },
+          "resize": {
+            "wall_ms": [36.799, 37.901, 34.989],
+            "child_cpu_ms": [49.971, 47.579, 42.277]
+          },
+          "si": {
+            "wall_ms": [99.493, 102.325, 98.167],
+            "child_cpu_ms": [116.809, 116.177, 118.797]
+          },
+          "mafd": {
+            "wall_ms": [35.76, 37.636, 37.057],
+            "child_cpu_ms": [45.605, 51.866, 45.107]
+          },
+          "combined": {
+            "wall_ms": [97.604, 101.483, 99.412],
+            "child_cpu_ms": [115.727, 117.197, 116.951]
+          }
+        }
+      ]
+    },
+    {
+      "capture": {
+        "id": "1920x1080-motion",
+        "work": "testsrc2-generated-family",
+        "key": "sha256-27afa260a97f56d037dbbbdcf2c887bc4ec96a2944134b3a481d9ee7e6f46db4",
+        "executor": "linux-x86_64-5600x-tmpfs",
+        "tools": "ab-av1-0-11-7_ffmpeg-c389840894",
+        "horizon": 2,
+        "stage_inputs": {
+          "search_ms": {
+            "codec": "H264",
+            "width": 1920,
+            "height": 1080,
+            "basis": 7000,
+            "carried": 0
+          },
+          "encode_ms": {
+            "codec": "H264",
+            "width": 1920,
+            "height": 1080,
+            "basis": 7000,
+            "carried": 0
+          },
+          "output_bytes": {
+            "codec": "H264",
+            "width": 1920,
+            "height": 1080,
+            "basis": 9629469,
+            "carried": 56488
+          }
+        }
+      },
+      "source": {
+        "frame_rate": [12, 1],
+        "frames": 84,
+        "video_color_range_tag": null,
+        "video_keyframe_seconds": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        "video_bitrate_bps": 11005107,
+        "video_bits_per_pixel_frame": 0.442270585,
+        "total_bytes": 9689871,
+        "video_bytes": 9629469,
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c"
+      },
+      "search": {
+        "phase": {
+          "sequence": 3,
+          "ms": 12820
+        },
+        "exit_code": 0,
+        "wall_ms": 12819.551,
+        "child_cpu_ms": 14388.208,
+        "trials": [
+          {
+            "crf": 37.5,
+            "from_cache": false,
+            "predicted_encode_percent": 18.704979287963827,
+            "predicted_encode_seconds": 4.0,
+            "predicted_encode_size": 1761536,
+            "type": "sample-encode-done",
+            "vmaf": 93.758056640625
+          },
+          {
+            "crf": 57.0,
+            "from_cache": false,
+            "predicted_encode_percent": 2.5011775100413547,
+            "predicted_encode_seconds": 3.0,
+            "predicted_encode_size": 235548,
+            "type": "sample-encode-done",
+            "vmaf": 81.7854995727539
+          },
+          {
+            "crf": 43.5,
+            "from_cache": false,
+            "predicted_encode_percent": 10.07071502175761,
+            "predicted_encode_seconds": 4.0,
+            "predicted_encode_size": 948407,
+            "type": "sample-encode-done",
+            "vmaf": 90.95562744140625
+          },
+          {
+            "crf": 45.0,
+            "from_cache": false,
+            "predicted_encode_percent": 8.75752807379674,
+            "predicted_encode_seconds": 3.0,
+            "predicted_encode_size": 824738,
+            "type": "sample-encode-done",
+            "vmaf": 90.09955596923828
+          }
+        ],
+        "terminal": {
+          "crf": 45.0,
+          "from_cache": false,
+          "predicted_encode_percent": 8.75752807379674,
+          "predicted_encode_seconds": 3.0,
+          "predicted_encode_size": 824738,
+          "type": "crf-search-done",
+          "vmaf": 90.09955596923828
+        }
+      },
+      "encode": {
+        "phase": {
+          "sequence": 4,
+          "ms": 1762
+        },
+        "size": {
+          "sequence": 4,
+          "total": 743684,
+          "video": 683186
+        },
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c",
+        "exit_code": 0,
+        "ffmpeg_progress_end": true,
+        "wall_ms": 1762.265,
+        "child_cpu_ms": 2077.344
+      },
+      "windows": [
+        {
+          "request_start_ms": 1000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 75.198333,
+          "si_frames": 12,
+          "mafd_mean": 0.602364,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "fb96565b9a0382f77834c72982f25e65aa9e2cbc4318166e0d89bec02316529b"
+          }
+        },
+        {
+          "request_start_ms": 3000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 78.074167,
+          "si_frames": 12,
+          "mafd_mean": 1.124636,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "2b9339a498cd3ecc7e6cdf32b4b32b9a40890c8550a09d29a12c0cd82c774688"
+          }
+        },
+        {
+          "request_start_ms": 5000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 78.088333,
+          "si_frames": 12,
+          "mafd_mean": 0.852636,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "5cb818667ed86afdaed6ff7e55022c8f3b08a5115cef18ba55a4278eff0a9771"
+          }
+        }
+      ],
+      "collector_rounds": [
+        {
+          "decode": {
+            "wall_ms": [41.1, 44.071, 42.495],
+            "child_cpu_ms": [58.167, 62.547, 59.725]
+          },
+          "resize": {
+            "wall_ms": [46.2, 44.462, 41.418],
+            "child_cpu_ms": [66.309, 64.582, 63.228]
+          },
+          "si": {
+            "wall_ms": [100.109, 97.896, 102.372],
+            "child_cpu_ms": [138.479, 137.141, 138.553]
+          },
+          "mafd": {
+            "wall_ms": [44.68, 48.972, 44.668],
+            "child_cpu_ms": [69.165, 71.761, 66.456]
+          },
+          "combined": {
+            "wall_ms": [100.981, 104.51, 97.031],
+            "child_cpu_ms": [138.694, 141.115, 137.213]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [42.582, 42.537, 41.952],
+            "child_cpu_ms": [59.49, 59.051, 57.386]
+          },
+          "resize": {
+            "wall_ms": [44.626, 44.847, 43.705],
+            "child_cpu_ms": [60.365, 64.631, 66.819]
+          },
+          "si": {
+            "wall_ms": [104.368, 102.893, 106.757],
+            "child_cpu_ms": [140.184, 142.486, 141.218]
+          },
+          "mafd": {
+            "wall_ms": [42.33, 43.039, 46.149],
+            "child_cpu_ms": [64.075, 65.571, 70.025]
+          },
+          "combined": {
+            "wall_ms": [114.488, 108.106, 102.713],
+            "child_cpu_ms": [144.258, 144.528, 138.384]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [42.432, 45.135, 44.911],
+            "child_cpu_ms": [58.756, 62.302, 61.909]
+          },
+          "resize": {
+            "wall_ms": [42.261, 48.607, 41.713],
+            "child_cpu_ms": [63.458, 66.128, 63.649]
+          },
+          "si": {
+            "wall_ms": [106.743, 105.674, 105.549],
+            "child_cpu_ms": [137.821, 138.223, 138.949]
+          },
+          "mafd": {
+            "wall_ms": [42.9, 43.034, 44.655],
+            "child_cpu_ms": [64.834, 63.709, 65.056]
+          },
+          "combined": {
+            "wall_ms": [110.832, 100.283, 105.979],
+            "child_cpu_ms": [142.016, 138.509, 139.377]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [42.371, 39.522, 45.103],
+            "child_cpu_ms": [59.638, 56.265, 59.986]
+          },
+          "resize": {
+            "wall_ms": [43.005, 46.386, 41.002],
+            "child_cpu_ms": [62.545, 63.808, 59.999]
+          },
+          "si": {
+            "wall_ms": [98.425, 101.056, 102.957],
+            "child_cpu_ms": [139.657, 136.648, 141.235]
+          },
+          "mafd": {
+            "wall_ms": [42.907, 41.572, 41.354],
+            "child_cpu_ms": [64.26, 62.57, 61.881]
+          },
+          "combined": {
+            "wall_ms": [100.692, 103.157, 103.185],
+            "child_cpu_ms": [135.209, 137.378, 135.795]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [42.491, 49.329, 44.469],
+            "child_cpu_ms": [58.694, 59.266, 58.916]
+          },
+          "resize": {
+            "wall_ms": [42.34, 43.953, 43.204],
+            "child_cpu_ms": [65.415, 65.555, 65.041]
+          },
+          "si": {
+            "wall_ms": [103.516, 106.046, 101.372],
+            "child_cpu_ms": [139.369, 142.309, 136.459]
+          },
+          "mafd": {
+            "wall_ms": [41.694, 45.365, 43.724],
+            "child_cpu_ms": [64.935, 64.464, 64.679]
+          },
+          "combined": {
+            "wall_ms": [102.139, 103.659, 101.573],
+            "child_cpu_ms": [137.944, 139.223, 142.013]
+          }
+        }
+      ]
+    },
+    {
+      "capture": {
+        "id": "1920x1080-grain",
+        "work": "testsrc2-generated-family",
+        "key": "sha256-cba878aeeb110871aa1dcda1dd5aa3adec31f678eb72c09bc179ad65120a090a",
+        "executor": "linux-x86_64-5600x-tmpfs",
+        "tools": "ab-av1-0-11-7_ffmpeg-c389840894",
+        "horizon": 4,
+        "stage_inputs": {
+          "search_ms": {
+            "codec": "H264",
+            "width": 1920,
+            "height": 1080,
+            "basis": 7000,
+            "carried": 0
+          },
+          "encode_ms": {
+            "codec": "H264",
+            "width": 1920,
+            "height": 1080,
+            "basis": 7000,
+            "carried": 0
+          },
+          "output_bytes": {
+            "codec": "H264",
+            "width": 1920,
+            "height": 1080,
+            "basis": 68180953,
+            "carried": 56488
+          }
+        }
+      },
+      "source": {
+        "frame_rate": [12, 1],
+        "frames": 84,
+        "video_color_range_tag": null,
+        "video_keyframe_seconds": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        "video_bitrate_bps": 77921089,
+        "video_bits_per_pixel_frame": 3.131473811,
+        "total_bytes": 68241355,
+        "video_bytes": 68180953,
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c"
+      },
+      "search": {
+        "phase": {
+          "sequence": 5,
+          "ms": 23122
+        },
+        "exit_code": 0,
+        "wall_ms": 23121.796,
+        "child_cpu_ms": 26147.511,
+        "trials": [
+          {
+            "crf": 37.5,
+            "from_cache": false,
+            "predicted_encode_percent": 1.1873141284596962,
+            "predicted_encode_seconds": 5.0,
+            "predicted_encode_size": 808946,
+            "type": "sample-encode-done",
+            "vmaf": 90.97286987304688
+          },
+          {
+            "crf": 57.0,
+            "from_cache": false,
+            "predicted_encode_percent": 0.3695461328548245,
+            "predicted_encode_seconds": 5.0,
+            "predicted_encode_size": 251781,
+            "type": "sample-encode-done",
+            "vmaf": 88.4330825805664
+          },
+          {
+            "crf": 45.0,
+            "from_cache": false,
+            "predicted_encode_percent": 0.604987698119995,
+            "predicted_encode_seconds": 5.0,
+            "predicted_encode_size": 412193,
+            "type": "sample-encode-done",
+            "vmaf": 90.53099822998047
+          },
+          {
+            "crf": 48.0,
+            "from_cache": false,
+            "predicted_encode_percent": 0.5430690459411056,
+            "predicted_encode_seconds": 5.0,
+            "predicted_encode_size": 370006,
+            "type": "sample-encode-done",
+            "vmaf": 90.35413360595703
+          },
+          {
+            "crf": 49.75,
+            "from_cache": false,
+            "predicted_encode_percent": 0.5048493469191806,
+            "predicted_encode_seconds": 7.0,
+            "predicted_encode_size": 343966,
+            "type": "sample-encode-done",
+            "vmaf": 90.35979461669922
+          }
+        ],
+        "terminal": {
+          "crf": 49.75,
+          "from_cache": false,
+          "predicted_encode_percent": 0.5048493469191806,
+          "predicted_encode_seconds": 7.0,
+          "predicted_encode_size": 343966,
+          "type": "crf-search-done",
+          "vmaf": 90.35979461669922
+        }
+      },
+      "encode": {
+        "phase": {
+          "sequence": 6,
+          "ms": 2658
+        },
+        "size": {
+          "sequence": 6,
+          "total": 131551,
+          "video": 71053
+        },
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c",
+        "exit_code": 0,
+        "ffmpeg_progress_end": true,
+        "wall_ms": 2657.909,
+        "child_cpu_ms": 3452.217
+      },
+      "windows": [
+        {
+          "request_start_ms": 1000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 73.121667,
+          "si_frames": 12,
+          "mafd_mean": 0.710636,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "9d9421c3063fafd2d3960f2193cb80f8750065d7fde63357593f92f744a1114f"
+          }
+        },
+        {
+          "request_start_ms": 3000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 73.12,
+          "si_frames": 12,
+          "mafd_mean": 0.711727,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "420314f00870fc4ba56da9d64f87140576637d0307a01415f98d72428b04f0b1"
+          }
+        },
+        {
+          "request_start_ms": 5000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 73.135833,
+          "si_frames": 12,
+          "mafd_mean": 0.709818,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "e9d29a513a580293b7b57b3724471b30263d9198df476ced703ee8ef6a9947a8"
+          }
+        }
+      ],
+      "collector_rounds": [
+        {
+          "decode": {
+            "wall_ms": [160.999, 153.592, 152.504],
+            "child_cpu_ms": [255.358, 253.769, 251.336]
+          },
+          "resize": {
+            "wall_ms": [149.373, 162.012, 151.218],
+            "child_cpu_ms": [255.613, 258.138, 257.001]
+          },
+          "si": {
+            "wall_ms": [164.054, 162.833, 162.078],
+            "child_cpu_ms": [324.167, 323.168, 321.341]
+          },
+          "mafd": {
+            "wall_ms": [154.727, 155.052, 154.995],
+            "child_cpu_ms": [255.618, 258.57, 258.373]
+          },
+          "combined": {
+            "wall_ms": [154.788, 166.908, 162.28],
+            "child_cpu_ms": [322.502, 326.519, 324.774]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [155.528, 153.101, 158.268],
+            "child_cpu_ms": [249.728, 253.465, 257.196]
+          },
+          "resize": {
+            "wall_ms": [153.534, 153.05, 153.771],
+            "child_cpu_ms": [262.66, 257.398, 254.933]
+          },
+          "si": {
+            "wall_ms": [163.619, 164.793, 164.804],
+            "child_cpu_ms": [324.665, 328.619, 334.33]
+          },
+          "mafd": {
+            "wall_ms": [166.598, 157.172, 156.9],
+            "child_cpu_ms": [257.569, 254.738, 252.464]
+          },
+          "combined": {
+            "wall_ms": [164.1, 158.33, 159.305],
+            "child_cpu_ms": [322.167, 321.004, 320.523]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [152.355, 149.503, 158.891],
+            "child_cpu_ms": [248.157, 248.123, 251.555]
+          },
+          "resize": {
+            "wall_ms": [150.001, 153.75, 148.704],
+            "child_cpu_ms": [251.325, 257.438, 251.133]
+          },
+          "si": {
+            "wall_ms": [158.025, 154.783, 162.41],
+            "child_cpu_ms": [322.438, 316.845, 319.206]
+          },
+          "mafd": {
+            "wall_ms": [152.537, 157.331, 154.497],
+            "child_cpu_ms": [253.923, 257.473, 248.167]
+          },
+          "combined": {
+            "wall_ms": [159.259, 156.403, 154.121],
+            "child_cpu_ms": [322.593, 325.418, 323.402]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [153.743, 150.787, 151.195],
+            "child_cpu_ms": [255.076, 247.853, 247.879]
+          },
+          "resize": {
+            "wall_ms": [148.271, 149.074, 156.228],
+            "child_cpu_ms": [248.703, 254.197, 258.349]
+          },
+          "si": {
+            "wall_ms": [161.932, 159.683, 158.248],
+            "child_cpu_ms": [329.047, 329.126, 329.756]
+          },
+          "mafd": {
+            "wall_ms": [158.882, 166.739, 160.255],
+            "child_cpu_ms": [263.32, 263.821, 258.167]
+          },
+          "combined": {
+            "wall_ms": [153.38, 158.693, 157.242],
+            "child_cpu_ms": [318.65, 319.134, 323.079]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [155.819, 150.737, 156.625],
+            "child_cpu_ms": [251.051, 246.824, 248.139]
+          },
+          "resize": {
+            "wall_ms": [151.962, 153.144, 150.527],
+            "child_cpu_ms": [254.0, 256.808, 256.246]
+          },
+          "si": {
+            "wall_ms": [159.12, 160.464, 152.977],
+            "child_cpu_ms": [319.548, 321.79, 316.475]
+          },
+          "mafd": {
+            "wall_ms": [148.993, 152.658, 156.112],
+            "child_cpu_ms": [250.393, 252.152, 256.504]
+          },
+          "combined": {
+            "wall_ms": [161.039, 153.145, 163.937],
+            "child_cpu_ms": [319.002, 320.117, 316.615]
+          }
+        }
+      ]
+    },
+    {
+      "capture": {
+        "id": "3840x2160-static",
+        "work": "testsrc2-generated-family",
+        "key": "sha256-9a6075d10b47630750525c3bafea79ccf234ecaf6edc63e14c9d9ec1da8aa7da",
+        "executor": "linux-x86_64-5600x-tmpfs",
+        "tools": "ab-av1-0-11-7_ffmpeg-c389840894",
+        "horizon": 6,
+        "stage_inputs": {
+          "search_ms": {
+            "codec": "H264",
+            "width": 3840,
+            "height": 2160,
+            "basis": 7000,
+            "carried": 0
+          },
+          "encode_ms": {
+            "codec": "H264",
+            "width": 3840,
+            "height": 2160,
+            "basis": 7000,
+            "carried": 0
+          },
+          "output_bytes": {
+            "codec": "H264",
+            "width": 3840,
+            "height": 2160,
+            "basis": 4811070,
+            "carried": 56488
+          }
+        }
+      },
+      "source": {
+        "frame_rate": [12, 1],
+        "frames": 84,
+        "video_color_range_tag": null,
+        "video_keyframe_seconds": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        "video_bitrate_bps": 5498366,
+        "video_bits_per_pixel_frame": 0.055241747,
+        "total_bytes": 4871472,
+        "video_bytes": 4811070,
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c"
+      },
+      "search": {
+        "phase": {
+          "sequence": 7,
+          "ms": 48125
+        },
+        "exit_code": 0,
+        "wall_ms": 48124.591,
+        "child_cpu_ms": 76774.706,
+        "trials": [
+          {
+            "crf": 37.5,
+            "from_cache": false,
+            "predicted_encode_percent": 34.30406391214858,
+            "predicted_encode_seconds": 9.0,
+            "predicted_encode_size": 1613477,
+            "type": "sample-encode-done",
+            "vmaf": 100.0
+          },
+          {
+            "crf": 57.0,
+            "from_cache": false,
+            "predicted_encode_percent": 17.955200179385812,
+            "predicted_encode_seconds": 7.0,
+            "predicted_encode_size": 844515,
+            "type": "sample-encode-done",
+            "vmaf": 97.29937744140625
+          },
+          {
+            "crf": 70.0,
+            "from_cache": false,
+            "predicted_encode_percent": 2.806921633303849,
+            "predicted_encode_seconds": 7.0,
+            "predicted_encode_size": 132022,
+            "type": "sample-encode-done",
+            "vmaf": 78.190185546875
+          },
+          {
+            "crf": 62.0,
+            "from_cache": false,
+            "predicted_encode_percent": 9.332675849937022,
+            "predicted_encode_seconds": 7.0,
+            "predicted_encode_size": 438958,
+            "type": "sample-encode-done",
+            "vmaf": 92.89775848388672
+          },
+          {
+            "crf": 63.5,
+            "from_cache": false,
+            "predicted_encode_percent": 5.650156987389912,
+            "predicted_encode_seconds": 6.0,
+            "predicted_encode_size": 265753,
+            "type": "sample-encode-done",
+            "vmaf": 88.4067611694336
+          },
+          {
+            "crf": 63.0,
+            "from_cache": false,
+            "predicted_encode_percent": 5.742429556590618,
+            "predicted_encode_seconds": 6.0,
+            "predicted_encode_size": 270093,
+            "type": "sample-encode-done",
+            "vmaf": 88.52728271484375
+          },
+          {
+            "crf": 62.75,
+            "from_cache": false,
+            "predicted_encode_percent": 7.647957328401547,
+            "predicted_encode_seconds": 5.0,
+            "predicted_encode_size": 359718,
+            "type": "sample-encode-done",
+            "vmaf": 90.12371063232422
+          }
+        ],
+        "terminal": {
+          "crf": 62.75,
+          "from_cache": false,
+          "predicted_encode_percent": 7.647957328401547,
+          "predicted_encode_seconds": 5.0,
+          "predicted_encode_size": 359718,
+          "type": "crf-search-done",
+          "vmaf": 90.12371063232422
+        }
+      },
+      "encode": {
+        "phase": {
+          "sequence": 8,
+          "ms": 2603
+        },
+        "size": {
+          "sequence": 8,
+          "total": 149073,
+          "video": 88575
+        },
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c",
+        "exit_code": 0,
+        "ffmpeg_progress_end": true,
+        "wall_ms": 2602.994,
+        "child_cpu_ms": 6480.271
+      },
+      "windows": [
+        {
+          "request_start_ms": 1000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 71.45,
+          "si_frames": 12,
+          "mafd_mean": 0.0,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "be69123b1743f8ad852faad71c11487e155116df968d30288ca33cfed1ea697d"
+          }
+        },
+        {
+          "request_start_ms": 3000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 71.45,
+          "si_frames": 12,
+          "mafd_mean": 0.0,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "be69123b1743f8ad852faad71c11487e155116df968d30288ca33cfed1ea697d"
+          }
+        },
+        {
+          "request_start_ms": 5000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 71.45,
+          "si_frames": 12,
+          "mafd_mean": 0.0,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "e899ece9c2cd9f67ebb61864812bb7c8d1a02b0aeaabf8c61baa7a50635b2b4f"
+          }
+        }
+      ],
+      "collector_rounds": [
+        {
+          "decode": {
+            "wall_ms": [86.803, 85.33, 84.308],
+            "child_cpu_ms": [112.21, 112.759, 108.915]
+          },
+          "resize": {
+            "wall_ms": [83.824, 84.508, 88.319],
+            "child_cpu_ms": [123.407, 118.83, 127.982]
+          },
+          "si": {
+            "wall_ms": [134.476, 131.767, 140.175],
+            "child_cpu_ms": [202.699, 195.321, 202.481]
+          },
+          "mafd": {
+            "wall_ms": [85.612, 87.825, 85.135],
+            "child_cpu_ms": [131.785, 116.973, 121.472]
+          },
+          "combined": {
+            "wall_ms": [132.495, 141.233, 136.865],
+            "child_cpu_ms": [195.99, 201.439, 196.676]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [86.069, 83.851, 83.378],
+            "child_cpu_ms": [110.276, 110.139, 105.044]
+          },
+          "resize": {
+            "wall_ms": [86.536, 90.823, 91.065],
+            "child_cpu_ms": [123.938, 128.67, 126.923]
+          },
+          "si": {
+            "wall_ms": [136.436, 131.856, 134.241],
+            "child_cpu_ms": [198.26, 199.058, 194.391]
+          },
+          "mafd": {
+            "wall_ms": [91.725, 90.94, 85.585],
+            "child_cpu_ms": [126.308, 126.51, 126.929]
+          },
+          "combined": {
+            "wall_ms": [132.751, 133.571, 137.689],
+            "child_cpu_ms": [197.491, 194.461, 196.521]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [88.34, 85.219, 88.028],
+            "child_cpu_ms": [116.559, 109.614, 117.507]
+          },
+          "resize": {
+            "wall_ms": [88.11, 92.372, 84.442],
+            "child_cpu_ms": [126.766, 129.847, 121.858]
+          },
+          "si": {
+            "wall_ms": [138.025, 158.927, 133.532],
+            "child_cpu_ms": [195.286, 203.027, 198.561]
+          },
+          "mafd": {
+            "wall_ms": [86.189, 85.72, 87.93],
+            "child_cpu_ms": [128.408, 124.639, 125.027]
+          },
+          "combined": {
+            "wall_ms": [135.066, 146.499, 148.903],
+            "child_cpu_ms": [197.93, 202.173, 201.554]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [89.094, 84.676, 89.179],
+            "child_cpu_ms": [114.023, 109.162, 112.069]
+          },
+          "resize": {
+            "wall_ms": [87.118, 96.072, 90.689],
+            "child_cpu_ms": [127.504, 117.889, 134.386]
+          },
+          "si": {
+            "wall_ms": [136.935, 132.364, 136.875],
+            "child_cpu_ms": [206.087, 196.607, 196.446]
+          },
+          "mafd": {
+            "wall_ms": [89.031, 84.846, 88.036],
+            "child_cpu_ms": [122.512, 127.254, 123.956]
+          },
+          "combined": {
+            "wall_ms": [136.71, 131.492, 137.35],
+            "child_cpu_ms": [202.134, 191.557, 195.641]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [88.037, 84.996, 83.588],
+            "child_cpu_ms": [109.858, 108.284, 109.049]
+          },
+          "resize": {
+            "wall_ms": [87.258, 86.896, 87.127],
+            "child_cpu_ms": [127.176, 125.07, 126.479]
+          },
+          "si": {
+            "wall_ms": [132.877, 138.568, 140.316],
+            "child_cpu_ms": [198.445, 190.963, 201.755]
+          },
+          "mafd": {
+            "wall_ms": [85.218, 89.128, 90.812],
+            "child_cpu_ms": [126.489, 131.499, 114.772]
+          },
+          "combined": {
+            "wall_ms": [137.908, 142.116, 141.318],
+            "child_cpu_ms": [209.239, 205.453, 204.71]
+          }
+        }
+      ]
+    },
+    {
+      "capture": {
+        "id": "3840x2160-motion",
+        "work": "testsrc2-generated-family",
+        "key": "sha256-e4eb6ef0a005499e3d107a84f16f7ffc727d135a45e6931aeff901ec0163c763",
+        "executor": "linux-x86_64-5600x-tmpfs",
+        "tools": "ab-av1-0-11-7_ffmpeg-c389840894",
+        "horizon": 8,
+        "stage_inputs": {
+          "search_ms": {
+            "codec": "H264",
+            "width": 3840,
+            "height": 2160,
+            "basis": 7000,
+            "carried": 0
+          },
+          "encode_ms": {
+            "codec": "H264",
+            "width": 3840,
+            "height": 2160,
+            "basis": 7000,
+            "carried": 0
+          },
+          "output_bytes": {
+            "codec": "H264",
+            "width": 3840,
+            "height": 2160,
+            "basis": 36494372,
+            "carried": 56488
+          }
+        }
+      },
+      "source": {
+        "frame_rate": [12, 1],
+        "frames": 84,
+        "video_color_range_tag": null,
+        "video_keyframe_seconds": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        "video_bitrate_bps": 41707854,
+        "video_bits_per_pixel_frame": 0.419036275,
+        "total_bytes": 36554774,
+        "video_bytes": 36494372,
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c"
+      },
+      "search": {
+        "phase": {
+          "sequence": 9,
+          "ms": 29246
+        },
+        "exit_code": 0,
+        "wall_ms": 29246.166,
+        "child_cpu_ms": 69186.463,
+        "trials": [
+          {
+            "crf": 37.5,
+            "from_cache": false,
+            "predicted_encode_percent": 18.74721989378406,
+            "predicted_encode_seconds": 7.0,
+            "predicted_encode_size": 6851381,
+            "type": "sample-encode-done",
+            "vmaf": 96.6407699584961
+          },
+          {
+            "crf": 57.0,
+            "from_cache": false,
+            "predicted_encode_percent": 1.5599113328478036,
+            "predicted_encode_seconds": 6.0,
+            "predicted_encode_size": 570087,
+            "type": "sample-encode-done",
+            "vmaf": 86.499267578125
+          },
+          {
+            "crf": 50.25,
+            "from_cache": false,
+            "predicted_encode_percent": 4.357412466278792,
+            "predicted_encode_seconds": 6.0,
+            "predicted_encode_size": 1592465,
+            "type": "sample-encode-done",
+            "vmaf": 91.7402114868164
+          },
+          {
+            "crf": 52.5,
+            "from_cache": false,
+            "predicted_encode_percent": 3.210809991507807,
+            "predicted_encode_seconds": 6.0,
+            "predicted_encode_size": 1173426,
+            "type": "sample-encode-done",
+            "vmaf": 90.45132446289062
+          },
+          {
+            "crf": 53.0,
+            "from_cache": false,
+            "predicted_encode_percent": 2.966993838387585,
+            "predicted_encode_seconds": 6.0,
+            "predicted_encode_size": 1084321,
+            "type": "sample-encode-done",
+            "vmaf": 90.19405364990234
+          }
+        ],
+        "terminal": {
+          "crf": 53.0,
+          "from_cache": false,
+          "predicted_encode_percent": 2.966993838387585,
+          "predicted_encode_seconds": 6.0,
+          "predicted_encode_size": 1084321,
+          "type": "crf-search-done",
+          "vmaf": 90.19405364990234
+        }
+      },
+      "encode": {
+        "phase": {
+          "sequence": 10,
+          "ms": 4346
+        },
+        "size": {
+          "sequence": 10,
+          "total": 1113652,
+          "video": 1053154
+        },
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c",
+        "exit_code": 0,
+        "ffmpeg_progress_end": true,
+        "wall_ms": 4346.254,
+        "child_cpu_ms": 11171.399
+      },
+      "windows": [
+        {
+          "request_start_ms": 1000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 71.655833,
+          "si_frames": 12,
+          "mafd_mean": 0.308727,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "03f73cf1c27d0a44365f67e1f939db1f9e8d708ad91c7d39338d53dea02737c5"
+          }
+        },
+        {
+          "request_start_ms": 3000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 74.215,
+          "si_frames": 12,
+          "mafd_mean": 0.756091,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "2d06a4d7a230e8c18fef27f2ddb4c839c21507d003948c90ce61e124129371d0"
+          }
+        },
+        {
+          "request_start_ms": 5000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 74.5975,
+          "si_frames": 12,
+          "mafd_mean": 0.436,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "6affd20bb0580d0f7fedaa4edccfe0dbf0ae56a41169a62d1fc8c6adaf0be459"
+          }
+        }
+      ],
+      "collector_rounds": [
+        {
+          "decode": {
+            "wall_ms": [108.316, 109.03, 117.234],
+            "child_cpu_ms": [171.305, 170.379, 173.126]
+          },
+          "resize": {
+            "wall_ms": [122.577, 123.479, 109.443],
+            "child_cpu_ms": [201.135, 195.13, 182.739]
+          },
+          "si": {
+            "wall_ms": [152.486, 146.936, 149.724],
+            "child_cpu_ms": [282.235, 266.776, 275.232]
+          },
+          "mafd": {
+            "wall_ms": [109.767, 111.407, 109.313],
+            "child_cpu_ms": [185.575, 187.044, 181.802]
+          },
+          "combined": {
+            "wall_ms": [154.37, 148.854, 146.386],
+            "child_cpu_ms": [276.825, 278.753, 273.605]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [118.855, 116.342, 108.864],
+            "child_cpu_ms": [180.504, 175.994, 169.687]
+          },
+          "resize": {
+            "wall_ms": [123.698, 116.705, 110.61],
+            "child_cpu_ms": [185.057, 189.682, 189.047]
+          },
+          "si": {
+            "wall_ms": [155.05, 138.911, 150.743],
+            "child_cpu_ms": [278.395, 269.227, 282.051]
+          },
+          "mafd": {
+            "wall_ms": [118.627, 121.144, 129.421],
+            "child_cpu_ms": [194.173, 191.004, 200.248]
+          },
+          "combined": {
+            "wall_ms": [142.594, 164.261, 156.686],
+            "child_cpu_ms": [270.54, 288.197, 282.139]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [108.752, 113.581, 130.029],
+            "child_cpu_ms": [169.453, 171.782, 178.492]
+          },
+          "resize": {
+            "wall_ms": [109.166, 115.288, 114.084],
+            "child_cpu_ms": [182.64, 186.499, 191.98]
+          },
+          "si": {
+            "wall_ms": [142.1, 162.999, 153.918],
+            "child_cpu_ms": [272.014, 283.801, 280.8]
+          },
+          "mafd": {
+            "wall_ms": [111.86, 109.879, 116.093],
+            "child_cpu_ms": [183.329, 189.206, 187.775]
+          },
+          "combined": {
+            "wall_ms": [149.4, 147.819, 145.148],
+            "child_cpu_ms": [278.319, 277.002, 275.033]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [113.483, 109.04, 115.072],
+            "child_cpu_ms": [173.834, 170.283, 177.442]
+          },
+          "resize": {
+            "wall_ms": [110.266, 111.754, 109.704],
+            "child_cpu_ms": [186.462, 187.112, 183.215]
+          },
+          "si": {
+            "wall_ms": [146.498, 148.832, 148.804],
+            "child_cpu_ms": [278.505, 274.519, 274.032]
+          },
+          "mafd": {
+            "wall_ms": [114.816, 112.589, 114.433],
+            "child_cpu_ms": [179.354, 183.565, 184.507]
+          },
+          "combined": {
+            "wall_ms": [152.548, 147.477, 140.479],
+            "child_cpu_ms": [282.894, 277.289, 266.757]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [116.035, 111.55, 112.745],
+            "child_cpu_ms": [178.473, 173.559, 174.573]
+          },
+          "resize": {
+            "wall_ms": [114.461, 114.532, 111.798],
+            "child_cpu_ms": [187.625, 186.081, 189.862]
+          },
+          "si": {
+            "wall_ms": [149.218, 147.189, 139.171],
+            "child_cpu_ms": [269.544, 279.767, 269.798]
+          },
+          "mafd": {
+            "wall_ms": [115.489, 110.548, 114.225],
+            "child_cpu_ms": [188.964, 184.393, 192.54]
+          },
+          "combined": {
+            "wall_ms": [144.9, 151.639, 140.886],
+            "child_cpu_ms": [275.21, 289.9, 270.033]
+          }
+        }
+      ]
+    },
+    {
+      "capture": {
+        "id": "3840x2160-grain",
+        "work": "testsrc2-generated-family",
+        "key": "sha256-e80997ebd6f71ec1f9b97564beadbe06d67a81fe5d9fe5d135c3c5a9c2080232",
+        "executor": "linux-x86_64-5600x-tmpfs",
+        "tools": "ab-av1-0-11-7_ffmpeg-c389840894",
+        "horizon": 10,
+        "stage_inputs": {
+          "search_ms": {
+            "codec": "H264",
+            "width": 3840,
+            "height": 2160,
+            "basis": 7000,
+            "carried": 0
+          },
+          "encode_ms": {
+            "codec": "H264",
+            "width": 3840,
+            "height": 2160,
+            "basis": 7000,
+            "carried": 0
+          },
+          "output_bytes": {
+            "codec": "H264",
+            "width": 3840,
+            "height": 2160,
+            "basis": 271681822,
+            "carried": 56488
+          }
+        }
+      },
+      "source": {
+        "frame_rate": [12, 1],
+        "frames": 84,
+        "video_color_range_tag": null,
+        "video_keyframe_seconds": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        "video_bitrate_bps": 310493511,
+        "video_bits_per_pixel_frame": 3.119509457,
+        "total_bytes": 271742224,
+        "video_bytes": 271681822,
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c"
+      },
+      "search": {
+        "phase": {
+          "sequence": 11,
+          "ms": 45650
+        },
+        "exit_code": 0,
+        "wall_ms": 45650.47,
+        "child_cpu_ms": 109254.511,
+        "trials": [
+          {
+            "crf": 37.5,
+            "from_cache": false,
+            "predicted_encode_percent": 0.6034641617867141,
+            "predicted_encode_seconds": 10.0,
+            "predicted_encode_size": 1638259,
+            "type": "sample-encode-done",
+            "vmaf": 95.64273071289062
+          },
+          {
+            "crf": 57.0,
+            "from_cache": false,
+            "predicted_encode_percent": 0.2873891804120716,
+            "predicted_encode_seconds": 9.0,
+            "predicted_encode_size": 780192,
+            "type": "sample-encode-done",
+            "vmaf": 92.96073150634766
+          },
+          {
+            "crf": 70.0,
+            "from_cache": false,
+            "predicted_encode_percent": 0.042142987050090605,
+            "predicted_encode_seconds": 8.0,
+            "predicted_encode_size": 114408,
+            "type": "sample-encode-done",
+            "vmaf": 77.60950469970703
+          },
+          {
+            "crf": 59.5,
+            "from_cache": false,
+            "predicted_encode_percent": 0.23427124227610635,
+            "predicted_encode_seconds": 8.0,
+            "predicted_encode_size": 635990,
+            "type": "sample-encode-done",
+            "vmaf": 91.7340087890625
+          },
+          {
+            "crf": 60.75,
+            "from_cache": false,
+            "predicted_encode_percent": 0.1952791809587134,
+            "predicted_encode_seconds": 8.0,
+            "predicted_encode_size": 530136,
+            "type": "sample-encode-done",
+            "vmaf": 90.95716094970703
+          },
+          {
+            "crf": 61.5,
+            "from_cache": false,
+            "predicted_encode_percent": 0.16618339866103707,
+            "predicted_encode_seconds": 8.0,
+            "predicted_encode_size": 451148,
+            "type": "sample-encode-done",
+            "vmaf": 90.25469970703125
+          }
+        ],
+        "terminal": {
+          "crf": 61.5,
+          "from_cache": false,
+          "predicted_encode_percent": 0.16618339866103707,
+          "predicted_encode_seconds": 8.0,
+          "predicted_encode_size": 451148,
+          "type": "crf-search-done",
+          "vmaf": 90.25469970703125
+        }
+      },
+      "encode": {
+        "phase": {
+          "sequence": 12,
+          "ms": 4654
+        },
+        "size": {
+          "sequence": 12,
+          "total": 169730,
+          "video": 109232
+        },
+        "audio_bytes": 56488,
+        "audio_payload_sha256": "810bd490f217c04db94ee2a8dcbb19c312e237d8435fc1d2a4f431ae8f3f774c",
+        "exit_code": 0,
+        "ffmpeg_progress_end": true,
+        "wall_ms": 4654.252,
+        "child_cpu_ms": 14422.666
+      },
+      "windows": [
+        {
+          "request_start_ms": 1000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 70.705,
+          "si_frames": 12,
+          "mafd_mean": 0.374182,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "812816742c7877d8f162e06edfd212af9e7fd5f650470d26960e85ae4b71e50c"
+          }
+        },
+        {
+          "request_start_ms": 3000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 70.695,
+          "si_frames": 12,
+          "mafd_mean": 0.375182,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "55cb82351733f37efb2ed43f7599fbcb3d2388e80c5378429953d5014e49cede"
+          }
+        },
+        {
+          "request_start_ms": 5000,
+          "request_duration_ms": 1000,
+          "collector_basis": "direct-decode-input-seek",
+          "si_mean": 70.6975,
+          "si_frames": 12,
+          "mafd_mean": 0.374455,
+          "mafd_differences": 11,
+          "copy_check": {
+            "decoded_matching_frames": 12,
+            "frame_sha256_list_sha256": "b6f961881402933318293c1eee7594e1ea089b17c50521563994cce385ff1853"
+          }
+        }
+      ],
+      "collector_rounds": [
+        {
+          "decode": {
+            "wall_ms": [546.224, 547.236, 552.949],
+            "child_cpu_ms": [928.329, 930.465, 928.108]
+          },
+          "resize": {
+            "wall_ms": [557.896, 561.903, 551.281],
+            "child_cpu_ms": [957.749, 979.577, 960.977]
+          },
+          "si": {
+            "wall_ms": [569.959, 555.824, 552.075],
+            "child_cpu_ms": [1060.644, 1026.406, 1028.313]
+          },
+          "mafd": {
+            "wall_ms": [571.68, 559.742, 547.66],
+            "child_cpu_ms": [968.72, 956.589, 944.005]
+          },
+          "combined": {
+            "wall_ms": [559.303, 553.617, 549.234],
+            "child_cpu_ms": [1022.088, 1019.409, 998.556]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [562.228, 542.154, 544.297],
+            "child_cpu_ms": [935.829, 922.759, 919.84]
+          },
+          "resize": {
+            "wall_ms": [532.528, 546.298, 540.054],
+            "child_cpu_ms": [930.081, 934.088, 934.017]
+          },
+          "si": {
+            "wall_ms": [542.946, 552.622, 565.656],
+            "child_cpu_ms": [1008.003, 1020.342, 1007.588]
+          },
+          "mafd": {
+            "wall_ms": [538.316, 544.465, 525.912],
+            "child_cpu_ms": [939.111, 933.776, 917.722]
+          },
+          "combined": {
+            "wall_ms": [531.928, 540.426, 543.078],
+            "child_cpu_ms": [987.606, 988.406, 987.598]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [541.325, 536.12, 544.731],
+            "child_cpu_ms": [918.363, 910.398, 930.106]
+          },
+          "resize": {
+            "wall_ms": [544.708, 564.356, 551.857],
+            "child_cpu_ms": [932.878, 939.078, 941.625]
+          },
+          "si": {
+            "wall_ms": [543.47, 553.375, 545.593],
+            "child_cpu_ms": [1000.332, 1007.221, 1005.811]
+          },
+          "mafd": {
+            "wall_ms": [540.518, 528.379, 551.986],
+            "child_cpu_ms": [920.942, 926.195, 925.938]
+          },
+          "combined": {
+            "wall_ms": [541.093, 555.527, 552.981],
+            "child_cpu_ms": [992.397, 997.394, 1010.519]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [552.345, 565.698, 535.397],
+            "child_cpu_ms": [932.622, 953.852, 909.579]
+          },
+          "resize": {
+            "wall_ms": [538.253, 549.596, 540.704],
+            "child_cpu_ms": [934.108, 944.421, 926.176]
+          },
+          "si": {
+            "wall_ms": [569.677, 561.959, 544.685],
+            "child_cpu_ms": [1008.859, 1010.794, 1006.62]
+          },
+          "mafd": {
+            "wall_ms": [552.552, 567.505, 556.215],
+            "child_cpu_ms": [941.52, 951.006, 956.029]
+          },
+          "combined": {
+            "wall_ms": [553.045, 555.082, 547.776],
+            "child_cpu_ms": [1012.116, 1008.169, 1009.856]
+          }
+        },
+        {
+          "decode": {
+            "wall_ms": [559.015, 540.821, 545.296],
+            "child_cpu_ms": [944.034, 927.502, 925.845]
+          },
+          "resize": {
+            "wall_ms": [553.158, 558.261, 556.8],
+            "child_cpu_ms": [943.023, 948.399, 942.189]
+          },
+          "si": {
+            "wall_ms": [553.535, 553.517, 549.868],
+            "child_cpu_ms": [1013.459, 1011.654, 1007.392]
+          },
+          "mafd": {
+            "wall_ms": [557.249, 549.577, 547.487],
+            "child_cpu_ms": [958.521, 944.537, 944.545]
+          },
+          "combined": {
+            "wall_ms": [553.289, 577.142, 551.033],
+            "child_cpu_ms": [1006.855, 1026.282, 1006.715]
+          }
+        }
+      ]
+    }
+  ]
+}
