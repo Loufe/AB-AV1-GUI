@@ -1,7 +1,8 @@
 //! Display values and the controller commands exposed by the HTTP service.
 
 use crfty_core::{
-    ExecutionSlotId, HistoryOutcome, ItemOutcome, JobPhase, Operation, QueueItemState, SearchTrial,
+    AnalysisQueueExclusion, ExecutionSlotId, HistoryOutcome, ItemActions, ItemOutcome, JobPhase,
+    Operation, QueueActions, QueueItemState, SearchTrial, SkipReason,
 };
 
 use serde::{Deserialize, Serialize};
@@ -91,28 +92,79 @@ pub struct QueueView {
     pub health: Health,
     pub session: Session,
     pub tools: Tools,
+    /// The server decides these from the whole queue, so a page needs no
+    /// other rows to enable the same actions as the local view.
+    pub actions: QueueActions,
     /// The latest server file add. A server restart forgets it.
     pub add: Option<AddStatus>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One summary for every queue add, local or remote.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddSummary {
     pub added: u32,
-    pub skipped: u32,
-    pub unpersistable: u32,
-    /// Unavailable entries included in the skipped total.
+    /// Counts by kind in the order each kind first occurred. A kind appears
+    /// at most once.
+    pub skipped: Vec<(SkipKind, u32)>,
+    /// Library entries the server could not read. A folder it could not
+    /// open counts once because its files are unknown.
     pub unavailable: u32,
 }
 
-/// The server accepts one file add at a time and expands it after replying.
+/// Why an add skipped a file. Core's [`SkipReason`] carries run IDs and pixel
+/// counts, and Analysis adds also exclude folders, repeated files and failed
+/// scans, so no core type names exactly these payload-free kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipKind {
+    LowResolution,
+    AlreadyAv1Matroska,
+    OutputExists,
+    AlreadyConverted,
+    NotWorthwhile,
+    ProbableDuplicate,
+    AlreadyQueued,
+    PathNotPersistable,
+    Folder,
+    DuplicateIdentity,
+    ScanFailed,
+}
+
+impl From<&SkipReason> for SkipKind {
+    fn from(reason: &SkipReason) -> Self {
+        match reason {
+            SkipReason::LowResolution { .. } => Self::LowResolution,
+            SkipReason::AlreadyAv1Matroska => Self::AlreadyAv1Matroska,
+            SkipReason::OutputExists => Self::OutputExists,
+            SkipReason::AlreadyConverted { .. } => Self::AlreadyConverted,
+            SkipReason::NotWorthwhile { .. } => Self::NotWorthwhile,
+            SkipReason::ProbableDuplicate { .. } => Self::ProbableDuplicate,
+            SkipReason::AlreadyQueued => Self::AlreadyQueued,
+            SkipReason::PathNotPersistable => Self::PathNotPersistable,
+        }
+    }
+}
+
+impl From<&AnalysisQueueExclusion> for SkipKind {
+    fn from(exclusion: &AnalysisQueueExclusion) -> Self {
+        match exclusion {
+            AnalysisQueueExclusion::Folder => Self::Folder,
+            AnalysisQueueExclusion::DuplicateIdentity => Self::DuplicateIdentity,
+            AnalysisQueueExclusion::ScanFailed => Self::ScanFailed,
+            AnalysisQueueExclusion::Policy { reason } => reason.into(),
+        }
+    }
+}
+
+/// The server accepts one file add at a time and expands it after replying.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AddStatus {
     Running,
     Finished(AddOutcome),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AddOutcome {
     Added(AddSummary),
@@ -128,6 +180,7 @@ pub struct QueueRow {
     pub name: String,
     pub operation: Operation,
     pub status: Status,
+    pub actions: ItemActions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

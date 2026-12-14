@@ -22,6 +22,7 @@ mod observation;
 mod output;
 mod policy;
 mod projection;
+mod queue_actions;
 mod reducer;
 mod resources;
 mod search_ladder;
@@ -94,6 +95,10 @@ pub use policy::{SkipReason, permitted_profiles, verdict_applies};
 pub(crate) use policy::{evaluate_enqueue, select_job_action};
 pub(crate) use projection::statistics;
 pub use projection::{ImportedStatistics, StatisticsPayload};
+pub(crate) use queue_actions::cleared_as_completed;
+pub use queue_actions::{
+    ItemActions, QueueActions, StartBlocker, item_actions, queue_actions, selection_actions,
+};
 pub use reducer::{
     Applied, Command, Effect, EphemeralDelta, ProjectionCommand, QueueAddRequest, QueueAddSummary,
     QueueCommand, QueueItemEdit, Rejection, Reply, ReservationDisposition, SessionCommand,

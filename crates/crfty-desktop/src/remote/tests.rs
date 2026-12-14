@@ -1,31 +1,69 @@
 use super::*;
 use crate::ui::Density;
-use crfty_core::Operation;
-use crfty_network::wire::{QueueRow, Status};
+use crfty_core::{
+    AnalysisIntent, DurableState, ItemActions, ItemOutcome, LocatedTool, LocatedTools, Operation,
+    OutputTarget, OverwriteDecision, QueueItem, QueueItemId, QueueItemState, SessionState,
+    ToolAvailability, ToolSource, ToolVerification,
+};
+use crfty_network::{
+    projection::queue_view,
+    wire::{SkipKind, Status},
+};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
 use std::cell::RefCell;
 
-fn page() -> QueueView {
-    QueueView {
-        offset: 0,
-        total: 1,
-        pending: 1,
-        rows: vec![QueueRow {
-            blocked_by: None,
-            id: 12,
-            name: "Episode 01.mkv".into(),
-            operation: Operation::Convert,
-            status: Status::Queued,
-        }],
-        active: Vec::new(),
-        health: Health::Ready,
-        session: Session::Idle,
-        tools: Tools::Pending,
-        add: None,
+fn located_tools() -> ToolAvailability {
+    let tool = |name: &str| LocatedTool {
+        source: ToolSource::SearchPath,
+        path: name.into(),
+    };
+    ToolAvailability::Located {
+        tools: LocatedTools {
+            ab_av1: tool("ab-av1"),
+            ffmpeg: tool("ffmpeg"),
+            ffprobe: tool("ffprobe"),
+        },
+        verification: ToolVerification::Pending,
     }
+}
+
+fn queue(items: &[(u64, &str, QueueItemState)]) -> DurableState {
+    DurableState {
+        queue: items
+            .iter()
+            .map(|(id, name, state)| QueueItem {
+                id: QueueItemId(*id),
+                input: (*name).into(),
+                operation: Operation::Analyze,
+                intent: AnalysisIntent::ReuseIfFresh,
+                output_target: OutputTarget::Replace,
+                overwrite: OverwriteDecision::FollowSettings,
+                state: state.clone(),
+            })
+            .collect(),
+        ..DurableState::default()
+    }
+}
+
+fn served(durable: &DurableState, session: &SessionState) -> QueueView {
+    queue_view(
+        durable,
+        session,
+        &located_tools(),
+        &Default::default(),
+        Health::Ready,
+        0,
+    )
+}
+
+fn page() -> QueueView {
+    served(
+        &queue(&[(12, "Episode 01.mkv", QueueItemState::Queued)]),
+        &SessionState::Idle,
+    )
 }
 
 fn controller() -> Result<Controller, String> {
@@ -51,8 +89,10 @@ fn controller() -> Result<Controller, String> {
 fn lost_start_acknowledgement_is_followed_only_by_a_view() {
     for lost in [Err(RequestError::Unavailable), Ok(Response::Unknown)] {
         let sent = RefCell::new(Vec::new());
-        let mut committed = page();
-        committed.session = Session::Running;
+        let committed = served(
+            &queue(&[(12, "Episode 01.mkv", QueueItemState::Queued)]),
+            &SessionState::Running,
+        );
         let result = exchange(Request::Start, 50, |request| {
             sent.borrow_mut().push(request.clone());
             match request {
@@ -76,7 +116,10 @@ fn connection_loss_freezes_actions_until_a_fresh_view() -> Result<(), String> {
     client.failed("Disconnected".into(), true);
     assert!(!client.allows(&Request::Start));
     assert!(client.allows(&Request::View { offset: 0 }));
-    client.page.session = Session::Running;
+    client.page = served(
+        &queue(&[(12, "Episode 01.mkv", QueueItemState::Queued)]),
+        &SessionState::Running,
+    );
     assert!(!client.allows(&Request::Drain));
     client.disconnected = None;
     client.page.health = Health::Reconnecting;
@@ -95,7 +138,6 @@ fn cancellation_targets_only_the_current_assignment() -> Result<(), String> {
     use crfty_network::wire::{ActiveRow, Activity, Progress};
     let mut client = controller()?;
     let request = Request::CancelRun { run_id: RunId(42) };
-    client.page.session = Session::Draining;
     let mut active = ActiveRow {
         run_id: RunId(42),
         row: client.page.rows.first().ok_or("missing queue row")?.clone(),
@@ -112,6 +154,12 @@ fn cancellation_targets_only_the_current_assignment() -> Result<(), String> {
     };
     active.row.status = Status::Active;
     client.page.active.push(active.clone());
+    assert!(!client.allows(&request));
+    active.row.actions = ItemActions {
+        cancel: true,
+        ..ItemActions::default()
+    };
+    client.page.active = vec![active.clone()];
     assert!(client.allows(&request));
     active.run_id = RunId(43);
     client.page.active = vec![active];
@@ -144,7 +192,7 @@ fn remote_queue_renders_without_local_controls() -> Result<(), String> {
             harness.get_by_label("Start queue");
             harness.get_by_label("Add from server…");
             harness.get_by_label("Contribute");
-            harness.get_by_label("Episode 01.mkv, Convert, Pending");
+            harness.get_by_label("Episode 01.mkv, Analyze, Pending");
             assert!(harness.query_by_label("Add files…").is_none());
             assert!(harness.query_by_label("Verifying media tools").is_none());
         }
@@ -215,26 +263,45 @@ fn disconnect_discards_server_selections() -> Result<(), String> {
 }
 
 #[test]
-fn only_complete_adds_report_success() {
-    for (added, skipped, unavailable, success) in [
-        (1, 0, 0, true),
-        (0, 0, 0, false),
-        (1, 1, 0, false),
-        (3, 2, 1, false),
+fn every_add_result_uses_the_local_wording_and_flags_only_skips_that_need_action() {
+    let summary = |added, skipped: &[(SkipKind, u32)], unavailable| AddSummary {
+        added,
+        skipped: skipped.to_vec(),
+        unavailable,
+    };
+    for (summary, attention, text) in [
+        (summary(1, &[], 0), false, "Added 1 to the queue"),
+        (summary(0, &[], 0), true, "Added 0 to the queue"),
+        (
+            summary(2, &[(SkipKind::AlreadyConverted, 4)], 0),
+            false,
+            "Added 2 to the queue\n4 skipped · Already converted",
+        ),
+        (
+            summary(1, &[(SkipKind::PathNotPersistable, 1)], 0),
+            true,
+            "Added 1 to the queue\n1 skipped · Path cannot be stored",
+        ),
+        (
+            summary(3, &[(SkipKind::AlreadyQueued, 1)], 1),
+            true,
+            "Added 3 to the queue\n1 skipped · Already queued\n1 skipped · Unavailable",
+        ),
     ] {
-        let notice = add_notice(Some(AddStatus::Finished(AddOutcome::Added(AddSummary {
-            added,
-            skipped,
-            unpersistable: if unavailable == 0 { skipped } else { 0 },
-            unavailable,
-        }))));
-        assert!(notice.is_some());
-        if unavailable > 0 {
-            assert!(
-                matches!(&notice, Some(Notice::Warning(text)) if text == "Added 3 · Skipped 2 (1 unavailable)")
-            );
+        let report = crate::display::add_report(&summary);
+        assert_eq!((report.attention, report.text.as_str()), (attention, text));
+        for notice in [
+            add_notice(Some(&AddStatus::Finished(AddOutcome::Added(
+                summary.clone(),
+            )))),
+            command_notice(&Request::View { offset: 0 }, &Response::Added(summary)),
+        ] {
+            assert!(match notice {
+                Some(Notice::Warning(notice)) => attention && notice == text,
+                Some(Notice::Success(notice)) => !attention && notice == text,
+                None => false,
+            });
         }
-        assert_eq!(matches!(notice, Some(Notice::Success(_))), success);
     }
 }
 
@@ -788,4 +855,60 @@ fn filtered_remote_action_targets_only_matches_on_the_current_page() {
         })
     );
     harness.get_by_label("Scan all (200)");
+}
+
+#[test]
+fn local_and_remote_views_enable_the_same_queue_actions() -> Result<(), Box<dyn std::error::Error>>
+{
+    let durable = queue(&[
+        (
+            1,
+            "failed.mkv",
+            QueueItemState::Finished(ItemOutcome::Failed(crfty_core::FailureFacts::new(
+                crfty_core::FailureKind::Internal,
+                "synthetic failure",
+            ))),
+        ),
+        (
+            2,
+            "interrupted.mkv",
+            QueueItemState::Finished(ItemOutcome::Incomplete),
+        ),
+        (3, "pending.mkv", QueueItemState::Queued),
+    ]);
+    let labels = ["Start queue", "Remove selected", "Move up", "Retry"];
+    for (row, expected) in [
+        ("pending.mkv, Analyze, Pending", [true, true, true, false]),
+        ("failed.mkv, Analyze, Failed", [true, true, false, true]),
+    ] {
+        let (local, local_clear) = crate::app::stream_tests::local_queue_actions(
+            durable.clone(),
+            located_tools(),
+            row,
+            &labels,
+        )?;
+        let mut client = controller()?;
+        client.page = served(&durable, &SessionState::Idle);
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(900., 520.))
+            .build_ui_state(
+                |ui, window: &mut Window| window.render(ui),
+                Window::new(&egui::Context::default(), client, "home".into(), false),
+            );
+        harness.run();
+        harness.get_by_role_and_label(egui::Role::Row, row).click();
+        harness.run_steps(3);
+        let enabled = |label: &str| {
+            harness
+                .query_by_label(label)
+                .is_some_and(|node| !node.accesskit_node().is_disabled())
+        };
+        let remote: Vec<_> = labels.iter().map(|label| enabled(label)).collect();
+        assert_eq!(local, expected, "local {row}");
+        assert_eq!(remote, expected, "remote {row}");
+        // Failed and interrupted work stays until it is addressed, so
+        // neither view offers a cleanup that would remove nothing.
+        assert!(!local_clear && !enabled("Clear completed…"), "{row}");
+    }
+    Ok(())
 }

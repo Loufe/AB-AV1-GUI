@@ -2,7 +2,7 @@ use crfty_core::{
     AnalysisIntent, CRF_FIXED_SCALE, Crf, DurationMs, JobPhase, ObservedOutcome, Operation,
     OutputTarget, QualityMetric, SearchPrediction, SkipReason, VideoCodec,
 };
-use crfty_network::wire::Status;
+use crfty_network::wire::{AddSummary, SkipKind, Status};
 use eframe::egui;
 
 use crate::ui::Palette;
@@ -225,16 +225,50 @@ pub(crate) fn phase(value: JobPhase) -> &'static str {
     }
 }
 
-pub(crate) const fn skip_reason(reason: &SkipReason) -> &'static str {
-    match reason {
-        SkipReason::LowResolution { .. } => "Resolution below threshold",
-        SkipReason::AlreadyAv1Matroska => "Already AV1 in Matroska",
-        SkipReason::OutputExists => "Output already exists",
-        SkipReason::AlreadyConverted { .. } => "Already converted",
-        SkipReason::NotWorthwhile { .. } => "Previous search found no worthwhile result",
-        SkipReason::ProbableDuplicate { .. } => "Matching content was already processed",
-        SkipReason::AlreadyQueued => "Already queued",
-        SkipReason::PathNotPersistable => "Path cannot be stored",
+pub(crate) fn skip_reason(reason: &SkipReason) -> &'static str {
+    skip_kind(reason.into())
+}
+
+pub(crate) const fn skip_kind(kind: SkipKind) -> &'static str {
+    match kind {
+        SkipKind::LowResolution => "Resolution below threshold",
+        SkipKind::AlreadyAv1Matroska => "Already AV1 in Matroska",
+        SkipKind::OutputExists => "Output already exists",
+        SkipKind::AlreadyConverted => "Already converted",
+        SkipKind::NotWorthwhile => "Previous search found no worthwhile result",
+        SkipKind::ProbableDuplicate => "Matching content was already processed",
+        SkipKind::AlreadyQueued => "Already queued",
+        SkipKind::PathNotPersistable => "Path cannot be stored",
+        SkipKind::Folder => "Folder",
+        SkipKind::DuplicateIdentity => "Duplicate file",
+        SkipKind::ScanFailed => "Scan failed",
+    }
+}
+
+/// The words for every queue-add result, local or on a server.
+pub(crate) struct AddReport {
+    /// Nothing was added, or a skip needs the person to act. Routine skips,
+    /// such as files already converted or queued, do not.
+    pub(crate) attention: bool,
+    pub(crate) text: String,
+}
+
+pub(crate) fn add_report(summary: &AddSummary) -> AddReport {
+    use std::fmt::Write as _;
+    let mut text = format!("Added {} to the queue", summary.added);
+    for (kind, count) in &summary.skipped {
+        let _ = write!(text, "\n{count} skipped · {}", skip_kind(*kind));
+    }
+    if summary.unavailable > 0 {
+        let _ = write!(text, "\n{} skipped · Unavailable", summary.unavailable);
+    }
+    AddReport {
+        attention: summary.added == 0
+            || summary.unavailable > 0
+            || summary.skipped.iter().any(|(kind, _)| {
+                matches!(kind, SkipKind::PathNotPersistable | SkipKind::ScanFailed)
+            }),
+        text,
     }
 }
 

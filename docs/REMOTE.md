@@ -60,7 +60,7 @@ Select **Add from server…** and open an input library. Select a video or open 
 
 The browser and add summary report [unavailable entries](LIBRARIES.md#choose-what-to-queue). Analysis counts these separately from folders it could not open. You can still work with the files that the server found.
 
-The server accepts the selection at once and reads the folder in the background, so a large library on slow storage does not time out. The queue shows **Adding the selection on the server…** until it finishes. Then a notice reports how many videos it added and skipped, or why the add failed. The server handles one add at a time. If the server restarts during an add, check the queue before adding again.
+The server accepts the selection at once and reads the folder in the background, so a large library on slow storage does not time out. The queue shows **Adding the selection on the server…** until it finishes. Then a notice reports how many videos it added and why it skipped others, or why the add failed. The server handles one add at a time. If the server restarts during an add, check the queue before adding again.
 
 The desktop needs no mounted share. If the server restarts or a selection expires, open the library again. Check the queue before repeating an action after a lost connection.
 

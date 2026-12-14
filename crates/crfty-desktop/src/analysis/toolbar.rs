@@ -1,13 +1,13 @@
 use crate::{
     app::{Actions, Completion, View, file_dialog},
-    display::skip_reason,
     runtime::Model,
     ui::{controls::SplitButton, palette, primary, secondary},
 };
 use crfty_core::{
-    AnalysisActivity, AnalysisGeneration, AnalysisQueueExclusion, AnalysisQueueRequest,
-    AnalysisRowId, AnalysisSelection, Operation,
+    AnalysisActivity, AnalysisGeneration, AnalysisQueueRequest, AnalysisRowId, AnalysisSelection,
+    Operation,
 };
+use crfty_network::projection::analysis_add_summary;
 use eframe::egui;
 
 pub(super) fn choose(ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
@@ -209,18 +209,7 @@ fn enqueue(ui: &egui::Ui, actions: &mut Actions, request: AnalysisQueueRequest) 
             let summary = sender
                 .enqueue_analysis(request)
                 .map_err(|error| error.to_string())?;
-            let mut message = format!("Added {} to the queue", summary.added);
-            for (exclusion, count) in summary.excluded {
-                use std::fmt::Write;
-                let why = match &exclusion {
-                    AnalysisQueueExclusion::Folder => "Folder",
-                    AnalysisQueueExclusion::DuplicateIdentity => "Duplicate file",
-                    AnalysisQueueExclusion::ScanFailed => "Scan failed",
-                    AnalysisQueueExclusion::Policy { reason } => skip_reason(reason),
-                };
-                let _ = write!(message, "\n{count} skipped · {why}");
-            }
-            Ok(Completion::Message(message))
+            Ok(Completion::Queued(analysis_add_summary(&summary)))
         },
     );
 }

@@ -43,9 +43,17 @@ pub(crate) enum Completion {
     Done,
     Message(String),
     Path(PathField, Option<PathBuf>),
-    Queued(crfty_core::QueueAddSummary),
+    Queued(crfty_network::wire::AddSummary),
     HistoryImport(Result<ImportSummary, &'static str>),
     Statistics(Statistics),
+}
+
+impl Completion {
+    /// A direct path add reads nothing from a server library, so it has no
+    /// unavailable entries.
+    pub(crate) fn queued(summary: crfty_core::QueueAddSummary) -> Self {
+        Self::Queued(crfty_network::projection::queue_add_summary(&summary, 0))
+    }
 }
 
 enum ActionSuccess {
@@ -269,16 +277,13 @@ impl Actions {
                 }
                 Ok(Completion::Path(field, path)) => settings.choose_path(field, path),
                 Ok(Completion::Queued(summary)) => {
-                    use std::fmt::Write as _;
-                    let mut message = format!("Added {} to the queue", summary.added);
-                    for (reason, count) in summary.skipped {
-                        let _ = write!(
-                            message,
-                            "\n{count} skipped · {}",
-                            crate::display::skip_reason(&reason)
-                        );
-                    }
-                    model.notice("Queue", NoticeSeverity::Info, message);
+                    let report = crate::display::add_report(&summary);
+                    let severity = if report.attention {
+                        NoticeSeverity::Warning
+                    } else {
+                        NoticeSeverity::Info
+                    };
+                    model.notice(view.label(), severity, report.text);
                 }
                 Ok(Completion::HistoryImport(Ok(summary))) => {
                     let severity = if summary.has_conflicts() {
@@ -638,7 +643,7 @@ mod history_import_tests;
 mod notice_tests;
 
 #[cfg(test)]
-mod stream_tests;
+pub(crate) mod stream_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1085,7 +1090,7 @@ mod tests {
                         Operation::Convert,
                         AnalysisIntent::ReuseIfFresh,
                     )
-                    .map(Completion::Queued)
+                    .map(Completion::queued)
             },
         );
         reading.recv_timeout(TIMEOUT)?;

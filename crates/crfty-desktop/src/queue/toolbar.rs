@@ -1,12 +1,11 @@
 use crate::ui::{controls::SplitButton, keys};
-use crfty_core::RunId;
+use crfty_core::{QueueActions, RunId, StartBlocker};
 use eframe::egui::{self, RichText};
 use fastframe_ui::MenuItem;
 
 use super::{
     Add, AnalysisIntent, DRAIN_HINT, DRAIN_LABEL, DRAIN_STATUS, Operation, QueueCommand,
-    QueueSummary, QueueView, SessionCommand, SessionState, View, clearable, operation,
-    queue_command, session,
+    QueueSummary, QueueView, SessionCommand, SessionState, View, operation, queue_command, session,
 };
 use crate::{
     app::Actions,
@@ -62,16 +61,20 @@ impl QueueView {
                 section(ui, "Queue", &counts);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if idle {
-                        let enabled =
-                            control && pending_count > 0 && blocker.is_none() && !settling;
+                        let enabled = control && summary.actions.start.is_ok();
                         let start_hint =
                             keys::hint(ui, keys::START, "Process pending files in order");
-                        let hint = if pending_count == 0 {
-                            "Add files or retry a finished item first."
-                        } else if settling {
-                            "Waiting for the interrupted run to finish."
-                        } else {
-                            blocker.as_deref().unwrap_or(&start_hint)
+                        let hint = match summary.actions.start {
+                            Err(StartBlocker::NothingPending) => {
+                                "Add files or retry a finished item first."
+                            }
+                            Err(StartBlocker::Settling) => {
+                                "Waiting for the interrupted run to finish."
+                            }
+                            Ok(())
+                            | Err(StartBlocker::SessionActive | StartBlocker::ToolsMissing) => {
+                                blocker.as_deref().unwrap_or(&start_hint)
+                            }
                         };
                         if primary(ui, enabled, "Start queue", hint).clicked()
                             || (enabled
@@ -83,7 +86,7 @@ impl QueueView {
                             session(ui, actions, SessionCommand::Start);
                         }
                     } else {
-                        self.stop_controls(ui, actions, model, control);
+                        self.stop_controls(ui, actions, model, &summary.actions, control);
                     }
                     let more = crate::ui::tool(
                         ui,
@@ -96,9 +99,9 @@ impl QueueView {
                     egui::Popup::menu(&more).show(|ui| {
                         if secondary(
                             ui,
-                            control && queue.iter().any(clearable),
+                            control && summary.actions.clear_completed,
                             "Clear completed",
-                            "Remove finished items except failures. Files stay on disk.",
+                            "Remove finished items except failed and interrupted ones. Files stay on disk.",
                         )
                         .clicked()
                         {
@@ -107,7 +110,7 @@ impl QueueView {
                         }
                         if secondary(
                             ui,
-                            control && idle,
+                            control && summary.actions.clear,
                             "Clear queue…",
                             "Remove all items when the queue is idle. Files stay on disk.",
                         )
@@ -224,6 +227,7 @@ impl QueueView {
         ui: &mut egui::Ui,
         actions: &mut Actions,
         model: &Model,
+        allowed: &QueueActions,
         control: bool,
     ) {
         if model.session == SessionState::ForceStopping {
@@ -236,8 +240,8 @@ impl QueueView {
             label: if running { DRAIN_LABEL } else { DRAIN_STATUS },
             tip: DRAIN_HINT,
             primary: false,
-            enabled: control,
-            main_enabled: running,
+            enabled: control && (allowed.stop_after_current || allowed.force_stop),
+            main_enabled: allowed.stop_after_current,
             menu_label: "Stop options",
             menu_tip: "Interrupt active jobs",
         };
@@ -255,11 +259,17 @@ impl QueueView {
         }
     }
 
-    pub(super) fn confirm_action(&mut self, ui: &egui::Ui, model: &Model, actions: &mut Actions) {
+    pub(super) fn confirm_action(
+        &mut self,
+        ui: &egui::Ui,
+        model: &Model,
+        allowed: &QueueActions,
+        actions: &mut Actions,
+    ) {
         let Some(action) = &self.confirm else { return };
         let (title, description, label) = match action {
             QueueCommandConfirmation::Clear(version)
-                if *version == model.queue_revision && model.session == SessionState::Idle =>
+                if *version == model.queue_revision && allowed.clear =>
             {
                 (
                     "Clear the queue?",
@@ -268,13 +278,11 @@ impl QueueView {
                 )
             }
             QueueCommandConfirmation::ForceStop(runs)
-                if matches!(
-                    model.session,
-                    SessionState::Running | SessionState::StopAfterCurrent
-                ) && runs
-                    .iter()
-                    .copied()
-                    .eq(model.snapshot.durable.active_run_ids()) =>
+                if allowed.force_stop
+                    && runs
+                        .iter()
+                        .copied()
+                        .eq(model.snapshot.durable.active_run_ids()) =>
             {
                 (
                     "Force stop now?",

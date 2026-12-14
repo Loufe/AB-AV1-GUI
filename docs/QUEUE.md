@@ -34,11 +34,31 @@ The reducer validates every output target and rejects the whole batch on an inva
 
 For a path not already unfinished, the reducer invokes `evaluate_enqueue` over the supplied identity and cached content facts. [Policy's verdict and freshness rules](POLICY.md#verdicts-and-freshness) own the evaluation order, exclusions, and `Refresh` bypass; [media eligibility](POLICY.md#media-eligibility) owns resolution and container decisions. Missing facts or unreliable timestamps leave the request queueable. Analyze adds remain available even when an analysis is cached, because qualifying reuse is selected at preparation.
 
-Accepted requests append `Queued` rows in request order. Exclusions create no row and no terminal outcome. The command returns added and skipped counts grouped by `SkipReason` after commit. The desktop shows the summary in Notices. A request accepted with weaker facts can still become a visible skip after preparation observes the source.
+Accepted requests append `Queued` rows in request order. Exclusions create no row and no terminal outcome. The command returns added and skipped counts grouped by `SkipReason` after commit. The desktop reports them as an [add summary](#add-summaries). A request accepted with weaker facts can still become a visible skip after preparation observes the source.
 
 Enqueue uses filesystem facts supplied by the engine and performs no media probing in core.
 
 Analysis actions enqueue selected rows or all published files from one current generation through the same path and ID rules. The engine supplies native paths, and the reducer uses committed output Settings and each scanned row's operational eligibility. Discovered files can enqueue before Basic Scan finishes. This action returns an `AnalysisQueueSummary` with typed selection, scan, and policy exclusions. The [Analysis queue-action contract](ANALYSIS.md#queue-actions) owns generation checks, discovery order, identity deduplication, and exclusion details.
+
+## Add summaries
+
+Direct adds, Analysis actions and server file adds all produce one `AddSummary` in the network wire module. It holds the number added, skip counts by kind in the order each kind first occurred, and the library entries the server could not read. Core tallies already keep one bucket per reason kind. The summary drops the run IDs and pixel counts those reasons carry, so each kind appears once. Unavailable entries stay a separate count because they are traversal failures rather than a core skip reason. An inaccessible folder counts once.
+
+One desktop function words every summary, both for local Notices and for a controller's queue notice. The first line reads **Added 3 to the queue**. Each kind adds a line such as **2 skipped · Already queued**, and unreadable library entries add **1 skipped · Unavailable**. The notice is a warning when nothing was added or a skip needs action: an unavailable entry, a path the journal cannot store or a failed scan. Routine skips, such as files already converted or queued, leave it informational. The words carry the meaning without colour.
+
+| Kind | Line text | Source |
+|---|---|---|
+| `LowResolution` | Resolution below threshold | Policy |
+| `AlreadyAv1Matroska` | Already AV1 in Matroska | Policy |
+| `OutputExists` | Output already exists | Policy |
+| `AlreadyConverted` | Already converted | Policy |
+| `NotWorthwhile` | Previous search found no worthwhile result | Policy |
+| `ProbableDuplicate` | Matching content was already processed | Policy |
+| `AlreadyQueued` | Already queued | `AddMany` |
+| `PathNotPersistable` | Path cannot be stored | `AddMany` |
+| `Folder` | Folder | Analysis selection |
+| `DuplicateIdentity` | Duplicate file | Analysis selection |
+| `ScanFailed` | Scan failed | Analysis selection |
 
 ## Item administration and reorder
 
@@ -52,6 +72,26 @@ Analysis actions enqueue selected rows or all published files from one current g
 | `ReorderPending` | Requires exactly every queued ID, once each. Unknown, active, finished, duplicate, or omitted IDs reject the complete order. An unchanged order emits no durable change. |
 
 Add, remove, unpatched retry, and reorder remain available during a session within these rules. A prepared job's parameters cannot be edited, and active or finished rows never participate in reorder. Removing a finished queue row does not remove its run or content facts.
+
+## Action eligibility
+
+Core's `queue_actions`, `item_actions` and `selection_actions` decide which queue commands a view offers. Each verdict matches the reducer's acceptance rule for its command. Core tests compare them with the reducer in every session state, and the reducer still validates every submission. Local buttons, menus, keyboard shortcuts, dragging and the edit dialog read these verdicts. The server computes them from its whole queue and ships them with each queue page and row. A controller therefore enables the same actions without reading other pages. Connection readiness, an outstanding request or an open dialog can still disable an action, but never enable one.
+
+| Action | Offered when |
+|---|---|
+| Start queue | The session is idle, an item is pending, no run is settling and media tools are located. The first unmet condition names the blocker. The reducer accepts a Start with nothing pending, which ends at once, so views do not offer it. |
+| Stop after assigned jobs | The session is running. |
+| Force stop | The session is running or finishing assigned jobs. |
+| Clear queue | The session is idle and the queue holds an item. |
+| Clear completed | A finished item is neither failed nor interrupted, so the command removes something. |
+| Remove | Every selected item is pending or finished. |
+| Move or drag | Every selected item is pending. |
+| Retry | The item is finished. Any session state allows it. |
+| Edit item | The item is pending and the session is idle. |
+| Edit and retry | The item is finished and the session is idle. |
+| Cancel this file | The item has a prepared run and the session is running or finishing assigned jobs. |
+
+An action applies to a selection when it applies to every selected item. An empty selection allows nothing. Showing details is presentation and needs no verdict.
 
 The desktop uses selected row IDs and the drop position to move a [stable block](../DESIGN.md#view-conventions). It submits the complete pending order for the reducer to validate. Drag feedback leaves engine state unchanged. If the move is rejected or superseded, the table shows the authoritative order.
 
@@ -130,5 +170,6 @@ A lost connection or expired lease cannot prove that a process exited. Recovery 
 | Cancellation and process containment | [Supervisor](../crates/crfty-engine/src/coordinator/supervision.rs), [process supervision contracts](../crates/crfty-engine/tests/process_supervisor.rs), and [remux process contracts](../crates/crfty-engine/tests/remux_process.rs) |
 | Path-add boundary | [Engine command surface](../crates/crfty-engine/src/coordinator/mod.rs), [engine input expansion](../crates/crfty-engine/src/scan.rs), and [writer settings boundary](../crates/crfty-engine/src/driver.rs) |
 | Desktop reorder | [Native Queue view and reorder tests](../crates/crfty-desktop/src/queue.rs) |
+| Action eligibility and add summaries | [Queue verdicts](../crates/crfty-core/src/queue_actions.rs), [verdict tests](../crates/crfty-core/src/tests/queue_actions.rs), [shared queue page and add summary projection](../crates/crfty-network/src/projection.rs) and [local and remote view tests](../crates/crfty-desktop/src/remote/tests.rs) |
 
 The [testing strategy](TESTING.md) owns commands and broader suite coverage. Passing those suites does not establish the pending lifecycle fixes or installed alpha acceptance.

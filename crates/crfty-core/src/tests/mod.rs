@@ -6,6 +6,7 @@ mod journal;
 mod media_records;
 mod output_ledger;
 mod output_recovery;
+mod queue_actions;
 mod queue_add;
 mod queue_admin;
 mod queue_order;

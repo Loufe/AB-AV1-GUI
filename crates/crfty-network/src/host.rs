@@ -17,16 +17,13 @@ use std::{
 
 use crfty_core::{
     AnalysisSnapshot, DurableState, EphemeralDelta, QueueCommand, QueueItemId, QueueItemState,
-    Reply, RunId, SessionCommand, SessionState, Telemetry, ToolAvailability, ToolVerification,
-    fold,
+    Reply, RunId, SessionCommand, SessionState, Telemetry, ToolAvailability, fold,
 };
 use crfty_engine::{coordinator::EngineConnection, driver::DriverEvent};
 
 use crate::{
-    projection::{active_rows, queue_row},
-    wire::{
-        Health, PAGE_SIZE, QueueEdit, QueueView, Request, Response, ServerSettings, Session, Tools,
-    },
+    projection::queue_view,
+    wire::{Health, QueueEdit, QueueView, Request, Response, ServerSettings},
 };
 
 const PENDING_REQUEST_CAPACITY: usize = 16;
@@ -294,9 +291,9 @@ fn serve(
 struct ReadModel {
     analysis: AnalysisSnapshot,
     durable: DurableState,
-    session: Session,
+    session: SessionState,
     health: Health,
-    tools: Tools,
+    tools: ToolAvailability,
     telemetry: BTreeMap<RunId, Telemetry>,
     subscribe: bool,
 }
@@ -306,9 +303,9 @@ impl Default for ReadModel {
         Self {
             durable: DurableState::default(),
             analysis: AnalysisSnapshot::default(),
-            session: Session::Idle,
+            session: SessionState::Idle,
             health: Health::Starting,
-            tools: Tools::Missing,
+            tools: ToolAvailability::default(),
             telemetry: BTreeMap::new(),
             subscribe: false,
         }
@@ -325,8 +322,8 @@ impl ReadModel {
             DriverEvent::ViewSnapshot(snapshot) => {
                 self.durable = snapshot.app.durable;
                 self.analysis = snapshot.analysis;
-                self.session = session(&snapshot.session);
-                self.tools = tools(&snapshot.tools);
+                self.session = snapshot.session;
+                self.tools = snapshot.tools;
                 self.telemetry = snapshot.telemetry;
                 self.health = if snapshot.degraded.is_some() {
                     Health::Degraded
@@ -339,10 +336,10 @@ impl ReadModel {
                 crfty_core::fold_analysis(&mut self.analysis, &delta)
             }
             DriverEvent::Ephemeral(EphemeralDelta::SessionChanged(next)) => {
-                self.session = session(&next);
+                self.session = next;
             }
             DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(next)) => {
-                self.tools = tools(&next);
+                self.tools = next;
             }
             DriverEvent::Ephemeral(EphemeralDelta::Telemetry(update)) => {
                 self.telemetry.insert(update.run_id, update);
@@ -476,30 +473,14 @@ impl ReadModel {
     }
 
     fn page(&self, offset: u64) -> QueueView {
-        let queue = &self.durable.queue;
-        let total = queue.len() as u64;
-        let last_offset = total.saturating_sub(1) / PAGE_SIZE * PAGE_SIZE;
-        let offset = offset.min(last_offset);
-        let rows = queue
-            .iter()
-            .skip(offset as usize)
-            .take(PAGE_SIZE as usize)
-            .map(queue_row)
-            .collect();
-        QueueView {
+        queue_view(
+            &self.durable,
+            &self.session,
+            &self.tools,
+            &self.telemetry,
+            self.health,
             offset,
-            total,
-            pending: queue
-                .iter()
-                .filter(|item| item.state == QueueItemState::Queued)
-                .count() as u64,
-            rows,
-            active: active_rows(&self.durable, &self.telemetry).collect(),
-            health: self.health,
-            session: self.session,
-            tools: self.tools,
-            add: None,
-        }
+        )
     }
 }
 
@@ -511,26 +492,6 @@ fn command_result(reply: Result<Reply, crfty_engine::driver::SubmitError>) -> Re
             tracing::warn!("Could not confirm server command outcome");
             Response::Unknown
         }
-    }
-}
-
-fn session(value: &SessionState) -> Session {
-    match value {
-        SessionState::Idle => Session::Idle,
-        SessionState::Running => Session::Running,
-        SessionState::StopAfterCurrent => Session::Draining,
-        SessionState::ForceStopping => Session::Stopping,
-    }
-}
-
-fn tools(value: &ToolAvailability) -> Tools {
-    match value {
-        ToolAvailability::Missing { .. } => Tools::Missing,
-        ToolAvailability::Located { verification, .. } => match verification {
-            ToolVerification::Pending => Tools::Pending,
-            ToolVerification::Failed(_) => Tools::Failed,
-            ToolVerification::Verified { .. } => Tools::Verified,
-        },
     }
 }
 
@@ -550,7 +511,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::wire::{Activity, Status};
+    use crate::wire::{Activity, PAGE_SIZE, Session, Status, Tools};
 
     #[test]
     fn projection_bounds_pages_and_drops_paths_and_engine_diagnostics()
@@ -656,6 +617,14 @@ mod tests {
         assert_eq!(b.row.name, "clip-2.mkv");
         assert_eq!(b.progress.phase, JobPhase::Finalizing);
         assert_eq!(b.slot, Some(ExecutionSlotId(1)));
+        assert_eq!(
+            page.actions.start,
+            Err(crfty_core::StartBlocker::SessionActive)
+        );
+        assert!(page.actions.stop_after_current && !page.actions.clear);
+        assert!(a.row.actions.cancel && !a.row.actions.remove);
+        let pending = page.rows.first().ok_or("missing pending row")?;
+        assert!(pending.actions.reorder && pending.actions.remove && !pending.actions.edit);
 
         let json = serde_json::to_string(&Response::View(page))?;
         assert!(!json.contains("private-directory"));

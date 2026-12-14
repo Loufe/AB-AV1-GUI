@@ -88,17 +88,14 @@ fn authenticate_and_bound_requests_before_dispatch() -> TestResult {
 }
 
 fn committed_view() -> wire::Response {
-    wire::Response::View(wire::QueueView {
-        offset: 0,
-        total: 1,
-        pending: 0,
-        rows: Vec::new(),
-        active: Vec::new(),
-        health: wire::Health::Ready,
-        session: wire::Session::Running,
-        tools: wire::Tools::Verified,
-        add: None,
-    })
+    wire::Response::View(crate::projection::queue_view(
+        &crfty_core::DurableState::default(),
+        &crfty_core::SessionState::Running,
+        &crfty_core::ToolAvailability::default(),
+        &std::collections::BTreeMap::new(),
+        wire::Health::Ready,
+        0,
+    ))
 }
 
 #[test]
