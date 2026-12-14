@@ -38,7 +38,14 @@ impl std::error::Error for ConfigError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LoadedConfig {
     pub settings: Settings,
-    pub quarantined: Option<PathBuf>,
+    pub quarantined: Option<Quarantine>,
+}
+
+/// An unreadable settings file moved aside so defaults could take its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Quarantine {
+    pub path: PathBuf,
+    pub reason: String,
 }
 
 pub(crate) struct ConfigStore {
@@ -74,9 +81,9 @@ impl ConfigStore {
                 settings,
                 quarantined: None,
             }),
-            Err(_reason) => {
-                let quarantined = invalid_path(&self.path)?;
-                fs::rename(&self.path, &quarantined).map_err(|error| {
+            Err(reason) => {
+                let path = invalid_path(&self.path)?;
+                fs::rename(&self.path, &path).map_err(|error| {
                     ConfigError::new("failed to quarantine invalid config", error)
                 })?;
                 sync_parent(&self.path).map_err(|error| {
@@ -84,7 +91,7 @@ impl ConfigStore {
                 })?;
                 Ok(LoadedConfig {
                     settings: Settings::default(),
-                    quarantined: Some(quarantined),
+                    quarantined: Some(Quarantine { path, reason }),
                 })
             }
         }
@@ -181,11 +188,13 @@ mod tests {
         fs::write(&path, br#"{"unknown":true}"#).expect("invalid config fixture");
         let loaded = ConfigStore::new(&path).load().expect("quarantine config");
         assert_eq!(loaded.settings, Settings::default());
-        let quarantined = loaded.quarantined.expect("quarantined path");
+        let quarantined = loaded.quarantined.expect("quarantined config");
         assert!(!path.exists());
-        assert!(quarantined.exists());
+        assert!(quarantined.path.exists());
+        assert!(quarantined.reason.contains("unknown field"));
         assert!(
             quarantined
+                .path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("config.json.invalid-"))
