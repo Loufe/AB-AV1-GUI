@@ -5,10 +5,10 @@ use crfty_core::{
 };
 
 use super::{
-    DATABASE_FILE, Database, HORIZON, MAX_PAGE, StoreError, Value, horizon, mapping, number,
-    read_estimation_snapshot, select_sql, unpack_rows,
+    DATABASE_FILE, Database, HORIZON, MAX_PAGE, StoreError, Value, horizon, number,
+    read_estimation_snapshot, records,
 };
-use crate::history_store::{HistoryStore, Result as StoreResult, store::decode_children};
+use crate::history_store::{HistoryStore, Result as StoreResult};
 
 const RECENT_SELECTION: &str = "seq>? AND seq<=? ORDER BY seq DESC LIMIT ?";
 
@@ -53,39 +53,13 @@ fn read_page(path: &Path, after: Option<Cursor>, limit: usize) -> StoreResult<Pa
             Cursor { preceding, through }
         }
     };
-    let columns: Vec<_> = mapping::columns(false).into_keys().collect();
-    let rows = database.query(
-        &select_sql(&columns, RECENT_SELECTION),
-        &cursor.parameters(limit)?,
-    )?;
-    let mut page = Page {
-        observations: Vec::new(),
-        next: None,
-    };
-    if let Some(last) = rows.last() {
-        let Some(Value::Blob(seq)) = last.first() else {
-            return Err(StoreError("invalid History estimation sequence".to_owned()));
-        };
-        let through = number::read_unsigned(seq)?.saturating_sub(1);
-        page.next = (through > cursor.preceding).then_some(Cursor { through, ..cursor });
-        let child_columns: Vec<_> = mapping::columns(true).into_keys().collect();
-        let child_rows = database.query(
-            &children_sql(&child_columns),
-            &range_parameters(through, cursor.through),
-        )?;
-        let children = decode_children(child_rows, &child_columns)?;
-        page.observations = unpack_rows(rows, &columns, children)?;
-    }
+    let observations = records::read(database, RECENT_SELECTION, &cursor.parameters(limit)?)?;
+    let next = observations.last().and_then(|(sequence, _)| {
+        let through = sequence.saturating_sub(1);
+        (through > cursor.preceding).then_some(Cursor { through, ..cursor })
+    });
     transaction.commit()?;
-    Ok(page)
-}
-
-fn children_sql(columns: &[String]) -> String {
-    format!(
-        "SELECT owner,list,ordinal,{} FROM history_children
-         WHERE owner>? AND owner<=? ORDER BY owner,list,ordinal",
-        columns.join(",")
-    )
+    Ok(Page { observations, next })
 }
 
 fn range_parameters(preceding: u64, through: u64) -> [Value; 2] {
@@ -207,7 +181,6 @@ fn pages_keep_raw_facts_and_continue_across_writes_and_scrubs() -> Result<(), Bo
 fn evidence_query_uses_the_sequence_range_index() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let store = HistoryStore::open(directory.path())?;
-    let columns: Vec<_> = mapping::columns(false).into_keys().collect();
     let cursor = Cursor {
         preceding: u64::MAX - HORIZON,
         through: u64::MAX,
@@ -217,31 +190,27 @@ fn evidence_query_uses_the_sequence_range_index() -> Result<(), Box<dyn Error>> 
         parameters.get(1),
         Some(&Value::Blob(number::unsigned(u64::MAX)))
     );
-    let child_columns: Vec<_> = mapping::columns(true).into_keys().collect();
     let child_parameters = range_parameters(cursor.preceding, cursor.through);
     for (sql, parameters, search, bounds) in [
         (
-            select_sql(&columns, RECENT_SELECTION),
+            records::select_sql(RECENT_SELECTION),
             parameters.as_slice(),
             "SEARCH observations USING INDEX",
             "seq>? AND seq<?",
         ),
         (
-            children_sql(&child_columns),
+            records::children_sql(child_parameters.len()),
             child_parameters.as_slice(),
             "SEARCH history_children USING INDEX",
-            "owner>? AND owner<?",
+            "owner=?",
         ),
     ] {
-        let rows = store
-            .database
-            .query(&format!("EXPLAIN QUERY PLAN {sql}"), parameters)?;
-        let [row] = rows.as_slice() else {
-            return Err(format!("expected one indexed range search, got {rows:?}").into());
-        };
-        let Some(Value::Text(plan)) = row.last() else {
-            return Err("missing SQLite query plan".into());
-        };
+        let plan: String =
+            store
+                .database
+                .one(&format!("EXPLAIN QUERY PLAN {sql}"), parameters, |row| {
+                    Ok(row.get("detail")?)
+                })?;
         assert!(plan.contains(search), "{plan}");
         assert!(plan.contains(bounds), "{plan}");
     }

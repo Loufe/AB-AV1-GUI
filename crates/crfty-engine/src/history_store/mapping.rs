@@ -1,10 +1,11 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
+use rusqlite::types::Value;
 use serde_json::{Map, Value as Json};
 
 use crfty_core::Observation;
 
-use super::{Result, StoreError, database::Value, number};
+use super::{Result, StoreError, number};
 
 pub(super) type Facts = BTreeMap<String, Value>;
 pub(super) type Children = BTreeMap<String, Vec<Facts>>;
