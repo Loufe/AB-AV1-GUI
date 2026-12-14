@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::PathBuf,
     time::Instant,
 };
@@ -45,7 +45,7 @@ impl QueueItemId {
     pub(crate) fn next_after(high_water: u64) -> Result<Self, &'static str> {
         high_water
             .checked_add(1)
-            .filter(|id| *id <= DurableState::MAX_RUNTIME_ID)
+            .filter(|id| *id <= DurableState::MAX_QUEUE_AND_RUNTIME_ID)
             .map(Self)
             .ok_or("queue item id space is exhausted")
     }
@@ -545,20 +545,20 @@ impl DurableState {
         }))
     }
 
-    // The persisted runtime ID range is part of journal replay validation.
-    pub(crate) const MAX_RUNTIME_ID: u64 = (1_u64 << 53) - 1;
+    // Journal replay enforces this bound for queue item, claim, and run IDs.
+    pub(crate) const MAX_QUEUE_AND_RUNTIME_ID: u64 = (1_u64 << 53) - 1;
 
     pub(crate) fn next_runtime_ids(&self) -> Result<(ClaimId, RunId), &'static str> {
         let run = self
             .runtime_id_high_water
             .checked_add(2)
-            .filter(|id| *id <= Self::MAX_RUNTIME_ID)
+            .filter(|id| *id <= Self::MAX_QUEUE_AND_RUNTIME_ID)
             .ok_or("runtime id space is exhausted")?;
         Ok((ClaimId(run - 1), RunId(run)))
     }
 
     pub(crate) fn validate_runtime_ids(&self) -> Result<(), &'static str> {
-        if self.queue_item_id_high_water > Self::MAX_RUNTIME_ID
+        if self.queue_item_id_high_water > Self::MAX_QUEUE_AND_RUNTIME_ID
             || self
                 .queue
                 .iter()
@@ -596,7 +596,7 @@ impl DurableState {
             .records
             .values()
             .filter_map(|record| record.verdict.as_ref().map(|verdict| verdict.source_run.0));
-        if mark > Self::MAX_RUNTIME_ID
+        if mark > Self::MAX_QUEUE_AND_RUNTIME_ID
             || !mark.is_multiple_of(2)
             || queued
                 .chain(runs)
@@ -1074,24 +1074,26 @@ pub(crate) fn validate_pending_order(
     queue: &[QueueItem],
     pending_order: &[QueueItemId],
 ) -> Result<(), &'static str> {
-    let submitted = pending_order.iter().copied().collect::<BTreeSet<_>>();
+    let submitted = pending_order.iter().copied().collect::<HashSet<_>>();
     if submitted.len() != pending_order.len() {
         return Err("pending order contains duplicate item ids");
     }
 
+    let mut queued_by_id = HashMap::with_capacity(queue.len());
+    let mut pending_count = 0;
+    for item in queue {
+        let queued = matches!(item.state, QueueItemState::Queued);
+        queued_by_id.insert(item.id, queued);
+        pending_count += usize::from(queued);
+    }
     for item_id in pending_order {
-        let Some(item) = queue.iter().find(|item| item.id == *item_id) else {
-            return Err("pending order contains an unknown item");
-        };
-        if !matches!(item.state, QueueItemState::Queued) {
-            return Err("pending order contains a non-pending item");
+        match queued_by_id.get(item_id) {
+            Some(true) => {}
+            Some(false) => return Err("pending order contains a non-pending item"),
+            None => return Err("pending order contains an unknown item"),
         }
     }
 
-    let pending_count = queue
-        .iter()
-        .filter(|item| matches!(item.state, QueueItemState::Queued))
-        .count();
     if pending_order.len() != pending_count {
         return Err("pending order omits a queued item");
     }
@@ -1101,20 +1103,26 @@ pub(crate) fn validate_pending_order(
 
 fn reorder_pending(queue: &mut Vec<QueueItem>, pending_order: &[QueueItemId]) {
     let mut frozen = Vec::with_capacity(queue.len());
-    let mut pending = Vec::new();
+    let mut pending = Vec::with_capacity(pending_order.len());
+    let mut positions = HashMap::with_capacity(pending_order.len());
     for item in std::mem::take(queue) {
         if matches!(item.state, QueueItemState::Queued) {
-            pending.push(item);
+            positions.insert(item.id, pending.len());
+            pending.push(Some(item));
         } else {
             frozen.push(item);
         }
     }
 
     for item_id in pending_order {
-        if let Some(source) = pending.iter().position(|item| item.id == *item_id) {
-            frozen.push(pending.remove(source));
+        if let Some(item) = positions
+            .get(item_id)
+            .and_then(|position| pending.get_mut(*position))
+            .and_then(Option::take)
+        {
+            frozen.push(item);
         }
     }
-    frozen.append(&mut pending);
+    frozen.extend(pending.into_iter().flatten());
     *queue = frozen;
 }

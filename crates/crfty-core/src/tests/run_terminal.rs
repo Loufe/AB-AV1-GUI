@@ -381,16 +381,6 @@ fn failed_terminal_invariants_check_conflict_state_and_diagnostic_bound() {
     // Other failure kinds carry no output requirement.
     let plain_failure = ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture"));
     assert!(validate_terminal_evidence(run, None, &plain_failure).is_ok());
-
-    // Replay-side bound enforcement: transparent deserialization can produce
-    // an oversized tail, which the terminal validation must reject.
-    let oversized = format!("\"{}\"", "a".repeat(crate::DIAGNOSTIC_TAIL_MAX_BYTES + 1));
-    let tail: crate::DiagnosticTail =
-        serde_json::from_str(&oversized).expect("transparent deserialization succeeds");
-    let unbounded = ItemOutcome::Failed(
-        FailureFacts::new(FailureKind::Internal, "fixture").with_diagnostic(tail),
-    );
-    assert!(validate_terminal_evidence(run, None, &unbounded).is_err());
 }
 
 #[test]

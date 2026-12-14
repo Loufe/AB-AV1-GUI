@@ -710,7 +710,7 @@ mod tests {
             row(1, AnalysisFileScan::Discovered),
             row(2, AnalysisFileScan::Discovered),
         ]);
-        state.durable.queue_item_id_high_water = crate::DurableState::MAX_RUNTIME_ID - 1;
+        state.durable.queue_item_id_high_water = crate::DurableState::MAX_QUEUE_AND_RUNTIME_ID - 1;
         let before = state.durable.clone();
         let rejection = enqueue_rejected(
             &mut state,
@@ -736,7 +736,7 @@ mod tests {
             return Err("expected an added item".into());
         };
         let snapshot = encode_snapshot("test", UnixMillis(0), JournalSequence(0), &state.durable)?;
-        for id in [0, 1, 3, crate::DurableState::MAX_RUNTIME_ID + 1] {
+        for id in [0, 1, 3, crate::DurableState::MAX_QUEUE_AND_RUNTIME_ID + 1] {
             let mut item = items.first().ok_or("expected an added item")?.clone();
             item.id = QueueItemId(id);
             let mut bytes = snapshot.clone();

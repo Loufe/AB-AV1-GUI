@@ -2,9 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AnalysisAttempt, DecodeMode, QualityMetric, SourceAssessment};
 
-/// Durable byte bound for diagnostic tails. Enforced by the only constructor
-/// and re-enforced during journal replay validation, so a hand-edited journal
-/// cannot smuggle an unbounded blob into durable state.
+/// Durable byte bound for diagnostic tails, enforced at construction and deserialization.
 pub const DIAGNOSTIC_TAIL_MAX_BYTES: usize = 4096;
 
 /// Bounded diagnostic text journaled with a failure — typically the tail of a
@@ -14,7 +12,7 @@ pub const DIAGNOSTIC_TAIL_MAX_BYTES: usize = 4096;
 /// Deliberately no `Display` impl: the tail is payload for inspection surfaces,
 /// not prose to be interpolated into messages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "String")]
 pub struct DiagnosticTail(String);
 
 impl DiagnosticTail {
@@ -41,14 +39,16 @@ impl DiagnosticTail {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
 
-    /// Replay-side re-enforcement of the construction bound: serde's
-    /// transparent deserialization bypasses [`DiagnosticTail::truncated`].
-    pub fn validate(&self) -> Result<(), &'static str> {
-        if self.0.len() > DIAGNOSTIC_TAIL_MAX_BYTES {
+impl TryFrom<String> for DiagnosticTail {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text.len() > DIAGNOSTIC_TAIL_MAX_BYTES {
             return Err("failure diagnostic exceeds the durable byte bound");
         }
-        Ok(())
+        Ok(Self(text))
     }
 }
 
@@ -144,7 +144,6 @@ impl FailureFacts {
     }
 
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
-        self.diagnostic.validate()?;
         self.kind
             .validate_search(self.unqualified_search.as_deref())
     }
@@ -165,7 +164,6 @@ mod tests {
         let text = "a".repeat(DIAGNOSTIC_TAIL_MAX_BYTES + 10);
         let tail = DiagnosticTail::truncated(&text);
         assert_eq!(tail.as_str().len(), DIAGNOSTIC_TAIL_MAX_BYTES);
-        assert!(tail.validate().is_ok());
     }
 
     #[test]
@@ -184,11 +182,20 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn replay_validation_rejects_an_oversized_deserialized_tail() {
-        let oversized = format!("\"{}\"", "a".repeat(DIAGNOSTIC_TAIL_MAX_BYTES + 1));
-        let tail: DiagnosticTail =
-            serde_json::from_str(&oversized).expect("transparent deserialization succeeds");
-        assert!(tail.validate().is_err());
+    fn deserialization_preserves_a_tail_at_the_byte_limit() -> Result<(), serde_json::Error> {
+        let text = "é".repeat(DIAGNOSTIC_TAIL_MAX_BYTES / 2);
+        let encoded = serde_json::to_string(&text)?;
+        let tail: DiagnosticTail = serde_json::from_str(&encoded)?;
+        assert_eq!(tail.as_str(), text);
+        assert_eq!(serde_json::to_string(&tail)?, encoded);
+        Ok(())
+    }
+
+    #[test]
+    fn deserialization_rejects_an_oversized_tail() -> Result<(), serde_json::Error> {
+        let text = format!("a{}", "é".repeat(DIAGNOSTIC_TAIL_MAX_BYTES / 2));
+        let encoded = serde_json::to_string(&text)?;
+        assert!(serde_json::from_str::<DiagnosticTail>(&encoded).is_err());
+        Ok(())
     }
 }

@@ -81,8 +81,19 @@ fn whole_pending_order_reorders_atomically_around_the_frozen_prefix() {
 }
 
 #[test]
+fn whole_pending_order_preserves_frozen_items_in_queue_order() {
+    let mut state = reorder_fixture();
+    state.durable.queue.swap(0, 1);
+    assert_queue_shape(&state, &[2, 1, 3, 4, 5]);
+
+    let applied = apply_ok(&mut state, reorder_pending_command(&[5, 3, 4]));
+    assert_eq!(applied.reply, SuccessReply::Accepted);
+    assert_queue_shape(&state, &[2, 1, 5, 3, 4]);
+}
+
+#[test]
 fn whole_pending_order_rejects_every_non_permutation_without_mutation() {
-    let cases: [(&str, &[u64], &str); 5] = [
+    let cases: [(&str, &[u64], &str); 8] = [
         (
             "duplicate",
             &[3, 3, 5],
@@ -102,6 +113,21 @@ fn whole_pending_order_rejects_every_non_permutation_without_mutation() {
         (
             "finished",
             &[1, 3, 4],
+            "pending order contains a non-pending item",
+        ),
+        (
+            "duplicate takes precedence",
+            &[99, 3, 3],
+            "pending order contains duplicate item ids",
+        ),
+        (
+            "unknown before active",
+            &[99, 2, 3],
+            "pending order contains an unknown item",
+        ),
+        (
+            "active before unknown",
+            &[2, 99, 3],
             "pending order contains a non-pending item",
         ),
     ];

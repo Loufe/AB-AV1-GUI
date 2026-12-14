@@ -20,10 +20,10 @@ use crfty_core::{
     AnalysisIntent, AnalysisProfile, AnalysisResult, AppState, ClaimId, Command, Crf, DurableDelta,
     EphemeralDelta, ExecutionSettings, LocatedTool, LocatedTools, MediaTool, Operation,
     OutputDelta, OutputTarget, OverwriteDecision, ProbeFailure, QualityScore, QueueAddRequest,
-    QueueCommand, QueueItemId, QueueItemState, Replacement, RunId, SearchMeasurement,
-    SessionCommand, SessionState, Settings, SettingsCommand, SuccessReply, ToolAvailability,
-    ToolCapability, ToolLocationFailure, ToolPathSettings, ToolRevisions, ToolSource,
-    ToolVerification, ToolsCommand, UnixMillis, WorkerCommand, apply,
+    QueueCommand, QueueItemId, QueueItemState, Replacement, ResourceFacts, RunId,
+    SearchMeasurement, SessionCommand, SessionState, Settings, SettingsCommand, SuccessReply,
+    ToolAvailability, ToolCapability, ToolLocationFailure, ToolPathSettings, ToolRevisions,
+    ToolSource, ToolVerification, ToolsCommand, UnixMillis, WorkerCommand, apply_with_resources,
 };
 
 fn add_one(input: PathBuf) -> Vec<QueueAddRequest> {
@@ -354,7 +354,7 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
             staging_identity,
         })),
     ] {
-        let Ok(applied) = apply(&mut state, command) else {
+        let Ok(applied) = apply_with_resources(&mut state, command, &ResourceFacts::new()) else {
             panic!("fixture command was rejected");
         };
         durable.extend(applied.durable);

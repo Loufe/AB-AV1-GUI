@@ -1528,10 +1528,10 @@ mod tests {
     use crfty_core::{
         AnalysisDelta, AnalysisIntent, AnalysisSnapshot, ClaimId, Command, ConfigDelta,
         DurableDelta, Effect, EphemeralDelta, ItemOutcome, JobPhase, JobProgress, Operation,
-        OutputTarget, OverwriteDecision, QueueAddRequest, QueueCommand, QueueItemId, RunId,
-        SessionCommand, SessionFinish, SessionState, Settings, SettingsCommand, SuccessReply,
-        SystemCommand, Telemetry, ToolAvailability, ToolRevisions, UnixMillis, WorkerCommand,
-        apply,
+        OutputTarget, OverwriteDecision, QueueAddRequest, QueueCommand, QueueItemId, ResourceFacts,
+        RunId, SessionCommand, SessionFinish, SessionState, Settings, SettingsCommand,
+        SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolRevisions, UnixMillis,
+        WorkerCommand, apply_with_resources,
     };
 
     #[test]
@@ -1970,7 +1970,9 @@ mod tests {
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn standing_analysis_publishes_after_durable_facts_from_the_same_command() {
         let mut state = AppState::default();
-        let Ok(mut applied) = apply(&mut state, add_command("video.mkv")) else {
+        let Ok(mut applied) =
+            apply_with_resources(&mut state, add_command("video.mkv"), &ResourceFacts::new())
+        else {
             panic!("queue fixture rejected");
         };
         applied
@@ -2046,7 +2048,7 @@ mod tests {
                 observation: None,
             }),
         ] {
-            assert!(apply(&mut state, command).is_ok());
+            assert!(apply_with_resources(&mut state, command, &ResourceFacts::new()).is_ok());
         }
 
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
@@ -2353,7 +2355,12 @@ mod tests {
                 }),
             },
         ] {
-            apply(&mut state, Command::Analysis(command)).map_err(|rejection| rejection.reason)?;
+            apply_with_resources(
+                &mut state,
+                Command::Analysis(command),
+                &ResourceFacts::new(),
+            )
+            .map_err(|rejection| rejection.reason)?;
         }
         Ok(state)
     }
@@ -2368,11 +2375,12 @@ mod tests {
         changed.hardware_decode = false;
         changed.tools.ffmpeg = Some(directory.path().join("fixture-ffmpeg"));
         let mut provisional = state.clone();
-        let applied = apply(
+        let applied = apply_with_resources(
             &mut provisional,
             Command::Settings(SettingsCommand::Set {
                 settings: changed.clone(),
             }),
+            &ResourceFacts::new(),
         )
         .map_err(|rejection| rejection.reason)?;
         assert_ne!(provisional.analysis, before.analysis);
@@ -2752,7 +2760,11 @@ mod tests {
     }
 
     fn add_item(state: &mut AppState, id: u64) -> Vec<DurableDelta> {
-        let Ok(applied) = apply(state, add_command(&format!("video-{id}.mkv"))) else {
+        let Ok(applied) = apply_with_resources(
+            state,
+            add_command(&format!("video-{id}.mkv")),
+            &ResourceFacts::new(),
+        ) else {
             panic!("queue fixture rejected");
         };
         assert_eq!(
@@ -2921,11 +2933,12 @@ mod tests {
             text: "native".to_owned(),
             lossy: false,
         };
-        apply(
+        apply_with_resources(
             &mut state,
             Command::Analysis(AnalysisCommand::Begin {
                 roots: vec![root_display.clone()],
             }),
+            &ResourceFacts::new(),
         )
         .map_err(|rejection| rejection.reason)?;
         let mut registry = crate::sync::lock(&registry);
@@ -2947,7 +2960,7 @@ mod tests {
             )
             .map_err(|()| "row ID exhausted")?;
         drop(registry);
-        apply(
+        apply_with_resources(
             &mut state,
             Command::Analysis(AnalysisCommand::DiscoverEntries {
                 generation,
@@ -2958,13 +2971,14 @@ mod tests {
                     display_path: root_display,
                 }],
             }),
+            &ResourceFacts::new(),
         )
         .map_err(|rejection| rejection.reason)?;
         let display = AnalysisDisplayText {
             text: "display only".to_owned(),
             lossy: false,
         };
-        apply(
+        apply_with_resources(
             &mut state,
             Command::Analysis(AnalysisCommand::DiscoverEntries {
                 generation,
@@ -2978,10 +2992,12 @@ mod tests {
                     display_path: display,
                 }],
             }),
+            &ResourceFacts::new(),
         )
         .map_err(|rejection| rejection.reason)?;
         let command = command.into_core(&state)?;
-        let applied = apply(&mut state, command).map_err(|rejection| rejection.reason)?;
+        let applied = apply_with_resources(&mut state, command, &ResourceFacts::new())
+            .map_err(|rejection| rejection.reason)?;
         assert_eq!(
             applied.reply,
             SuccessReply::AnalysisQueued(AnalysisQueueSummary {
