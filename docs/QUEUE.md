@@ -75,7 +75,7 @@ Add, remove, unpatched retry, and reorder remain available during a session with
 
 ## Action eligibility
 
-Core's `queue_actions`, `item_actions` and `selection_actions` decide which queue commands a view offers. Each verdict matches the reducer's acceptance rule for its command. Core tests compare them with the reducer in every session state, and the reducer still validates every submission. Local buttons, menus, keyboard shortcuts, dragging and the edit dialog read these verdicts. The server computes them from its whole queue and ships them with each queue page and row. A controller therefore enables the same actions without reading other pages. Connection readiness, an outstanding request or an open dialog can still disable an action, but never enable one.
+Core's `queue_actions`, `item_actions` and `selection_actions` decide which queue commands a view offers. The reducer gates each command on the same rule its verdict reads, and it still validates every submission. Local buttons, menus, keyboard shortcuts, dragging and the edit dialog read these verdicts. The server computes them from its whole queue and ships them with each queue page and row. A controller therefore enables the same actions without reading other pages. Connection readiness, an outstanding request or an open dialog can still disable an action, but never enable one.
 
 | Action | Offered when |
 |---|---|

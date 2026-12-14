@@ -1,7 +1,7 @@
 //! Which queue commands the reducer accepts in the current state, decided
 //! once so local buttons, menus, shortcuts and the remote controller enable
-//! the same actions. Each verdict mirrors the reducer's acceptance rule for
-//! its command; the reducer still validates every submission.
+//! the same actions. The reducer gates each command on the predicates here,
+//! so a verdict and an acceptance read one rule.
 
 use serde::{Deserialize, Serialize};
 
@@ -50,10 +50,79 @@ pub struct ItemActions {
     pub cancel: bool,
 }
 
+/// Why the reducer rejects Start, in the order it checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartRejection {
+    SessionActive,
+    Settling,
+    ToolsMissing,
+}
+
+impl From<StartRejection> for StartBlocker {
+    fn from(rejection: StartRejection) -> Self {
+        match rejection {
+            StartRejection::SessionActive => Self::SessionActive,
+            StartRejection::Settling => Self::Settling,
+            StartRejection::ToolsMissing => Self::ToolsMissing,
+        }
+    }
+}
+
+/// `active` is whether any item holds a run.
+pub(crate) const fn start_rejection(
+    session: &SessionState,
+    active: bool,
+    tools: &ToolAvailability,
+) -> Option<StartRejection> {
+    if !matches!(session, SessionState::Idle) {
+        Some(StartRejection::SessionActive)
+    } else if active {
+        Some(StartRejection::Settling)
+    } else if tools.blocks_media_work() {
+        Some(StartRejection::ToolsMissing)
+    } else {
+        None
+    }
+}
+
+pub(crate) const fn stops_after_current(session: &SessionState) -> bool {
+    matches!(session, SessionState::Running)
+}
+
+pub(crate) const fn force_stops(session: &SessionState) -> bool {
+    matches!(
+        session,
+        SessionState::Running | SessionState::StopAfterCurrent
+    )
+}
+
+/// Edits, edited retries and Clear rewrite pending work, so they wait for a
+/// session that is not claiming it.
+pub(crate) const fn rewrites_pending_work(session: &SessionState) -> bool {
+    matches!(session, SessionState::Idle)
+}
+
+/// Pending items can be edited and reordered.
+pub(crate) const fn is_pending(state: &QueueItemState) -> bool {
+    matches!(state, QueueItemState::Queued)
+}
+
+pub(crate) const fn is_retryable(state: &QueueItemState) -> bool {
+    matches!(state, QueueItemState::Finished(_))
+}
+
+pub(crate) const fn is_removable(state: &QueueItemState) -> bool {
+    is_pending(state) || is_retryable(state)
+}
+
 /// `ClearCompleted` keeps failed and incomplete work visible until it is
 /// addressed.
-pub(crate) const fn cleared_as_completed(outcome: &ItemOutcome) -> bool {
-    !matches!(outcome, ItemOutcome::Failed(_) | ItemOutcome::Incomplete)
+pub(crate) const fn clears_as_completed(state: &QueueItemState) -> bool {
+    matches!(
+        state,
+        QueueItemState::Finished(outcome)
+            if !matches!(outcome, ItemOutcome::Failed(_) | ItemOutcome::Incomplete)
+    )
 }
 
 #[must_use]
@@ -62,36 +131,23 @@ pub fn queue_actions(
     session: &SessionState,
     tools: &ToolAvailability,
 ) -> QueueActions {
-    let idle = *session == SessionState::Idle;
     let (mut pending, mut active, mut completed) = (false, false, false);
     for item in &durable.queue {
-        match &item.state {
-            QueueItemState::Queued => pending = true,
-            QueueItemState::Finished(outcome) => completed |= cleared_as_completed(outcome),
-            QueueItemState::Reserved { .. }
-            | QueueItemState::Claimed { .. }
-            | QueueItemState::Running { .. } => active = true,
-        }
+        pending |= is_pending(&item.state);
+        active |= item.state.active_run_id().is_some();
+        completed |= clears_as_completed(&item.state);
     }
-    let start = if !idle {
-        Err(StartBlocker::SessionActive)
-    } else if !pending {
-        Err(StartBlocker::NothingPending)
-    } else if active {
-        Err(StartBlocker::Settling)
-    } else if matches!(tools, ToolAvailability::Missing { .. }) {
-        Err(StartBlocker::ToolsMissing)
-    } else {
-        Ok(())
+    let start = match start_rejection(session, active, tools) {
+        Some(StartRejection::SessionActive) => Err(StartBlocker::SessionActive),
+        _ if !pending => Err(StartBlocker::NothingPending),
+        Some(rejection) => Err(rejection.into()),
+        None => Ok(()),
     };
     QueueActions {
         start,
-        stop_after_current: *session == SessionState::Running,
-        force_stop: matches!(
-            session,
-            SessionState::Running | SessionState::StopAfterCurrent
-        ),
-        clear: idle && !durable.queue.is_empty(),
+        stop_after_current: stops_after_current(session),
+        force_stop: force_stops(session),
+        clear: rewrites_pending_work(session) && !durable.queue.is_empty(),
         clear_completed: completed,
     }
 }
@@ -102,26 +158,17 @@ pub fn item_actions(
     session: &SessionState,
     item: &QueueItem,
 ) -> ItemActions {
-    let idle = *session == SessionState::Idle;
-    match &item.state {
-        QueueItemState::Queued => ItemActions {
-            remove: true,
-            reorder: true,
-            edit: idle,
-            ..ItemActions::default()
-        },
-        QueueItemState::Finished(_) => ItemActions {
-            remove: true,
-            retry: true,
-            edit_and_retry: idle,
-            ..ItemActions::default()
-        },
-        state => ItemActions {
-            cancel: state
-                .active_run_id()
-                .is_some_and(|run_id| durable.can_cancel_run(session, run_id)),
-            ..ItemActions::default()
-        },
+    let state = &item.state;
+    let rewrites = rewrites_pending_work(session);
+    ItemActions {
+        remove: is_removable(state),
+        reorder: is_pending(state),
+        retry: is_retryable(state),
+        edit: rewrites && is_pending(state),
+        edit_and_retry: rewrites && is_retryable(state),
+        cancel: state
+            .active_run_id()
+            .is_some_and(|run_id| durable.can_cancel_run(session, run_id)),
     }
 }
 

@@ -13,11 +13,12 @@ use crate::{
     DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome, JobSpec, LocatedTools,
     MediaObservation, MediaTool, Operation, OutputDelta, OutputTarget, OverwriteDecision, PathHash,
     PhaseSpan, QueueItem, QueueItemId, QueueItemState, ReservedJob, RunId, ScanFacts,
-    SessionAggregates, SessionState, Settings, SkipReason, StatisticsPayload, Telemetry,
-    ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis, VideoMeta,
-    begin_analysis_generation, cleared_as_completed, compose_execution, decide_freshness,
-    evaluate_enqueue, fold_analysis, fold_config, project_row_status, refresh_analysis_rows,
-    refresh_scope, select_job_action, statistics,
+    SessionAggregates, SessionState, Settings, SkipReason, StartRejection, StatisticsPayload,
+    Telemetry, ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis, VideoMeta,
+    begin_analysis_generation, clears_as_completed, compose_execution, decide_freshness,
+    evaluate_enqueue, fold_analysis, fold_config, force_stops, is_pending, is_removable,
+    is_retryable, project_row_status, refresh_analysis_rows, refresh_scope, rewrites_pending_work,
+    select_job_action, start_rejection, statistics, stops_after_current,
 };
 
 /// Sanity bound for a requester-supplied UTC offset: one day in minutes.
@@ -1060,10 +1061,7 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
                 let Some(item) = find_item(state, *item_id) else {
                     return rejected("queue item does not exist");
                 };
-                if !matches!(
-                    item.state,
-                    QueueItemState::Queued | QueueItemState::Finished(_)
-                ) {
+                if !is_removable(&item.state) {
                     return rejected("active queue item cannot be removed");
                 }
             }
@@ -1085,7 +1083,7 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
                 .durable
                 .queue
                 .iter()
-                .filter(|item| matches!(item.state, QueueItemState::Queued))
+                .filter(|item| is_pending(&item.state))
                 .map(|item| item.id)
                 .collect::<Vec<_>>();
             // Only a valid order can equal the current one, so the fold still
@@ -1098,19 +1096,14 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             }))
         }
         QueueCommand::Clear => {
-            if state.session != SessionState::Idle {
+            if !rewrites_pending_work(&state.session) {
                 return rejected("queue can only be cleared while idle");
             }
             let item_ids = state
                 .durable
                 .queue
                 .iter()
-                .filter(|item| {
-                    matches!(
-                        item.state,
-                        QueueItemState::Queued | QueueItemState::Finished(_)
-                    )
-                })
+                .filter(|item| is_removable(&item.state))
                 .map(|item| item.id)
                 .collect();
             Ok(remove_items(item_ids))
@@ -1120,22 +1113,19 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
                 .durable
                 .queue
                 .iter()
-                .filter(|item| {
-                    matches!(&item.state, QueueItemState::Finished(outcome)
-                        if cleared_as_completed(outcome))
-                })
+                .filter(|item| clears_as_completed(&item.state))
                 .map(|item| item.id)
                 .collect();
             Ok(remove_items(item_ids))
         }
         QueueCommand::Retry { item_id, patch } => {
-            if patch.is_some() && state.session != SessionState::Idle {
+            if patch.is_some() && !rewrites_pending_work(&state.session) {
                 return rejected("queue items can only be edited while idle");
             }
             let Some(item) = find_item(state, item_id) else {
                 return rejected("queue item does not exist");
             };
-            if !matches!(item.state, QueueItemState::Finished(_)) {
+            if !is_retryable(&item.state) {
                 return rejected("only finished items can be retried");
             }
             let (operation, intent, output_target, overwrite) =
@@ -1149,13 +1139,13 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             }))
         }
         QueueCommand::Edit { item_id, patch } => {
-            if state.session != SessionState::Idle {
+            if !rewrites_pending_work(&state.session) {
                 return rejected("queue items can only be edited while idle");
             }
             let Some(item) = find_item(state, item_id) else {
                 return rejected("queue item does not exist");
             };
-            if !matches!(item.state, QueueItemState::Queued) {
+            if !is_pending(&item.state) {
                 return rejected("only queued items can be edited");
             }
             let (operation, intent, output_target, overwrite) = patch.resolve(item)?;
@@ -1272,12 +1262,20 @@ fn tools_transition(state: &AppState, next: ToolAvailability) -> Result<Applied,
 
 fn apply_session(state: &mut AppState, command: SessionCommand) -> Result<Applied, Rejection> {
     match command {
-        SessionCommand::Start if state.session == SessionState::Idle => {
-            if state.durable.has_active_item() {
-                return rejected("an interrupted run must settle before the queue can start");
-            }
-            if let Some(summary) = state.tools.blocking_summary() {
-                return rejected(format!("media tools are unavailable: {summary}"));
+        SessionCommand::Start => {
+            let active = state.durable.has_active_item();
+            match start_rejection(&state.session, active, &state.tools) {
+                Some(StartRejection::SessionActive) => {
+                    return rejected("session is already active");
+                }
+                Some(StartRejection::Settling) => {
+                    return rejected("an interrupted run must settle before the queue can start");
+                }
+                Some(StartRejection::ToolsMissing) => {
+                    let summary = state.tools.blocking_summary().unwrap_or_default();
+                    return rejected(format!("media tools are unavailable: {summary}"));
+                }
+                None => {}
             }
             let mut applied = Applied::accepted();
             applied
@@ -1291,8 +1289,7 @@ fn apply_session(state: &mut AppState, command: SessionCommand) -> Result<Applie
             applied.effects.push(Effect::StartWorker);
             Ok(applied)
         }
-        SessionCommand::Start => rejected("session is already active"),
-        SessionCommand::StopAfterCurrent if state.session == SessionState::Running => {
+        SessionCommand::StopAfterCurrent if stops_after_current(&state.session) => {
             let mut applied = Applied::accepted();
             applied.ephemeral.push(EphemeralDelta::SessionChanged(
                 SessionState::StopAfterCurrent,
@@ -1301,12 +1298,7 @@ fn apply_session(state: &mut AppState, command: SessionCommand) -> Result<Applie
             Ok(applied)
         }
         SessionCommand::StopAfterCurrent => rejected("session is not running"),
-        SessionCommand::ForceStop
-            if matches!(
-                state.session,
-                SessionState::Running | SessionState::StopAfterCurrent
-            ) =>
-        {
+        SessionCommand::ForceStop if force_stops(&state.session) => {
             let mut applied = Applied::accepted();
             applied
                 .ephemeral

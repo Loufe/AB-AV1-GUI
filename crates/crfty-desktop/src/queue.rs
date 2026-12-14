@@ -63,8 +63,8 @@ impl Default for QueueView {
     }
 }
 
-/// Queue facts the status bar and Queue view read every frame, gathered in
-/// one pass because the queue can hold tens of thousands of items.
+/// Queue facts the status bar and Queue view read every frame, gathered
+/// once per frame because the queue can hold tens of thousands of items.
 pub(crate) struct QueueSummary {
     pub(crate) pending: usize,
     failed: usize,

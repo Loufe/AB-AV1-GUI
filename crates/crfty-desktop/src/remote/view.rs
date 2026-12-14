@@ -1,4 +1,4 @@
-use crfty_core::{Operation, selection_actions};
+use crfty_core::Operation;
 use crfty_network::wire::{
     AddStatus, Health, PAGE_SIZE, QueueEdit, Request, Session, Status, Tools,
 };
@@ -384,7 +384,7 @@ fn queue_edit(
     }
     let id = workspace.queue.selection.cursor()?;
     let row = view.rows.iter().find(|row| row.id == id)?;
-    let actions = selection_actions([row.actions]);
+    let actions = row.actions;
     let focused = workspace
         .queue_id
         .is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));

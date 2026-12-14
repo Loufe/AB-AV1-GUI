@@ -95,9 +95,12 @@ pub use policy::{SkipReason, permitted_profiles, verdict_applies};
 pub(crate) use policy::{evaluate_enqueue, select_job_action};
 pub(crate) use projection::statistics;
 pub use projection::{ImportedStatistics, StatisticsPayload};
-pub(crate) use queue_actions::cleared_as_completed;
 pub use queue_actions::{
     ItemActions, QueueActions, StartBlocker, item_actions, queue_actions, selection_actions,
+};
+pub(crate) use queue_actions::{
+    StartRejection, clears_as_completed, force_stops, is_pending, is_removable, is_retryable,
+    rewrites_pending_work, start_rejection, stops_after_current,
 };
 pub use reducer::{
     Applied, Command, Effect, EphemeralDelta, ProjectionCommand, QueueAddRequest, QueueAddSummary,

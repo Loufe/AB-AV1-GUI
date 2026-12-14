@@ -49,8 +49,8 @@ pub(crate) enum Completion {
 }
 
 impl Completion {
-    /// A direct path add reads nothing from a server library, so it has no
-    /// unavailable entries.
+    /// The engine scan logs entries it cannot read without counting them, so
+    /// a direct path add reports no unavailable entries.
     pub(crate) fn queued(summary: crfty_core::QueueAddSummary) -> Self {
         Self::Queued(crfty_network::projection::queue_add_summary(&summary, 0))
     }
