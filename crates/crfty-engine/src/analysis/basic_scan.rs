@@ -2,13 +2,12 @@
 //! files, and the typed failures a probe can report.
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::BTreeSet,
     io,
     path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     thread,
 };
@@ -31,8 +30,6 @@ const MIN_SCAN_WORKERS: usize = 4;
 
 const MAX_SCAN_WORKERS: usize = 8;
 
-const SCAN_QUEUE_MULTIPLIER: usize = 2;
-
 pub(super) struct BasicScanRequest {
     pub(super) selected: Option<BTreeSet<AnalysisRowId>>,
     pub(super) generation: AnalysisGenerationId,
@@ -41,7 +38,6 @@ pub(super) struct BasicScanRequest {
     pub(super) cancellation: CancellationSource,
 }
 
-#[derive(Clone)]
 struct BasicScanTask {
     row_id: AnalysisRowId,
     path: PathBuf,
@@ -73,82 +69,63 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
     let workers = available
         .clamp(MIN_SCAN_WORKERS, MAX_SCAN_WORKERS)
         .min(tasks.len());
-    let capacity = workers.saturating_mul(SCAN_QUEUE_MULTIPLIER).max(1);
-    let (task_tx, task_rx) = mpsc::sync_channel::<BasicScanTask>(capacity);
-    let task_rx = Arc::new(Mutex::new(task_rx));
-    let infrastructure_failed = Arc::new(AtomicBool::new(false));
-    let mut handles = Vec::with_capacity(workers);
-    for index in 0..workers {
-        let receiver = Arc::clone(&task_rx);
-        let worker_commands = commands.clone();
-        let source = request.cancellation.clone();
-        let cancellation = source.token();
-        let ffprobe = request.ffprobe.clone();
-        let failed = Arc::clone(&infrastructure_failed);
-        let generation = request.generation;
-        let spawned = thread::Builder::new()
-            .name(format!("crfty-basic-scan-{index}"))
-            .spawn(move || {
-                let inspector = MediaInspector::new(ffprobe);
-                loop {
-                    if cancellation.is_cancelled() {
-                        return;
-                    }
-                    let task = match lock(&receiver).recv() {
-                        Ok(task) => task,
-                        Err(_) => return,
-                    };
-                    if let Err(detail) = scan_one_file(
-                        &worker_commands,
-                        generation,
-                        &task,
-                        &inspector,
-                        &cancellation,
-                    ) {
-                        if !cancellation.is_cancelled() {
-                            tracing::warn!(
-                                generation = generation.0,
-                                row_id = task.row_id.0,
-                                "Basic Scan worker stopped: {detail}"
-                            );
-                            failed.store(true, Ordering::Release);
-                            source.cancel();
+    let queue = Mutex::new(tasks.into_iter());
+    let infrastructure_failed = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for index in 0..workers {
+            let worker_commands = commands.clone();
+            let source = request.cancellation.clone();
+            let cancellation = source.token();
+            let ffprobe = request.ffprobe.clone();
+            let generation = request.generation;
+            let queue = &queue;
+            let failed = &infrastructure_failed;
+            let spawned = thread::Builder::new()
+                .name(format!("crfty-basic-scan-{index}"))
+                .spawn_scoped(scope, move || {
+                    let inspector = MediaInspector::new(ffprobe);
+                    while !cancellation.is_cancelled() {
+                        let Some(task) = lock(queue).next() else {
+                            return;
+                        };
+                        if let Err(detail) = scan_one_file(
+                            &worker_commands,
+                            generation,
+                            &task,
+                            &inspector,
+                            &cancellation,
+                        ) {
+                            if !cancellation.is_cancelled() {
+                                tracing::warn!(
+                                    generation = generation.0,
+                                    row_id = task.row_id.0,
+                                    "Basic Scan worker stopped: {detail}"
+                                );
+                                failed.store(true, Ordering::Release);
+                                source.cancel();
+                            }
+                            return;
                         }
-                        return;
                     }
+                });
+            match spawned {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    tracing::warn!("failed to start Basic Scan worker: {error}");
+                    infrastructure_failed.store(true, Ordering::Release);
+                    request.cancellation.cancel();
+                    break;
                 }
-            });
-        match spawned {
-            Ok(handle) => handles.push(handle),
-            Err(error) => {
-                tracing::warn!("failed to start Basic Scan worker: {error}");
+            }
+        }
+        for handle in handles {
+            if handle.join().is_err() {
                 infrastructure_failed.store(true, Ordering::Release);
                 request.cancellation.cancel();
-                break;
             }
         }
-    }
-    let mut pending = VecDeque::from(tasks);
-    while let Some(task) = pending.pop_front() {
-        if request.cancellation.token().is_cancelled() {
-            break;
-        }
-        match task_tx.try_send(task) {
-            Ok(()) => {}
-            Err(mpsc::TrySendError::Full(task)) => {
-                pending.push_front(task);
-                thread::yield_now();
-            }
-            Err(mpsc::TrySendError::Disconnected(_)) => break,
-        }
-    }
-    drop(task_tx);
-    for handle in handles {
-        if handle.join().is_err() {
-            infrastructure_failed.store(true, Ordering::Release);
-            request.cancellation.cancel();
-        }
-    }
+    });
     if infrastructure_failed.load(Ordering::Acquire) {
         submit_scan_activity(
             commands,
