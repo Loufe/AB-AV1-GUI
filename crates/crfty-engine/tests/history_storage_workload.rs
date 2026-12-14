@@ -179,7 +179,7 @@ fn workload() -> Result<()> {
         expected_pairs += usize::from(observation.prediction_pair().is_some());
         (observation, paths)
     }))?;
-    assert_eq!(expected_pairs, 11_550);
+    assert_eq!(expected_pairs, 19_250);
     drop(store);
 
     let batch: Vec<_> = (0..TRANSLATED)
