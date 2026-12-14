@@ -45,7 +45,7 @@ Keep remote replacement disabled until this rehearsal passes on the target volum
 
 ## Linux headless acceptance
 
-Run `cargo tree --locked -p crfty-cli --edges normal --prefix none` to inspect the runtime dependency tree. The Rust workflow checks for desktop dependencies on Linux and Windows. On Linux, inspect the built executable with `ldd target/release/crfty-cli`. A minimal host needs the system D-Bus library but can run without a display or session bus.
+Run `cargo tree --locked -p crfty-cli --edges normal,build --prefix none` to inspect the runtime and build dependencies. The Rust workflow checks for desktop dependencies on Linux and Windows. On Linux, inspect the built executable with `ldd target/release/crfty-cli`. A minimal host needs the system D-Bus library but can run without a display or session bus.
 
 The [headless harness](../.github/scripts/accept-headless.sh) runs the extracted `crfty-cli` binary with an empty environment except for an isolated data directory, an empty search path and a controlled search override for the first run. It sends SIGTERM during a blocked search, verifies that its descendant stops, then reopens the queue and converts the remaining synthetic input with real media tools. A final empty run checks repeat startup. The fixture inspects the output, queue and History after shutdown.
 

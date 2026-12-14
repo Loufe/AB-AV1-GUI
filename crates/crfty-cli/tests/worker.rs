@@ -1,4 +1,4 @@
-//! Drive the packaged launch path against a synthetic coordinator and receiver.
+//! Check CLI startup, queue restart and worker exchanges with a synthetic coordinator.
 //! The test server has no library or output publication authority.
 
 use std::{
@@ -123,13 +123,40 @@ fn worker_command(root: &Path) -> Command {
     command
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn empty_queue_reopens_without_a_display_or_media_tools() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let data = directory.path().join("queue data");
+    for _ in 0..2 {
+        let output = Command::new(env!("CARGO_BIN_EXE_crfty-cli"))
+            .arg("--headless")
+            .env_clear()
+            .env("PATH", directory.path())
+            .env("CRFTY_DATA_DIR", &data)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(data.join("history.db").is_file());
+        assert!(!data.join("crfty.sentinel").exists());
+    }
+    Ok(())
+}
+
 #[test]
 fn incompatible_launch_modes_fail_before_opening_scratch_or_logs() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     worker_profile(root, 1, &"ab".repeat(32))?;
     for args in [
-        &["--worker", "home", "--contribute"][..],
+        &[][..],
+        &["--connect", "home"],
+        &["--worker"],
+        &["--serve", "--headless"],
+        &["--worker", "home", "--contribute"],
         &["--connect", "home", "--contribute", "--serve"],
         &["--contribute"],
     ] {

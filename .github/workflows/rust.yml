@@ -44,7 +44,7 @@ jobs:
       - name: Check the command-line dependency tree
         shell: bash
         run: |
-          cargo tree --locked -p crfty-cli --edges normal --prefix none > cli-dependencies.txt
+          cargo tree --locked -p crfty-cli --edges normal,build --prefix none > cli-dependencies.txt
           if grep -E '^(crfty-desktop|eframe|egui|fastframe-ui|winit|rfd) ' cli-dependencies.txt; then
             echo "The command-line binary must build without desktop dependencies."
             exit 1
