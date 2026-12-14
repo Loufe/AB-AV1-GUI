@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
-use super::{
-    add_request, analysis, apply_ok, assert_live_and_replay_agree, destructive, identity,
-    prepared_video, reserve_and_prepare_observed, start_session,
+use crate::test_support::{
+    add_request, apply_ok, artifact_identity, assert_live_and_replay_agree, destructive_identity,
+    prepared_video, reserve_and_prepare_observed, start_session, verified_analysis,
+    verified_execution,
 };
 use crate::{
     AnalysisAttempt, AppState, ArtifactIdentity, ClaimId, Command, DestructiveIdentity,
@@ -62,7 +63,7 @@ fn source_cases(
         (Some(Present(expected.clone())), Matched),
         (
             Some(Present(DestructiveIdentity {
-                file_id: destructive("replacement", expected.size).file_id,
+                file_id: destructive_identity("replacement", expected.size).file_id,
                 ..expected.clone()
             })),
             IdentityDiffers,
@@ -144,7 +145,7 @@ fn record_search(
     assessment: SourceAssessment,
     accepted: bool,
 ) -> Result<(), serde_json::Error> {
-    let result = Box::new(analysis());
+    let result = Box::new(verified_analysis());
     assert_live_and_replay_agree(
         state,
         Command::Worker(WorkerCommand::RecordAnalysis {
@@ -217,7 +218,7 @@ fn source_failure(assessment: SourceAssessment) -> FailureFacts {
 #[test]
 fn search_assessment_controls_analysis_reuse_and_not_worthwhile() -> Result<(), serde_json::Error> {
     let source = prepared_video();
-    let result = analysis();
+    let result = verified_analysis();
     let attempts = vec![AnalysisAttempt {
         target: result.requested_target,
         last_measurement: Some(result.measurement),
@@ -251,7 +252,7 @@ fn search_assessment_controls_analysis_reuse_and_not_worthwhile() -> Result<(), 
                     .records
                     .get(&source.binding.content_key)
                     .is_some_and(|record| {
-                        crate::policy::select_analysis(record, &super::execution()).as_ref()
+                        crate::policy::select_analysis(record, &verified_execution()).as_ref()
                             == matched.then_some(&result)
                     })
             );
@@ -370,7 +371,7 @@ fn assert_retained(
 #[test]
 fn encode_and_remux_conflicts_retain_verified_staging_and_preserve_qualified_search()
 -> Result<(), serde_json::Error> {
-    let artifact = identity("encoded", 7);
+    let artifact = artifact_identity("encoded", 7);
     for (target, input, destination, replacement) in modes() {
         for remux in [false, true] {
             let mut source = prepared_video();
@@ -422,8 +423,8 @@ fn encode_and_remux_conflicts_retain_verified_staging_and_preserve_qualified_sea
                     }));
                     assert!(state.durable.records.get(source_key).is_some_and(|record| {
                         record.verdict.is_none()
-                            && crate::policy::select_analysis(record, &super::execution())
-                                == (!remux).then(analysis)
+                            && crate::policy::select_analysis(record, &verified_execution())
+                                == (!remux).then(verified_analysis)
                     }));
                     assert_unmeasured(&state, source.metadata.size_bytes);
                 }
@@ -468,7 +469,7 @@ fn recovery_rechecks_the_source_until_settlement() -> Result<(), serde_json::Err
     use OutputRecoveryAction::{Append, DeleteOriginal, Promote};
 
     let source = prepared_video();
-    let artifact = identity("encoded", 7);
+    let artifact = artifact_identity("encoded", 7);
     for (target, input, destination, replacement) in modes() {
         let plan = plan(input, destination, replacement, &source);
         let mut ready = active(target, input, &source);

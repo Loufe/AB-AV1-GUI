@@ -1,16 +1,10 @@
-use super::*;
-use crate::{ResourceFacts, ResourceIdentity, apply_with_resources};
-
-pub(super) fn resource(name: &str, inode: Option<u64>) -> ResourceIdentity {
-    ResourceIdentity {
-        parent: FileSystemId::Unix {
-            device: 1,
-            inode: 7,
-        },
-        name: name.into(),
-        object: inode.map(|inode| FileSystemId::Unix { device: 1, inode }),
-    }
-}
+use crate::test_support::{
+    active_state, add_command, add_request, added_without_skips, apply_ok, resource, transaction,
+};
+use crate::{
+    Command, DurableDelta, OutputDelta, OutputState, OutputTransaction, QueueCommand, Replacement,
+    ResourceFacts, RunId, WorkerCommand, apply_with_resources,
+};
 
 fn start(transaction: &OutputTransaction) -> Command {
     Command::Worker(WorkerCommand::Output(OutputDelta::OutputStarted {

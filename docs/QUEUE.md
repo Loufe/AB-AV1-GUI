@@ -123,7 +123,7 @@ A lost connection or expired lease cannot prove that a process exited. Recovery 
 
 | Contract area | Implementation and existing coverage |
 |---|---|
-| Enqueue, administration, and worker transitions | [Core reducer](../crates/crfty-core/src/reducer.rs), [policy](../crates/crfty-core/src/policy.rs), [state and fold](../crates/crfty-core/src/state.rs), and [core decision tests](../crates/crfty-core/src/tests.rs) |
+| Enqueue, administration, and worker transitions | [Core reducer](../crates/crfty-core/src/reducer.rs), [policy](../crates/crfty-core/src/policy.rs), [state and fold](../crates/crfty-core/src/state.rs), and [core decision tests](../crates/crfty-core/src/tests/) |
 | Persist before publication | [Driver](../crates/crfty-engine/src/driver.rs) and [durability contracts](../crates/crfty-engine/tests/durability.rs) |
 | Session sequence and phases | [Session dispatcher](../crates/crfty-engine/src/coordinator/dispatch.rs), [run phases](../crates/crfty-engine/src/coordinator/session.rs), and [adapter process contracts](../crates/crfty-engine/tests/ab_av1_process.rs) |
 | Output and restart | [Output flow](../crates/crfty-engine/src/coordinator/output_flow.rs), [startup recovery](../crates/crfty-engine/src/coordinator/recovery.rs), and [durability contracts](../crates/crfty-engine/tests/durability.rs) |

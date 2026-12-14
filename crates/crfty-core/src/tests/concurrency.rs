@@ -1,5 +1,19 @@
-use super::*;
-use crate::{ExecutionSlotId, ReservedJob, apply_durable_batch};
+use std::path::PathBuf;
+
+use crate::test_support::{
+    active_state, add_command, add_request, apply_ok, apply_rejected, artifact_identity,
+    assert_queue_shape, destructive_identity, located_tools, media_observation, prepared_video,
+    reorder_pending_command, start_session, transaction, verified_analysis,
+};
+use crate::{
+    AnalysisIntent, AppState, ClaimId, Command, DecodeMode, DurableDelta, Effect, ExecutionSlotId,
+    FailureFacts, FailureKind, ItemOutcome, JobPhase, JobProgress, JournalSequence,
+    MediaObservation, Operation, OutputDelta, OutputState, OutputTarget, PathHash, ProbeFailure,
+    QueueAddRequest, QueueCommand, QueueItemId, Replacement, ReservedJob, RunId, SessionAggregates,
+    SessionCommand, SessionState, SuccessReply, SystemCommand, Telemetry, ToolCapability,
+    ToolRevisions, ToolVerification, UnixMillis, VideoCodec, WorkerCommand, apply_durable_batch,
+    encode_snapshot, replay,
+};
 
 fn reserve(state: &mut AppState) -> Box<ReservedJob> {
     let applied = apply_ok(state, Command::Worker(WorkerCommand::ReserveNext));
@@ -116,7 +130,7 @@ fn waiting_reservation_applies_its_own_reuse_policy_after_settlement() {
         let job = reserve(&mut state);
         let mut duplicate = prepared_video();
         duplicate.path_hash = PathHash("copy".to_owned());
-        duplicate.binding.identity = destructive("copy", 10);
+        duplicate.binding.identity = destructive_identity("copy", 10);
         let waiting = apply_ok(&mut state, prepare(&job, 1, Some(duplicate.clone())));
         assert_eq!(waiting.reply, SuccessReply::ContentBusy);
         apply_ok(
@@ -598,7 +612,7 @@ fn publication_requires_a_settled_remote_process_and_preserves_the_original() {
     let SuccessReply::Claimed(Some(claimed)) = result.reply else {
         panic!("no remote claim")
     };
-    let mut result = analysis();
+    let mut result = verified_analysis();
     result.profile = claimed.spec.execution.profile;
     apply_ok(
         &mut state,
@@ -622,7 +636,7 @@ fn publication_requires_a_settled_remote_process_and_preserves_the_original() {
     };
     apply_rejected(&mut state, output(Replacement::RetireOriginal));
     apply_ok(&mut state, output(Replacement::KeepOriginal));
-    let staging_identity = identity("stage", 1_000);
+    let staging_identity = artifact_identity("stage", 1_000);
     apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::Output(OutputDelta::StagingCreated {
