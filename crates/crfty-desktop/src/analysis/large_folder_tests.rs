@@ -98,8 +98,11 @@ fn sample(label: &str, count: usize, mut step: impl FnMut()) {
 fn large_nested_folder_keeps_keyboard_scope_and_virtual_rows_through_refresh()
 -> Result<(), Box<dyn std::error::Error>> {
     let model = Model {
-        analysis: crfty_core::AnalysisSnapshot {
-            current: Some(library()),
+        read: crfty_engine::driver::read_model::ReadModel {
+            analysis: crfty_core::AnalysisSnapshot {
+                current: Some(library()),
+            },
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -181,6 +184,7 @@ fn large_nested_folder_keeps_keyboard_scope_and_virtual_rows_through_refresh()
         let row = harness
             .state()
             .1
+            .read
             .analysis
             .current
             .as_ref()
@@ -191,7 +195,7 @@ fn large_nested_folder_keeps_keyboard_scope_and_virtual_rows_through_refresh()
     }
     let model = &mut harness.state_mut().1;
     crfty_core::fold_analysis(
-        &mut model.analysis,
+        &mut model.read.analysis,
         &AnalysisDelta::RowsUpserted {
             generation: AnalysisGenerationId(1),
             rows: updated_rows,

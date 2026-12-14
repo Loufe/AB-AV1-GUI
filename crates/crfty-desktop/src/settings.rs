@@ -125,8 +125,8 @@ impl SettingsView {
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
-        let settings = &model.snapshot.settings;
-        if self.committed.is_none() && model.tools.blocks_media_work() {
+        let settings = &model.read.snapshot.settings;
+        if self.committed.is_none() && model.read.tools.blocks_media_work() {
             self.category = Category::Tools;
         }
         if let Some(committed) = &mut self.committed {
@@ -305,7 +305,7 @@ impl SettingsView {
     }
 
     fn tools(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions, writable: bool) {
-        let settings = &model.snapshot.settings;
+        let settings = &model.read.snapshot.settings;
         ui.colored_label(
             palette(ui).muted,
             "Paths save when you leave each field. Environment overrides take priority.",
@@ -360,7 +360,7 @@ impl SettingsView {
             open_link(ui, actions, "Installation guide", TOOL_GUIDE);
         });
         ui.separator();
-        tools_status(ui, &model.tools);
+        tools_status(ui, &model.read.tools);
     }
 }
 

@@ -77,7 +77,7 @@ pub(crate) struct QueueSummary {
 
 impl QueueView {
     pub(crate) fn summary(&self, model: &Model) -> QueueSummary {
-        let durable = &model.snapshot.durable;
+        let durable = &model.read.snapshot.durable;
         let selection = &self.table.selection;
         let mut summary = QueueSummary {
             pending: 0,
@@ -85,7 +85,7 @@ impl QueueView {
             replacements: 0,
             active: Vec::new(),
             selected: Vec::new(),
-            actions: crfty_core::queue_actions(durable, &model.session, &model.tools),
+            actions: crfty_core::queue_actions(durable, &model.read.session, &model.read.tools),
         };
         for (index, item) in durable.queue.iter().enumerate() {
             match &item.state {
@@ -96,9 +96,12 @@ impl QueueView {
                 QueueItemState::Finished(ItemOutcome::Failed(_)) => summary.failed += 1,
                 _ => {}
             }
-            summary
-                .active
-                .extend(active_row(durable, &model.session, &model.telemetry, item));
+            summary.active.extend(active_row(
+                durable,
+                &model.read.session,
+                &model.read.telemetry,
+                item,
+            ));
             if !selection.is_empty() && selection.contains(item.id.0) {
                 summary.selected.push(index);
             }
@@ -113,7 +116,7 @@ impl QueueView {
         summary: &QueueSummary,
         actions: &mut Actions,
     ) {
-        let queue = &model.snapshot.durable.queue;
+        let queue = &model.read.snapshot.durable.queue;
         let control = model.writable() && actions.can_control();
         if queue.is_empty() && matches!(self.confirm, Some(QueueCommandConfirmation::Clear(_))) {
             self.confirm = None;
@@ -210,8 +213,8 @@ impl QueueView {
             .show(
                 ui,
                 &mut rows::Rows::Local {
-                    durable: &model.snapshot.durable,
-                    session: &model.session,
+                    durable: &model.read.snapshot.durable,
+                    session: &model.read.session,
                     active,
                     revision: model.queue_revision,
                 },
@@ -271,7 +274,7 @@ impl QueueView {
     fn add(&self, ui: &egui::Ui, actions: &mut Actions, model: &Model, add: Add) {
         let operation = self.operation;
         let intent = self.intent;
-        let start = model.snapshot.settings.last_input_folder.clone();
+        let start = model.read.snapshot.settings.last_input_folder.clone();
         actions.files(ui.ctx(), View::Queue, "add paths", move |sender| {
             let paths = match add {
                 Add::Dropped(paths) => paths,
@@ -302,7 +305,7 @@ impl QueueView {
         item: &QueueItem,
     ) {
         ui.strong(item.input.display().to_string());
-        let state = &model.snapshot.durable;
+        let state = &model.read.snapshot.durable;
         let run = state
             .conversion_runs
             .values()
@@ -438,7 +441,7 @@ impl QueueView {
 }
 
 fn verdict(model: &Model, item: &QueueItem) -> ItemActions {
-    crfty_core::item_actions(&model.snapshot.durable, &model.session, item)
+    crfty_core::item_actions(&model.read.snapshot.durable, &model.read.session, item)
 }
 
 fn selection_verdict(model: &Model, rows: &[&QueueItem]) -> ItemActions {
@@ -587,7 +590,7 @@ fn reordered(
 }
 
 fn session_totals(ui: &mut egui::Ui, model: &Model) {
-    let totals = &model.aggregates;
+    let totals = &model.read.aggregates;
     ui.colored_label(
         palette(ui).muted,
         format!(
@@ -636,7 +639,7 @@ impl Edit {
                 operation_menu(ui, &mut self.operation);
                 intent_menu(ui, &mut self.intent);
                 if self.operation == Operation::Convert {
-                    edit_target(ui, &mut self.target, &model.snapshot.settings);
+                    edit_target(ui, &mut self.target, &model.read.snapshot.settings);
                     let choices = [
                         (OverwriteDecision::FollowSettings, "Use Settings"),
                         (OverwriteDecision::Allow, "Allow"),
@@ -768,7 +771,7 @@ mod tests {
         use egui_kittest::{Harness, kittest::Queryable};
 
         let mut model = Model::default();
-        model.snapshot.durable.queue = [1, 2, 3]
+        model.read.snapshot.durable.queue = [1, 2, 3]
             .map(|id| QueueItem {
                 id: QueueItemId(id),
                 input: PathBuf::from(format!("synthetic-{id}.mkv")),
@@ -797,6 +800,7 @@ mod tests {
         harness.get_by_label("Clear the queue?");
         let (_, model) = harness.state_mut();
         model
+            .read
             .snapshot
             .durable
             .queue
@@ -814,7 +818,7 @@ mod tests {
         use egui_kittest::{Harness, kittest::Queryable};
 
         let mut model = Model::default();
-        model.snapshot.durable.queue.push(QueueItem {
+        model.read.snapshot.durable.queue.push(QueueItem {
             id: QueueItemId(42),
             input: PathBuf::from("synthetic.mkv"),
             operation: Operation::Analyze,
@@ -864,7 +868,7 @@ mod tests {
         harness.run_steps(3);
         assert!(harness.query_by_label("Edit item…").is_none());
         harness.get_by_label("Remove selected");
-        harness.state_mut().1.snapshot.durable.queue.clear();
+        harness.state_mut().1.read.snapshot.durable.queue.clear();
         harness.run_steps(3);
         assert!(harness.state().0.table.selection.is_empty());
         harness.get_by_label("Add files…");
@@ -892,7 +896,7 @@ mod tests {
             },
         };
         let mut model = Model::default();
-        model.snapshot.durable.queue.push(item);
+        model.read.snapshot.durable.queue.push(item);
         let mut update = Telemetry {
             run_id,
             sequence: 1,
@@ -905,7 +909,7 @@ mod tests {
             fps_centi: None,
             eta_ms: None,
         };
-        model.telemetry.insert(run_id, update.clone());
+        model.read.telemetry.insert(run_id, update.clone());
         let mut harness = Harness::builder()
             .with_size(egui::vec2(900.0, 400.0))
             .build_ui_state(
@@ -926,7 +930,7 @@ mod tests {
                 vmaf: QualityScore(9_420),
             });
         }
-        harness.state_mut().telemetry.insert(run_id, update);
+        harness.state_mut().read.telemetry.insert(run_id, update);
         harness.step();
         harness.get_by_label("3 trials complete · Last CRF 34.25 at VMAF 94.20");
         assert!(
@@ -949,7 +953,7 @@ mod tests {
         let [a, b, c, d] = [1, 2, 3, 4].map(QueueItemId);
         let [a_run, b_run] = [2, 4].map(RunId);
         let mut model = Model::default();
-        model.snapshot.durable.queue = [
+        model.read.snapshot.durable.queue = [
             (
                 a,
                 "first.mkv",
@@ -1039,7 +1043,7 @@ mod tests {
             "second.mkv, Convert, Interrupted, Replace original",
         );
 
-        let order = pending_order(&harness.state().1.snapshot.durable.queue);
+        let order = pending_order(&harness.state().1.read.snapshot.durable.queue);
         let pending_order = reordered(&order, &[d].into_iter().collect(), 0)
             .ok_or("pending move should produce a full permutation")?;
         assert_eq!(pending_order, [d, c]);
@@ -1052,6 +1056,7 @@ mod tests {
             harness
                 .state()
                 .1
+                .read
                 .snapshot
                 .durable
                 .queue
@@ -1085,7 +1090,7 @@ mod tests {
             )))
         };
         let mut model = Model::default();
-        model.snapshot.durable.queue = vec![
+        model.read.snapshot.durable.queue = vec![
             item(
                 1,
                 Operation::Convert,

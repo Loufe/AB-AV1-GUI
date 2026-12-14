@@ -52,8 +52,8 @@ pub(crate) fn local_queue_actions(
         desktop.poll(&context);
         desktop.model.writable() && desktop.actions.can_control()
     })?;
-    desktop.model.snapshot.durable = durable;
-    desktop.model.tools = tools;
+    desktop.model.read.snapshot.durable = durable;
+    desktop.model.read.tools = tools;
     let mut harness = Harness::builder()
         .with_size(egui::vec2(900.0, 520.0))
         .build_ui_state(
@@ -98,6 +98,7 @@ fn wait_until(mut step: impl FnMut() -> bool) -> Result<(), &'static str> {
 fn order(desktop: &Desktop) -> Vec<QueueItemId> {
     desktop
         .model
+        .read
         .snapshot
         .durable
         .queue
@@ -141,9 +142,10 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
     wait_until(|| {
         desktop.poll_engine_events(&context)
             && desktop.model.writable()
-            && desktop.model.snapshot.durable.queue.len() == 1
+            && desktop.model.read.snapshot.durable.queue.len() == 1
             && desktop
                 .model
+                .read
                 .analysis
                 .current
                 .as_ref()
@@ -159,9 +161,9 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
         NoticeSeverity::Info,
         "Synthetic reconnect notice".to_owned(),
     );
-    desktop.model.session = SessionState::StopAfterCurrent;
-    desktop.model.aggregates.failed = 1;
-    desktop.model.telemetry.insert(
+    desktop.model.read.session = SessionState::StopAfterCurrent;
+    desktop.model.read.aggregates.failed = 1;
+    desktop.model.read.telemetry.insert(
         RunId(7),
         Telemetry {
             run_id: RunId(7),
@@ -202,7 +204,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
         wakes.recv_timeout(TIMEOUT)?;
     }
     let fresh_generation = commands.begin_analysis_discovery(vec![media.clone()])?;
-    let mut settings = desktop.model.snapshot.settings.clone();
+    let mut settings = desktop.model.read.snapshot.settings.clone();
     settings.hardware_decode = !settings.hardware_decode;
     commands.submit_settings(SettingsCommand::SetPreferences {
         settings: settings.clone(),
@@ -244,7 +246,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
 
     wait_until(|| {
         desktop.poll_engine_events(&context);
-        matches!(desktop.model.health, Health::Reconnecting)
+        matches!(desktop.model.read.health, ReadHealth::Reconnecting)
     })?;
     assert_eq!(order(&desktop), [QueueItemId(1)]);
     assert!(!desktop.actions.can_use_files());
@@ -252,17 +254,18 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
     wait_until(|| {
         desktop.poll_engine_events(&context)
             && desktop.model.writable()
-            && desktop.model.snapshot.durable.queue.len() == 2
+            && desktop.model.read.snapshot.durable.queue.len() == 2
     })?;
     assert_eq!(order(&desktop), [QueueItemId(1), QueueItemId(2)]);
     assert!(desktop.actions.can_use_files());
-    assert_eq!(desktop.model.snapshot.settings, settings);
-    assert_eq!(desktop.model.session, SessionState::Idle);
-    assert_eq!(desktop.model.aggregates, Default::default());
-    assert!(desktop.model.telemetry.is_empty());
+    assert_eq!(desktop.model.read.snapshot.settings, settings);
+    assert_eq!(desktop.model.read.session, SessionState::Idle);
+    assert_eq!(desktop.model.read.aggregates, Default::default());
+    assert!(desktop.model.read.telemetry.is_empty());
     assert_eq!(
         desktop
             .model
+            .read
             .analysis
             .current
             .as_ref()
@@ -311,7 +314,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
     let revision = desktop.model.queue_revision;
     wait_until(|| {
         desktop.poll(&context);
-        desktop.model.snapshot.durable.queue.len() == 3
+        desktop.model.read.snapshot.durable.queue.len() == 3
     })?;
     let committed_order = [QueueItemId(1), QueueItemId(2), QueueItemId(3)];
     assert!(desktop.actions.files.is_some());
@@ -381,8 +384,11 @@ fn close_waits_for_recovery_or_fatal_state_without_using_the_stale_session() {
     let context = egui::Context::default();
     let mut desktop = Desktop {
         model: Model {
-            health: Health::Reconnecting,
-            session: SessionState::Running,
+            read: crfty_engine::driver::read_model::ReadModel {
+                health: ReadHealth::Reconnecting,
+                session: SessionState::Running,
+                ..Default::default()
+            },
             ..Model::default()
         },
         ..Desktop::default()
@@ -406,7 +412,7 @@ fn close_waits_for_recovery_or_fatal_state_without_using_the_stale_session() {
             )
     );
 
-    desktop.model.health = Health::Fatal("The engine stopped unexpectedly.".to_owned());
+    desktop.model.read.health = ReadHealth::Fatal("The engine stopped unexpectedly.".to_owned());
     let stopped = context.run_logic(&egui::RawInput::default(), |ctx| {
         desktop.poll_close(ctx, true)
     });
@@ -706,7 +712,7 @@ fn disconnected_command_and_event_channels_disable_submissions()
     engine.events = events;
     let mut desktop = desktop(engine);
     desktop.poll(&egui::Context::default());
-    assert!(matches!(desktop.model.health, Health::Fatal(_)));
+    assert!(matches!(desktop.model.read.health, ReadHealth::Fatal(_)));
     assert!(!desktop.actions.can_control());
     assert!(!desktop.actions.can_use_files());
     Ok(())
@@ -730,7 +736,7 @@ fn closing_prompts_for_an_owned_session_and_leaves_a_borrowed_session_running()
         AnalysisIntent::ReuseIfFresh,
     )?;
     wait_until(|| window.poll_engine_events(&context) && order(&window) == [QueueItemId(1)])?;
-    window.model.session = SessionState::Running;
+    window.model.read.session = SessionState::Running;
     let mut input = egui::RawInput::default();
     input
         .viewports
@@ -759,7 +765,7 @@ fn closing_prompts_for_an_owned_session_and_leaves_a_borrowed_session_running()
         reopened.poll_engine_events(&context)
             && order(&reopened) == [QueueItemId(1), QueueItemId(2)]
     })?;
-    reopened.model.session = SessionState::Running;
+    reopened.model.read.session = SessionState::Running;
     let output = context.run_logic(&input, |ctx| reopened.poll_close(ctx, true));
     assert!(reopened.close == Close::Confirm);
     assert!(

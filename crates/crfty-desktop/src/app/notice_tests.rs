@@ -12,7 +12,10 @@ fn notice_panel_shows_the_latest_eight_and_clears_by_keyboard()
     let mut desktop = Desktop {
         view: View::History,
         model: Model {
-            health: Health::Ready,
+            read: crfty_engine::driver::read_model::ReadModel {
+                health: ReadHealth::Ready,
+                ..Default::default()
+            },
             ..Model::default()
         },
         ..Desktop::default()
@@ -65,7 +68,10 @@ fn notice_panel_displays_worker_recovery_without_the_raw_diagnostic()
     let mut desktop = Desktop {
         view: View::History,
         model: Model {
-            health: Health::Ready,
+            read: crfty_engine::driver::read_model::ReadModel {
+                health: ReadHealth::Ready,
+                ..Default::default()
+            },
             ..Model::default()
         },
         ..Desktop::default()

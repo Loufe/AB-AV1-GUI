@@ -5,7 +5,6 @@ mod files;
 mod history;
 
 use std::{
-    collections::BTreeMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -15,13 +14,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crfty_core::{
-    AnalysisSnapshot, DurableState, EphemeralDelta, QueueCommand, QueueItemId, QueueItemState,
-    RunId, SessionCommand, SessionState, Telemetry, ToolAvailability, fold,
-};
+use crfty_core::{QueueCommand, QueueItemId, QueueItemState, SessionCommand};
 use crfty_engine::{
     coordinator::EngineConnection,
-    driver::{CommandError, DriverEvent, Reply},
+    driver::{
+        CommandError, Reply,
+        read_model::{ReadHealth, ReadModel, ReadNotice},
+    },
 };
 
 use crate::{
@@ -238,10 +237,10 @@ fn serve(
     stopping: &AtomicBool,
     namespace: &str,
 ) -> Result<(), String> {
-    let mut model = ReadModel::default();
+    let mut model = HostModel::default();
     while !stopping.load(Ordering::Relaxed) {
         model.pump(&mut connection);
-        if model.health == Health::Unavailable {
+        if model.health() == Health::Unavailable {
             return Err("Server lost the engine connection".to_owned());
         }
         match calls.recv_timeout(ENGINE_EVENT_POLL) {
@@ -251,6 +250,7 @@ fn serve(
                     Control::View(offset) => Response::View(model.page(offset)),
                     Control::Analysis(offset) => Response::Analysis(
                         model
+                            .read
                             .analysis
                             .current
                             .as_ref()
@@ -267,10 +267,11 @@ fn serve(
                         };
                         commands.submit_queue(command)
                     }),
-                    Control::CheckReady if model.health == Health::Ready => Response::Accepted,
+                    Control::CheckReady if model.health() == Health::Ready => Response::Accepted,
                     Control::CheckGeneration(id)
-                        if model.health == Health::Ready
+                        if model.health() == Health::Ready
                             && model
+                                .read
                                 .analysis
                                 .current
                                 .as_ref()
@@ -293,71 +294,20 @@ fn serve(
     Ok(())
 }
 
-struct ReadModel {
-    analysis: AnalysisSnapshot,
-    durable: DurableState,
-    session: SessionState,
-    health: Health,
-    tools: ToolAvailability,
-    telemetry: BTreeMap<RunId, Telemetry>,
+#[derive(Default)]
+struct HostModel {
+    read: ReadModel,
     subscribe: bool,
 }
 
-impl Default for ReadModel {
-    fn default() -> Self {
-        Self {
-            durable: DurableState::default(),
-            analysis: AnalysisSnapshot::default(),
-            session: SessionState::Idle,
-            health: Health::Starting,
-            tools: ToolAvailability::default(),
-            telemetry: BTreeMap::new(),
-            subscribe: false,
-        }
-    }
-}
-
-impl ReadModel {
-    fn apply(&mut self, event: DriverEvent) {
-        match event {
-            DriverEvent::Snapshot(snapshot) => {
-                self.durable = snapshot.durable;
-                self.health = Health::Ready;
-            }
-            DriverEvent::ViewSnapshot(snapshot) => {
-                self.durable = snapshot.app.durable;
-                self.analysis = snapshot.analysis;
-                self.session = snapshot.session;
-                self.tools = snapshot.tools;
-                self.telemetry = snapshot.telemetry;
-                self.health = if snapshot.degraded.is_some() {
-                    Health::Degraded
-                } else {
-                    Health::Ready
-                };
-            }
-            DriverEvent::Durable(delta) => fold(&mut self.durable, &delta),
-            DriverEvent::Ephemeral(EphemeralDelta::Analysis(delta)) => {
-                crfty_core::fold_analysis(&mut self.analysis, &delta)
-            }
-            DriverEvent::Ephemeral(EphemeralDelta::SessionChanged(next)) => {
-                self.session = next;
-            }
-            DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(next)) => {
-                self.tools = next;
-            }
-            DriverEvent::Ephemeral(EphemeralDelta::Telemetry(update)) => {
-                self.telemetry.insert(update.run_id, update);
-            }
-            DriverEvent::Ephemeral(EphemeralDelta::TelemetryCleared { run_id }) => {
-                self.telemetry.remove(&run_id);
-            }
-            DriverEvent::Degraded(_) => self.health = Health::Degraded,
-            DriverEvent::Fatal { .. }
-            | DriverEvent::Ephemeral(EphemeralDelta::WorkerCrashed { .. }) => {
-                self.health = Health::Unavailable;
-            }
-            _ => {}
+impl HostModel {
+    fn health(&self) -> Health {
+        match self.read.health {
+            ReadHealth::Starting => Health::Starting,
+            ReadHealth::Ready => Health::Ready,
+            ReadHealth::Reconnecting => Health::Reconnecting,
+            ReadHealth::Degraded(_) => Health::Degraded,
+            ReadHealth::Fatal(_) => Health::Unavailable,
         }
     }
 
@@ -366,20 +316,25 @@ impl ReadModel {
             match connection.reconnect_events() {
                 Ok(true) => self.subscribe = false,
                 Ok(false) => return,
-                Err(_) => {
+                Err(error) => {
                     self.subscribe = false;
-                    self.health = Health::Unavailable;
-                    tracing::warn!("Server queue view lost its engine connection");
+                    self.read.health = ReadHealth::Fatal(error.to_string());
+                    tracing::warn!(%error, "Server queue view lost its engine connection");
                     return;
                 }
             }
         }
         for _ in 0..EVENT_BATCH {
             match connection.events.try_recv() {
-                Ok(event) => self.apply(event),
+                Ok(event) => {
+                    if self.read.apply(event).notice == Some(ReadNotice::WorkerCrashed) {
+                        self.read.health =
+                            ReadHealth::Fatal("The engine worker stopped unexpectedly.".to_owned());
+                    }
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    if self.health != Health::Unavailable {
+                    if self.health() != Health::Unavailable {
                         self.refresh();
                     }
                     break;
@@ -389,7 +344,7 @@ impl ReadModel {
     }
 
     fn refresh(&mut self) {
-        self.health = Health::Reconnecting;
+        self.read.health = ReadHealth::Reconnecting;
         self.subscribe = true;
     }
 
@@ -404,7 +359,13 @@ impl ReadModel {
                 patch: None,
             },
             QueueEdit::Operation { id, operation } => {
-                let item = self.durable.queue.iter().find(|item| item.id.0 == id)?;
+                let item = self
+                    .read
+                    .snapshot
+                    .durable
+                    .queue
+                    .iter()
+                    .find(|item| item.id.0 == id)?;
                 // An analysis-only submission may have no approved output.
                 if operation == crfty_core::Operation::Convert
                     && !(item.overwrite == crfty_core::OverwriteDecision::Deny
@@ -425,6 +386,8 @@ impl ReadModel {
             }
             QueueEdit::Move { id, up } => {
                 let mut pending_order: Vec<_> = self
+                    .read
+                    .snapshot
                     .durable
                     .queue
                     .iter()
@@ -449,7 +412,7 @@ impl ReadModel {
         connection: &mut EngineConnection,
         submit: impl FnOnce(&Self, &crfty_engine::coordinator::UserCommandSender) -> Reply<()>,
     ) -> Response {
-        if self.health != Health::Ready {
+        if self.health() != Health::Ready {
             return Response::Rejected;
         }
         let response = command_result(submit(self, &connection.commands));
@@ -467,7 +430,7 @@ impl ReadModel {
         let deadline = Instant::now() + SNAPSHOT_DEADLINE;
         loop {
             self.pump(connection);
-            if self.health != Health::Reconnecting || Instant::now() >= deadline {
+            if self.health() != Health::Reconnecting || Instant::now() >= deadline {
                 return;
             }
             thread::sleep(ENGINE_EVENT_POLL);
@@ -476,11 +439,11 @@ impl ReadModel {
 
     fn page(&self, offset: u64) -> QueueView {
         queue_view(
-            &self.durable,
-            &self.session,
-            &self.tools,
-            &self.telemetry,
-            self.health,
+            &self.read.snapshot.durable,
+            &self.read.session,
+            &self.read.tools,
+            &self.read.telemetry,
+            self.health(),
             offset,
         )
     }
@@ -502,13 +465,14 @@ mod tests {
     use std::{fs, path::PathBuf};
 
     use crfty_core::{
-        AnalysisIntent, AppSnapshot, ClaimId, DurableDelta, ExecutionSettings, ExecutionSlotId,
-        JobAction, JobPhase, JobProgress, JobSpec, Operation, OutputTarget, OverwriteDecision,
-        QualityTarget, QueueItem, QueueItemId, UnixMillis,
+        AnalysisIntent, AppSnapshot, ClaimId, DurableDelta, EphemeralDelta, ExecutionSettings,
+        ExecutionSlotId, JobAction, JobPhase, JobProgress, JobSpec, Operation, OutputTarget,
+        OverwriteDecision, QualityTarget, QueueItem, QueueItemId, RunId, SessionState, Telemetry,
+        ToolAvailability, UnixMillis, fold,
     };
     use crfty_engine::{
         coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
-        driver::DesktopSnapshot,
+        driver::{DriverEvent, ViewSnapshot},
         tools::discovery::DiscoveryEnvironment,
     };
 
@@ -521,8 +485,8 @@ mod tests {
     #[test]
     fn projection_bounds_pages_and_drops_paths_and_engine_diagnostics()
     -> Result<(), Box<dyn std::error::Error>> {
-        let mut model = ReadModel::default();
-        model.durable.queue = (1..=PAGE_SIZE + 1)
+        let mut model = HostModel::default();
+        model.read.snapshot.durable.queue = (1..=PAGE_SIZE + 1)
             .map(|id| QueueItem {
                 id: QueueItemId(id),
                 input: PathBuf::from(format!("private-directory/clip-{id}.mkv")),
@@ -535,6 +499,8 @@ mod tests {
             .collect();
         for id in 1..=2 {
             let item = model
+                .read
+                .snapshot
                 .durable
                 .queue
                 .iter()
@@ -558,7 +524,7 @@ mod tests {
                 },
             };
             fold(
-                &mut model.durable,
+                &mut model.read.snapshot.durable,
                 &DurableDelta::ItemPrepared {
                     observation: None,
                     spec: Box::new(spec),
@@ -586,18 +552,20 @@ mod tests {
             eta_ms: None,
         };
         let app = AppSnapshot {
-            durable: std::mem::take(&mut model.durable),
+            durable: std::mem::take(&mut model.read.snapshot.durable),
             ..AppSnapshot::default()
         };
-        model.apply(DriverEvent::ViewSnapshot(Box::new(DesktopSnapshot {
-            app,
-            analysis: Default::default(),
-            tools: ToolAvailability::default(),
-            session: SessionState::Running,
-            aggregates: Default::default(),
-            telemetry: [(a.run_id, a), (b.run_id, b)].into(),
-            degraded: Some("engine-secret error".to_owned()),
-        })));
+        model
+            .read
+            .apply(DriverEvent::ViewSnapshot(Box::new(ViewSnapshot {
+                app,
+                analysis: Default::default(),
+                tools: ToolAvailability::default(),
+                session: SessionState::Running,
+                aggregates: Default::default(),
+                telemetry: [(a.run_id, a), (b.run_id, b)].into(),
+                degraded: Some("engine-secret error".to_owned()),
+            })));
 
         assert_eq!(model.page(0).rows.len(), PAGE_SIZE as usize);
         let page = model.page(u64::MAX);
@@ -638,18 +606,22 @@ mod tests {
         assert!(!json.contains("claim_id"));
         assert_eq!(json.matches("\"run_id\"").count(), 2);
 
-        model.apply(DriverEvent::Ephemeral(EphemeralDelta::TelemetryCleared {
-            run_id: RunId(4),
-        }));
-        model.apply(DriverEvent::Durable(DurableDelta::ItemFinished {
-            stage: crfty_core::TerminalStage::Prepared,
-            item_id: QueueItemId(2),
-            claim_id: ClaimId(3),
-            run_id: RunId(4),
-            outcome: crfty_core::ItemOutcome::Incomplete,
-            at: UnixMillis(2000),
-            phase_spans: Vec::new(),
-        }));
+        model
+            .read
+            .apply(DriverEvent::Ephemeral(EphemeralDelta::TelemetryCleared {
+                run_id: RunId(4),
+            }));
+        model
+            .read
+            .apply(DriverEvent::Durable(DurableDelta::ItemFinished {
+                stage: crfty_core::TerminalStage::Prepared,
+                item_id: QueueItemId(2),
+                claim_id: ClaimId(3),
+                run_id: RunId(4),
+                outcome: crfty_core::ItemOutcome::Incomplete,
+                at: UnixMillis(2000),
+                phase_spans: Vec::new(),
+            }));
         let page = model.page(0);
         assert!(page.active.iter().map(|active| active.row.id).eq([1]));
         assert!(
@@ -657,6 +629,29 @@ mod tests {
                 .iter()
                 .any(|row| row.id == 2 && row.status == Status::Incomplete)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn worker_crash_marks_the_host_unavailable() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let (owner, mut connection) = EngineRuntime::start(EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+            execution: ExecutionSettings::default(),
+        })?
+        .into_parts();
+        let (sender, events) = mpsc::channel();
+        connection.events = events;
+        sender.send(DriverEvent::Snapshot(AppSnapshot::default()))?;
+        sender.send(DriverEvent::Ephemeral(EphemeralDelta::WorkerCrashed {
+            message: "Fixture worker failure".to_owned(),
+        }))?;
+        let mut model = HostModel::default();
+        model.pump(&mut connection);
+        assert_eq!(model.page(0).health, Health::Unavailable);
+        owner.shutdown()?;
         Ok(())
     }
 
