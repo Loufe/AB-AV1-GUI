@@ -5,61 +5,59 @@ pub mod support;
 
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant},
 };
 
 use crfty_core::{
-    AnalysisActivity, AnalysisDelta, AnalysisFileScan, AnalysisProfile, AnalysisRowEntry,
-    AnalysisScanFailure, AnalysisSelection, AnalysisSnapshot, EphemeralDelta, ExecutionSettings,
-    ToolSource, fold_analysis,
+    AnalysisActivity, AnalysisDelta, AnalysisFileScan, AnalysisRowEntry, AnalysisScanFailure,
+    AnalysisSelection, AnalysisSnapshot, EphemeralDelta, fold_analysis,
 };
-use crfty_engine::{
-    coordinator::{EngineConfig, EngineRuntime},
-    driver::DriverEvent,
-};
+use crfty_engine::{coordinator::EngineRuntime, driver::DriverEvent};
 
 const FILE_COUNT: usize = 40;
 const EVENT_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn basic_scan_streams_results_with_a_bounded_parallel_probe_pool() {
+fn basic_scan_streams_results_with_a_bounded_parallel_probe_pool() -> support::TestResult {
     let _gate = support::lock_engine();
-    let fixture = tempfile::tempdir().expect("fixture directory");
+    let fixture = tempfile::tempdir()?;
     let media_root = fixture.path().join("media");
-    fs::create_dir(&media_root).expect("media directory");
+    fs::create_dir(&media_root)?;
     for index in 0..FILE_COUNT {
         let input = media_root.join(format!("clip-{index:03}.mkv"));
-        fs::write(&input, vec![index as u8; 8192]).expect("media fixture");
+        fs::write(&input, vec![index as u8; 8192])?;
         scenario::set(
             &input,
             &MediaScenario {
                 probe: Probe::Concurrent,
                 ..MediaScenario::default()
             },
-        )
-        .expect("configure concurrent probe");
+        )?;
     }
-    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
-    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
-    let engine = EngineRuntime::start(config(fixture.path(), ffmpeg, ffprobe)).expect("engine");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe")?;
+    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg")?;
+    let engine = EngineRuntime::start(support::probe_config(
+        fixture.path(),
+        ffmpeg,
+        ffprobe,
+        "analysis-test",
+    ))?;
     let generation = engine
         .commands
-        .begin_analysis_discovery(vec![media_root.clone()])
-        .expect("begin discovery");
+        .begin_analysis_discovery(vec![media_root.clone()])?;
     let mut snapshot = AnalysisSnapshot::default();
-    wait_for_activity(
-        &engine,
+    support::wait_for_activity(
+        &engine.events,
         &mut snapshot,
         generation,
         AnalysisActivity::Discovered,
-    );
+        EVENT_TIMEOUT,
+    )?;
 
     engine
         .commands
-        .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)
-        .expect("begin Basic Scan");
+        .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)?;
     let mut scanned_batches = 0_usize;
     let deadline = Instant::now() + EVENT_TIMEOUT;
     while Instant::now() < deadline {
@@ -82,7 +80,7 @@ fn basic_scan_streams_results_with_a_bounded_parallel_probe_pool() {
             break;
         }
     }
-    let current = snapshot.current.as_ref().expect("Analysis generation");
+    let current = snapshot.current.as_ref().ok_or("Analysis generation")?;
     assert_eq!(current.activity, AnalysisActivity::Ready);
     assert_eq!(
         current
@@ -102,8 +100,7 @@ fn basic_scan_streams_results_with_a_bounded_parallel_probe_pool() {
         "results must be published incrementally"
     );
 
-    let observed: Vec<usize> = fs::read_to_string(media_root.join("scan-concurrency.log"))
-        .expect("concurrency log")
+    let observed: Vec<usize> = fs::read_to_string(media_root.join("scan-concurrency.log"))?
         .lines()
         .filter_map(|line| line.trim().parse::<usize>().ok())
         .collect();
@@ -118,46 +115,49 @@ fn basic_scan_streams_results_with_a_bounded_parallel_probe_pool() {
         observed.iter().all(|value| *value <= 8),
         "observed concurrency: {observed:?}"
     );
-    engine.shutdown().expect("engine shutdown");
+    engine.shutdown()?;
+    Ok(())
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "test fixture and assertions")]
-fn selected_scan_rejects_invalid_ids_and_only_probes_the_requested_files() {
+fn selected_scan_rejects_invalid_ids_and_only_probes_the_requested_files() -> support::TestResult {
     let _gate = support::lock_engine();
-    let fixture = tempfile::tempdir().expect("fixture directory");
+    let fixture = tempfile::tempdir()?;
     let media = fixture.path().join("media");
-    fs::create_dir(&media).expect("media directory");
+    fs::create_dir(&media)?;
     for name in ["one.mkv", "two.mkv"] {
-        fs::write(media.join(name), vec![1_u8; 8192]).expect("media fixture");
+        fs::write(media.join(name), vec![1_u8; 8192])?;
     }
-    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
-    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
-    let engine = EngineRuntime::start(config(fixture.path(), ffmpeg, ffprobe)).expect("engine");
-    let generation = engine
-        .commands
-        .begin_analysis_discovery(vec![media])
-        .expect("begin discovery");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe")?;
+    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg")?;
+    let engine = EngineRuntime::start(support::probe_config(
+        fixture.path(),
+        ffmpeg,
+        ffprobe,
+        "analysis-test",
+    ))?;
+    let generation = engine.commands.begin_analysis_discovery(vec![media])?;
     let mut snapshot = AnalysisSnapshot::default();
-    wait_for_activity(
-        &engine,
+    support::wait_for_activity(
+        &engine.events,
         &mut snapshot,
         generation,
         AnalysisActivity::Discovered,
-    );
-    let file_id = |name: &str| {
-        snapshot
+        EVENT_TIMEOUT,
+    )?;
+    let file_id = |name: &str| -> support::TestResult<_> {
+        Ok(snapshot
             .current
             .as_ref()
-            .expect("generation")
+            .ok_or("generation")?
             .rows
             .values()
             .find(|row| row.display_name.text == name)
-            .expect("file row")
-            .id
+            .ok_or("file row")?
+            .id)
     };
-    let selected = file_id("one.mkv");
-    let untouched = file_id("two.mkv");
+    let selected = file_id("one.mkv")?;
+    let untouched = file_id("two.mkv")?;
     let scan = |row_ids| {
         engine
             .commands
@@ -169,108 +169,111 @@ fn selected_scan_rejects_invalid_ids_and_only_probes_the_requested_files() {
             Err(crfty_engine::analysis::AnalysisError::Rejected(_))
         ));
     }
-    scan(vec![selected, selected]).expect("begin selected scan");
-    wait_for_activity(&engine, &mut snapshot, generation, AnalysisActivity::Ready);
-    let rows = &snapshot.current.as_ref().expect("generation").rows;
+    scan(vec![selected, selected])?;
+    support::wait_for_activity(
+        &engine.events,
+        &mut snapshot,
+        generation,
+        AnalysisActivity::Ready,
+        EVENT_TIMEOUT,
+    )?;
+    let rows = &snapshot.current.as_ref().ok_or("generation")?.rows;
     assert!(matches!(
-        rows.get(&selected).expect("selected row").entry,
+        rows.get(&selected).ok_or("selected row")?.entry,
         AnalysisRowEntry::File {
             scan: AnalysisFileScan::Scanned { .. }
         }
     ));
     assert!(matches!(
-        rows.get(&untouched).expect("other row").entry,
+        rows.get(&untouched).ok_or("other row")?.entry,
         AnalysisRowEntry::File {
             scan: AnalysisFileScan::Discovered
         }
     ));
-    engine.shutdown().expect("engine shutdown");
+    engine.shutdown()?;
+    Ok(())
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn cancelling_basic_scan_drops_queued_work_and_joins_running_probes() {
+fn cancelling_basic_scan_drops_queued_work_and_joins_running_probes() -> support::TestResult {
     let _gate = support::lock_engine();
-    let fixture = tempfile::tempdir().expect("fixture directory");
+    let fixture = tempfile::tempdir()?;
     let media_root = fixture.path().join("media");
-    fs::create_dir(&media_root).expect("media directory");
+    fs::create_dir(&media_root)?;
     for index in 0..FILE_COUNT {
         let input = media_root.join(format!("clip-{index:03}.mkv"));
-        fs::write(&input, vec![index as u8; 8192]).expect("media fixture");
+        fs::write(&input, vec![index as u8; 8192])?;
         scenario::set(
             &input,
             &MediaScenario {
                 probe: Probe::Concurrent,
                 ..MediaScenario::default()
             },
-        )
-        .expect("configure concurrent probe");
+        )?;
     }
-    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
-    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
-    let engine = EngineRuntime::start(config(fixture.path(), ffmpeg, ffprobe)).expect("engine");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe")?;
+    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg")?;
+    let engine = EngineRuntime::start(support::probe_config(
+        fixture.path(),
+        ffmpeg,
+        ffprobe,
+        "analysis-test",
+    ))?;
     let generation = engine
         .commands
-        .begin_analysis_discovery(vec![media_root.clone()])
-        .expect("begin discovery");
+        .begin_analysis_discovery(vec![media_root.clone()])?;
     let mut snapshot = AnalysisSnapshot::default();
-    wait_for_activity(
-        &engine,
+    support::wait_for_activity(
+        &engine.events,
         &mut snapshot,
         generation,
         AnalysisActivity::Discovered,
-    );
+        EVENT_TIMEOUT,
+    )?;
     engine
         .commands
-        .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)
-        .expect("begin Basic Scan");
+        .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)?;
     wait_for_probe_marker(&media_root);
-    engine
-        .commands
-        .cancel_analysis(generation)
-        .expect("cancel Basic Scan");
-    wait_for_activity(
-        &engine,
+    engine.commands.cancel_analysis(generation)?;
+    support::wait_for_activity(
+        &engine.events,
         &mut snapshot,
         generation,
         AnalysisActivity::Cancelled,
-    );
-    engine
-        .commands
-        .cancel_analysis(generation)
-        .expect("repeat cancellation");
+        EVENT_TIMEOUT,
+    )?;
+    engine.commands.cancel_analysis(generation)?;
     let replacement_root = fixture.path().join("replacement");
-    fs::create_dir(&replacement_root).expect("replacement root");
-    fs::write(replacement_root.join("current.mkv"), b"replacement").expect("replacement media");
+    fs::create_dir(&replacement_root)?;
+    fs::write(replacement_root.join("current.mkv"), b"replacement")?;
     let replacement = engine
         .commands
-        .begin_analysis_discovery(vec![replacement_root])
-        .expect("replace cancelled generation");
+        .begin_analysis_discovery(vec![replacement_root])?;
     assert!(matches!(
         engine.commands.cancel_analysis(generation),
         Err(crfty_engine::analysis::AnalysisError::Rejected(reason)) if reason.contains("stale")
     ));
-    wait_for_activity(
-        &engine,
+    support::wait_for_activity(
+        &engine.events,
         &mut snapshot,
         replacement,
         AnalysisActivity::Discovered,
-    );
-    engine.shutdown().expect("engine shutdown");
-    let completed = fs::read_to_string(media_root.join("scan-concurrency.log"))
-        .expect("concurrency log")
+        EVENT_TIMEOUT,
+    )?;
+    engine.shutdown()?;
+    let completed = fs::read_to_string(media_root.join("scan-concurrency.log"))?
         .lines()
         .count();
     assert!(completed < FILE_COUNT, "queued work must be discarded");
+    Ok(())
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn probe_failures_are_typed_scrubbed_and_do_not_abort_other_files() {
+fn probe_failures_are_typed_scrubbed_and_do_not_abort_other_files() -> support::TestResult {
     let _gate = support::lock_engine();
-    let fixture = tempfile::tempdir().expect("fixture directory");
+    let fixture = tempfile::tempdir()?;
     let media_root = fixture.path().join("private-media-sensitive-directory");
-    fs::create_dir(&media_root).expect("media directory");
+    fs::create_dir(&media_root)?;
     for (name, probe) in [
         ("good.mkv", Probe::Pass),
         ("reject-noisy.mkv", Probe::RejectNoisy),
@@ -279,57 +282,69 @@ fn probe_failures_are_typed_scrubbed_and_do_not_abort_other_files() {
         ("disappearing.mkv", Probe::Pass),
     ] {
         let input = media_root.join(name);
-        fs::write(&input, vec![1_u8; 8192]).expect("media fixture");
+        fs::write(&input, vec![1_u8; 8192])?;
         scenario::set(
             &input,
             &MediaScenario {
                 probe,
                 ..MediaScenario::default()
             },
-        )
-        .expect("configure probe result");
+        )?;
     }
-    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
-    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
-    let engine = EngineRuntime::start(config(fixture.path(), ffmpeg, ffprobe)).expect("engine");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe")?;
+    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg")?;
+    let engine = EngineRuntime::start(support::probe_config(
+        fixture.path(),
+        ffmpeg,
+        ffprobe,
+        "analysis-test",
+    ))?;
     let generation = engine
         .commands
-        .begin_analysis_discovery(vec![media_root.clone()])
-        .expect("begin discovery");
+        .begin_analysis_discovery(vec![media_root.clone()])?;
     let mut snapshot = AnalysisSnapshot::default();
-    wait_for_activity(
-        &engine,
+    support::wait_for_activity(
+        &engine.events,
         &mut snapshot,
         generation,
         AnalysisActivity::Discovered,
-    );
-    fs::remove_file(media_root.join("disappearing.mkv")).expect("remove discovered fixture");
+        EVENT_TIMEOUT,
+    )?;
+    fs::remove_file(media_root.join("disappearing.mkv"))?;
     engine
         .commands
-        .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)
-        .expect("begin Basic Scan");
-    wait_for_activity(&engine, &mut snapshot, generation, AnalysisActivity::Ready);
-    let current = snapshot.current.as_ref().expect("Analysis generation");
-    let scan = |name| {
+        .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)?;
+    support::wait_for_activity(
+        &engine.events,
+        &mut snapshot,
+        generation,
+        AnalysisActivity::Ready,
+        EVENT_TIMEOUT,
+    )?;
+    let current = snapshot.current.as_ref().ok_or("Analysis generation")?;
+    let scan = |name| -> support::TestResult<_> {
         let row = current
             .rows
             .values()
             .find(|row| row.display_name.text == name)
-            .expect("media row");
+            .ok_or("media row")?;
         match &row.entry {
-            AnalysisRowEntry::File { scan } => scan,
+            AnalysisRowEntry::File { scan } => Ok(scan),
             other => panic!("unexpected media row state: {other:?}"),
         }
     };
-    assert!(matches!(scan("good.mkv"), AnalysisFileScan::Scanned { .. }));
     assert!(matches!(
-        scan("disappearing.mkv"),
+        scan("good.mkv")?,
+        AnalysisFileScan::Scanned { .. }
+    ));
+    assert!(matches!(
+        scan("disappearing.mkv")?,
         AnalysisFileScan::Failed {
             failure: AnalysisScanFailure::Missing
         }
     ));
     assert!(matches!(
-        scan("reject-noisy.mkv"),
+        scan("reject-noisy.mkv")?,
         AnalysisFileScan::Failed { failure: AnalysisScanFailure::Rejected { diagnostic } }
             if diagnostic.truncated
                 && diagnostic.text.contains("fixture rejected <media>")
@@ -337,47 +352,19 @@ fn probe_failures_are_typed_scrubbed_and_do_not_abort_other_files() {
                 && !diagnostic.text.contains("reject-noisy.mkv")
     ));
     assert!(matches!(
-        scan("invalid-probe.mkv"),
+        scan("invalid-probe.mkv")?,
         AnalysisFileScan::Failed {
             failure: AnalysisScanFailure::InvalidOutput { diagnostic, .. },
         } if !diagnostic.truncated && diagnostic.text.contains("broken metadata for <input>")
     ));
     assert!(matches!(
-        scan("oversized-probe.mkv"),
+        scan("oversized-probe.mkv")?,
         AnalysisFileScan::Failed {
             failure: AnalysisScanFailure::InvalidOutput { detail, diagnostic },
         } if detail.contains("capture limit") && diagnostic.text.contains("oversized metadata for <input>")
     ));
-    engine.shutdown().expect("engine shutdown");
-}
-
-fn wait_for_activity(
-    engine: &EngineRuntime,
-    snapshot: &mut AnalysisSnapshot,
-    generation: crfty_core::AnalysisGenerationId,
-    activity: AnalysisActivity,
-) {
-    let deadline = Instant::now() + EVENT_TIMEOUT;
-    while Instant::now() < deadline {
-        let event = match engine.events.recv_timeout(Duration::from_millis(100)) {
-            Ok(event) => event,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                panic!("Analysis event stream disconnected")
-            }
-        };
-        if let DriverEvent::Ephemeral(EphemeralDelta::Analysis(delta)) = event {
-            fold_analysis(snapshot, &delta);
-        }
-        if snapshot
-            .current
-            .as_ref()
-            .is_some_and(|current| current.id == generation && current.activity == activity)
-        {
-            return;
-        }
-    }
-    panic!("Analysis activity did not reach {activity:?}");
+    engine.shutdown()?;
+    Ok(())
 }
 
 fn wait_for_probe_marker(directory: &Path) {
@@ -396,20 +383,4 @@ fn wait_for_probe_marker(directory: &Path) {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("ffprobe fixture never started");
-}
-
-fn config(directory: &Path, ffmpeg: PathBuf, ffprobe: PathBuf) -> EngineConfig {
-    support::engine_config(
-        directory,
-        support::fixed_tools(
-            crfty_engine::tools::MediaTools {
-                ab_av1: ffmpeg.clone(),
-                ffmpeg,
-                ffprobe,
-            },
-            ToolSource::Environment,
-            support::revisions("analysis-test"),
-        ),
-        ExecutionSettings::production(AnalysisProfile::production(), false),
-    )
 }

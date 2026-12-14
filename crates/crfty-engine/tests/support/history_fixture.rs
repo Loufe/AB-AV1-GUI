@@ -6,11 +6,47 @@ use std::{
 };
 
 use crfty_core::{
-    ClaimId, DurableDelta, ImportCandidate, QueueItemId, RunId, SessionState, UnixMillis,
+    Command, ExecutionSlotId, ImportCandidate, ItemOutcome, LocatedTool, LocatedTools,
+    OutputTarget, QueueCommand, SessionState, ToolAvailability, ToolRevisions, ToolSource,
+    ToolVerification, UnixMillis, WorkerCommand,
 };
 use crfty_engine::history_store::HistoryStore;
 
-mod history_facts;
+pub mod journal;
+
+fn availability() -> ToolAvailability {
+    let tool = |name: &str| LocatedTool {
+        path: name.into(),
+        source: ToolSource::SearchPath,
+    };
+    ToolAvailability::Located {
+        tools: LocatedTools {
+            ab_av1: tool("synthetic-ab-av1"),
+            ffmpeg: tool("synthetic-ffmpeg"),
+            ffprobe: tool("synthetic-ffprobe"),
+        },
+        verification: ToolVerification::Verified {
+            revisions: ToolRevisions {
+                ab_av1: "synthetic-ab-av1".to_owned(),
+                ffmpeg: "synthetic-ffmpeg".to_owned(),
+                encoder: "synthetic-encoder".to_owned(),
+            },
+            hardware_decoders: Default::default(),
+        },
+    }
+}
+
+fn prepare_run(journal: &mut journal::RunJournal) -> Result<crfty_core::JobSpec, Box<dyn Error>> {
+    let reserved = journal::reserve(|command| journal.submit(command))?;
+    journal::prepare(
+        |command| journal.submit(command),
+        &reserved,
+        journal::Placement::Local {
+            slot: ExecutionSlotId::LOCAL,
+            observation: None,
+        },
+    )
+}
 
 fn boundary(cut: &str) {
     if cut == "before" {
@@ -42,10 +78,20 @@ fn run() -> Result<(), Box<dyn Error>> {
             abort_at("released");
         }
         "terminal" => {
-            store.append_operations(&history_facts::prepared(), true)?;
-            store.append_operations_with_commit_hook(&[history_facts::stopped()], true, || {
-                boundary(&cut)
-            })?;
+            let mut journal = journal::RunJournal::default();
+            journal::begin_session(
+                |command| journal.submit(command),
+                vec![journal::conversion(
+                    "synthetic.mkv".into(),
+                    OutputTarget::Replace,
+                )],
+                availability(),
+            )?;
+            let job = prepare_run(&mut journal)?;
+            store.append_operations(&std::mem::take(&mut journal.operations), true)?;
+            journal.submit(journal::terminal(&job, ItemOutcome::Stopped, None))?;
+            store
+                .append_operations_with_commit_hook(&journal.operations, true, || boundary(&cut))?;
         }
         "import" => {
             let observation: crfty_core::TranslatedObservation = serde_json::from_str(
@@ -73,21 +119,43 @@ fn run() -> Result<(), Box<dyn Error>> {
                 .map_err(|error| format!("synthetic import failed: {error:?}"))?;
         }
         "compact" => {
-            store.append_operations(&history_facts::prepared(), true)?;
-            store.append_operations(&[history_facts::stopped()], true)?;
-            let (item_id, claim_id, run_id) = (QueueItemId(2), ClaimId(3), RunId(4));
-            let mut deltas = history_facts::prepared_for(item_id, claim_id, run_id);
-            deltas.push(history_facts::stopped_for(item_id, claim_id, run_id));
-            store.append_operations(&deltas, true)?;
-            let (item_id, claim_id, run_id) = (QueueItemId(3), ClaimId(5), RunId(6));
-            let mut deltas = history_facts::prepared_for(item_id, claim_id, run_id);
-            deltas.pop();
-            deltas.push(DurableDelta::ReservationReleased {
-                item_id,
-                claim_id,
-                run_id,
-            });
-            store.append_operations(&deltas, true)?;
+            let mut journal = journal::RunJournal::default();
+            journal::begin_session(
+                |command| journal.submit(command),
+                vec![journal::conversion(
+                    "first.mkv".into(),
+                    OutputTarget::Replace,
+                )],
+                availability(),
+            )?;
+            let first = prepare_run(&mut journal)?;
+            store.append_operations(&std::mem::take(&mut journal.operations), true)?;
+            journal.submit(journal::terminal(&first, ItemOutcome::Stopped, None))?;
+            store.append_operations(&std::mem::take(&mut journal.operations), true)?;
+
+            journal.submit(Command::Queue(QueueCommand::AddMany {
+                requests: vec![journal::conversion(
+                    "second.mkv".into(),
+                    OutputTarget::Replace,
+                )],
+            }))?;
+            let second = prepare_run(&mut journal)?;
+            journal.submit(journal::terminal(&second, ItemOutcome::Stopped, None))?;
+            store.append_operations(&std::mem::take(&mut journal.operations), true)?;
+
+            journal.submit(Command::Queue(QueueCommand::AddMany {
+                requests: vec![journal::conversion(
+                    "third.mkv".into(),
+                    OutputTarget::Replace,
+                )],
+            }))?;
+            let third = journal::reserve(|command| journal.submit(command))?;
+            journal.submit(Command::Worker(WorkerCommand::ReleaseReservation {
+                item_id: third.item_id,
+                claim_id: third.claim_id,
+                run_id: third.run_id,
+            }))?;
+            store.append_operations(&journal.operations, true)?;
             store.compact_operations_with_commit_hook(
                 SessionState::Idle,
                 UnixMillis(200),

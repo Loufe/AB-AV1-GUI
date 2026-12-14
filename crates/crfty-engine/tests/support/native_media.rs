@@ -1,24 +1,27 @@
 use std::{error::Error, path::Path, process::Command};
 
-pub(super) fn generate_fixture(ffmpeg: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+pub fn generate_fixture(
+    ffmpeg: &Path,
+    output: &Path,
+    duration: &str,
+    size: &str,
+) -> Result<(), Box<dyn Error>> {
     let status = Command::new(ffmpeg)
         .args([
             "-hide_banner",
             "-loglevel",
             "error",
+            "-y",
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=size=1280x720:rate=24:duration=2",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=1000:sample_rate=48000:duration=2",
-            "-c:v",
-            "ffv1",
-            "-c:a",
-            "pcm_s16le",
         ])
+        .arg(format!("testsrc2=size={size}:rate=24:duration={duration}"))
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!(
+            "sine=frequency=1000:sample_rate=48000:duration={duration}"
+        ))
+        .args(["-c:v", "ffv1", "-c:a", "pcm_s16le"])
         .arg(output)
         .status()?;
     if !status.success() {
@@ -27,7 +30,7 @@ pub(super) fn generate_fixture(ffmpeg: &Path, output: &Path) -> Result<(), Box<d
     Ok(())
 }
 
-pub(super) fn probe_codec(ffprobe: &Path, input: &Path) -> Result<String, Box<dyn Error>> {
+pub fn probe_codec(ffprobe: &Path, input: &Path) -> Result<String, Box<dyn Error>> {
     let output = Command::new(ffprobe)
         .args([
             "-v",

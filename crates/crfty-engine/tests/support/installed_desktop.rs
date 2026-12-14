@@ -60,7 +60,7 @@ pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
         Some("seed-remote") => {
             let input = next_path(&mut arguments)?;
             let ffmpeg = next_path(&mut arguments)?;
-            generate_fixture(&ffmpeg, &input)?;
+            generate_fixture(&ffmpeg, &input, "2", "1280x720")?;
             let engine = EngineRuntime::start(config)?;
             save_settings(&engine, &data, ToolPathSettings::default())?;
             engine.shutdown()?;
@@ -82,7 +82,7 @@ pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
             let ffmpeg = next_path(&mut arguments)?;
             let media = data.join(WORKFLOW_MEDIA);
             fs::create_dir(&media)?;
-            generate_fixture(&ffmpeg, &media.join(WORKFLOW_ANALYZE))?;
+            generate_fixture(&ffmpeg, &media.join(WORKFLOW_ANALYZE), "2", "1280x720")?;
             fs::copy(media.join(WORKFLOW_ANALYZE), media.join(WORKFLOW_INPUT))?;
             Ok(())
         }
@@ -113,7 +113,12 @@ fn seed(
     headless: bool,
 ) -> Result<(), Box<dyn Error>> {
     let input = data.join(INPUT);
-    generate_fixture(tools.ffmpeg.as_deref().ok_or("missing FFmpeg")?, &input)?;
+    generate_fixture(
+        tools.ffmpeg.as_deref().ok_or("missing FFmpeg")?,
+        &input,
+        "2",
+        "1280x720",
+    )?;
 
     let engine = EngineRuntime::start(config)?;
     save_settings(&engine, data, tools)?;

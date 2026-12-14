@@ -10,9 +10,6 @@
 
 pub mod support;
 
-#[path = "support/native_media.rs"]
-mod native_media;
-
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -107,7 +104,7 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     assert_eq!(tools.ffprobe.path, ffprobe);
 
     let input = base.join("sample tëst….mkv");
-    native_media::generate_fixture(&ffmpeg, &input).expect("generate fixture");
+    support::native_media::generate_fixture(&ffmpeg, &input, "2", "1280x720")?;
     assert_eq!(
         engine
             .commands
@@ -202,7 +199,7 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     );
     let output = base.join("sample tëst…_av1.mkv");
     assert_eq!(
-        native_media::probe_codec(&ffprobe, &output).expect("probe output"),
+        support::native_media::probe_codec(&ffprobe, &output)?,
         "av1"
     );
     engine.shutdown().expect("coordinator shutdown");
