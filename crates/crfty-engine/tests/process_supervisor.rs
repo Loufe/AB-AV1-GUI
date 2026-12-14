@@ -171,7 +171,7 @@ fn cancellation_terminates_the_native_process_tree_and_joins_readers() -> suppor
         )
     });
 
-    support::wait_for_file(&heartbeat, Duration::from_secs(5))?;
+    support::wait::file(&heartbeat, Duration::from_secs(5))?;
     cancellation.cancel();
     let report = worker.join().map_err(|_| "process supervisor panicked")?;
     assert_eq!(report.terminal, ProcessTerminal::Cancelled);
@@ -220,7 +220,7 @@ fn cancellation_settles_a_nested_job_tree() -> Result<(), Box<dyn std::error::Er
             limits(Some(Duration::from_secs(10))),
         )
     });
-    support::wait_for_file(&heartbeat, Duration::from_secs(5))?;
+    support::wait::file(&heartbeat, Duration::from_secs(5))?;
     cancellation.cancel();
     let report = worker.join().map_err(|_| "nested Job worker panicked")?;
     assert_eq!(report.terminal, ProcessTerminal::Cancelled);
@@ -269,7 +269,7 @@ fn cancellation_remains_responsive_under_dual_pipe_pressure()
             limits(Some(Duration::from_secs(10))),
         ))
     });
-    support::wait_for_file(&marker, Duration::from_secs(5))?;
+    support::wait::file(&marker, Duration::from_secs(5))?;
     let started = Instant::now();
     source.cancel();
     let report = settled.recv_timeout(Duration::from_secs(3))?;
@@ -313,7 +313,7 @@ fn descendant_in_a_new_session_can_hold_pipes_open_after_group_cancellation()
             limits(Some(Duration::from_secs(10))),
         ))
     });
-    support::wait_for_file(&heartbeat, Duration::from_secs(5))?;
+    support::wait::file(&heartbeat, Duration::from_secs(5))?;
     source.cancel();
     assert!(matches!(
         settled.recv_timeout(Duration::from_millis(200)),

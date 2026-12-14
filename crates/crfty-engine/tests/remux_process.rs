@@ -56,7 +56,7 @@ fn exercise_remux_contract() -> support::TestResult {
     let cancelled = directory.join("cancel-descendant.part");
     let heartbeat = cancelled.with_extension("heartbeat");
     let job = start(request(&ffmpeg, &input, &cancelled))?;
-    support::wait_for_file(&heartbeat, Duration::from_secs(5))?;
+    support::wait::file(&heartbeat, Duration::from_secs(5))?;
     job.cancel();
     let cancelled_report = job.wait()?;
     assert_eq!(cancelled_report.terminal, JobTerminal::Cancelled);

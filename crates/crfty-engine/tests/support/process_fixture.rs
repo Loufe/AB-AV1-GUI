@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod wait;
 use std::{
     env,
     error::Error,
@@ -110,7 +111,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
                     ProcessLimits::new(Some(Duration::from_secs(30)), CHUNK_BYTES, CHUNK_BYTES),
                 )
             });
-            wait_for_file(Path::new(&marker))?;
+            wait::file(Path::new(&marker), Duration::from_secs(5))?;
             process::exit(0);
         }
         #[cfg(windows)]
@@ -120,7 +121,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
             let mut command = Command::new(env::current_exe()?);
             command.arg("spawn-heartbeat").arg(&marker);
             let _child = CommandWrap::from(command).wrap(JobObject).spawn()?;
-            wait_for_file(Path::new(&marker))?;
+            wait::file(Path::new(&marker), Duration::from_secs(5))?;
             thread::sleep(FIXTURE_LIFETIME);
             Ok(())
         }
@@ -130,7 +131,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
                 .arg("heartbeat")
                 .arg(&marker)
                 .spawn()?;
-            wait_for_file(Path::new(&marker))
+            wait::file(Path::new(&marker), Duration::from_secs(5))
         }
         Some(command) if command == "orphan-closed-pipes" => {
             let marker = arguments.next().ok_or("heartbeat path is missing")?;
@@ -141,7 +142,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
                 .stdout(process::Stdio::null())
                 .stderr(process::Stdio::null())
                 .spawn()?;
-            wait_for_file(Path::new(&marker))?;
+            wait::file(Path::new(&marker), Duration::from_secs(5))?;
             Ok(())
         }
         Some(command) if command == "heartbeat" => {
@@ -207,14 +208,4 @@ fn heartbeat(path: &Path, release: Option<&Path>) -> io::Result<()> {
         thread::sleep(Duration::from_millis(20));
     }
     Ok(())
-}
-
-fn wait_for_file(path: &Path) -> Result<(), Box<dyn Error>> {
-    for _attempt in 0..500 {
-        if path.exists() {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    Err(format!("heartbeat fixture did not create {}", path.display()).into())
 }

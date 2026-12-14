@@ -1,4 +1,6 @@
 pub mod journal;
+pub mod telemetry;
+pub mod wait;
 
 use std::{
     collections::BTreeSet,
@@ -212,17 +214,6 @@ pub fn wait_for_tools(
         Some(DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(tools))) => Ok(tools),
         other => Err(format!("drained past the matching tools event: {other:?}").into()),
     }
-}
-
-pub fn wait_for_file(path: &Path, timeout: Duration) -> TestResult {
-    let deadline = Instant::now() + timeout;
-    while !path.exists() {
-        if Instant::now() >= deadline {
-            return Err(format!("fixture did not create {}", path.display()).into());
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    Ok(())
 }
 
 pub fn bounded<T: Send + 'static>(

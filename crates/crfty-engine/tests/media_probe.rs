@@ -384,14 +384,7 @@ fn wait_for_event(
 }
 
 fn wait_for_file(path: &Path) {
-    let deadline = Instant::now() + EVENT_TIMEOUT;
-    while Instant::now() < deadline {
-        if path.exists() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    panic!("fixture marker was not written: {}", path.display());
+    support::wait::file(path, EVENT_TIMEOUT).unwrap_or_else(|error| panic!("{error}"));
 }
 
 #[expect(clippy::expect_used, reason = "test assertion")]

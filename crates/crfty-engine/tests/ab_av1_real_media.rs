@@ -191,7 +191,8 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
             encode_request(&long, &cancelled_output, crf, 4),
         )
         .expect("start cancellable encode");
-    wait_for_telemetry(&cancelled);
+    support::telemetry::wait_for_update(Duration::from_secs(60), &cancelled)
+        .unwrap_or_else(|error| panic!("{error}"));
     cancelled.cancel();
     assert_eq!(cancelled.expect_report().terminal, JobTerminal::Cancelled);
     assert!(!cancelled_output.exists());
@@ -564,18 +565,6 @@ fn encode_request(input: &Path, output: &Path, crf: f32, preset: u8) -> EncodeRe
         preset,
         decode_mode: DecodeMode::Software,
     }
-}
-
-fn wait_for_telemetry<T: Send + 'static, P: Clone + Send + 'static>(
-    job: &crfty_engine::job::JobHandle<JobTerminal<T>, P>,
-) {
-    for _attempt in 0..6_000 {
-        if job.latest_telemetry().is_some() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    panic!("real encode produced no telemetry");
 }
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
