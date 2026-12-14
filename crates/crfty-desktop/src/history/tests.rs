@@ -220,7 +220,16 @@ fn desktop_pages_tied_rows_and_hides_actions_for_pathless_details()
         .get_by_role_and_label(egui::Role::Row, "Path unavailable, Stopped")
         .click();
     harness.run();
-    harness.get_by_label("Source path unavailable");
+    crate::ui::check_controls(
+        &mut harness,
+        &[
+            "Source path unavailable",
+            "Next page",
+            "Previous page",
+            "Import V2 History…",
+            "Close details",
+        ],
+    );
     assert!(harness.query_by_label("Open source").is_none());
     assert!(harness.query_by_label("Show source folder").is_none());
 

@@ -41,6 +41,22 @@ Make the next action, its scope and its consequences clear. Keep frequent tasks 
 - Use decimal GB and GB/h. Processing time includes recorded quality searches and encoding in each cohort.
 - Align adjacent panels and keep chart values available as text. Show codec counts and shares, including unknowns. Use activity and success colours for the reduction histogram and flag larger outputs separately.
 
+## Local and connected views
+
+Use the same Analysis table, inspector, selection counts and action menus in both modes. **All** covers the entire discovery, including files on other pages. **Visible** covers matching files in the current list, including those outside the scroll area. **Selected** includes selected files hidden by a filter. Show the scope beside the controls whenever a filter or page hides files.
+
+| Task | Local desktop | Connected desktop |
+| --- | --- | --- |
+| Choose inputs and outputs | Choose one or more native folders. Convert uses the committed output settings. | Choose a folder from the server library. Convert opens the server destination browser and keeps the chosen file selection. |
+| Compare Analysis results | Filter and sort the complete discovery. Show scan coverage, overall predictions and individual folder failures. | Filter the current page in server order. Show the total file count and report unreadable folders and unavailable entries as counts. Whole-library predictions cannot be inferred from a page. |
+| Identify files | Show root-relative folders and native paths in details. | Show the containing folder and a relative display path. Keep server roots and raw diagnostics private. |
+| Refresh Analysis | Apply engine events as they arrive. | Allow manual refresh. Keep the last page readable during reconnection. Resume file actions only after confirmation. A new page or generation clears selection and filter. |
+| Browse History | Use local read tasks, show read errors with a retry action and allow unrestricted search text. | Use server cursors and limit search text to fit one request. Refresh, reconnect or an expired cursor starts a new search at the first page. |
+| Act on History | Offer V2 import and file actions when the required paths are available. | Show display names only. Keep import and operating system actions on the host. |
+| Change settings | Edit local paths, tools, output and privacy preferences. Confirm data scrubbing separately. | Edit server scan extensions, hardware decoding, background analysis and privacy. Configure library roots and tools on the host. |
+
+Use one pair of accessible **Previous page** and **Next page** controls with the displayed range for History, the server browser, connected Queue and connected Analysis. History tracks cursor positions across both modes. A filter, sort or revision change restarts paging so a continuation cannot mix two sets of results.
+
 ## Verification
 
 Check interactions in the egui harness and inspect the native app with synthetic data. F1 opens shortcuts and the debug component gallery. Check both themes and densities, keyboard access, long names, hidden selections, missing tools and interrupted work. Exercise native pickers when affected.

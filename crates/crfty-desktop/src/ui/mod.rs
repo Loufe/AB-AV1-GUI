@@ -196,3 +196,43 @@ pub(crate) fn empty(ui: &mut Ui, symbol: fastframe_ui::Icon, title: &str, detail
         ui.add_space(ui.spacing().item_spacing.y);
     });
 }
+
+#[cfg(test)]
+pub(crate) fn preview_sizes() -> impl Iterator<Item = (f32, f32, f32)> {
+    let sizes = [
+        (780., 520., 1.),
+        (1280., 720., 1.),
+        (1920., 1080., 1.),
+        (3440., 1440., 1.),
+        (3840., 2160., 1.),
+        (1920., 1080., 2.),
+    ];
+    sizes.into_iter().chain(sizes.into_iter().rev())
+}
+
+#[cfg(test)]
+pub(crate) fn check_controls<T>(harness: &mut egui_kittest::Harness<'_, T>, labels: &[&str]) {
+    use egui_kittest::kittest::Queryable;
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        harness.ctx.set_theme(theme);
+        for density in [crate::ui::Density::Compact, crate::ui::Density::Standard] {
+            density.apply(&harness.ctx);
+            for (width, height, scale) in preview_sizes() {
+                harness
+                    .set_pixels_per_point(scale)
+                    .set_size(egui::vec2(width, height));
+                harness.run_steps(2);
+                for &label in labels {
+                    let rect = harness.get_by_label(label).rect();
+                    assert!(
+                        rect.left() >= 0.
+                            && rect.right() <= width
+                            && rect.top() >= 0.
+                            && rect.bottom() <= height,
+                        "{label} {rect:?}"
+                    );
+                }
+            }
+        }
+    }
+}

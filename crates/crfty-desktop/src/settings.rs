@@ -791,7 +791,15 @@ mod tests {
             .choose_path(PathField::Input, Some(folder.clone()));
         harness.get_by_label("Privacy & data").click();
         harness.run();
-        harness.get_by_label("Unsaved changes");
+        crate::ui::check_controls(
+            &mut harness,
+            &[
+                "Unsaved changes",
+                "Save settings",
+                "Discard edits",
+                "Privacy & data",
+            ],
+        );
         harness.get_by_label("Omit file paths from new History entries and imports");
         harness.get_by_label("Files & output").click();
         harness.run();

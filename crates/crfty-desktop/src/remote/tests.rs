@@ -788,14 +788,6 @@ fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
                 );
             harness.ctx.set_theme(theme);
             density.apply(&harness.ctx);
-            let layouts = [
-                (780., 520., 1.),
-                (1280., 720., 1.),
-                (1920., 1080., 1.),
-                (3440., 1440., 1.),
-                (3840., 2160., 1.),
-                (1920., 1080., 2.),
-            ];
             for (key, label) in [
                 (egui::Key::Num2, "Choose server folder…"),
                 (egui::Key::Num3, "Refresh History"),
@@ -804,7 +796,7 @@ fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
                 (egui::Key::Num1, "Start queue"),
             ] {
                 harness.key_press_modifiers(egui::Modifiers::COMMAND, key);
-                for (width, height, scale) in layouts.into_iter().chain(layouts.into_iter().rev()) {
+                for (width, height, scale) in crate::ui::preview_sizes() {
                     harness
                         .set_pixels_per_point(scale)
                         .set_size(egui::vec2(width, height));
