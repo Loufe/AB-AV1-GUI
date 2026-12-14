@@ -1,15 +1,17 @@
-use super::{Operation, OutputTarget, QueueItem, QueueView, palette, pending, table};
+use super::{QueueItem, QueueView, palette, replaces_original, table};
+use crfty_core::display_file_name;
 use eframe::egui;
 use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
 
 impl QueueView {
-    pub(super) fn replacement_warning(&mut self, ui: &mut egui::Ui, queue: &[QueueItem]) {
-        let replacements = queue.iter().filter(|item| {
-            pending(item)
-                && item.operation == Operation::Convert
-                && item.output_target == OutputTarget::Replace
-        });
-        let warning = match replacements.clone().count() {
+    pub(super) fn replacement_warning(
+        &mut self,
+        ui: &mut egui::Ui,
+        queue: &[QueueItem],
+        count: usize,
+    ) {
+        let replacements = queue.iter().filter(|item| replaces_original(item));
+        let warning = match count {
             0 => {
                 self.review = None;
                 return;
@@ -107,12 +109,15 @@ impl TableDelegate for Replacements<'_> {
             return;
         };
         let value = match cell.key {
-            "file" => item.input.file_name(),
-            "folder" => item.input.parent().map(std::path::Path::as_os_str),
+            "file" => display_file_name(&item.input),
+            "folder" => item
+                .input
+                .parent()
+                .map(|folder| folder.display().to_string()),
             _ => None,
         };
         if let Some(value) = value {
-            cell.label(ui, value.to_string_lossy().into_owned());
+            cell.label(ui, value);
         }
     }
 }

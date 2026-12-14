@@ -4,8 +4,9 @@ use eframe::egui::{self, RichText};
 use fastframe_ui::MenuItem;
 
 use super::{
-    Add, AnalysisIntent, DRAIN_HINT, DRAIN_LABEL, DRAIN_STATUS, Operation, QueueCommand, QueueView,
-    SessionCommand, SessionState, View, clearable, operation, pending, queue_command, session,
+    Add, AnalysisIntent, DRAIN_HINT, DRAIN_LABEL, DRAIN_STATUS, Operation, QueueCommand,
+    QueueSummary, QueueView, SessionCommand, SessionState, View, clearable, operation,
+    queue_command, session,
 };
 use crate::{
     app::Actions,
@@ -14,16 +15,22 @@ use crate::{
 };
 
 impl QueueView {
-    pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
+    pub(super) fn toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        model: &Model,
+        summary: &QueueSummary,
+        actions: &mut Actions,
+    ) {
         let queue = &model.snapshot.durable.queue;
         let control = model.writable() && actions.can_control();
         let selectable = model.writable() && actions.can_use_files();
         let idle = model.session == SessionState::Idle;
-        let pending_count = queue.iter().filter(|item| pending(item)).count();
+        let pending_count = summary.pending;
         let blocker = (idle && model.writable())
             .then(|| model.tools.blocking_summary())
             .flatten();
-        let settling = idle && model.snapshot.durable.has_active_item();
+        let settling = idle && !summary.active.is_empty();
 
         if selectable && self.edit.is_none() && self.confirm.is_none() && self.review.is_none() {
             let dropped: Vec<_> = ui.input(|input| {
@@ -45,23 +52,14 @@ impl QueueView {
 
         if !queue.is_empty() || !idle {
             ui.horizontal(|ui| {
-                let mut summary = format!("{pending_count} pending");
+                let mut counts = format!("{pending_count} pending");
                 if pending_count != queue.len() {
-                    summary.push_str(&format!(" · {} total", queue.len()));
+                    counts.push_str(&format!(" · {} total", queue.len()));
                 }
-                let errors = queue
-                    .iter()
-                    .filter(|item| {
-                        matches!(
-                            item.state,
-                            super::QueueItemState::Finished(super::ItemOutcome::Failed(_))
-                        )
-                    })
-                    .count();
-                if errors > 0 {
-                    summary.push_str(&format!(" · {errors} failed"));
+                if summary.failed > 0 {
+                    counts.push_str(&format!(" · {} failed", summary.failed));
                 }
-                section(ui, "Queue", &summary);
+                section(ui, "Queue", &counts);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if idle {
                         let enabled =
@@ -123,7 +121,7 @@ impl QueueView {
                 });
             });
         }
-        self.replacement_warning(ui, queue);
+        self.replacement_warning(ui, queue, summary.replacements);
         if let Some(reason) = blocker {
             egui::Frame::group(ui.style())
                 .fill(palette(ui).surface)

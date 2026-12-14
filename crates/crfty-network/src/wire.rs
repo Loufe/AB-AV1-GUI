@@ -1,6 +1,8 @@
 //! Display values and the controller commands exposed by the HTTP service.
 
-use crfty_core::{ExecutionSlotId, ItemOutcome, JobPhase, Operation, QueueItemState, SearchTrial};
+use crfty_core::{
+    ExecutionSlotId, HistoryOutcome, ItemOutcome, JobPhase, Operation, QueueItemState, SearchTrial,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +80,8 @@ pub enum Response {
     FileError(FileError),
     Accepted,
     Rejected,
+    /// The server could not read stored data. Its log records the cause.
+    Unavailable,
     Unknown,
 }
 
@@ -197,6 +201,20 @@ impl From<&QueueItemState> for Status {
                 ItemOutcome::Skipped { .. } => Self::Skipped,
                 ItemOutcome::Failed(_) => Self::Failed,
             },
+        }
+    }
+}
+
+impl From<HistoryOutcome> for Status {
+    fn from(outcome: HistoryOutcome) -> Self {
+        match outcome {
+            HistoryOutcome::Converted => Self::Converted,
+            HistoryOutcome::Remuxed => Self::Remuxed,
+            HistoryOutcome::NotWorthwhile => Self::NotWorthwhile,
+            HistoryOutcome::Analyzed => Self::Analyzed,
+            HistoryOutcome::Failed => Self::Failed,
+            HistoryOutcome::Stopped => Self::Stopped,
+            HistoryOutcome::Incomplete => Self::Incomplete,
         }
     }
 }

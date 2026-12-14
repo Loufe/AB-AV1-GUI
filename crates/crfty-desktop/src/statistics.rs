@@ -1,10 +1,11 @@
 use crfty_core::StatisticsPayload;
+use crfty_network::wire::Status;
 use eframe::egui;
 use egui_plot::{Bar, BarChart, HoverPosition, Line, Plot};
 
 use crate::{
     app::{Actions, Completion},
-    display::{MISSING, bytes, codec, duration, signed_bytes},
+    display::{MISSING, bytes, codec, duration, outcome, outcome_color, signed_bytes},
     runtime::Model,
     ui::{palette, tool},
 };
@@ -250,19 +251,22 @@ fn show_results(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool, bot
         let runs = &data.runs;
         ui.horizontal_wrapped(|ui| {
             ui.strong("Recorded runs");
-            for (name, count, color) in [
-                ("Analyzed", runs.analyzed, p.text),
-                ("Converted", runs.converted, p.success),
-                ("Remuxed", runs.remuxed, p.text),
-                ("Not worthwhile", runs.not_worthwhile, p.text),
-                ("Skipped", runs.skipped, p.muted),
-                ("Stopped", runs.stopped, p.warning),
-                ("Interrupted", runs.incomplete, p.warning),
-                ("Failed", runs.failed, p.danger),
+            for (status, count) in [
+                (Status::Analyzed, runs.analyzed),
+                (Status::Converted, runs.converted),
+                (Status::Remuxed, runs.remuxed),
+                (Status::NotWorthwhile, runs.not_worthwhile),
+                (Status::Skipped, runs.skipped),
+                (Status::Stopped, runs.stopped),
+                (Status::Incomplete, runs.incomplete),
+                (Status::Failed, runs.failed),
             ] {
                 if count > 0 {
                     ui.separator();
-                    ui.colored_label(color, format!("{name}  {count}"));
+                    ui.colored_label(
+                        outcome_color(status, &p),
+                        format!("{}  {count}", outcome(status)),
+                    );
                 }
             }
         });

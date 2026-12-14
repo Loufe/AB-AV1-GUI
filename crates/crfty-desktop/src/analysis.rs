@@ -9,7 +9,7 @@ use crfty_core::{
     AnalysisActivity, AnalysisDirectoryFailure, AnalysisFileScan, AnalysisGeneration,
     AnalysisGenerationId, AnalysisRow, AnalysisRowEntry, AnalysisRowId, AnalysisRowStatus,
     AnalysisScanFailure, ApplicableLevel, ConversionSummary, ReuseStanding, RowEligibility,
-    VideoMeta,
+    VideoMeta, display_file_name,
 };
 use eframe::egui;
 use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
@@ -20,7 +20,7 @@ use crate::{
         MISSING, codec, duration, opt_bytes, show_prediction, signed_bytes, skip_reason, status,
     },
     runtime::Model,
-    ui::{palette, section, table},
+    ui::{Palette, palette, section, table},
 };
 
 #[derive(Default)]
@@ -349,21 +349,65 @@ fn file_failure(row: &AnalysisRow) -> Option<&AnalysisScanFailure> {
     }
 }
 
-fn level(row: &AnalysisRow) -> &'static str {
-    if matches!(row.entry, AnalysisRowEntry::Folder { .. }) {
-        return "Folder unreadable";
+#[derive(Clone, Copy)]
+enum Level {
+    FolderUnreadable,
+    ScanFailed,
+    Discovered,
+    Stale,
+    Scanned,
+    Predicted,
+    Converted,
+}
+
+impl Level {
+    fn of(row: &AnalysisRow) -> Self {
+        if matches!(row.entry, AnalysisRowEntry::Folder { .. }) {
+            return Self::FolderUnreadable;
+        }
+        if file_failure(row).is_some() {
+            return Self::ScanFailed;
+        }
+        match standing(row).map(|status| &status.applicable) {
+            None => Self::Discovered,
+            Some(ApplicableLevel::Scanned {
+                reuse: ReuseStanding::Inapplicable,
+            }) => Self::Stale,
+            Some(ApplicableLevel::Scanned { .. }) => Self::Scanned,
+            Some(ApplicableLevel::Analyzed { .. }) => Self::Predicted,
+            Some(ApplicableLevel::Converted { .. }) => Self::Converted,
+        }
     }
-    if file_failure(row).is_some() {
-        return "Scan failed";
+
+    /// The row's accessible label spells out what the cell abbreviates.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Predicted => "Analyzed · predicted",
+            other => other.short(),
+        }
     }
-    match standing(row).map(|status| &status.applicable) {
-        None => "Discovered",
-        Some(ApplicableLevel::Scanned {
-            reuse: ReuseStanding::Inapplicable,
-        }) => "Scanned · stale",
-        Some(ApplicableLevel::Scanned { .. }) => "Scanned",
-        Some(ApplicableLevel::Analyzed { .. }) => "Analyzed · predicted",
-        Some(ApplicableLevel::Converted { .. }) => "Converted",
+
+    const fn short(self) -> &'static str {
+        match self {
+            Self::FolderUnreadable => "Folder unreadable",
+            Self::ScanFailed => "Scan failed",
+            Self::Discovered => "Discovered",
+            Self::Stale => "Scanned · stale",
+            Self::Scanned => "Scanned",
+            Self::Predicted => "Predicted",
+            Self::Converted => "Converted",
+        }
+    }
+
+    const fn color(self, colors: &Palette) -> egui::Color32 {
+        match self {
+            Self::FolderUnreadable | Self::ScanFailed => colors.danger,
+            Self::Stale => colors.warning,
+            Self::Converted => colors.success,
+            Self::Predicted => colors.active,
+            Self::Discovered => colors.muted,
+            Self::Scanned => colors.text,
+        }
     }
 }
 
@@ -560,7 +604,7 @@ impl Rows<'_> {
 }
 
 fn basename_root(path: &str) -> String {
-    crate::display::basename(std::path::Path::new(path))
+    display_file_name(std::path::Path::new(path)).unwrap_or_else(|| path.to_owned())
 }
 
 impl TableDelegate for Rows<'_> {
@@ -583,7 +627,7 @@ impl TableDelegate for Rows<'_> {
             let mut label = format!(
                 "{}, {}, {}",
                 row.display_path.text,
-                level(row),
+                Level::of(row).label(),
                 opt_bytes(output_bytes(row))
             );
             if let Some(saved) = saved_bytes(row) {
@@ -603,16 +647,11 @@ impl TableDelegate for Rows<'_> {
                 .on_hover_text(&row.display_path.text),
             "folder" => cell.label(ui, self.folder(row)),
             "level" => {
-                let colors = palette(ui);
-                let (label, color) = match level(row) {
-                    failure @ ("Scan failed" | "Folder unreadable") => (failure, colors.danger),
-                    stale @ "Scanned · stale" => (stale, colors.warning),
-                    "Converted" => ("Converted", colors.success),
-                    "Analyzed · predicted" => ("Predicted", colors.active),
-                    "Discovered" => ("Discovered", colors.muted),
-                    other => (other, ui.visuals().text_color()),
-                };
-                cell.label(ui, egui::RichText::new(label).color(color))
+                let level = Level::of(row);
+                cell.label(
+                    ui,
+                    egui::RichText::new(level.short()).color(level.color(&palette(ui))),
+                )
             }
             "saved" | "reduction" => {
                 let colors = palette(ui);

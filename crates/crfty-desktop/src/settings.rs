@@ -126,7 +126,7 @@ impl SettingsView {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
         let settings = &model.snapshot.settings;
-        if self.committed.is_none() && model.tools.blocking_summary().is_some() {
+        if self.committed.is_none() && model.tools.blocks_media_work() {
             self.category = Category::Tools;
         }
         if let Some(committed) = &mut self.committed {

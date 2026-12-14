@@ -161,8 +161,10 @@ impl Host {
     }
 
     fn settings(&self, changes: Option<ServerSettings>) -> Response {
-        let Ok(mut settings) = self.commands.read_settings() else {
-            return Response::Rejected;
+        let Ok(mut settings) = self.commands.read_settings().inspect_err(|error| {
+            tracing::warn!(%error, "Server could not read settings for a controller");
+        }) else {
+            return Response::Unavailable;
         };
         let Some(changes) = changes else {
             return Response::Settings(ServerSettings {

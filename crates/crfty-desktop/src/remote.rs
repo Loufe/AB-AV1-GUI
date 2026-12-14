@@ -135,6 +135,10 @@ fn command_notice(request: &Request, response: &Response) -> Option<Notice> {
         Response::Rejected => Some(Notice::Warning(
             "The server declined this action. Refresh the view and check your selection.".into(),
         )),
+        Response::Unavailable => Some(Notice::Warning(
+            "The server could not read its stored data. Try again, or check the server log if this continues."
+                .into(),
+        )),
         Response::Unknown => Some(Notice::Warning(
             "The server did not confirm the action. Check the refreshed view before trying again."
                 .into(),

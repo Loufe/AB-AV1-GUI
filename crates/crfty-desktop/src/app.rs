@@ -589,7 +589,8 @@ impl eframe::App for Desktop {
 
 impl Desktop {
     fn render(&mut self, ui: &mut egui::Ui) {
-        self.chrome(ui);
+        let summary = self.queue.summary(&self.model);
+        self.chrome(ui, &summary);
         let frame = egui::Frame::central_panel(ui.style())
             .inner_margin(crate::ui::Density::current(ui.ctx()).margin());
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
@@ -609,7 +610,9 @@ impl Desktop {
                 }
             }
             match self.view {
-                View::Queue => self.queue.show(ui, &self.model, &mut self.actions),
+                View::Queue => self
+                    .queue
+                    .show(ui, &self.model, &summary, &mut self.actions),
                 View::Analysis => self.analysis.show(ui, &self.model, &mut self.actions),
                 View::History if self.actions.controller.history().is_some() => self.history.show(
                     ui,
@@ -839,7 +842,12 @@ mod tests {
                                 .settings
                                 .show(ui, &desktop.model, &mut desktop.actions);
                         }
-                        _ => desktop.queue.show(ui, &desktop.model, &mut desktop.actions),
+                        _ => {
+                            let summary = desktop.queue.summary(&desktop.model);
+                            desktop
+                                .queue
+                                .show(ui, &desktop.model, &summary, &mut desktop.actions);
+                        }
                     }
                 },
                 desktop,
@@ -856,7 +864,7 @@ mod tests {
             Err("desktop did not receive the expected tool state")
         };
         let ready = |desktop: &Desktop| {
-            desktop.model.tools.blocking_summary().is_none() && desktop.actions.can_control()
+            !desktop.model.tools.blocks_media_work() && desktop.actions.can_control()
         };
         wait_for(&mut harness, &|desktop| {
             desktop.model.writable() && desktop.model.snapshot.durable.queue.len() == 1
@@ -930,7 +938,7 @@ mod tests {
             .get_by_role_and_label(egui::Role::Button, "Recheck tool locations")
             .click();
         wait_for(&mut harness, &|desktop| {
-            desktop.model.tools.blocking_summary().is_some() && desktop.actions.can_control()
+            desktop.model.tools.blocks_media_work() && desktop.actions.can_control()
         })?;
 
         harness.state_mut().view = View::Queue;
