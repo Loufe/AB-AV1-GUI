@@ -41,7 +41,7 @@ All numeric fields use unsigned integers. Sizes, durations, and timestamps are 6
 | `status` | `analyzed`, `not_worthwhile`, or `converted`, required | The recorded outcome. |
 | `path` | Nonblank string without null bytes | Source path as recorded by V2. |
 | `size` | Bytes | Reported source size. |
-| `video_codec` | String | `av1`, `h264`, `hevc`, and `vp9` map to their known codecs. Other codec identifiers may contain ASCII letters, digits, underscores, and hyphens. |
+| `video_codec` | String | Import uses the same codec names as a live probe. It recognizes `av1`, `h264`, `hevc`, `h265`, and `vp9` regardless of case and treats `h265` as `hevc`. Other identifiers may contain ASCII letters, digits, underscores, and hyphens. Import stores them in lowercase. |
 | `width`, `height` | Pixels | Reported source dimensions. |
 | `duration_ms` | Milliseconds | Reported source duration. |
 | `bitrate_bps` | Positive bits per second | Recorded container bitrate from the V2 format probe. |
