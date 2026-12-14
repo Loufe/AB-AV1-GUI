@@ -222,9 +222,9 @@ pub(crate) fn select_job_action(
 ) -> JobAction {
     let decision = decide_job(metadata, record, operation, intent, execution);
     match decision {
-        JobDecision::Process => {}
-        JobDecision::Remux => return JobAction::Remux,
-        JobDecision::Skip { reason } => return JobAction::Skip { reason },
+        RowEligibility::Eligible => {}
+        RowEligibility::Remux => return JobAction::Remux,
+        RowEligibility::Skip { reason } => return JobAction::Skip { reason },
     }
     let selected_analysis = decision
         .selected_analysis(record, intent, execution)
@@ -235,22 +235,24 @@ pub(crate) fn select_job_action(
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum JobDecision {
-    Process,
+/// What a claim for one operation would do with the file, before any
+/// filesystem check the engine performs at claim time.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RowEligibility {
+    Eligible,
     Remux,
     Skip { reason: PolicySkipReason },
 }
 
-impl JobDecision {
+impl RowEligibility {
     pub(crate) fn selected_analysis<'a>(
-        self,
+        &self,
         record: Option<&'a FileRecord>,
         intent: AnalysisIntent,
         execution: &ExecutionSettings,
     ) -> Option<&'a AnalysisResult> {
         match (self, intent) {
-            (Self::Process, AnalysisIntent::ReuseIfFresh) => {
+            (Self::Eligible, AnalysisIntent::ReuseIfFresh) => {
                 record.and_then(|record| select_analysis(record, execution))
             }
             _ => None,
@@ -265,10 +267,10 @@ pub(crate) fn decide_job(
     operation: Operation,
     intent: AnalysisIntent,
     execution: &ExecutionSettings,
-) -> JobDecision {
+) -> RowEligibility {
     let eligibility = metadata.map(|metadata| evaluate_eligibility(metadata, operation));
     if let Some(Eligibility::Skip(reason)) = eligibility {
-        return JobDecision::Skip {
+        return RowEligibility::Skip {
             reason: PolicySkipReason::Media(reason),
         };
     }
@@ -285,7 +287,7 @@ pub(crate) fn decide_job(
     {
         match &verdict.kind {
             VerdictKind::Converted { .. } | VerdictKind::Remuxed { .. } => {
-                return JobDecision::Skip {
+                return RowEligibility::Skip {
                     reason: PolicySkipReason::ProbableDuplicate {
                         source_run: verdict.source_run,
                     },
@@ -301,7 +303,7 @@ pub(crate) fn decide_job(
                 if execution.profile.metric == *metric
                     && execution.fallback.floor() >= fallback.floor()
                 {
-                    return JobDecision::Skip {
+                    return RowEligibility::Skip {
                         reason: PolicySkipReason::NotWorthwhile {
                             source_run: verdict.source_run,
                         },
@@ -312,8 +314,8 @@ pub(crate) fn decide_job(
     }
 
     if matches!(eligibility, Some(Eligibility::Remux)) {
-        return JobDecision::Remux;
+        return RowEligibility::Remux;
     }
 
-    JobDecision::Process
+    RowEligibility::Eligible
 }

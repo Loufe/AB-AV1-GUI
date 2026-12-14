@@ -10,11 +10,9 @@ use std::collections::BTreeSet;
 use crate::{
     AnalysisDelta, AnalysisFileScan, AnalysisIntent, AnalysisResult, AnalysisRow, AnalysisRowEntry,
     AppState, Applied, ContentKey, Crf, DurableDelta, DurationMs, EphemeralDelta,
-    ExecutionUnavailable, FileRecord, Operation, OverwriteDecision, PolicySkipReason,
-    QualityMetric, QualityScore, QualityTarget, RunId, UnixMillis, Verdict, VerdictKind, VideoMeta,
-    compose_execution, fold_analysis,
-    observation::recovered_sizes,
-    policy::{JobDecision, decide_job},
+    ExecutionUnavailable, FileRecord, Operation, OverwriteDecision, QualityMetric, QualityScore,
+    QualityTarget, RowEligibility, RunId, UnixMillis, Verdict, VerdictKind, VideoMeta,
+    compose_execution, fold_analysis, observation::recovered_sizes, policy::decide_job,
 };
 
 /// Rows refreshed by one command are published in batches of this size, the
@@ -170,23 +168,6 @@ impl ConversionSummary {
     }
 }
 
-/// What a claim for one operation would do with the file, before any
-/// filesystem check the engine performs at claim time.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum RowEligibility {
-    Eligible,
-    Remux,
-    Skip { reason: PolicySkipReason },
-}
-
-fn eligibility(decision: JobDecision) -> RowEligibility {
-    match decision {
-        JobDecision::Skip { reason } => RowEligibility::Skip { reason },
-        JobDecision::Remux => RowEligibility::Remux,
-        JobDecision::Process => RowEligibility::Eligible,
-    }
-}
-
 /// The observed facts a row's status derives from.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ScanFacts<'a> {
@@ -323,8 +304,8 @@ pub(crate) fn project_row_status(state: &AppState, facts: ScanFacts<'_>) -> Anal
     AnalysisRowStatus {
         applicable,
         historical: historical_level(content_record),
-        analyze: eligibility(analyze),
-        convert: eligibility(convert),
+        analyze,
+        convert,
     }
 }
 
@@ -497,7 +478,7 @@ pub(crate) fn refresh_analysis_rows(
 
 #[cfg(test)]
 mod tests {
-    use crate::MediaSkipReason;
+    use crate::{MediaSkipReason, PolicySkipReason};
     use std::collections::BTreeSet;
 
     use super::*;

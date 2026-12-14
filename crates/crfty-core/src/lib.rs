@@ -50,7 +50,7 @@ pub use analysis_enqueue::{
 };
 pub use analysis_status::{
     ANALYSIS_REFRESH_BATCH_ROWS, AnalysisRowStatus, ApplicableLevel, ConversionSummary,
-    HistoricalLevel, ReuseStanding, RowEligibility, SearchPrediction,
+    HistoricalLevel, ReuseStanding, SearchPrediction,
 };
 pub(crate) use analysis_status::{
     ScanFacts, project_row_status, refresh_analysis_rows, refresh_scope,
@@ -95,8 +95,8 @@ pub use output::{
     FileSystemId, OutputDelta, OutputState, OutputTransaction, Replacement, RetainedArtifact,
     RetainedLocation,
 };
+pub use policy::{RowEligibility, permitted_profiles, verdict_applies};
 pub(crate) use policy::{evaluate_enqueue, select_job_action};
-pub use policy::{permitted_profiles, verdict_applies};
 pub(crate) use projection::statistics;
 pub use projection::{ImportedStatistics, StatisticsPayload};
 pub use queue_actions::{
