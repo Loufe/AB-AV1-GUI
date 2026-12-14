@@ -3,7 +3,7 @@
 use super::super::{Reply, authorize, full};
 use super::*;
 use crfty_engine::worker::WorkerPool;
-use hyper::header::CACHE_CONTROL;
+use hyper::{Response, body::Incoming, header::CACHE_CONTROL};
 
 const BAD: StatusCode = StatusCode::BAD_REQUEST;
 const CONFLICT: StatusCode = StatusCode::CONFLICT;

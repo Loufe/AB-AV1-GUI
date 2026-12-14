@@ -2,6 +2,7 @@
 //! backpressure can stall this transfer without blocking lease renewal.
 
 use std::{
+    fmt,
     fs::File,
     io::{self, Read, Seek, Write},
     pin::{Pin, pin},
@@ -22,27 +23,77 @@ use crfty_engine::{
 };
 use http_body_util::{BodyExt, Empty};
 use hyper::{
-    Request, Response, StatusCode,
-    body::{Body, Bytes, Frame, Incoming},
-    header::{AUTHORIZATION, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue},
+    Request, StatusCode,
+    body::{Body, Bytes, Frame},
+    header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue},
 };
-use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
-use tokio::{
-    net::TcpStream,
-    time::{Instant, timeout},
-};
+use tokio::time::{Instant, timeout};
 
-use super::{MAX_HEADER_BYTES, Profile, STOP_POLL, runtime};
+use super::{Profile, RequestError, STOP_POLL, TransportError, exchange, runtime};
 
 const CHUNK: usize = 64 * 1024;
 const STALL: Duration = Duration::from_secs(30);
 const MEDIA: &str = "crfty-media";
 const BINARY: &str = "application/octet-stream";
-const INVALID: &str = "Invalid media transfer metadata.";
-const INTERRUPTED: &str = "Media connection interrupted.";
-const CANCELLED: &str = "Media transfer cancelled.";
-const MISMATCH: &str = "Media length or digest mismatch.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TransferError {
+    Transport(TransportError),
+    InvalidMetadata,
+    Interrupted,
+    Cancelled,
+    Stalled,
+    IntegrityMismatch,
+    InputRefused,
+    ReserveScratch,
+    OpenInput,
+    WriteInput,
+    SyncInput,
+    OpenCandidate,
+    VerifyCandidate,
+    ReceiptUnconfirmed,
+}
+
+impl fmt::Display for TransferError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Transport(error) => return error.fmt(f),
+            Self::InvalidMetadata => "Invalid media transfer metadata.",
+            Self::Interrupted => "Media connection interrupted.",
+            Self::Cancelled => "Media transfer cancelled.",
+            Self::Stalled => "Media transfer stalled.",
+            Self::IntegrityMismatch => "Media length or digest mismatch.",
+            Self::InputRefused => "The coordinator refused the input transfer.",
+            Self::ReserveScratch => "Cannot reserve worker scratch space.",
+            Self::OpenInput => "Cannot open the reserved worker input.",
+            Self::WriteInput => "Cannot write worker input.",
+            Self::SyncInput => "Cannot sync worker input.",
+            Self::OpenCandidate => "Cannot open worker candidate.",
+            Self::VerifyCandidate => "Cannot verify worker candidate.",
+            Self::ReceiptUnconfirmed => "Candidate receipt unconfirmed.",
+        })
+    }
+}
+
+impl std::error::Error for TransferError {}
+
+impl From<RequestError> for TransferError {
+    fn from(error: RequestError) -> Self {
+        match error {
+            RequestError::Unavailable => Self::Interrupted,
+            RequestError::Incompatible => Self::InvalidMetadata,
+            RequestError::Unauthorized | RequestError::TooLarge => Self::InputRefused,
+        }
+    }
+}
+
+impl TransferError {
+    fn local(self, error: io::Error) -> Self {
+        tracing::debug!(kind = ?error.kind(), failure = ?self, "Worker transfer file operation failed");
+        self
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,10 +113,11 @@ struct Media {
 impl Media {
     // A trailer can disappear at an intermediary. Require the integrity
     // metadata in a single header before reserving any space.
-    fn read(headers: &hyper::HeaderMap) -> Result<Self, String> {
+    fn read(headers: &hyper::HeaderMap) -> Result<Self, TransferError> {
+        use TransferError::InvalidMetadata;
         let mut headers = headers.get_all(MEDIA).iter();
-        let value = headers.next().ok_or(INVALID)?;
-        let media: Self = serde_json::from_slice(value.as_bytes()).map_err(|_| INVALID)?;
+        let value = headers.next().ok_or(InvalidMetadata)?;
+        let media: Self = serde_json::from_slice(value.as_bytes()).map_err(|_| InvalidMetadata)?;
         if headers.next().is_some()
             || media.bytes == 0
             || media.blake2b.len() != 128
@@ -74,47 +126,22 @@ impl Media {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         {
-            return Err(INVALID.into());
+            return Err(InvalidMetadata);
         }
         Ok(media)
     }
 }
 
 fn request(
-    profile: &Profile,
     session: Session,
     step: Step,
     path: &str,
-) -> Result<hyper::http::request::Builder, String> {
-    let payload = serde_json::to_vec(&Assignment { session, step }).map_err(|_| INVALID)?;
-    let mut assignment = HeaderValue::from_bytes(&payload).map_err(|_| INVALID)?;
+) -> Result<hyper::http::request::Builder, TransferError> {
+    use TransferError::InvalidMetadata;
+    let payload = serde_json::to_vec(&Assignment { session, step }).map_err(|_| InvalidMetadata)?;
+    let mut assignment = HeaderValue::from_bytes(&payload).map_err(|_| InvalidMetadata)?;
     assignment.set_sensitive(true);
-    Ok(Request::post(path)
-        .header(HOST, profile.address.to_string())
-        .header(AUTHORIZATION, profile.authorization.clone())
-        .header("crfty-assignment", assignment)
-        .header(CONNECTION, "close"))
-}
-
-async fn send<B>(profile: &Profile, message: Request<B>) -> Result<Response<Incoming>, String>
-where
-    B: Body<Data = Bytes> + Send + 'static,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-{
-    let stream = TcpStream::connect(profile.address)
-        .await
-        .map_err(|_| INTERRUPTED)?;
-    let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
-        .max_buf_size(MAX_HEADER_BYTES)
-        .handshake(TokioIo::new(stream))
-        .await
-        .map_err(|_| INTERRUPTED)?;
-    // The private runtime drops this driver together with the body on exit.
-    tokio::spawn(connection);
-    sender
-        .send_request(message)
-        .await
-        .map_err(|_| INTERRUPTED.into())
+    Ok(Request::post(path).header("crfty-assignment", assignment))
 }
 
 // The coordinator hashes the whole input before it can send the digest
@@ -126,13 +153,13 @@ pub(super) async fn bounded<T>(
     progress: impl Fn() -> (bool, u64),
     initial: Duration,
     work: impl Future<Output = T>,
-) -> Result<T, &'static str> {
+) -> Result<T, TransferError> {
     let mut work = pin!(work);
     let mut previous = (false, 0);
     let mut last = Instant::now();
     loop {
         if cancel.is_cancelled() {
-            return Err(CANCELLED);
+            return Err(TransferError::Cancelled);
         }
         if let Ok(result) = timeout(STOP_POLL, &mut work).await {
             return Ok(result);
@@ -142,7 +169,7 @@ pub(super) async fn bounded<T>(
             previous = current;
             last = Instant::now();
         } else if last.elapsed() >= if current.0 { STALL } else { initial } {
-            return Err("Media transfer stalled.");
+            return Err(TransferError::Stalled);
         }
     }
 }
@@ -171,23 +198,23 @@ pub(crate) fn download(
     scratch: &Scratch,
     cancel: &Cancellation,
     progress: &TransferProgress,
-) -> Result<RunWorkspace, String> {
-    let message = request(profile, session, step, "/worker/v1/input")?
+) -> Result<RunWorkspace, TransferError> {
+    use TransferError::*;
+    let message = request(session, step, "/worker/v1/input")?
         .body(Empty::<Bytes>::new())
-        .map_err(|_| INVALID)?;
-    runtime()?.block_on(bounded(
+        .map_err(|_| InvalidMetadata)?;
+    runtime().map_err(Transport)?.block_on(bounded(
         cancel,
         || progress.observation(),
         INPUT_HEADER_DEADLINE,
-        async {
-            let response = send(profile, message).await?;
+        exchange(profile, message, async |response| {
             if response.status() != StatusCode::OK
                 || response
                     .headers()
                     .get(CONTENT_TYPE)
                     .is_none_or(|value| value != BINARY)
             {
-                return Err("The coordinator refused the input transfer.".into());
+                return Err(InputRefused);
             }
             let media = Media::read(response.headers())?;
             progress.total.store(media.bytes, Ordering::Release);
@@ -197,43 +224,45 @@ pub(crate) fn download(
                 .exact()
                 .is_some_and(|length| length != media.bytes)
             {
-                return Err(MISMATCH.into());
+                return Err(IntegrityMismatch);
             }
             let workspace = scratch
                 .create(media.extension, media.bytes)
-                .map_err(|_| "Cannot reserve worker scratch space.")?;
+                .map_err(|error| ReserveScratch.local(error))?;
             let mut input = File::options()
                 .write(true)
                 .open(workspace.input())
-                .map_err(|_| "Cannot open the reserved worker input.")?;
+                .map_err(|error| OpenInput.local(error))?;
             let mut digest = Blake2b512::new();
             let mut remaining = media.bytes;
             while let Some(frame) = body.frame().await {
                 if cancel.is_cancelled() {
-                    return Err(CANCELLED.into());
+                    return Err(Cancelled);
                 }
                 let data = frame
-                    .map_err(|_| INTERRUPTED)?
+                    .map_err(|_| Interrupted)?
                     .into_data()
-                    .map_err(|_| INVALID)?;
-                remaining = remaining.checked_sub(data.len() as u64).ok_or(MISMATCH)?;
+                    .map_err(|_| InvalidMetadata)?;
+                remaining = remaining
+                    .checked_sub(data.len() as u64)
+                    .ok_or(IntegrityMismatch)?;
                 input
                     .write_all(&data)
-                    .map_err(|_| "Cannot write worker input.")?;
+                    .map_err(|error| WriteInput.local(error))?;
                 digest.update(&data);
                 progress
                     .bytes
                     .store(media.bytes - remaining, Ordering::Relaxed);
             }
             if remaining != 0 || format!("{:x}", digest.finalize()) != media.blake2b {
-                return Err(MISMATCH.into());
+                return Err(IntegrityMismatch);
             }
-            input.sync_all().map_err(|_| "Cannot sync worker input.")?;
+            input.sync_all().map_err(|error| SyncInput.local(error))?;
             if cancel.is_cancelled() {
-                return Err(CANCELLED.into());
+                return Err(Cancelled);
             }
             Ok(workspace)
-        },
+        }),
     ))?
 }
 
@@ -294,20 +323,23 @@ pub(crate) fn upload(
     bytes: u64,
     cancel: &Cancellation,
     progress: &TransferProgress,
-) -> Result<(), String> {
+) -> Result<(), TransferError> {
+    use TransferError::*;
     progress.total.store(bytes, Ordering::Release);
-    let mut file =
-        File::open(workspace.candidate()).map_err(|_| "Cannot open worker candidate.")?;
+    let mut file = File::open(workspace.candidate()).map_err(|error| OpenCandidate.local(error))?;
     let media = Media {
         extension: VideoExtension::Mkv,
         bytes,
         blake2b: file_digest(&mut file, bytes, || !cancel.is_cancelled())
-            .map_err(|_| "Cannot verify worker candidate.")?,
+            .map_err(|error| VerifyCandidate.local(error))?,
     };
-    let message = request(profile, session, step, "/worker/v1/candidate")?
+    let message = request(session, step, "/worker/v1/candidate")?
         .header(CONTENT_TYPE, BINARY)
         .header(CONTENT_LENGTH, bytes)
-        .header(MEDIA, serde_json::to_string(&media).map_err(|_| INVALID)?)
+        .header(
+            MEDIA,
+            serde_json::to_string(&media).map_err(|_| InvalidMetadata)?,
+        )
         .body(FileBody {
             file: file.take(bytes),
             progress: Arc::clone(&progress.bytes),
@@ -316,17 +348,21 @@ pub(crate) fn upload(
                 move || !token.is_cancelled()
             }),
         })
-        .map_err(|_| INVALID)?;
-    runtime()?.block_on(bounded(cancel, || progress.observation(), STALL, async {
-        let response = send(profile, message).await?;
-        if response.status() != StatusCode::NO_CONTENT
-            || progress.bytes.load(Ordering::Relaxed) != bytes
-            || Media::read(response.headers())? != media
-        {
-            return Err("Candidate receipt unconfirmed.".into());
-        }
-        Ok(())
-    }))?
+        .map_err(|_| InvalidMetadata)?;
+    runtime().map_err(Transport)?.block_on(bounded(
+        cancel,
+        || progress.observation(),
+        STALL,
+        exchange(profile, message, async |response| {
+            if response.status() != StatusCode::NO_CONTENT
+                || progress.bytes.load(Ordering::Relaxed) != bytes
+                || Media::read(response.headers())? != media
+            {
+                return Err(ReceiptUnconfirmed);
+            }
+            Ok(())
+        }),
+    ))?
 }
 
 #[cfg(target_os = "linux")]
@@ -338,6 +374,7 @@ pub(super) use server::serve;
 mod tests {
     use super::super::{CLIENT_DEADLINE, MAX_RESPONSE_BYTES};
     use super::*;
+    use TransferError::{Cancelled, IntegrityMismatch, Interrupted, InvalidMetadata};
     use crfty_core::{ClaimId, ExecutionSlotId, RunId};
     use crfty_engine::job::CancellationSource;
     use std::{
@@ -422,41 +459,41 @@ mod tests {
         let cancel = CancellationSource::new().token();
         let media = header(b"abc")?;
         for (suffix, expected) in [
-            ("Content-Length: 3\r\n\r\nabc".to_owned(), INVALID),
+            ("Content-Length: 3\r\n\r\nabc".to_owned(), InvalidMetadata),
             (
                 "crfty-media: {\"extension\":\"mkv\",\"bytes\":3}\r\nContent-Length: 3\r\n\r\nabc"
                     .to_owned(),
-                INVALID,
+                InvalidMetadata,
             ),
             (
                 format!(
                     "crfty-media: {media}\r\ncrfty-media: {media}\r\nContent-Length: 3\r\n\r\nabc"
                 ),
-                INVALID,
+                InvalidMetadata,
             ),
             (
                 format!(
                     "Transfer-Encoding: chunked\r\nTrailer: crfty-media\r\n\r\n3\r\nabc\r\n0\r\ncrfty-media: {media}\r\n\r\n"
                 ),
-                INVALID,
+                InvalidMetadata,
             ),
             (
                 format!("crfty-media: {media}\r\nContent-Length: 3\r\n\r\nab"),
-                INTERRUPTED,
+                Interrupted,
             ),
             (
                 format!("crfty-media: {media}\r\nContent-Length: 3\r\n\r\nbad"),
-                MISMATCH,
+                IntegrityMismatch,
             ),
             (
                 format!("crfty-media: {media}\r\nContent-Length: 4\r\n\r\nabcd"),
-                MISMATCH,
+                IntegrityMismatch,
             ),
             (
                 format!(
                     "crfty-media: {media}\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n1\r\nd\r\n0\r\n\r\n"
                 ),
-                MISMATCH,
+                IntegrityMismatch,
             ),
         ] {
             exchange(
@@ -475,7 +512,7 @@ mod tests {
                         &cancel,
                         &TransferProgress::default(),
                     );
-                    assert_eq!(result.err().as_deref(), Some(expected));
+                    assert_eq!(result.err(), Some(expected));
                     Ok(())
                 },
             )?;
@@ -512,7 +549,7 @@ mod tests {
                     &cancel.token(),
                     &TransferProgress::default(),
                 );
-                assert_eq!(result.err().as_deref(), Some(CANCELLED));
+                assert_eq!(result.err(), Some(Cancelled));
                 Ok(())
             },
         )

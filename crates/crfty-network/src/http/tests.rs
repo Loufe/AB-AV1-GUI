@@ -27,9 +27,9 @@ fn authenticate_and_bound_requests_before_dispatch() -> TestResult {
     let server = {
         let stop = Arc::clone(&stop);
         let calls = Arc::clone(&calls);
-        thread::spawn(move || {
-            runtime()?.block_on(async {
-                let listener = TcpListener::from_std(listener).map_err(|e| e.to_string())?;
+        thread::spawn(move || -> io::Result<()> {
+            runtime().map_err(io::Error::other)?.block_on(async {
+                let listener = TcpListener::from_std(listener)?;
                 listen(
                     listener,
                     profile,
@@ -43,6 +43,7 @@ fn authenticate_and_bound_requests_before_dispatch() -> TestResult {
                     },
                 )
                 .await
+                .map_err(io::Error::other)
             })
         })
     };
@@ -112,14 +113,13 @@ fn a_lost_reply_after_commit_does_not_replay_start() -> TestResult {
     let starts = Arc::new(AtomicUsize::new(0));
     let server = {
         let starts = Arc::clone(&starts);
-        thread::spawn(move || -> Result<(), String> {
-            runtime()?.block_on(async {
-                let listener = TcpListener::from_std(listener).map_err(|e| e.to_string())?;
+        thread::spawn(move || -> io::Result<()> {
+            runtime().map_err(io::Error::other)?.block_on(async {
+                let listener = TcpListener::from_std(listener)?;
                 for _ in 0..2 {
                     let (socket, _) = timeout(CLIENT_DEADLINE, listener.accept())
                         .await
-                        .map_err(|_| "no request")?
-                        .map_err(|e| e.to_string())?;
+                        .map_err(io::Error::other)??;
                     let service = service_fn(|request| async {
                         let response =
                             match decode(request, &profile.authorization, CONTROLLER_PATH).await {
@@ -148,7 +148,7 @@ fn a_lost_reply_after_commit_does_not_replay_start() -> TestResult {
                         assert!(error.is_user());
                     }
                 }
-                Ok::<_, String>(())
+                Ok(())
             })
         })
     };
@@ -274,9 +274,9 @@ fn the_longest_history_search_reaches_the_server() -> TestResult {
     let server = {
         let stop = Arc::clone(&stop);
         let searches = Arc::clone(&searches);
-        thread::spawn(move || {
-            runtime()?.block_on(async {
-                let listener = TcpListener::from_std(listener).map_err(|e| e.to_string())?;
+        thread::spawn(move || -> io::Result<()> {
+            runtime().map_err(io::Error::other)?.block_on(async {
+                let listener = TcpListener::from_std(listener)?;
                 listen(
                     listener,
                     profile,
@@ -289,6 +289,7 @@ fn the_longest_history_search_reaches_the_server() -> TestResult {
                     },
                 )
                 .await
+                .map_err(io::Error::other)
             })
         })
     };

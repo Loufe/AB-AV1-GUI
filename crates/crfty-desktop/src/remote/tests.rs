@@ -69,9 +69,8 @@ fn page() -> QueueView {
 }
 
 fn controller() -> Result<Controller, String> {
-    let client = Arc::new(Client::new(
-        Profile::new(1, "a".repeat(64)).map_err(|error| error.to_string())?,
-    )?);
+    let profile = Profile::new(1, "a".repeat(64)).map_err(|error| error.to_string())?;
+    let client = Arc::new(Client::new(profile).map_err(|error| error.to_string())?);
     let requests = {
         let client = Arc::clone(&client);
         Requests::start(move |request| client.request(request))?

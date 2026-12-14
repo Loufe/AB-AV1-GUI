@@ -1,5 +1,8 @@
-use super::{CLIENT_DEADLINE, Stream, TestResult, listen, local_server, runtime};
-use crate::{Profile, wire};
+use super::{
+    super::{WORKER_PATH, decode, encode, error_response, worker::retry_request},
+    CLIENT_DEADLINE, Stream, TestResult, listen, local_server, runtime,
+};
+use crate::{Client, Profile, RequestError, WorkerError, wire};
 use crfty_core::{
     AnalysisAttempt, AnalysisIntent, ClaimedJob, Command, ContentKey, Crf, DecodeMode,
     DestructiveIdentity, FailureFacts, FailureKind, FileSystemId, FileTimeNs, HardwareDecoder,
@@ -17,8 +20,11 @@ use crfty_engine::{
         WorkerPool,
     },
 };
+use hyper::{StatusCode, service::service_fn};
+use hyper_util::rt::TokioIo;
 use std::{
-    io::{Read, Write},
+    convert::Infallible,
+    io::{self, Read, Write},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -26,6 +32,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use tokio::time::timeout;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -40,6 +47,55 @@ fn post(port: u16, path: &str, token: &str, body: &str) -> Result<String> {
     let mut response = String::new();
     stream.read_to_string(&mut response)?;
     Ok(response)
+}
+
+#[test]
+fn worker_retries_unavailable_but_returns_authorization_failure() -> TestResult {
+    let (listener, port) = local_server()?;
+    let profile = Profile::new(port, "bf".repeat(32))?;
+    let client = Client::new(Profile::new(port, "bf".repeat(32))?)?;
+    let server = thread::spawn(move || -> io::Result<()> {
+        runtime().map_err(io::Error::other)?.block_on(async {
+            let listener = tokio::net::TcpListener::from_std(listener)?;
+            for status in [
+                StatusCode::SERVICE_UNAVAILABLE,
+                StatusCode::OK,
+                StatusCode::UNAUTHORIZED,
+            ] {
+                let (socket, _) = timeout(CLIENT_DEADLINE, listener.accept())
+                    .await
+                    .map_err(io::Error::other)??;
+                let authorization = &profile.authorization;
+                let service = service_fn(move |request| async move {
+                    assert!(matches!(
+                        decode::<Request>(request, authorization, WORKER_PATH).await,
+                        Ok(Request::Register { nonce, .. }) if nonce == [1; 32]
+                    ));
+                    let reply = if status == StatusCode::OK {
+                        encode(&Response::Rejected).unwrap_or_else(error_response)
+                    } else {
+                        error_response(status)
+                    };
+                    Ok::<_, Infallible>(reply)
+                });
+                hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(TokioIo::new(socket), service)
+                    .await
+                    .map_err(io::Error::other)?;
+            }
+            Ok(())
+        })
+    });
+    let result = retry_request(&client, &register(1));
+    let refused = retry_request(&client, &register(1));
+    server.join().map_err(|_| "test server panicked")??;
+    assert!(matches!(result, Ok(Response::Rejected)));
+    assert_eq!(
+        refused.err(),
+        Some(WorkerError::Request(RequestError::Unauthorized)),
+    );
+    Ok(())
 }
 
 fn observed() -> MediaObservation {
@@ -292,10 +348,9 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
         .1 = pool.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
-    let server = thread::spawn(move || {
-        runtime()?.block_on(async {
-            let listener =
-                tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())?;
+    let server = thread::spawn(move || -> io::Result<()> {
+        runtime().map_err(io::Error::other)?.block_on(async {
+            let listener = tokio::net::TcpListener::from_std(listener)?;
             listen(
                 listener,
                 profile,
@@ -303,6 +358,7 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
                 |_| wire::Response::Accepted,
             )
             .await
+            .map_err(io::Error::other)
         })
     });
     let call = |request| -> Result<Response> {

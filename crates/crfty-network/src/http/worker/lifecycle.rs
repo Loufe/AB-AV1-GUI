@@ -6,7 +6,10 @@ use std::{
 use crfty_core::RunId;
 use crfty_engine::{job::CancellationSource, worker::executor::AttemptProgress};
 
-use super::{Settlement, media::TransferProgress};
+use super::{
+    Settlement, WorkerError,
+    media::{TransferError, TransferProgress},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WorkerShutdown {
@@ -174,9 +177,9 @@ impl WorkerLifecycle {
     }
 
     // The receipt may be lost after the server has already committed the file.
-    pub(super) fn unconfirmed_upload(&self, message: String) {
+    pub(super) fn unconfirmed_upload(&self, error: TransferError) {
         let mut state = self.lock();
-        state.upload_error = Some(state.failure(&message));
+        state.upload_error = Some(state.failure(&error.to_string()));
     }
 
     pub(super) fn settled(&self, settlement: Settlement) {
@@ -187,7 +190,7 @@ impl WorkerLifecycle {
         }
     }
 
-    pub(super) fn finished(&self, result: &Result<(), String>) {
+    pub(super) fn finished(&self, result: &Result<(), WorkerError>) {
         let mut state = self.lock();
         match result {
             Ok(()) => {
@@ -195,16 +198,15 @@ impl WorkerLifecycle {
                 state.set_phase(WorkerPhase::Stopped);
             }
             Err(error) => {
+                let message = error.to_string();
                 let run = state.snapshot.run;
                 if let Some(failure) = &mut state.snapshot.failure
                     && failure.run == run
                 {
-                    if failure.message != *error {
-                        failure.message.push(' ');
-                        failure.message.push_str(error);
-                    }
+                    failure.message.push(' ');
+                    failure.message.push_str(&message);
                 } else {
-                    state.snapshot.failure = Some(state.failure(error));
+                    state.snapshot.failure = Some(state.failure(&message));
                 }
                 state.set_phase(WorkerPhase::Failed);
             }
@@ -219,7 +221,6 @@ impl WorkerLifecycle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::worker::SETTLEMENT_UNKNOWN;
 
     #[test]
     fn a_lost_upload_receipt_defers_to_settlement() {
@@ -227,20 +228,26 @@ mod tests {
             let lifecycle = WorkerLifecycle::default();
             lifecycle.assigned(RunId(4));
             lifecycle.transfer(WorkerPhase::Uploading);
-            lifecycle.unconfirmed_upload("Receipt lost.".into());
+            lifecycle.unconfirmed_upload(TransferError::ReceiptUnconfirmed);
             lifecycle.phase(WorkerPhase::Settling);
             assert!(lifecycle.snapshot().failure.is_none());
             if let Some(status) = result {
                 lifecycle.settled(status);
             } else {
-                lifecycle.finished(&Err(SETTLEMENT_UNKNOWN.into()));
+                lifecycle.finished(&Err(WorkerError::SettlementUnknown));
             }
             let failure = lifecycle.snapshot().failure;
             assert_eq!(
-                failure.as_ref().map(|f| (f.phase, f.message.as_str())),
+                failure.map(|f| (f.phase, f.message)),
                 match result {
-                    Some(Settlement::Rejected) => Some((WorkerPhase::Uploading, "Receipt lost.")),
-                    None => Some((WorkerPhase::Settling, SETTLEMENT_UNKNOWN)),
+                    Some(Settlement::Rejected) => Some((
+                        WorkerPhase::Uploading,
+                        TransferError::ReceiptUnconfirmed.to_string(),
+                    )),
+                    None => Some((
+                        WorkerPhase::Settling,
+                        WorkerError::SettlementUnknown.to_string()
+                    )),
                     _ => None,
                 }
             );
