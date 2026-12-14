@@ -1,4 +1,5 @@
 pub mod journal;
+pub mod scenario;
 
 use std::{
     collections::BTreeSet,

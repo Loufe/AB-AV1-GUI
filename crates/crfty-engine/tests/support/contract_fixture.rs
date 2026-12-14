@@ -2,6 +2,7 @@
 
 mod installed_desktop;
 mod native_media;
+pub mod scenario;
 
 use std::{
     env,
@@ -22,6 +23,8 @@ use crfty_core::{
     SessionCommand, VMAF_FALLBACK_STEP,
 };
 
+use scenario::{Capability, ENCODED_MEDIA, MediaScenario, Probe, Render, Search};
+
 const CONTRACT_PRESET: u8 = 12;
 const CONTRACT_MAX_ENCODED_PERCENT_BASIS_POINTS: u32 = 50_000;
 const CONTRACT_SAMPLE_COUNT: u64 = 1;
@@ -35,10 +38,7 @@ use crfty_engine::ab_av1::{
 use crfty_engine::coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig};
 use crfty_engine::tools::MediaTools;
 
-/// Distinct bytes for a distinct piece of media. The fake tools key their
-/// behavior off filenames, but content identity hashes real bytes: a
-/// byte-identical copy shares its record, and verdict-aware claim policy
-/// skips already-decided content as a duplicate.
+/// Content identity hashes the bytes independently of the media scenario.
 fn write_distinct_media(path: &Path, seed: u8) -> io::Result<()> {
     fs::write(path, vec![seed; 8192])
 }
@@ -99,7 +99,7 @@ fn main() {
 
 fn dispatch() -> Result<(), Box<dyn Error>> {
     let mut arguments = env::args_os();
-    let executable = arguments.next().ok_or("executable path is missing")?;
+    let _executable = arguments.next();
     if arguments.next().as_deref() == Some(OsString::from("heartbeat").as_os_str()) {
         let path = arguments
             .next()
@@ -138,14 +138,18 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
         eprintln!("relay stderr");
         process::exit(37);
     }
-    let stem = Path::new(&executable)
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    if stem.eq_ignore_ascii_case("ffprobe") {
+    if env::args_os().any(|argument| {
+        matches!(
+            argument.to_str(),
+            Some("-show_entries" | "-show_streams" | "-show_program_version")
+        )
+    }) {
         return fake_ffprobe();
     }
-    if stem.eq_ignore_ascii_case("ffmpeg") {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument.as_encoded_bytes().starts_with(b"-"))
+    {
         return fake_ffmpeg();
     }
 
@@ -180,71 +184,71 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
         .next_back()
         .map(PathBuf::from)
         .ok_or("missing probe input")?;
-    if input.ends_with("reject-noisy.mkv") {
-        let mut stderr = io::stderr().lock();
-        // Place the full path across the retained tail's leading edge
-        // before writing a second diagnostic with just its file name.
-        let message = "\nfixture rejected reject-noisy.mkv\n";
-        let padding = 4096 - message.len() - 40;
-        write!(
-            stderr,
-            "{}fixture rejection: {}{}{}",
-            "x".repeat(100),
-            input.display(),
-            "x".repeat(padding),
-            message,
-        )?;
-        std::process::exit(1);
-    }
-    if input.ends_with("invalid-probe.mkv") {
-        writeln!(
-            io::stderr().lock(),
-            "broken metadata for {}",
-            input.display()
-        )?;
-        io::stdout().write_all(b"not a probe document")?;
-        return Ok(());
-    }
-    if input.ends_with("oversized-probe.mkv") {
-        writeln!(
-            io::stderr().lock(),
-            "oversized metadata for {}",
-            input.display()
-        )?;
-        io::stdout().write_all(&vec![b' '; 1024 * 1024 + 1])?;
-        return Ok(());
-    }
-    if input
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("reject-"))
-    {
-        return Err(format!("fixture rejected {}", input.display()).into());
-    }
-    if input.ends_with("change-after-promotion.mkv") {
-        fs::File::open(&input)?.read_exact(&mut [0; 1])?;
-        wait_for_source_read(&input.with_extension("mp4"))?;
-    }
-    // The marker is created by the selected invocation's descendant, so
-    // tests can cancel at a transaction boundary without racing a timer.
-    if probe_should_hang(&input)? {
-        let _child = Command::new(env::current_exe()?)
-            .arg("heartbeat")
-            .arg(input.with_extension("heartbeat"))
-            .spawn()?;
-        loop {
-            thread::sleep(Duration::from_secs(1));
+    // Restricted Linux probes open a pinned descriptor for the same media.
+    #[cfg(target_os = "linux")]
+    let input = if input.starts_with("/proc") {
+        fs::canonicalize(input)?
+    } else {
+        input
+    };
+    let scenario = scenario::load(&input)?.probe;
+    match &scenario {
+        Probe::RejectNoisy => {
+            let mut stderr = io::stderr().lock();
+            // Split the path at the retained tail's leading edge.
+            let name = input.file_name().ok_or("missing probe file name")?;
+            let message = format!("\nfixture rejected {}\n", name.display());
+            let padding = 4096 - message.len() - 40;
+            write!(
+                stderr,
+                "{}fixture rejection: {}{}{}",
+                "x".repeat(100),
+                input.display(),
+                "x".repeat(padding),
+                message,
+            )?;
+            process::exit(1);
         }
-    }
-    if input.ends_with("grow-during-probe.mkv") {
-        fs::OpenOptions::new()
+        Probe::Invalid => {
+            writeln!(
+                io::stderr().lock(),
+                "broken metadata for {}",
+                input.display()
+            )?;
+            io::stdout().write_all(b"not a probe document")?;
+            return Ok(());
+        }
+        Probe::Oversized => {
+            writeln!(
+                io::stderr().lock(),
+                "oversized metadata for {}",
+                input.display()
+            )?;
+            io::stdout().write_all(&vec![b' '; 1024 * 1024 + 1])?;
+            return Ok(());
+        }
+        Probe::Reject => return Err(format!("fixture rejected {}", input.display()).into()),
+        Probe::WaitForSource(path) => {
+            fs::File::open(&input)?.read_exact(&mut [0; 1])?;
+            wait_for_source_read(path)?;
+        }
+        Probe::Append => fs::OpenOptions::new()
             .append(true)
             .open(&input)?
-            .write_all(b"x")?;
-    } else if input.ends_with("link-during-probe.mkv") {
-        fs::hard_link(&input, input.with_extension("link"))?;
+            .write_all(b"x")?,
+        Probe::Link => fs::hard_link(&input, input.with_extension("link"))?,
+        _ => {}
     }
-    let _concurrency = fake_probe_concurrency_guard()?;
+    if matches!(scenario, Probe::Hang)
+        || (matches!(scenario, Probe::HangAfterFirst) && probed_before(&input)?)
+    {
+        hang_with_heartbeat(&input.with_extension("heartbeat"))?;
+    }
+    let _concurrency = if matches!(scenario, Probe::Concurrent) {
+        Some(fake_probe_concurrency_guard(&input)?)
+    } else {
+        None
+    };
     const PROBE: &str = r#"{
         "streams": [{
             "index": 0,
@@ -284,63 +288,28 @@ fn fake_ffprobe() -> Result<(), Box<dyn Error>> {
             "probe_score": 100
         }
     }"#;
-    let verifies_staging = env::args_os().any(|argument| {
-        Path::new(&argument)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.contains(".part."))
-    });
-    let probes_av1 = env::args_os().any(|argument| {
-        // Restricted server probes receive a pinned descriptor path.
-        #[cfg(target_os = "linux")]
-        if Path::new(&argument).starts_with("/proc")
-            && std::fs::read_link(&argument)
-                .is_ok_and(|path| path.ends_with("input_coordinated.mkv"))
-        {
-            return true;
-        }
-        let argument = argument.to_string_lossy();
-        argument.contains("already-av1.mp4")
-            || argument.contains("already-av1.mkv")
-            || argument.contains("incompatible-av1.mp4")
-            || argument.contains("input_coordinated.mkv")
-            || argument.contains("slot-held-b_converted.mkv")
-            || argument.contains("slot-held-original_converted.mkv")
-            || argument.contains("detach-during-encode_published.mkv")
-            || argument.contains("already-av1_remuxed.mkv")
-            || argument.contains("search-ladder_sw.mkv")
-            || argument.contains("encode-ladder_hw.mkv")
-            || argument.contains("change-after-promotion.mkv")
-    });
-    let format_name = if input.ends_with("mov-in-mkv.mkv")
-        || input
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().ends_with("av1.mp4"))
-    {
+    let format_name = if matches!(scenario, Probe::Mp4 | Probe::Av1Mp4) {
         "mov,mp4,m4a,3gp,3g2,mj2"
     } else {
         "matroska,webm"
     };
-    let probe = PROBE.replace("matroska", format_name);
-    let probe = if verifies_staging || probes_av1 {
-        probe.replace("\"codec_name\": \"h264\"", "\"codec_name\": \"av1\"")
-    } else {
-        probe
-    };
-    let probe = if verifies_staging && input.to_string_lossy().contains("remote-short-output") {
-        probe.replace("\"duration\": \"10\"", "\"duration\": \"2\"")
-    } else if input.ends_with("remote-missing-stream.mp4") {
-        probe.replace(
+    let mut probe = PROBE.replace("matroska", format_name);
+    if matches!(scenario, Probe::Av1 | Probe::Av1Mp4 | Probe::ShortAv1) || is_encoded_media(&input)?
+    {
+        probe = probe.replace("\"codec_name\": \"h264\"", "\"codec_name\": \"av1\"");
+    }
+    if matches!(scenario, Probe::ShortAv1) {
+        probe = probe.replace("\"duration\": \"10\"", "\"duration\": \"2\"");
+    } else if matches!(scenario, Probe::ExtraAudio) {
+        probe = probe.replace(
             "}],",
             r#"}, {"index": 1, "codec_type": "audio", "codec_name": "aac", "channels": 2}],"#,
-        )
-    } else {
-        probe
-    };
+        );
+    }
     let mut stdout = io::stdout().lock();
     stdout.write_all(probe.as_bytes())?;
     stdout.write_all(b"\n")?;
-    if input.ends_with("slot-duplicate.mkv") {
+    if matches!(scenario, Probe::Count) {
         stdout.flush()?;
         fs::OpenOptions::new()
             .create(true)
@@ -361,20 +330,19 @@ impl Drop for ProbeConcurrencyGuard {
     }
 }
 
-fn fake_probe_concurrency_guard() -> Result<Option<ProbeConcurrencyGuard>, Box<dyn Error>> {
-    let Some(input) = env::args_os().next_back().map(PathBuf::from) else {
-        return Ok(None);
-    };
-    let is_slow = input
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("slow-"));
-    if !is_slow {
-        return Ok(None);
-    }
-    let Some(directory) = input.parent() else {
-        return Ok(None);
-    };
+fn is_encoded_media(input: &Path) -> io::Result<bool> {
+    // Bound inspection even when a fixture uses real media.
+    let mut bytes = Vec::new();
+    fs::File::open(input)?
+        .take(ENCODED_MEDIA.len() as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes == ENCODED_MEDIA)
+}
+
+fn fake_probe_concurrency_guard(input: &Path) -> Result<ProbeConcurrencyGuard, Box<dyn Error>> {
+    let directory = input
+        .parent()
+        .ok_or("probe media has no parent directory")?;
     let marker = directory.join(format!(".scan-active-{}", process::id()));
     fs::write(&marker, b"active")?;
     let active = fs::read_dir(directory)?
@@ -392,7 +360,7 @@ fn fake_probe_concurrency_guard() -> Result<Option<ProbeConcurrencyGuard>, Box<d
         .open(directory.join("scan-concurrency.log"))?;
     log.write_all(format!("{active}\n").as_bytes())?;
     thread::sleep(Duration::from_millis(100));
-    Ok(Some(ProbeConcurrencyGuard { marker }))
+    Ok(ProbeConcurrencyGuard { marker })
 }
 
 fn run_coordinator_contract(
@@ -455,6 +423,14 @@ fn run_coordinator_contract(
     ))?;
     let incompatible_input = output_dir.join("incompatible-av1.mp4");
     write_distinct_media(&incompatible_input, 2)?;
+    scenario::set(
+        &incompatible_input,
+        &MediaScenario {
+            probe: Probe::Av1Mp4,
+            remux: Render::Reject,
+            ..MediaScenario::default()
+        },
+    )?;
     engine.commands.queue_add_requests(add_one(
         &incompatible_input,
         Operation::Convert,
@@ -473,6 +449,13 @@ fn run_coordinator_contract(
     ))?;
     let remux_input = output_dir.join("already-av1.mp4");
     write_distinct_media(&remux_input, 3)?;
+    scenario::set(
+        &remux_input,
+        &MediaScenario {
+            probe: Probe::Av1Mp4,
+            ..MediaScenario::default()
+        },
+    )?;
     engine.commands.queue_add_requests(add_one(
         &remux_input,
         Operation::Convert,
@@ -584,6 +567,13 @@ fn run_coordinator_contract(
     wait_for_idle(&engine.events)?;
     // Re-converting content that already carries a Converted verdict needs
     // the Refresh escape hatch — ReuseIfFresh would skip it as a duplicate.
+    scenario::set(
+        &input,
+        &MediaScenario {
+            encode: Render::Hang,
+            ..MediaScenario::default()
+        },
+    )?;
     engine.commands.queue_add_requests(add_one(
         &input,
         Operation::Convert,
@@ -617,6 +607,13 @@ fn run_coordinator_contract(
 fn detach_during_encode(engine: EngineRuntime, directory: &Path) -> Result<(), Box<dyn Error>> {
     let input = directory.join("detach-during-encode.mkv");
     write_distinct_media(&input, 47)?;
+    scenario::set(
+        &input,
+        &MediaScenario {
+            encode: Render::WaitForSource,
+            ..MediaScenario::default()
+        },
+    )?;
     let (owner, connection) = engine.into_parts();
     let host = connection.commands.clone();
     let converted = host.read_statistics(0)?.converted_files;
@@ -706,8 +703,22 @@ fn run_ladder_contract(
     // its content, which must not shadow items 2 and 3.
     let search_input = output_dir.join("search-ladder.mkv");
     write_distinct_media(&search_input, 2)?;
+    scenario::set(
+        &search_input,
+        &MediaScenario {
+            search: Search::RejectHardware,
+            ..MediaScenario::default()
+        },
+    )?;
     let encode_input = output_dir.join("encode-ladder.mkv");
     fs::copy(&input, &encode_input)?;
+    scenario::set(
+        &encode_input,
+        &MediaScenario {
+            encode: Render::RejectHardware,
+            ..MediaScenario::default()
+        },
+    )?;
     // Items 2 and 3 must share content (the analysis reuse under test) but
     // one item per path forces the analyze onto its own byte-identical copy.
     let analyze_input = output_dir.join("analyze-ladder.mkv");
@@ -987,27 +998,53 @@ fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Er
     let mut retained_runs = Vec::new();
     let mut interrupted_search = None;
     let cases = [
-        ("change-during-search.mkv", 0, None),
+        (
+            "change-during-search.mkv",
+            0,
+            None,
+            MediaScenario {
+                search: Search::SourceChangesOnFallback,
+                ..MediaScenario::default()
+            },
+        ),
         (
             "change-during-encode.mkv",
             1,
             Some(RetainedLocation::Staging),
+            MediaScenario {
+                encode: Render::WaitForSource,
+                ..MediaScenario::default()
+            },
         ),
         (
             "change-during-remux-already-av1.mp4",
             0,
             Some(RetainedLocation::Staging),
+            MediaScenario {
+                probe: Probe::Av1Mp4,
+                remux: Render::WaitForSource,
+                ..MediaScenario::default()
+            },
         ),
-        ("change-before-software-retry.mkv", 1, None),
+        (
+            "change-before-software-retry.mkv",
+            1,
+            None,
+            MediaScenario {
+                encode: Render::RejectHardwareAfterSourceRead,
+                ..MediaScenario::default()
+            },
+        ),
         (
             "change-after-promotion.mp4",
             1,
             Some(RetainedLocation::Destination),
+            MediaScenario::default(),
         ),
     ];
-    for (seed, (name, expected_analyses, retained_location)) in (1_u8..).zip(cases) {
-        let search_case = name == "change-during-search.mkv";
-        let software_retry_case = name == "change-before-software-retry.mkv";
+    for (seed, (name, expected_analyses, retained_location, scenario)) in (1_u8..).zip(cases) {
+        let search_case = scenario.search == Search::SourceChangesOnFallback;
+        let software_retry_case = scenario.encode == Render::RejectHardwareAfterSourceRead;
         let promoted = retained_location == Some(RetainedLocation::Destination);
         let fallback_target = QualityTarget(DEFAULT_VMAF_TARGET.0 - VMAF_FALLBACK_STEP);
         let input = directory.join(name);
@@ -1019,6 +1056,16 @@ fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Er
             }
         };
         write_distinct_media(&input, seed)?;
+        scenario::set(&input, &scenario)?;
+        if promoted {
+            scenario::set(
+                &input.with_extension("mkv"),
+                &MediaScenario {
+                    probe: Probe::WaitForSource(input.clone()),
+                    ..MediaScenario::default()
+                },
+            )?;
+        }
         engine.commands.queue_add_requests(add_one(
             &input,
             Operation::Convert,
@@ -1078,7 +1125,7 @@ fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Er
         let (run_id, changed_size) = loop {
             if mutation.is_none() && opened.try_exists()? {
                 if promoted {
-                    assert_eq!(fs::read(input.with_extension("mkv"))?, vec![0_u8; 4096]);
+                    assert_eq!(fs::read(input.with_extension("mkv"))?, ENCODED_MEDIA);
                 }
                 fs::OpenOptions::new()
                     .append(true)
@@ -1281,7 +1328,7 @@ fn assert_retained_source_conflict(
     assert_eq!(artifact.assessment, SourceAssessment::PropertiesChanged);
     assert_eq!(artifact.identity.destructive.size, 4096);
     assert_eq!(artifact.location, location);
-    assert_eq!(fs::read(retained)?, vec![0_u8; 4096]);
+    assert_eq!(fs::read(retained)?, ENCODED_MEDIA);
     assert_eq!(fs::metadata(&transaction.input)?.len(), changed_size);
     match location {
         RetainedLocation::Staging => assert!(!transaction.final_path.exists()),
@@ -1365,63 +1412,35 @@ fn fake_ffmpeg() -> Result<(), Box<dyn Error>> {
         eprintln!("[Parsed_libvmaf_0] VMAF score: 95.000000");
         return Ok(());
     }
-    let mentions = |needle: &str| {
-        arguments
-            .iter()
-            .any(|argument| argument.to_string_lossy().contains(needle))
-    };
-    let hardware = mentions("h264_cuvid");
-    if let Some(input) = arguments.windows(2).find_map(|pair| {
-        pair.first()
-            .filter(|argument| *argument == "-i")
-            .and_then(|_| pair.get(1))
-            .map(Path::new)
-    }) {
-        match input.file_name().and_then(|name| name.to_str()) {
-            Some("change-before-software-retry.mkv") if hardware => {
-                wait_for_source_read(input)?;
-                return Err("fixture hardware decoder failed".into());
-            }
-            Some("change-before-software-retry.mkv") => {
-                fs::write(input.with_extension("software"), b"unexpected retry")?;
-            }
-            Some("change-during-encode.mkv" | "detach-during-encode.mkv") => {
-                wait_for_source_read(input)?
-            }
-            _ => {}
-        }
-    }
-    if hardware
-        && (mentions("search-ladder") || (mentions(".part.") && !mentions("change-during-encode")))
-    {
-        eprintln!("fixture: h264_cuvid failed to decode this stream");
-        return Err("fixture hardware decode failure".into());
-    }
-
+    let input = argument_value(&arguments, "-i")
+        .map(Path::new)
+        .ok_or("missing encode input")?;
     let output = arguments
         .last()
         .map(PathBuf::from)
-        .ok_or("ffmpeg output argument is missing")?;
+        .ok_or("missing encode output")?;
+    let source = scenario::load(input)?;
+    let render = render_scenario(source.encode, scenario::load(&output)?.encode);
+    let hardware = arguments.iter().any(|argument| argument == "h264_cuvid");
+    match render {
+        Render::RejectHardware if hardware => return Err("fixture hardware decode failure".into()),
+        Render::RejectHardwareAfterSourceRead if hardware => {
+            wait_for_source_read(input)?;
+            return Err("fixture hardware decoder failed".into());
+        }
+        Render::RejectHardwareAfterSourceRead => {
+            fs::write(input.with_extension("software"), b"unexpected retry")?;
+        }
+        Render::WaitForSource => wait_for_source_read(input)?,
+        _ => {}
+    }
+
     if output != Path::new("-") {
-        fs::write(&output, vec![0_u8; 4096])?;
+        write_encoded_media(&output, source.staged_probe)?;
     }
     emit_progress()?;
     thread::sleep(Duration::from_millis(50));
-
-    if output
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .is_some_and(|stem| stem.contains("cancel") || stem.contains("panic"))
-    {
-        if output.to_string_lossy().contains("descendant") {
-            let heartbeat = output.with_extension("heartbeat");
-            let _child = Command::new(env::current_exe()?)
-                .arg("heartbeat")
-                .arg(heartbeat)
-                .spawn()?;
-        }
-        thread::sleep(Duration::from_secs(30));
-    }
+    hang_render(render, &output)?;
 
     println!("frame=30\nfps=2\nout_time_us=10000000\nprogress=end");
     eprintln!(
@@ -1430,77 +1449,125 @@ fn fake_ffmpeg() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// The session-start capability probe (synthetic lavfi inputs, no media).
-/// Passes unless a `crfty-fixture-probe` marker beside the binary says
-/// otherwise: `missing=libsvtav1` or `missing=libvmaf` fails the step that
-/// names that component, and `hang` never exits.
+fn argument_value<'a>(arguments: &'a [OsString], name: &str) -> Option<&'a OsString> {
+    arguments.windows(2).find_map(|pair| {
+        pair.first().filter(|argument| *argument == name)?;
+        pair.get(1)
+    })
+}
+
+fn fixture_tool_directory() -> io::Result<PathBuf> {
+    // Keep the directory of the invoked alias, including when it is a symlink.
+    let executable = env::args_os().next().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "fixture executable is missing")
+    })?;
+    Path::new(&executable)
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "fixture executable has no directory",
+            )
+        })
+}
+
+/// Capability probes use synthetic lavfi inputs and a tool-scoped scenario.
 fn fake_capability_probe(arguments: &[OsString]) -> Result<(), Box<dyn Error>> {
-    let marker = env::current_exe()?.with_file_name("crfty-fixture-probe");
-    let directive = fs::read_to_string(&marker).unwrap_or_default();
-    let directive = directive.trim();
-    if directive == "hang" {
-        let _child = Command::new(env::current_exe()?)
-            .arg("heartbeat")
-            .arg(marker.with_extension("heartbeat"))
-            .spawn()?;
-        loop {
-            thread::sleep(Duration::from_secs(3600));
+    let directory = fixture_tool_directory()?;
+    let capability = scenario::load_capability(&directory)?;
+    let targets_encoder = arguments.iter().any(|argument| argument == "libsvtav1");
+    if targets_encoder {
+        match capability {
+            Capability::HangEncoder => {
+                return hang_with_heartbeat(
+                    &scenario::capability_path(&directory).with_extension("heartbeat"),
+                );
+            }
+            Capability::MissingEncoder => {
+                return Err("fixture: libsvtav1 is not available in this build".into());
+            }
+            _ => {}
         }
     }
-    if let Some(missing) = directive.strip_prefix("missing=")
-        && arguments
-            .iter()
-            .any(|argument| argument.to_string_lossy().contains(missing))
+    if let Some(output) = arguments
+        .last()
+        .map(Path::new)
+        .filter(|path| *path != Path::new("-"))
     {
-        eprintln!("fixture: {missing} is not available in this build");
-        return Err(format!("fixture capability {missing} missing").into());
+        fs::write(output, ENCODED_MEDIA)?;
+        if matches!(capability, Capability::HangSearch) {
+            scenario::set(
+                output,
+                &MediaScenario {
+                    search: Search::ProbeCapability,
+                    ..MediaScenario::default()
+                },
+            )?;
+        }
     }
     Ok(())
 }
 
+fn render_scenario(source: Render, output: Render) -> Render {
+    if output == Render::Pass {
+        source
+    } else {
+        output
+    }
+}
+
+fn write_encoded_media(output: &Path, probe: Probe) -> io::Result<()> {
+    fs::write(output, ENCODED_MEDIA)?;
+    if !matches!(probe, Probe::Pass) {
+        scenario::set(
+            output,
+            &MediaScenario {
+                probe,
+                ..MediaScenario::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn hang_render(render: Render, output: &Path) -> Result<(), Box<dyn Error>> {
+    match render {
+        Render::HangWithDescendant => hang_with_heartbeat(&output.with_extension("heartbeat")),
+        Render::Hang => {
+            thread::sleep(Duration::from_secs(30));
+            Err("render cancellation did not arrive".into())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn fake_remux(arguments: &[OsString]) -> Result<(), Box<dyn Error>> {
-    let input = arguments
-        .windows(2)
-        .find_map(|pair| {
-            pair.first()
-                .is_some_and(|argument| argument == "-i")
-                .then(|| pair.get(1))
-                .flatten()
-        })
-        .map(PathBuf::from)
+    let input = argument_value(arguments, "-i")
+        .map(Path::new)
         .ok_or("remux input argument is missing")?;
     let output = arguments
         .last()
-        .map(PathBuf::from)
+        .map(Path::new)
         .ok_or("remux output argument is missing")?;
-    if input
-        .file_name()
-        .is_some_and(|name| name == "change-during-remux-already-av1.mp4")
-    {
-        wait_for_source_read(&input)?;
-    }
-    if input.to_string_lossy().contains("incompatible") {
-        if input.to_string_lossy().contains("noisy") {
-            eprintln!("{}", "x".repeat(NOISY_STDERR_BYTES));
+    let source = scenario::load(input)?;
+    let render = render_scenario(source.remux, scenario::load(output)?.remux);
+    match render {
+        Render::WaitForSource => wait_for_source_read(input)?,
+        Render::Reject | Render::RejectNoisy => {
+            if render == Render::RejectNoisy {
+                eprintln!("{}", "x".repeat(NOISY_STDERR_BYTES));
+            }
+            eprintln!("fixture container rejected an incompatible stream");
+            return Err("fixture remux failed".into());
         }
-        eprintln!("fixture container rejected an incompatible stream");
-        return Err("fixture remux failed".into());
+        _ => {}
     }
-    fs::write(&output, vec![0_u8; 4096])?;
+    write_encoded_media(output, source.staged_probe)?;
     println!("out_time_us=1000000");
     println!("progress=continue");
     io::stdout().flush()?;
-
-    if output.to_string_lossy().contains("cancel") {
-        if output.to_string_lossy().contains("descendant") {
-            let heartbeat = output.with_extension("heartbeat");
-            let _child = Command::new(env::current_exe()?)
-                .arg("heartbeat")
-                .arg(heartbeat)
-                .spawn()?;
-        }
-        thread::sleep(Duration::from_secs(30));
-    }
+    hang_render(render, output)?;
 
     println!("out_time_us=2000000");
     println!("progress=end");
@@ -1567,8 +1634,15 @@ fn cancel_search_and_reuse(
 ) -> Result<(), Box<dyn Error>> {
     let cancel_input = output_dir.join("cancel-search.mkv");
     fs::copy(input, &cancel_input)?;
+    scenario::set(
+        &cancel_input,
+        &MediaScenario {
+            search: Search::Hang,
+            ..MediaScenario::default()
+        },
+    )?;
     let job = runtime.start_search(tools.clone(), search_request(&cancel_input))?;
-    thread::sleep(Duration::from_millis(150));
+    wait_for_file(&cancel_input.with_extension("heartbeat"))?;
     job.cancel();
     let report = job.wait()?;
     if report.terminal != JobTerminal::Cancelled {
@@ -1625,6 +1699,13 @@ fn cancel_descendant_and_reuse(
     output_dir: &Path,
 ) -> Result<(), Box<dyn Error>> {
     let cancelled = output_dir.join("cancel-descendant.mkv");
+    scenario::set(
+        &cancelled,
+        &MediaScenario {
+            encode: Render::HangWithDescendant,
+            ..MediaScenario::default()
+        },
+    )?;
     let heartbeat = cancelled.with_extension("heartbeat");
     let job = runtime.start_encode(tools.clone(), encode_request(input, &cancelled))?;
     wait_for_telemetry(&job)?;
@@ -1669,6 +1750,13 @@ fn panic_and_reuse(
     output_dir: &Path,
 ) -> Result<(), Box<dyn Error>> {
     let output = output_dir.join("panic.mkv");
+    scenario::set(
+        &output,
+        &MediaScenario {
+            encode: Render::Hang,
+            ..MediaScenario::default()
+        },
+    )?;
     let report = runtime
         .start_encode_with_fault(
             tools.clone(),
@@ -1705,6 +1793,13 @@ fn shutdown_cancels_active_job(
 ) -> Result<(), Box<dyn Error>> {
     let runtime = AbAv1Runtime::start()?;
     let output = output_dir.join("cancel-shutdown.mkv");
+    scenario::set(
+        &output,
+        &MediaScenario {
+            encode: Render::Hang,
+            ..MediaScenario::default()
+        },
+    )?;
     let job = runtime.start_encode(tools.clone(), encode_request(input, &output))?;
     wait_for_telemetry(&job)?;
     runtime.shutdown()?;
@@ -1733,7 +1828,7 @@ fn verify_encode(terminal: JobTerminal<()>, output: &Path) -> Result<(), Box<dyn
 fn search_request(input: &Path) -> SearchRequest {
     SearchRequest {
         background_cores: None,
-        scratch: std::env::temp_dir(),
+        scratch: input.parent().unwrap_or(input).to_path_buf(),
         input: input.to_owned(),
         target_vmaf: 90.0,
         max_encoded_percent: 500.0,
@@ -1777,38 +1872,31 @@ fn wait_for_file(path: &Path) -> Result<(), Box<dyn Error>> {
     Err(format!("file was not created: {}", path.display()).into())
 }
 
-fn probe_should_hang(input: &Path) -> Result<bool, Box<dyn Error>> {
-    let name = input
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    let staging = name.contains(".part.");
-    let final_output = !staging && input.extension().is_some_and(|ext| ext == "mkv");
-    if name.starts_with("hang-claim")
-        || (name.contains("hang-verify") && staging)
-        || (name.contains("hang-promoted") && final_output)
+fn probed_before(input: &Path) -> io::Result<bool> {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(input.with_extension("probe-seen"))
     {
-        return Ok(true);
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(true),
+        Err(error) => Err(error),
     }
-    if (name.contains("hang-ready") && staging)
-        || (name.contains("hang-retirement") && final_output)
-    {
-        return match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(input.with_extension("probe-seen"))
-        {
-            Ok(_) => Ok(false),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(true),
-            Err(error) => Err(error.into()),
-        };
-    }
-    Ok(false)
 }
 
-fn block_search_input(input: &Path, directive: &str) -> Result<(), Box<dyn Error>> {
+fn hang_with_heartbeat(marker: &Path) -> Result<(), Box<dyn Error>> {
+    let _child = Command::new(env::current_exe()?)
+        .arg("heartbeat")
+        .arg(marker)
+        .spawn()?;
+    loop {
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn block_search_input(input: &Path, probe: bool) -> Result<(), Box<dyn Error>> {
     let marker = input.with_extension("heartbeat");
-    if directive.starts_with("probe-") {
+    if probe {
         let status = Command::new("ffprobe")
             .arg("heartbeat")
             .arg(marker)
@@ -1824,98 +1912,69 @@ fn block_search_input(input: &Path, directive: &str) -> Result<(), Box<dyn Error
 
 fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
-    let input = arguments
-        .windows(2)
-        .find_map(|pair| {
-            (pair.first()?.as_os_str() == "--input")
-                .then(|| pair.get(1))
-                .flatten()
-        })
-        .map(PathBuf::from)
+    let input = argument_value(&arguments, "--input")
+        .map(Path::new)
         .ok_or("missing search input")?;
-    if arguments
-        .iter()
-        .any(|arg| arg.to_string_lossy().contains("h264_cuvid"))
-        && input.to_string_lossy().contains("search-ladder")
-    {
-        return Err("fixture hardware decoder failure".into());
-    }
-    if input.to_string_lossy().contains("cleanup-ladder") {
-        return reject_with_locked_workspace(&arguments, &input);
-    }
-    let mut retry_search_for_source_change = false;
-    if input
-        .file_name()
-        .is_some_and(|name| name == "change-during-search.mkv")
-    {
-        let target = arguments
-            .windows(2)
-            .find_map(|pair| {
-                if pair.first()?.as_os_str() == "--min-vmaf" {
-                    pair.get(1)?.to_str()?.parse::<f32>().ok()
-                } else {
-                    None
-                }
-            })
-            .ok_or("missing source-continuity search target")?;
-        retry_search_for_source_change = target == f32::from(DEFAULT_VMAF_TARGET.0);
-        if retry_search_for_source_change {
-            wait_for_file(&input.with_extension("start-trial"))?;
-        } else {
-            wait_for_source_read(&input)?;
+    let target = argument_value(&arguments, "--min-vmaf")
+        .and_then(|value| value.to_str())
+        .ok_or("missing search target")?
+        .parse::<f32>()?;
+    let hardware = argument_value(&arguments, "--enc-input")
+        .is_some_and(|argument| argument == "c:v=h264_cuvid");
+    let search = scenario::load(input)?.search;
+    let retry_search_for_source_change =
+        search == Search::SourceChangesOnFallback && target == f32::from(DEFAULT_VMAF_TARGET.0);
+    match search {
+        Search::RejectHardware if hardware => return Err("fixture hardware decoder failure".into()),
+        Search::ExhaustRemoteLadder if hardware && target < f32::from(DEFAULT_VMAF_TARGET.0) => {
+            return Err("fixture hardware decoder failure at the fallback target".into());
         }
-    }
-    let directive = env::var("CRFTY_CLI_CASE").unwrap_or_default();
-    let marker = env::current_exe()?.with_file_name("crfty-fixture-probe");
-    if input.ends_with("probe.mkv")
-        && fs::read_to_string(&marker).as_deref().ok() == Some("hang-search")
-    {
-        return block_search_input(&marker, "probe-before");
-    }
-    if input.ends_with("input.mkv") && directive.ends_with("-before") {
-        return block_search_input(&input, &directive);
-    }
-    if input.to_string_lossy().contains("cancel-search") {
-        let _child = Command::new(env::current_exe()?)
-            .arg("heartbeat")
-            .arg(input.with_extension("heartbeat"))
-            .spawn()?;
-        thread::sleep(Duration::from_secs(30));
-        return Err("fixture search cancellation timed out".into());
-    }
-    if input
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("slot-held-"))
-    {
-        fs::write(input.with_extension("search-started"), b"started")?;
-        wait_for_file(&input.with_extension("search-release"))?;
-    }
-    if directive == "route" {
-        for tool in ["ffmpeg", "ffprobe"] {
-            let status = Command::new(tool)
-                .args(["--relay-proof", "space path tést", ""])
-                .status()?;
-            if !status.success() {
-                return Err("selected tool relay rejected".into());
+        Search::CleanupFailure => return reject_with_locked_workspace(&arguments, input),
+        Search::SourceChangesOnFallback if retry_search_for_source_change => {
+            wait_for_file(&input.with_extension("start-trial"))?;
+        }
+        Search::SourceChangesOnFallback => wait_for_source_read(input)?,
+        Search::ProbeCapability => {
+            return block_search_input(
+                &scenario::capability_path(&fixture_tool_directory()?),
+                true,
+            );
+        }
+        Search::ProbeBefore | Search::ReadBefore => {
+            return block_search_input(input, search == Search::ProbeBefore);
+        }
+        Search::Hang => return hang_with_heartbeat(&input.with_extension("heartbeat")),
+        Search::WaitForRelease => {
+            fs::write(input.with_extension("search-started"), b"started")?;
+            wait_for_file(&input.with_extension("search-release"))?;
+        }
+        Search::Relay => {
+            let base = input.parent().ok_or("missing relay fixture directory")?;
+            for tool in ["ffmpeg", "ffprobe"] {
+                let status = Command::new(tool)
+                    .args(["--relay-proof", "space path tést", ""])
+                    .env("CRFTY_ROUTING_MARKER", base.join("routing.marker"))
+                    .status()?;
+                if !status.success() {
+                    return Err("selected tool relay rejected".into());
+                }
             }
         }
+        Search::Invalid => {
+            println!("human output");
+            return Ok(());
+        }
+        Search::Oversized => {
+            println!("{}", "x".repeat(128 * 1024));
+            return Ok(());
+        }
+        Search::Missing => return Ok(()),
+        Search::Noisy => eprintln!("{}", "x".repeat(128 * 1024)),
+        _ => {}
     }
-    if directive == "invalid" {
-        println!("human output");
-        return Ok(());
-    }
-    if directive == "oversized" {
-        println!("{}", "x".repeat(128 * 1024));
-        return Ok(());
-    }
-    if directive == "missing" {
-        return Ok(());
-    }
-    if directive == "noisy" {
-        eprintln!("{}", "x".repeat(128 * 1024));
-    }
-    let vmaf = if retry_search_for_source_change {
+    let vmaf = if search == Search::ExhaustRemoteLadder {
+        if hardware { 80.0 } else { target - 1.0 }
+    } else if retry_search_for_source_change {
         94.0
     } else {
         95.0
@@ -1923,27 +1982,29 @@ fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
     let outcome = serde_json::json!({"type":"sample-encode-done", "crf":34.25, "vmaf":vmaf, "from_cache":false, "predicted_encode_size":4096, "predicted_encode_percent":50.0, "predicted_encode_seconds":5.0});
     println!("{outcome}");
     io::stdout().flush()?;
-    if input.ends_with("input.mkv") && directive.ends_with("-during") {
-        return block_search_input(&input, &directive);
+    if matches!(search, Search::ProbeDuring | Search::ReadDuring) {
+        return block_search_input(input, search == Search::ProbeDuring);
     }
     if retry_search_for_source_change {
         wait_for_file(&input.with_extension("finish-trial"))?;
     }
-    if directive == "reject" || retry_search_for_source_change {
+    if matches!(search, Search::Reject | Search::ExhaustRemoteLadder)
+        || retry_search_for_source_change
+    {
         println!("{{\"type\":\"crf-search-error\",\"message\":\"no good crf\"}}");
         return Err("no good CRF".into());
     }
     let mut done = outcome;
     *done.get_mut("type").ok_or("missing JSON type")? = "crf-search-done".into();
     println!("{done}");
-    if directive == "orphan" {
+    if search == Search::Orphan {
         let _child = Command::new(env::current_exe()?)
             .arg("heartbeat")
             .arg(input.with_extension("heartbeat"))
             .spawn()?;
         wait_for_file(&input.with_extension("heartbeat"))?;
     }
-    if directive == "disagree" {
+    if search == Search::Disagree {
         return Err("nonzero after success JSON".into());
     }
     Ok(())
@@ -2034,6 +2095,13 @@ fn run_cleanup_ladder_contract(
     let _snapshot = engine.events.recv()?;
     let input = output_dir.join("cleanup-ladder.mkv");
     write_distinct_media(&input, 7)?;
+    scenario::set(
+        &input,
+        &MediaScenario {
+            search: Search::CleanupFailure,
+            ..MediaScenario::default()
+        },
+    )?;
     engine.commands.queue_add_requests(add_one(
         &input,
         Operation::Analyze,
@@ -2078,8 +2146,31 @@ fn run_cleanup_ladder_contract(
 fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
     let mode = arguments.next().ok_or("missing case")?;
     let base = PathBuf::from(arguments.next().ok_or("missing directory")?);
+    let search = match mode.to_str() {
+        Some("decoy") => Search::Pass,
+        Some("invalid") => Search::Invalid,
+        Some("oversized") => Search::Oversized,
+        Some("missing") => Search::Missing,
+        Some("disagree") => Search::Disagree,
+        Some("reject") => Search::Reject,
+        Some("noisy") => Search::Noisy,
+        Some("probe-before") => Search::ProbeBefore,
+        Some("probe-during") => Search::ProbeDuring,
+        Some("read-before") => Search::ReadBefore,
+        Some("read-during") => Search::ReadDuring,
+        Some("orphan") => Search::Orphan,
+        Some("route") => Search::Relay,
+        _ => return Err("unknown CLI boundary scenario".into()),
+    };
     let input = base.join("input.mkv");
     fs::write(&input, b"fixture")?;
+    scenario::set(
+        &input,
+        &MediaScenario {
+            search,
+            ..MediaScenario::default()
+        },
+    )?;
     let executable = env::current_exe()?;
     let ffmpeg = base.join(if cfg!(windows) {
         "selected encoder tést.exe"
@@ -2109,8 +2200,8 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
     let runtime = AbAv1Runtime::start()?;
     let job = runtime.start_search(tools.clone(), search_request(&input))?;
     let blocked = matches!(
-        mode.to_str(),
-        Some("probe-before" | "probe-during" | "read-before" | "read-during")
+        search,
+        Search::ProbeBefore | Search::ProbeDuring | Search::ReadBefore | Search::ReadDuring
     );
     if blocked {
         wait_for_file(&input.with_extension("heartbeat"))?;
@@ -2119,7 +2210,7 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
     let report = job.wait()?;
     let expected = if blocked {
         matches!(report.terminal, JobTerminal::Cancelled)
-    } else if mode == "reject" {
+    } else if search == Search::Reject {
         matches!(
             report.terminal,
             JobTerminal::Failed(crfty_engine::ab_av1::JobFailure {
@@ -2127,7 +2218,7 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
                 ..
             })
         )
-    } else if mode == "noisy" || mode == "orphan" || mode == "route" {
+    } else if matches!(search, Search::Noisy | Search::Orphan | Search::Relay) {
         matches!(report.terminal, JobTerminal::Completed(_))
     } else {
         matches!(report.terminal, JobTerminal::Failed(_))
@@ -2135,7 +2226,7 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
     if !expected {
         return Err(format!("wrong {mode:?} terminal: {:?}", report.terminal).into());
     }
-    if blocked || mode == "orphan" {
+    if blocked || search == Search::Orphan {
         let marker = input.with_extension("heartbeat");
         let before = fs::read(&marker)?;
         thread::sleep(Duration::from_millis(120));
@@ -2151,7 +2242,7 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
             return Err(format!("search after cancellation: {:?}", report.terminal).into());
         }
     }
-    if mode == "route" {
+    if search == Search::Relay {
         let records = fs::read_to_string(base.join("routing.marker"))?;
         let expected = format!(
             "{:?}\n",
@@ -2197,6 +2288,13 @@ fn worker_attempt(config: EngineConfig) -> Result<(), Box<dyn Error>> {
     fs::create_dir(&root)?;
     let workspace = RunWorkspace::create(&root, crfty_core::VideoExtension::Mkv)?;
     write_distinct_media(workspace.input(), 1)?;
+    scenario::set(
+        workspace.input(),
+        &MediaScenario {
+            search: Search::Hang,
+            ..MediaScenario::default()
+        },
+    )?;
     let heartbeat = workspace.input().with_extension("heartbeat");
     let search = Operation::Search {
         target: DEFAULT_VMAF_TARGET,

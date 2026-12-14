@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg(feature = "contract-test-fixture")]
+use support::scenario::{self, MediaScenario, Probe};
 
 pub mod support;
 
@@ -108,6 +109,14 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
 
     let blocked = directory.join("hang-claim tést.mkv");
     fs::hard_link(&short, &blocked).expect("link blocked input");
+    scenario::set(
+        &blocked,
+        &MediaScenario {
+            probe: Probe::Hang,
+            ..MediaScenario::default()
+        },
+    )
+    .expect("configure blocked probe");
     let marker = blocked.with_extension("heartbeat");
     let mut stalled = tools.clone();
     stalled.ffprobe = directory.join(format!("ffprobe{}", env::consts::EXE_SUFFIX));

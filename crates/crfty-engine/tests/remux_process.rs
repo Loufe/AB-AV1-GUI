@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+use support::scenario::{self, MediaScenario, Render};
 
 pub mod support;
 
@@ -39,6 +40,13 @@ fn exercise_remux_contract() -> support::TestResult {
 
     let incompatible = directory.join("noisy-incompatible.mp4");
     fs::write(&incompatible, vec![2_u8; 8192])?;
+    scenario::set(
+        &incompatible,
+        &MediaScenario {
+            remux: Render::RejectNoisy,
+            ..MediaScenario::default()
+        },
+    )?;
     let failed = start(request(
         &ffmpeg,
         &incompatible,
@@ -54,6 +62,13 @@ fn exercise_remux_contract() -> support::TestResult {
     }
 
     let cancelled = directory.join("cancel-descendant.part");
+    scenario::set(
+        &cancelled,
+        &MediaScenario {
+            remux: Render::HangWithDescendant,
+            ..MediaScenario::default()
+        },
+    )?;
     let heartbeat = cancelled.with_extension("heartbeat");
     let job = start(request(&ffmpeg, &input, &cancelled))?;
     support::wait_for_file(&heartbeat, Duration::from_secs(5))?;

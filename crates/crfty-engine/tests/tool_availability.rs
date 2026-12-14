@@ -5,6 +5,7 @@
 //! session-start capability probe gates the first claim, records provenance,
 //! and stays cancellable.
 #![forbid(unsafe_code)]
+use support::scenario::{self, Capability, ENCODED_MEDIA};
 
 pub mod support;
 
@@ -16,10 +17,10 @@ use std::{
 
 use crfty_core::{
     Command, DurableDelta, EphemeralDelta, ExecutionSettings, MediaTool, OutputDelta, OutputTarget,
-    ProbeFailure, QueueAddRequest, QueueCommand, QueueItemId, QueueItemState, Replacement,
-    ResourceFacts, RunId, SearchMeasurement, SessionCommand, SessionState, Settings,
-    SettingsCommand, SuccessReply, ToolAvailability, ToolCapability, ToolLocationFailure,
-    ToolPathSettings, ToolSource, ToolVerification, ToolsCommand, WorkerCommand,
+    ProbeFailure, QueueAddRequest, QueueCommand, QueueItemId, QueueItemState, Replacement, RunId,
+    SessionCommand, SessionState, Settings, SettingsCommand, SuccessReply, ToolAvailability,
+    ToolCapability, ToolLocationFailure, ToolPathSettings, ToolSource, ToolVerification,
+    ToolsCommand, WorkerCommand,
 };
 
 use support::journal::{self, Placement, RunJournal};
@@ -178,7 +179,7 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() -> support::Tes
         false,
     )?;
     let initial = manager.create_staging(&transaction)?;
-    fs::write(&transaction.staging, vec![1_u8; 8192])?;
+    fs::write(&transaction.staging, ENCODED_MEDIA)?;
 
     let media_tools = fixture_media(&fixture_path_directory(&directory)?);
     let inspector = crfty_engine::media::MediaInspector::new(media_tools.ffprobe.clone());
@@ -271,7 +272,7 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() -> support::Tes
         }
     }
     assert!(!input.exists());
-    assert_eq!(fs::read(final_path)?, vec![1_u8; 8192]);
+    assert_eq!(fs::read(final_path)?, ENCODED_MEDIA);
     deferred.shutdown()?;
     Ok(())
 }
@@ -306,8 +307,8 @@ fn search_path_environment(path_dir: &Path) -> DiscoveryEnvironment {
 
 /// Directs the fixture's capability probe: see `fake_capability_probe`.
 #[expect(clippy::expect_used, reason = "fixture setup")]
-fn write_probe_marker(path_dir: &Path, directive: &str) {
-    fs::write(path_dir.join("crfty-fixture-probe"), directive).expect("probe marker");
+fn write_probe_marker(path_dir: &Path, capability: Capability) {
+    scenario::set_capability(path_dir, capability).expect("probe scenario");
 }
 
 #[test]
@@ -600,7 +601,7 @@ fn incapable_tools_fail_verification_and_never_reserve_an_item() {
     let _serial = support::lock_engine();
     let directory = support::temp_dir("probe-incapable").expect("temporary directory");
     let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
-    write_probe_marker(&path_dir, "missing=libsvtav1");
+    write_probe_marker(&path_dir, Capability::MissingEncoder);
     let input = directory.path().join("video.mkv");
     fs::write(&input, vec![7_u8; 8192]).expect("input media");
     let engine = EngineRuntime::start(engine_config(
@@ -687,7 +688,7 @@ fn shutdown_terminates_a_hanging_probe_promptly() {
     let _serial = support::lock_engine();
     let directory = support::temp_dir("probe-hang").expect("temporary directory");
     let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
-    write_probe_marker(&path_dir, "hang");
+    write_probe_marker(&path_dir, Capability::HangEncoder);
     let engine = EngineRuntime::start(engine_config(
         &directory,
         ToolsConfig::Discover(search_path_environment(&path_dir)),
@@ -832,21 +833,21 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn force_stop_cancels_the_session_probe_before_a_run_exists_and_allows_restart() {
     let _serial = support::lock_engine();
-    assert_session_probe_settles("hang", true);
+    assert_session_probe_settles(Capability::HangEncoder, true);
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn synthetic_search_deadline_settles_internal_probe_and_allows_restart() {
     let _serial = support::lock_engine();
-    assert_session_probe_settles("hang-search", false);
+    assert_session_probe_settles(Capability::HangSearch, false);
 }
 
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn assert_session_probe_settles(directive: &str, cancel: bool) {
-    let directory = support::temp_dir(directive).expect("temporary directory");
+fn assert_session_probe_settles(capability: Capability, cancel: bool) {
+    let directory = support::temp_dir("probe-settle").expect("temporary directory");
     let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
-    write_probe_marker(&path_dir, directive);
+    write_probe_marker(&path_dir, capability);
     let engine = EngineRuntime::start(engine_config(
         &directory,
         ToolsConfig::Discover(search_path_environment(&path_dir)),
@@ -859,7 +860,7 @@ fn assert_session_probe_settles(directive: &str, cancel: bool) {
         .commands
         .submit_session(SessionCommand::Start)
         .expect("start");
-    let heartbeat = path_dir.join("crfty-fixture-probe.heartbeat");
+    let heartbeat = scenario::capability_path(&path_dir).with_extension("heartbeat");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !heartbeat.metadata().is_ok_and(|file| file.len() > 0) {
         assert!(std::time::Instant::now() < deadline, "probe did not start");
@@ -907,7 +908,7 @@ fn assert_session_probe_settles(directive: &str, cancel: bool) {
             "probe descendants did not settle"
         );
     }
-    write_probe_marker(&path_dir, "");
+    write_probe_marker(&path_dir, Capability::Pass);
     engine
         .commands
         .submit_session(SessionCommand::Start)

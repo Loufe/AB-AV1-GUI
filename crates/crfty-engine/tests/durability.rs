@@ -2,6 +2,8 @@
 
 pub mod support;
 
+use support::scenario::ENCODED_MEDIA;
+
 use std::{
     collections::BTreeSet,
     fs,
@@ -1553,7 +1555,7 @@ fn seed_output_recovery(
     if cut == OutputCrashCut::Receiving {
         fs::write(&transaction.staging, b"partial candidate").expect("partial staging bytes");
     } else {
-        fs::write(&transaction.staging, vec![0_u8; 4096]).expect("staging bytes");
+        fs::write(&transaction.staging, ENCODED_MEDIA).expect("staging bytes");
     }
     let (ffprobe, staging_identity) = if cut == OutputCrashCut::Settled {
         (
@@ -1750,7 +1752,7 @@ fn recover_output_success(directory: &tempfile::TempDir, fixture: &OutputRecover
     assert_eq!(finished.started_at, Some(UnixMillis(1_000)));
     assert_eq!(
         fs::read(&fixture.final_path).expect("published artifact"),
-        vec![0_u8; 4096]
+        ENCODED_MEDIA
     );
     assert!(!fixture.staging.exists());
     while let Ok(event) = engine.events.try_recv() {
