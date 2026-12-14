@@ -1,8 +1,8 @@
 use crfty_core::{
     AnalysisIntent, CRF_FIXED_SCALE, Crf, DurationMs, JobPhase, ObservedOutcome, Operation,
     OutputTarget, QualityMetric, SearchPrediction, SkipReason, VideoCodec,
+    queue_projection::{AddSummary, SkipKind, Status},
 };
-use crfty_network::wire::{AddSummary, SkipKind, Status};
 use eframe::egui;
 
 use crate::ui::Palette;

@@ -1,13 +1,10 @@
 use super::*;
 use crate::ui::Density;
+use crfty_core::queue_projection::{SkipKind, Status, queue_page};
 use crfty_core::{
     AnalysisIntent, DurableState, ItemActions, ItemOutcome, LocatedTool, LocatedTools, Operation,
     OutputTarget, OverwriteDecision, QueueItem, QueueItemId, QueueItemState, SessionState,
     ToolAvailability, ToolSource, ToolVerification,
-};
-use crfty_network::{
-    projection::queue_view,
-    wire::{SkipKind, Status},
 };
 use egui_kittest::{
     Harness,
@@ -49,14 +46,18 @@ fn queue(items: &[(u64, &str, QueueItemState)]) -> DurableState {
 }
 
 fn served(durable: &DurableState, session: &SessionState) -> QueueView {
-    queue_view(
-        durable,
-        session,
-        &located_tools(),
-        &Default::default(),
-        Health::Ready,
-        0,
-    )
+    QueueView {
+        queue: queue_page(
+            durable,
+            session,
+            &located_tools(),
+            &Default::default(),
+            Instant::now(),
+            0,
+        ),
+        health: Health::Ready,
+        add: None,
+    }
 }
 
 fn page() -> QueueView {
@@ -134,13 +135,19 @@ fn connection_loss_freezes_actions_until_a_fresh_view() -> Result<(), String> {
 
 #[test]
 fn cancellation_targets_only_the_current_assignment() -> Result<(), String> {
+    use crfty_core::queue_projection::{ActiveRow, Activity, Progress};
     use crfty_core::{ExecutionSlotId, JobPhase, RunId};
-    use crfty_network::wire::{ActiveRow, Activity, Progress};
     let mut client = controller()?;
     let request = Request::CancelRun { run_id: RunId(42) };
     let mut active = ActiveRow {
         run_id: RunId(42),
-        row: client.page.rows.first().ok_or("missing queue row")?.clone(),
+        row: client
+            .page
+            .queue
+            .rows
+            .first()
+            .ok_or("missing queue row")?
+            .clone(),
         slot: Some(ExecutionSlotId::FIRST_REMOTE),
         progress: Progress {
             phase: JobPhase::Receiving,
@@ -153,16 +160,16 @@ fn cancellation_targets_only_the_current_assignment() -> Result<(), String> {
         },
     };
     active.row.status = Status::Active;
-    client.page.active.push(active.clone());
+    client.page.queue.active.push(active.clone());
     assert!(!client.allows(&request));
     active.row.actions = ItemActions {
         cancel: true,
         ..ItemActions::default()
     };
-    client.page.active = vec![active.clone()];
+    client.page.queue.active = vec![active.clone()];
     assert!(client.allows(&request));
     active.run_id = RunId(43);
-    client.page.active = vec![active];
+    client.page.queue.active = vec![active];
     assert!(!client.allows(&request));
     Ok(())
 }
@@ -802,8 +809,8 @@ fn a_terminal_between_history_and_queue_reads_refreshes_once() -> Result<(), Str
     let mut client = controller()?;
     client.workspace.view = View::History;
     let mut finished = page();
-    finished.pending = 0;
-    finished.rows.first_mut().ok_or("missing row")?.status = Status::Analyzed;
+    finished.queue.pending = 0;
+    finished.queue.rows.first_mut().ok_or("missing row")?.status = Status::Analyzed;
     let send = |request| match request {
         Request::History { .. } => Ok(Response::History(HistoryPage {
             entries: Vec::new(),

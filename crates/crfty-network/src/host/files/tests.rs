@@ -10,7 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crfty_core::{ExecutionSettings, OutputTarget, OverwriteDecision};
+use crfty_core::{
+    ExecutionSettings, OutputTarget, OverwriteDecision,
+    queue_projection::{AddSummary, SkipKind},
+};
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, SleepPolicy, ToolsConfig},
     driver::DriverEvent,
@@ -18,10 +21,7 @@ use crfty_engine::{
 };
 
 use super::*;
-use crate::{
-    host::Host,
-    wire::{AddSummary, Request, SkipKind},
-};
+use crate::{host::Host, wire::Request};
 
 /// The reply only accepts an add. Its outcome arrives through the queue view.
 fn add(host: &Host, request: Request) -> TestResult<AddOutcome> {
@@ -175,7 +175,7 @@ fn linux_names_and_folder_layout_survive_restart_but_references_do_not() -> Test
     let Response::View(page) = host.handle(Request::View { offset: 0 }) else {
         return Err("missing page".into());
     };
-    assert_eq!(page.pending, 2);
+    assert_eq!(page.queue.pending, 2);
     assert_eq!(fs::read_dir(output.join("videos"))?.count(), 0);
     host.shutdown()?;
     owner.shutdown()?;
@@ -316,7 +316,7 @@ fn recheck_roles_permissions_and_swapped_directories_before_submission() -> Test
     let Response::View(view) = host.handle(Request::View { offset: 0 }) else {
         return Err("missing page".into());
     };
-    assert_eq!(view.total, 0);
+    assert_eq!(view.queue.total, 0);
     host.shutdown()?;
     owner.shutdown()?;
     Ok(())

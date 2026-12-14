@@ -3,10 +3,9 @@ use crate::{
     display::{operation, outcome, outcome_color, output, phase},
     ui::palette,
 };
-use crfty_core::{DurableState, JobPhase, Operation, QueueItem, SessionState, item_actions};
-use crfty_network::{
-    projection::queue_row,
-    wire::{ActiveRow, QueueView, Status},
+use crfty_core::{
+    DurableState, JobPhase, Operation, QueueItem, SessionState, item_actions,
+    queue_projection::{ActiveRow, QueuePage, Status, queue_row},
 };
 use eframe::egui;
 use fastframe_ui::{Column, TableCell, TableDelegate, TableRows};
@@ -26,7 +25,7 @@ pub(crate) enum Rows<'a> {
         active: &'a [ActiveRow],
         revision: u64,
     },
-    Remote(&'a QueueView),
+    Remote(&'a QueuePage),
 }
 
 struct Row<'a> {

@@ -18,16 +18,14 @@ use std::{
 use crfty_core::{
     AnalysisSnapshot, DurableState, EphemeralDelta, QueueCommand, QueueItemId, QueueItemState,
     RunId, SessionCommand, SessionState, Telemetry, ToolAvailability, fold,
+    queue_projection::queue_page,
 };
 use crfty_engine::{
     coordinator::EngineConnection,
     driver::{CommandError, DriverEvent, Reply},
 };
 
-use crate::{
-    projection::queue_view,
-    wire::{Health, QueueEdit, QueueView, Request, Response, ServerSettings},
-};
+use crate::wire::{Health, QueueEdit, QueueView, Request, Response, ServerSettings};
 
 const PENDING_REQUEST_CAPACITY: usize = 16;
 const EVENT_BATCH: usize = 256;
@@ -475,14 +473,18 @@ impl ReadModel {
     }
 
     fn page(&self, offset: u64) -> QueueView {
-        queue_view(
-            &self.durable,
-            &self.session,
-            &self.tools,
-            &self.telemetry,
-            self.health,
-            offset,
-        )
+        QueueView {
+            queue: queue_page(
+                &self.durable,
+                &self.session,
+                &self.tools,
+                &self.telemetry,
+                Instant::now(),
+                offset,
+            ),
+            health: self.health,
+            add: None,
+        }
     }
 }
 
@@ -499,12 +501,10 @@ fn command_result(reply: Reply<()>) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf};
+    use std::fs;
 
     use crfty_core::{
-        AnalysisIntent, AppSnapshot, ClaimId, DurableDelta, ExecutionSettings, ExecutionSlotId,
-        JobAction, JobPhase, JobProgress, JobSpec, Operation, OutputTarget, OverwriteDecision,
-        QualityTarget, QueueItem, QueueItemId, UnixMillis,
+        AnalysisIntent, AppSnapshot, ExecutionSettings, Operation, queue_projection::Tools,
     };
     use crfty_engine::{
         coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
@@ -513,150 +513,30 @@ mod tests {
     };
 
     use super::*;
-    use crate::wire::{Activity, PAGE_SIZE, Session, Status, Tools};
 
     /// How often a test checks whether the host reached the state it awaits.
     const HOST_STATE_POLL: Duration = Duration::from_millis(20);
 
     #[test]
-    fn projection_bounds_pages_and_drops_paths_and_engine_diagnostics()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn queue_response_reports_degraded_health_without_engine_diagnostics()
+    -> Result<(), serde_json::Error> {
         let mut model = ReadModel::default();
-        model.durable.queue = (1..=PAGE_SIZE + 1)
-            .map(|id| QueueItem {
-                id: QueueItemId(id),
-                input: PathBuf::from(format!("private-directory/clip-{id}.mkv")),
-                operation: Operation::Analyze,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
-                state: QueueItemState::Queued,
-            })
-            .collect();
-        for id in 1..=2 {
-            let item = model
-                .durable
-                .queue
-                .iter()
-                .find(|item| item.id.0 == id)
-                .ok_or("missing job")?;
-            let spec = JobSpec {
-                slot: ExecutionSlotId(id - 1),
-                remote_platform: None,
-                background_cores: None,
-                item_id: item.id,
-                claim_id: ClaimId(2 * id - 1),
-                run_id: RunId(2 * id),
-                input: item.input.clone(),
-                source: None,
-                operation: item.operation,
-                intent: item.intent,
-                output_target: item.output_target.clone(),
-                execution: ExecutionSettings::default(),
-                action: JobAction::Analyze {
-                    selected_analysis: None,
-                },
-            };
-            fold(
-                &mut model.durable,
-                &DurableDelta::ItemPrepared {
-                    observation: None,
-                    spec: Box::new(spec),
-                },
-            );
-        }
-        let a = Telemetry {
-            run_id: RunId(2),
-            sequence: 8,
-            phase: JobPhase::Analyzing,
-            progress: JobProgress::Search {
-                target: QualityTarget(89),
-                started_at: Instant::now() - Duration::from_secs(1),
-                last_trial: None,
-            },
-            fps_centi: None,
-            eta_ms: None,
-        };
-        let b = Telemetry {
-            run_id: RunId(4),
-            sequence: 3,
-            phase: JobPhase::Finalizing,
-            progress: JobProgress::Phase,
-            fps_centi: None,
-            eta_ms: None,
-        };
-        let app = AppSnapshot {
-            durable: std::mem::take(&mut model.durable),
-            ..AppSnapshot::default()
-        };
         model.apply(DriverEvent::ViewSnapshot(Box::new(DesktopSnapshot {
-            app,
+            app: AppSnapshot::default(),
             analysis: Default::default(),
             tools: ToolAvailability::default(),
-            session: SessionState::Running,
+            session: SessionState::StopAfterCurrent,
             aggregates: Default::default(),
-            telemetry: [(a.run_id, a), (b.run_id, b)].into(),
+            telemetry: Default::default(),
             degraded: Some("engine-secret error".to_owned()),
         })));
-
-        assert_eq!(model.page(0).rows.len(), PAGE_SIZE as usize);
-        let page = model.page(u64::MAX);
-        assert_eq!(page.offset, PAGE_SIZE);
-        assert_eq!(page.total, PAGE_SIZE + 1);
-        assert_eq!(page.pending, PAGE_SIZE - 1);
-        assert_eq!(page.rows.len(), 1);
-        let [a, b] = page.active.as_slice() else {
-            return Err("Both active jobs should be present on every queue page".into());
-        };
-        assert_eq!(a.row.name, "clip-1.mkv");
-        assert_eq!((a.run_id, b.run_id), (RunId(2), RunId(4)));
-        assert_eq!(a.row.status, Status::Active);
-        assert_eq!(a.slot, Some(ExecutionSlotId::LOCAL));
-        assert!(matches!(
-            a.progress.activity,
-            Activity::Search {
-                elapsed_ms: 1000..,
-                target_vmaf: 89,
-                last_trial: None,
-            }
-        ));
-        assert_eq!(b.row.name, "clip-2.mkv");
-        assert_eq!(b.progress.phase, JobPhase::Finalizing);
-        assert_eq!(b.slot, Some(ExecutionSlotId(1)));
-        assert_eq!(
-            page.actions.start,
-            Err(crfty_core::StartBlocker::SessionActive)
-        );
-        assert!(page.actions.stop_after_current && !page.actions.clear);
-        assert!(a.row.actions.cancel && !a.row.actions.remove);
-        let pending = page.rows.first().ok_or("missing pending row")?;
-        assert!(pending.actions.reorder && pending.actions.remove && !pending.actions.edit);
-
-        let json = serde_json::to_string(&Response::View(page))?;
-        assert!(!json.contains("private-directory"));
-        assert!(!json.contains("engine-secret"));
-        assert!(!json.contains("claim_id"));
-        assert_eq!(json.matches("\"run_id\"").count(), 2);
-
-        model.apply(DriverEvent::Ephemeral(EphemeralDelta::TelemetryCleared {
-            run_id: RunId(4),
-        }));
-        model.apply(DriverEvent::Durable(DurableDelta::ItemFinished {
-            stage: crfty_core::TerminalStage::Prepared,
-            item_id: QueueItemId(2),
-            claim_id: ClaimId(3),
-            run_id: RunId(4),
-            outcome: crfty_core::ItemOutcome::Incomplete,
-            at: UnixMillis(2000),
-            phase_spans: Vec::new(),
-        }));
         let page = model.page(0);
-        assert!(page.active.iter().map(|active| active.row.id).eq([1]));
-        assert!(
-            page.rows
-                .iter()
-                .any(|row| row.id == 2 && row.status == Status::Incomplete)
-        );
+        assert_eq!(page.health, Health::Degraded);
+        let response = Response::View(page);
+        let json = serde_json::to_string(&response)?;
+        assert!(!json.contains("engine-secret"));
+        assert!(json.contains("\"session\":\"stop_after_current\""));
+        assert_eq!(serde_json::from_str::<Response>(&json)?, response);
         Ok(())
     }
 
@@ -704,7 +584,7 @@ mod tests {
         connection.events = mpsc::channel().1;
         let host = Host::start(connection)?;
         let page = await_view(&host, |page| {
-            page.health == Health::Ready && page.pending == 1
+            page.health == Health::Ready && page.queue.pending == 1
         })?;
         {
             let _busy = crfty_engine::sync::lock(&host.browser);
@@ -721,8 +601,8 @@ mod tests {
                 Response::Rejected
             );
         }
-        assert_eq!(page.tools, Tools::Missing);
-        assert_eq!(page.session, Session::Idle);
+        assert_eq!(page.queue.tools, Tools::Missing);
+        assert_eq!(page.queue.session, SessionState::Idle);
         assert_eq!(host.handle(Request::Start), Response::Rejected);
         host.shutdown()?;
         owner.shutdown()?;
@@ -770,9 +650,9 @@ mod tests {
         let Response::View(page) = host.handle(Request::View { offset: 0 }) else {
             return Err("Expected view after Start".into());
         };
-        assert!(page.session == Session::Running || page.pending == 0);
+        assert!(page.queue.session == SessionState::Running || page.queue.pending == 0);
         let _ = await_view(&host, |page| {
-            page.session == Session::Idle && page.pending == 0
+            page.queue.session == SessionState::Idle && page.queue.pending == 0
         })?;
         host.shutdown()?;
         owner.shutdown()?;

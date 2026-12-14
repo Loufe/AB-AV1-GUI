@@ -8,6 +8,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use crfty_core::{DISPLAY_PAGE_SIZE, queue_projection::queue_add_summary};
 use crfty_engine::{
     coordinator::UserCommandSender,
     driver::CommandError,
@@ -16,10 +17,7 @@ use crfty_engine::{
 };
 
 use super::{Control, Host, call};
-use crate::{
-    projection::queue_add_summary,
-    wire::{AddOutcome, AddStatus, Entry, FileError, FileRef, Listing, PAGE_SIZE, Response, Role},
-};
+use crate::wire::{AddOutcome, AddStatus, Entry, FileError, FileRef, Listing, Response, Role};
 
 const MAX_REFERENCES: usize = 4096;
 
@@ -70,13 +68,13 @@ impl Browser {
             self.entries.push_back(folder);
         }
         let total = files.entries.len() as u64;
-        let offset = offset.min(total.saturating_sub(1) / PAGE_SIZE * PAGE_SIZE);
+        let offset = offset.min(total.saturating_sub(1) / DISPLAY_PAGE_SIZE * DISPLAY_PAGE_SIZE);
         let mut entries = Vec::new();
         for file in files
             .entries
             .into_iter()
             .skip(offset as usize)
-            .take(PAGE_SIZE as usize)
+            .take(DISPLAY_PAGE_SIZE as usize)
         {
             let id = FileRef(super::random_key().map_err(|_| FileError::Unavailable)?);
             entries.push(Entry {

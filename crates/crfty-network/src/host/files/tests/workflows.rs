@@ -2,14 +2,13 @@ use std::time::{Duration, Instant};
 
 use crfty_core::{
     AnalysisActivity, AnalysisFileScan, AnalysisRowEntry, HistoryOutcome, LocatedTool,
-    LocatedTools, Operation, ToolRevisions, ToolSource,
+    LocatedTools, Operation, SessionState, ToolRevisions, ToolSource,
+    queue_projection::{AddSummary, Status},
 };
 use crfty_engine::coordinator::FixedTools;
 
 use super::*;
-use crate::wire::{
-    AddSummary, AnalysisPage, HistoryFilter, HistoryOrder, QueueEdit, Selection, Session, Status,
-};
+use crate::wire::{AnalysisPage, HistoryFilter, HistoryOrder, QueueEdit, Selection};
 
 fn wait_for_analysis(host: &Host, expected: AnalysisActivity) -> TestResult<AnalysisPage> {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -57,7 +56,7 @@ fn fixture() -> TestResult<tempfile::TempDir> {
 #[test]
 fn discovery_is_bounded_relative_and_generation_scoped_through_restart() -> TestResult {
     let tmp = fixture()?;
-    for index in 0..=PAGE_SIZE {
+    for index in 0..=DISPLAY_PAGE_SIZE {
         fs::write(
             tmp.path()
                 .join(format!("input/season/episode:{index:03}?.mkv")),
@@ -67,8 +66,8 @@ fn discovery_is_bounded_relative_and_generation_scoped_through_restart() -> Test
     let (owner, connection) = start(tmp.path())?.into_parts();
     let host = Host::start(connection)?;
     let page = discover(&host)?;
-    assert_eq!(page.total, PAGE_SIZE + 1);
-    assert_eq!(page.rows.len(), PAGE_SIZE as usize);
+    assert_eq!(page.total, DISPLAY_PAGE_SIZE + 1);
+    assert_eq!(page.rows.len(), DISPLAY_PAGE_SIZE as usize);
     let first = page.rows.first().ok_or("empty page")?;
     assert_eq!(first.display_path.text, "season/episode:000?.mkv");
     let json = serde_json::to_string(&Response::Analysis(Some(page.clone())))?;
@@ -77,7 +76,7 @@ fn discovery_is_bounded_relative_and_generation_scoped_through_restart() -> Test
     let Response::Analysis(Some(last)) = host.handle(Request::Analysis { offset: u64::MAX }) else {
         return Err("missing last page".into());
     };
-    assert_eq!(last.offset, PAGE_SIZE);
+    assert_eq!(last.offset, DISPLAY_PAGE_SIZE);
     assert_eq!(last.rows.len(), 1);
     assert_eq!(last.generation, page.generation);
     assert!(!serde_json::to_string(&queue(&host)?)?.contains("episode"));
@@ -95,7 +94,7 @@ fn discovery_is_bounded_relative_and_generation_scoped_through_restart() -> Test
         }),
         Response::Rejected
     );
-    assert_eq!(queue(&host)?.pending, 0);
+    assert_eq!(queue(&host)?.queue.pending, 0);
     assert_eq!(host.handle(stale.clone()), Response::Rejected);
     assert_eq!(
         host.handle(Request::BasicScan {
@@ -107,7 +106,7 @@ fn discovery_is_bounded_relative_and_generation_scoped_through_restart() -> Test
     assert_eq!(
         host.handle(Request::Enqueue {
             generation: second.generation.clone(),
-            selection: Selection::Rows(vec![first.id.0; PAGE_SIZE as usize + 1]),
+            selection: Selection::Rows(vec![first.id.0; DISPLAY_PAGE_SIZE as usize + 1]),
             operation: Operation::Analyze,
             destination: None
         }),
@@ -166,7 +165,7 @@ fn selected_analysis_enforces_roles_and_edits_cannot_authorize_replacement() -> 
         Response::Added(AddSummary { added: 1, .. })
     ));
     let view = queue(&host)?;
-    let [first, second] = view.rows.as_slice() else {
+    let [first, second] = view.queue.rows.as_slice() else {
         return Err("missing queue entries".into());
     };
     let edit = |edit| host.handle(Request::Edit(edit));
@@ -206,7 +205,7 @@ fn selected_analysis_enforces_roles_and_edits_cannot_authorize_replacement() -> 
         Response::Accepted
     );
     assert_eq!(
-        queue(&host)?.rows.first().map(|row| row.id),
+        queue(&host)?.queue.rows.first().map(|row| row.id),
         Some(second.id)
     );
     assert_eq!(edit(QueueEdit::Retry { id: first.id }), Response::Rejected);
@@ -308,7 +307,7 @@ fn missing_tools(base: &Path) -> TestResult<EngineRuntime> {
 #[test]
 fn failed_scans_hide_diagnostics_and_history_pages_remain_bound_to_the_query() -> TestResult {
     let tmp = fixture()?;
-    for index in 0..=PAGE_SIZE {
+    for index in 0..=DISPLAY_PAGE_SIZE {
         fs::write(
             tmp.path()
                 .join(format!("input/season/episode{index:03}.mkv")),
@@ -343,14 +342,19 @@ fn failed_scans_hide_diagnostics_and_history_pages_remain_bound_to_the_query() -
             operation: Operation::Analyze,
             destination: None
         }),
-        Response::Added(AddSummary { added, .. }) if u64::from(added) == PAGE_SIZE + 1
+        Response::Added(AddSummary { added, .. }) if u64::from(added) == DISPLAY_PAGE_SIZE + 1
     ));
     assert_eq!(host.handle(Request::Start), Response::Accepted);
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let view = queue(&host)?;
-        if view.session == Session::Idle && view.pending == 0 {
-            assert!(view.rows.iter().all(|row| row.status == Status::Failed));
+        if view.queue.session == SessionState::Idle && view.queue.pending == 0 {
+            assert!(
+                view.queue
+                    .rows
+                    .iter()
+                    .all(|row| row.status == Status::Failed)
+            );
             break;
         }
         if Instant::now() >= deadline {
@@ -370,8 +374,8 @@ fn failed_scans_hide_diagnostics_and_history_pages_remain_bound_to_the_query() -
     }) else {
         return Err("missing history".into());
     };
-    assert_eq!(first.matched, PAGE_SIZE + 1);
-    assert_eq!(first.entries.len(), PAGE_SIZE as usize);
+    assert_eq!(first.matched, DISPLAY_PAGE_SIZE + 1);
+    assert_eq!(first.entries.len(), DISPLAY_PAGE_SIZE as usize);
     let cursor = first.next.ok_or("missing next cursor")?;
     let json = serde_json::to_string(&first.entries)?;
     assert!(!json.contains("/input/"));
@@ -401,7 +405,7 @@ fn failed_scans_hide_diagnostics_and_history_pages_remain_bound_to_the_query() -
     }) else {
         return Err("missing statistics".into());
     };
-    assert_eq!(u64::from(native.runs.failed), PAGE_SIZE + 1);
+    assert_eq!(u64::from(native.runs.failed), DISPLAY_PAGE_SIZE + 1);
     assert!(imported.is_none());
     host.shutdown()?;
     owner.shutdown()?;

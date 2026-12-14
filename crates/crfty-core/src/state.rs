@@ -863,7 +863,8 @@ pub enum ConfigDelta {
     SettingsChanged { settings: Settings },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SessionState {
     #[default]
     Idle,

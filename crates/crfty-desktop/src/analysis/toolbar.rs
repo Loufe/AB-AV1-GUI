@@ -5,9 +5,8 @@ use crate::{
 };
 use crfty_core::{
     AnalysisActivity, AnalysisGeneration, AnalysisQueueRequest, AnalysisRowId, AnalysisSelection,
-    Operation,
+    Operation, queue_projection::analysis_add_summary,
 };
-use crfty_network::projection::analysis_add_summary;
 use eframe::egui;
 
 pub(super) fn choose(ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {

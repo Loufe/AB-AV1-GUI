@@ -1,5 +1,5 @@
+use crfty_core::queue_projection::{ActiveRow, Activity};
 use crfty_core::{QualityMetric, RunId};
-use crfty_network::wire::{ActiveRow, Activity};
 use eframe::egui;
 
 use crate::{

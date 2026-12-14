@@ -1,14 +1,11 @@
 //! Display values and the controller commands exposed by the HTTP service.
 
 use crfty_core::{
-    AnalysisQueueExclusion, ExecutionSlotId, HistoryOutcome, ItemActions, ItemOutcome, JobPhase,
-    Operation, QueueActions, QueueItemState, SearchTrial, SkipReason,
+    Operation,
+    queue_projection::{AddSummary, QueuePage},
 };
 
 use serde::{Deserialize, Serialize};
-
-/// Limit the number of rows in one queue page.
-pub const PAGE_SIZE: u64 = 50;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -82,78 +79,14 @@ pub enum Response {
     Unknown,
 }
 
+/// A queue page with the server connection and file-add status.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueView {
-    pub offset: u64,
-    pub total: u64,
-    pub pending: u64,
-    pub rows: Vec<QueueRow>,
-    pub active: Vec<ActiveRow>,
+    #[serde(flatten)]
+    pub queue: QueuePage,
     pub health: Health,
-    pub session: Session,
-    pub tools: Tools,
-    /// The server decides these from the whole queue, so a page needs no
-    /// other rows to enable the same actions as the local view.
-    pub actions: QueueActions,
     /// The latest server file add. A server restart forgets it.
     pub add: Option<AddStatus>,
-}
-
-/// One summary for every queue add, local or remote.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AddSummary {
-    pub added: u32,
-    /// Counts by kind in the order each kind first occurred. A kind appears
-    /// at most once.
-    pub skipped: Vec<(SkipKind, u32)>,
-    /// Library entries the server could not read. A folder it could not
-    /// open counts once because its files are unknown.
-    pub unavailable: u32,
-}
-
-/// Why an add skipped a file. Core's [`SkipReason`] carries run IDs and pixel
-/// counts, and Analysis adds also exclude folders, repeated files and failed
-/// scans, so no core type names exactly these payload-free kinds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SkipKind {
-    LowResolution,
-    AlreadyAv1Matroska,
-    OutputExists,
-    AlreadyConverted,
-    NotWorthwhile,
-    ProbableDuplicate,
-    AlreadyQueued,
-    PathNotPersistable,
-    Folder,
-    DuplicateIdentity,
-    ScanFailed,
-}
-
-impl From<&SkipReason> for SkipKind {
-    fn from(reason: &SkipReason) -> Self {
-        match reason {
-            SkipReason::LowResolution { .. } => Self::LowResolution,
-            SkipReason::AlreadyAv1Matroska => Self::AlreadyAv1Matroska,
-            SkipReason::OutputExists => Self::OutputExists,
-            SkipReason::AlreadyConverted { .. } => Self::AlreadyConverted,
-            SkipReason::NotWorthwhile { .. } => Self::NotWorthwhile,
-            SkipReason::ProbableDuplicate { .. } => Self::ProbableDuplicate,
-            SkipReason::AlreadyQueued => Self::AlreadyQueued,
-            SkipReason::PathNotPersistable => Self::PathNotPersistable,
-        }
-    }
-}
-
-impl From<&AnalysisQueueExclusion> for SkipKind {
-    fn from(exclusion: &AnalysisQueueExclusion) -> Self {
-        match exclusion {
-            AnalysisQueueExclusion::Folder => Self::Folder,
-            AnalysisQueueExclusion::DuplicateIdentity => Self::DuplicateIdentity,
-            AnalysisQueueExclusion::ScanFailed => Self::ScanFailed,
-            AnalysisQueueExclusion::Policy { reason } => reason.into(),
-        }
-    }
 }
 
 /// The server accepts one file add at a time and expands it after replying.
@@ -173,51 +106,6 @@ pub enum AddOutcome {
     Unknown,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueueRow {
-    pub blocked_by: Option<crfty_core::RunId>,
-    pub id: u64,
-    pub name: String,
-    pub operation: Operation,
-    pub status: Status,
-    pub actions: ItemActions,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActiveRow {
-    pub run_id: crfty_core::RunId,
-    pub row: QueueRow,
-    pub slot: Option<ExecutionSlotId>,
-    pub progress: Progress,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Progress {
-    pub phase: JobPhase,
-    pub activity: Activity,
-    pub fps_centi: Option<u32>,
-    pub eta_ms: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Activity {
-    Working,
-    Transfer {
-        received_bytes: u64,
-        total_bytes: u64,
-    },
-    Search {
-        elapsed_ms: u64,
-        target_vmaf: u8,
-        last_trial: Option<SearchTrial>,
-    },
-    Output {
-        position_ms: u64,
-        duration_ms: Option<u64>,
-    },
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Health {
@@ -226,74 +114,6 @@ pub enum Health {
     Reconnecting,
     Degraded,
     Unavailable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Session {
-    Idle,
-    Running,
-    Draining,
-    Stopping,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Tools {
-    Missing,
-    Pending,
-    Verified,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Queued,
-    Active,
-    Analyzed,
-    Converted,
-    Remuxed,
-    NotWorthwhile,
-    Stopped,
-    Incomplete,
-    Skipped,
-    Failed,
-}
-
-impl From<&QueueItemState> for Status {
-    fn from(state: &QueueItemState) -> Self {
-        match state {
-            QueueItemState::Queued => Self::Queued,
-            QueueItemState::Reserved { .. }
-            | QueueItemState::Claimed { .. }
-            | QueueItemState::Running { .. } => Self::Active,
-            QueueItemState::Finished(outcome) => match outcome {
-                ItemOutcome::Analyzed => Self::Analyzed,
-                ItemOutcome::Converted(_) => Self::Converted,
-                ItemOutcome::Remuxed(_) => Self::Remuxed,
-                ItemOutcome::NotWorthwhile { .. } => Self::NotWorthwhile,
-                ItemOutcome::Stopped => Self::Stopped,
-                ItemOutcome::Incomplete => Self::Incomplete,
-                ItemOutcome::Skipped { .. } => Self::Skipped,
-                ItemOutcome::Failed(_) => Self::Failed,
-            },
-        }
-    }
-}
-
-impl From<HistoryOutcome> for Status {
-    fn from(outcome: HistoryOutcome) -> Self {
-        match outcome {
-            HistoryOutcome::Converted => Self::Converted,
-            HistoryOutcome::Remuxed => Self::Remuxed,
-            HistoryOutcome::NotWorthwhile => Self::NotWorthwhile,
-            HistoryOutcome::Analyzed => Self::Analyzed,
-            HistoryOutcome::Failed => Self::Failed,
-            HistoryOutcome::Stopped => Self::Stopped,
-            HistoryOutcome::Incomplete => Self::Incomplete,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,7 +1,8 @@
-use crfty_core::Operation;
-use crfty_network::wire::{
-    AddStatus, Health, PAGE_SIZE, QueueEdit, Request, Session, Status, Tools,
+use crfty_core::{
+    DISPLAY_PAGE_SIZE, Operation, SessionState,
+    queue_projection::{QueuePage, Status, Tools},
 };
+use crfty_network::wire::{AddStatus, Health, QueueEdit, Request};
 use eframe::egui;
 use fastframe_ui::Table;
 use std::sync::Arc;
@@ -101,7 +102,7 @@ impl Window {
                         controller.submit(
                             ui.ctx(),
                             Request::View {
-                                offset: controller.page.offset,
+                                offset: controller.page.queue.offset,
                             },
                         );
                     }
@@ -136,7 +137,7 @@ impl Window {
                 View::Analysis => controller.workspace.analysis.show(
                     ui,
                     ready,
-                    controller.page.tools != Tools::Missing,
+                    controller.page.queue.tools != Tools::Missing,
                     &mut controller.browser,
                 ),
                 View::History => {
@@ -168,14 +169,15 @@ fn queue(
     let colors = palette(ui);
     let can_start = ready && controller.allows(&Request::Start);
     let can_drain = ready && controller.allows(&Request::Drain);
-    let view = &controller.page;
-    let adding = view.add == Some(AddStatus::Running);
+    let page = &controller.page;
+    let view = &page.queue;
+    let adding = page.add == Some(AddStatus::Running);
     let mut request = None;
     let status = match view.session {
-        Session::Idle => "Idle",
-        Session::Running => "Running",
-        Session::Draining => DRAIN_STATUS,
-        Session::Stopping => "Stopping",
+        SessionState::Idle => "Idle",
+        SessionState::Running => "Running",
+        SessionState::StopAfterCurrent => DRAIN_STATUS,
+        SessionState::ForceStopping => "Stopping",
     };
     ui.horizontal_wrapped(|ui| {
         section(
@@ -195,7 +197,7 @@ fn queue(
             controller.browser = Some(browser);
             return;
         }
-        if view.session == Session::Idle {
+        if view.session == SessionState::Idle {
             let enabled = can_start;
             let hint = keys::hint(ui, keys::START, "Process pending files on the server");
             if primary(ui, enabled, "Start queue", &hint).clicked()
@@ -203,13 +205,13 @@ fn queue(
             {
                 request = Some(Request::Start);
             }
-        } else if view.session == Session::Running
+        } else if view.session == SessionState::Running
             && secondary(ui, can_drain, DRAIN_LABEL, DRAIN_HINT).clicked()
         {
             request = Some(Request::Drain);
         }
     });
-    let message = match view.health {
+    let message = match page.health {
         Health::Starting => Some("Starting the server engine…"),
         Health::Reconnecting => Some("Restoring the server queue…"),
         Health::Unavailable | Health::Degraded => {
@@ -234,7 +236,7 @@ fn queue(
         ui.label("Choose Add from server to queue a video or folder.");
     } else {
         ui.horizontal_wrapped(|ui| {
-            let view = &controller.page;
+            let view = &controller.page.queue;
             if let Some(offset) = paging(ui, view.offset, view.total, ready) {
                 request = Some(Request::View { offset });
             }
@@ -246,7 +248,8 @@ fn queue(
             }
         });
     }
-    let view = &controller.page;
+    let page = &controller.page;
+    let view = &page.queue;
     let selected = controller
         .workspace
         .queue
@@ -259,7 +262,7 @@ fn queue(
         inspector::show(ui, "remote-queue-details", 540., 6., |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if show_worker {
-                    contribution.details(ui, view, controller.disconnected.is_some());
+                    contribution.details(ui, page, controller.disconnected.is_some());
                 }
                 if let Some(row) = selected {
                     if show_worker {
@@ -298,6 +301,7 @@ fn cancel_selected(ui: &mut egui::Ui, controller: &Controller, ready: bool) -> O
     let selected = controller.workspace.queue.selection.cursor()?;
     let active = controller
         .page
+        .queue
         .active
         .iter()
         .find(|active| active.row.id == selected)?;
@@ -323,11 +327,11 @@ fn cancel_selected(ui: &mut egui::Ui, controller: &Controller, ready: bool) -> O
 }
 
 pub(super) fn paging(ui: &mut egui::Ui, offset: u64, total: u64, ready: bool) -> Option<u64> {
-    if total <= PAGE_SIZE && offset == 0 {
+    if total <= DISPLAY_PAGE_SIZE && offset == 0 {
         return None;
     }
     let mut page = None;
-    let end = offset.saturating_add(PAGE_SIZE).min(total);
+    let end = offset.saturating_add(DISPLAY_PAGE_SIZE).min(total);
     if secondary(
         ui,
         ready && offset > 0,
@@ -336,7 +340,7 @@ pub(super) fn paging(ui: &mut egui::Ui, offset: u64, total: u64, ready: bool) ->
     )
     .clicked()
     {
-        page = Some(offset.saturating_sub(PAGE_SIZE));
+        page = Some(offset.saturating_sub(DISPLAY_PAGE_SIZE));
     }
     ui.label(format!(
         "{}–{end} of {total}",
@@ -351,7 +355,7 @@ pub(super) fn paging(ui: &mut egui::Ui, offset: u64, total: u64, ready: bool) ->
 fn queue_edit(
     ui: &mut egui::Ui,
     workspace: &mut super::Workspace,
-    view: &crfty_network::wire::QueueView,
+    view: &QueuePage,
     ready: bool,
 ) -> Option<QueueEdit> {
     if workspace.confirm_clear {

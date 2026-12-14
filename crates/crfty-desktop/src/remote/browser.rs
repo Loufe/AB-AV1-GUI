@@ -1,6 +1,7 @@
 //! Names are display text. Only the host can interpret a selection.
+use crfty_core::DISPLAY_PAGE_SIZE;
 use crfty_core::Operation;
-use crfty_network::wire::{Entry, Listing, PAGE_SIZE, Request, Role, Selection};
+use crfty_network::wire::{Entry, Listing, Request, Role, Selection};
 use eframe::egui;
 
 use crate::ui::{primary, secondary, section};
@@ -179,12 +180,15 @@ impl Browser {
                 (false, Role::Output) => "No subfolders here. You can use this folder.",
             });
         }
-        if listing.total > PAGE_SIZE || listing.offset > 0 {
+        if listing.total > DISPLAY_PAGE_SIZE || listing.offset > 0 {
             ui.horizontal(|ui| {
-                let end = listing.offset.saturating_add(PAGE_SIZE).min(listing.total);
+                let end = listing
+                    .offset
+                    .saturating_add(DISPLAY_PAGE_SIZE)
+                    .min(listing.total);
                 if secondary(ui, listing.offset > 0, "Previous", "Show previous entries").clicked()
                 {
-                    request = Some(self.browse(listing.offset.saturating_sub(PAGE_SIZE)));
+                    request = Some(self.browse(listing.offset.saturating_sub(DISPLAY_PAGE_SIZE)));
                 }
                 ui.label(format!(
                     "{}–{end} of {}",

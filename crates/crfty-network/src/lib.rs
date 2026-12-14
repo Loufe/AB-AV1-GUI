@@ -6,7 +6,6 @@
 pub mod host;
 mod http;
 mod profile;
-pub mod projection;
 pub mod wire;
 
 pub use http::{

@@ -3,11 +3,11 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use crfty_core::display_file_name;
+use crfty_core::{DISPLAY_PAGE_SIZE, display_file_name};
 use crfty_engine::history_store::{Cursor, Direction, Order, PageRequest};
 
 use super::{Host, random_key};
-use crate::wire::{HistoryEntry, HistoryFilter, HistoryOrder, HistoryPage, PAGE_SIZE, Response};
+use crate::wire::{HistoryEntry, HistoryFilter, HistoryOrder, HistoryPage, Response};
 
 const MAX_CURSORS: usize = 256;
 
@@ -53,7 +53,7 @@ impl Host {
             outcomes: filter.outcome.map(|outcome| BTreeSet::from([outcome])),
             search: Some(filter.search.clone()),
             after,
-            limit: PAGE_SIZE as usize,
+            limit: DISPLAY_PAGE_SIZE as usize,
         };
         let Ok(page) = self.commands.read_history(request) else {
             // The engine logs the storage cause, which can name a path.
