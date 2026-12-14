@@ -83,7 +83,7 @@ Selection for a requested target T works as follows.
 - A result whose successful target is below T qualifies only when it came from an identical ladder: the same requested target, fallback floor, and fallback step. That result is what re-running the request would produce, so reusing it is not a quality regression. Otherwise a lower result never satisfies a higher request.
 - Every candidate is revalidated against the claim before it is used, and a selected result that fails validation rejects the claim rather than silently downgrading it.
 
-The requested target, floor, and step come from execution settings, whose production defaults are a target of 95, a floor of 90, and a step of 1. The fallback ladder lives entirely in the search phase: on each failure the target steps down until the next step would fall below the floor. Each failed target is recorded as an attempt with its last measurement, and an exhausted ladder is a `NotWorthwhile` outcome carrying the whole cascade, so a later retry can tell "95 failed but 93 succeeded" from "everything down to the floor failed".
+A `FallbackRange` groups the requested target, floor and step. The defaults are 95, 90 and 1. Construction and decoding reject an inverted range or a zero step. The profile metric sets the ceiling. A search that finds no qualifying CRF steps down until the next target would fall below the floor. Each miss records the target and last measurement. An exhausted ladder produces `NotWorthwhile` with the attempts in order. A hardware failure restarts the ladder in software at the original target and discards hardware attempts.
 
 ## Hardware decode
 

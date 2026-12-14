@@ -687,7 +687,6 @@ pub struct JobSpec {
     /// Preparation binds media facts to their key so later scans cannot
     /// replace the source evidence of this run.
     pub source: Option<PreparedSource>,
-    #[serde(flatten)]
     pub parameters: JobParameters,
     pub execution: ExecutionSettings,
     pub action: JobAction,
@@ -781,7 +780,6 @@ pub struct ReservedJob {
     pub claim_id: ClaimId,
     pub run_id: RunId,
     pub input: PathBuf,
-    #[serde(flatten)]
     pub parameters: JobParameters,
 }
 

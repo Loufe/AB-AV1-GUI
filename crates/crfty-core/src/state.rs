@@ -55,7 +55,6 @@ impl QueueItemId {
 pub struct QueueItem {
     pub id: QueueItemId,
     pub input: PathBuf,
-    #[serde(flatten)]
     pub parameters: JobParameters,
     pub state: QueueItemState,
 }
@@ -392,14 +391,12 @@ pub enum DurableDelta {
     /// claim/run ids arrive at the next reservation.
     QueueRetried {
         item_id: QueueItemId,
-        #[serde(flatten)]
         parameters: JobParameters,
     },
     /// A pending item's resolved job parameters. The
     /// fold stays structural and replay needs no patch semantics.
     QueueEdited {
         item_id: QueueItemId,
-        #[serde(flatten)]
         parameters: JobParameters,
     },
     ItemReserved {

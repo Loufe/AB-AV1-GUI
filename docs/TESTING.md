@@ -18,6 +18,14 @@ vale --glob='!{**/AGENTS.md,**/CLAUDE.md,docs/templates/*.md}' --minAlertLevel=e
 
 Rust tests use the production lint policy. Keep reusable JSON fixtures for domain decisions and process protocols. Run fixture tools against synthetic or anonymized inputs.
 
+## Engine fixtures
+
+Run `cargo test --locked -p crfty-engine --all-features` for the engine contracts. The `contract-test-fixture` feature enables the fixture binaries, fixed tool availability, byte-only output inspection and direct History recording with rollback control. Build distribution binaries with default features.
+
+The [integration helpers](../crates/crfty-engine/tests/support/mod.rs) own temporary directories, tool setup and event waits. The [journal builder](../crates/crfty-engine/tests/support/journal.rs) submits commands to the reducer in coordinator order. Use it to seed recovery tests so the recorded transitions obey live validation.
+
+The [process scenarios](../crates/crfty-engine/tests/support/scenario.rs) describe how synthetic tools respond. Set the scenario on the input before starting the child. The fixture reads a sidecar next to the synthetic input, so renaming a test case cannot change which failures it exercises. Encoded artifacts carry their identity in the bytes across promotion and transfer.
+
 ## Remote controller acceptance
 
 The [Linux remote harness](../.github/scripts/accept-remote.sh) runs the packaged service and controller under separate data directories. A synthetic queue starts through the desktop shortcut. With an empty tool search path, contribution fails and the same window still controls the queue. A separate headless worker survives closure of the controller-only window. The test verifies credential rejection, a live process heartbeat across a window close, reconnection to the active job, drain and clean service shutdown. It also interrupts a live connection, verifies recovery and checks both processes’ synthetic logs. The controller must leave its local data directory untouched.
