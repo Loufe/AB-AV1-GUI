@@ -8,20 +8,20 @@ use crfty_core::{
 
 use crate::{
     ab_av1::{
-        JobFailure, JobFailureKind, JobTerminal,
-        attempt::{EncodeAttempt, SearchAttempt},
+        JobFailure, JobTerminal,
+        attempt::{EncodeAttempt, SearchAttempt, SettledSearch},
     },
     job::JobReport,
     media::ExpectedAv1,
     rate::RateSample,
     redaction::{Placeholder, scrub_tail},
-    remux::{self, RemuxRequest, RemuxTerminal},
+    remux::{self, RemuxRequest},
 };
 
 use super::output_flow::{Abandonment, OutputRun};
 use super::session::{JobServices, PhaseTracker};
 use super::source::{SearchBoundary, assess_source, search_source_failure, source_failure};
-use super::telemetry::{encode_progress, measurement, remux_progress};
+use super::telemetry::{output_position, remux_progress};
 
 /// Which adapter completed before settlement. The terminal outcome is built
 /// only after the output transaction settles.
@@ -63,7 +63,7 @@ pub(super) fn run_encode(
             }) => {
                 return output.committed(
                     SuccessfulJob::Encode { decode_mode },
-                    final_telemetry.as_ref().and_then(encode_progress),
+                    final_telemetry.as_ref().map(output_position),
                 );
             }
             Ok(JobReport {
@@ -73,7 +73,7 @@ pub(super) fn run_encode(
                 return output.abandoned(Abandonment::after(
                     ItemOutcome::Stopped,
                     JobPhase::Encoding,
-                    final_telemetry.as_ref().and_then(encode_progress),
+                    final_telemetry.as_ref().map(output_position),
                 ));
             }
             Ok(JobReport {
@@ -116,7 +116,7 @@ pub(super) fn run_encode(
                             .with_diagnostic(failure.diagnostic),
                     ),
                     JobPhase::Encoding,
-                    final_telemetry.as_ref().and_then(encode_progress),
+                    final_telemetry.as_ref().map(output_position),
                 ));
             }
             Ok(JobReport {
@@ -132,7 +132,7 @@ pub(super) fn run_encode(
                 return output.abandoned(Abandonment::after(
                     ItemOutcome::Failed(facts),
                     JobPhase::Encoding,
-                    final_telemetry.as_ref().and_then(encode_progress),
+                    final_telemetry.as_ref().map(output_position),
                 ));
             }
             Err(failure) => {
@@ -215,37 +215,40 @@ pub(super) fn run_remux(
             services.input_duration_ms.map(|duration| duration as f64),
         ),
         |update| {
-            Some((
-                remux_progress(*update),
+            (
+                remux_progress(update),
                 Some(RateSample {
                     frames: None,
                     fps_gauge: None,
                     work_done: update.position_ms as f64,
                 }),
-            ))
+            )
         },
     );
     match report {
         Ok(JobReport {
-            terminal: RemuxTerminal::Completed(_),
+            terminal: JobTerminal::Completed(()),
             final_telemetry,
-        }) => output.committed(SuccessfulJob::Remux, final_telemetry.map(remux_progress)),
+        }) => output.committed(
+            SuccessfulJob::Remux,
+            final_telemetry.as_ref().map(remux_progress),
+        ),
         Ok(JobReport {
-            terminal: RemuxTerminal::Cancelled,
+            terminal: JobTerminal::Cancelled,
             final_telemetry,
         }) => output.abandoned(Abandonment::after(
             ItemOutcome::Stopped,
             JobPhase::Remuxing,
-            final_telemetry.map(remux_progress),
+            final_telemetry.as_ref().map(remux_progress),
         )),
         Ok(JobReport {
-            terminal: RemuxTerminal::Failed(failure),
+            terminal: JobTerminal::Failed(failure),
             final_telemetry,
         }) => {
             let transaction = output.transaction();
             let facts = FailureFacts::new(FailureKind::RemuxRun, failure.message).with_diagnostic(
                 scrub_tail(
-                    failure.stderr_tail.trim(),
+                    failure.diagnostic.as_str(),
                     &[
                         (job.spec.input.as_path(), Placeholder::Input),
                         (transaction.staging.as_path(), Placeholder::Staging),
@@ -256,7 +259,23 @@ pub(super) fn run_remux(
             output.abandoned(Abandonment::after(
                 ItemOutcome::Failed(facts),
                 JobPhase::Remuxing,
-                final_telemetry.map(remux_progress),
+                final_telemetry.as_ref().map(remux_progress),
+            ))
+        }
+        Ok(JobReport {
+            terminal: JobTerminal::Panicked { cleanup_failure },
+            final_telemetry,
+        }) => {
+            let facts = panicked_facts(
+                "remux adapter panicked",
+                cleanup_failure,
+                job,
+                output.transaction(),
+            );
+            output.abandoned(Abandonment::after(
+                ItemOutcome::Failed(facts),
+                JobPhase::Remuxing,
+                final_telemetry.as_ref().map(remux_progress),
             ))
         }
         Err(message) => output.abandoned(ItemOutcome::Failed(FailureFacts::new(
@@ -313,35 +332,33 @@ pub(super) fn search_with_fallback(
                 return Err(ItemOutcome::Failed(facts));
             }
         };
-        let metric = ladder.profile().metric;
-        let measure = |outcome| measurement(outcome, metric, job.spec.background_cores);
+        let settled =
+            SettledSearch::new(settled, ladder.profile().metric, job.spec.background_cores);
         if let Some(failure) =
             search_source_failure(&services.commands.libraries, job, SearchBoundary::After)
         {
-            let last = match settled {
-                Ok(outcome)
-                | Err(JobFailure {
-                    kind: JobFailureKind::NoGoodCrf { last: outcome },
-                    ..
-                }) => measure(outcome)
-                    .inspect_err(|error| {
-                        tracing::warn!("could not retain unqualified search measurement: {error}");
-                    })
-                    .ok(),
-                Err(_) => None,
+            let last = match &settled {
+                SettledSearch::Measured(measurement) | SettledSearch::NoMatch(measurement) => {
+                    Some(*measurement)
+                }
+                SettledSearch::Invalid(error) => {
+                    tracing::warn!("could not retain unqualified search measurement: {error}");
+                    None
+                }
+                SettledSearch::Failed(_) => None,
             };
             return Err(ladder.source_conflict_after(failure, last));
         }
-        let invalid = |message: String| {
-            ItemOutcome::Failed(FailureFacts::new(FailureKind::SearchRun, message))
-        };
         ladder = match settled {
-            Ok(outcome) => return Ok(ladder.select(measure(outcome).map_err(invalid)?)),
-            Err(JobFailure {
-                kind: JobFailureKind::NoGoodCrf { last },
-                ..
-            }) => ladder.no_match(Some(measure(last).map_err(invalid)?))?,
-            Err(failure) => {
+            SettledSearch::Measured(measurement) => return Ok(ladder.select(measurement)),
+            SettledSearch::NoMatch(last) => ladder.no_match(Some(last))?,
+            SettledSearch::Invalid(message) => {
+                return Err(ItemOutcome::Failed(FailureFacts::new(
+                    FailureKind::SearchRun,
+                    message,
+                )));
+            }
+            SettledSearch::Failed(failure) => {
                 let Some(restarted) = ladder.restart_in_software() else {
                     return Err(search_failed(failure));
                 };

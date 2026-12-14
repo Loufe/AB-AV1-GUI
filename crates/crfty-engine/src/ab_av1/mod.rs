@@ -16,5 +16,4 @@ pub use runtime::FaultInjection;
 pub use types::{
     EncodeRequest, EncodeTelemetry, JobFailure, JobFailureKind, JobTerminal, ProcessFailureKind,
     RuntimeStartError, SearchOutcome, SearchRequest, SearchTelemetry, ShutdownError, StartJobError,
-    Telemetry,
 };

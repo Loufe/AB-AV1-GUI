@@ -1,11 +1,7 @@
-use std::{
-    fmt,
-    path::PathBuf,
-    process::Command,
-    sync::{Arc, Mutex},
-};
+use std::{fmt, path::PathBuf, process::Command};
 
 use crate::{
+    ab_av1::{JobFailure, JobFailureKind, JobTerminal, ProcessFailureKind},
     ffmpeg_progress::{self, ProgressLines},
     job::{Cancellation, JobHandle, Progress},
     process_supervisor::{self, ProcessLimits, ProcessTerminal},
@@ -27,24 +23,6 @@ pub struct RemuxTelemetry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemuxOutcome {
-    pub output: PathBuf,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemuxFailure {
-    pub message: String,
-    pub stderr_tail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemuxTerminal {
-    Completed(RemuxOutcome),
-    Failed(RemuxFailure),
-    Cancelled,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartRemuxError(String);
 
 impl fmt::Display for StartRemuxError {
@@ -57,7 +35,7 @@ impl std::error::Error for StartRemuxError {}
 
 pub fn start(
     request: RemuxRequest,
-) -> Result<JobHandle<RemuxTerminal, RemuxTelemetry>, StartRemuxError> {
+) -> Result<JobHandle<JobTerminal<()>, RemuxTelemetry>, StartRemuxError> {
     validate_request(&request)?;
     JobHandle::spawn("crfty-ffmpeg-remux", move |token, telemetry| {
         run(request, &token, telemetry)
@@ -80,14 +58,15 @@ fn validate_request(request: &RemuxRequest) -> Result<(), StartRemuxError> {
     Ok(())
 }
 
+/// The diagnostic is the stderr tail redacted at the read boundary; the
+/// coordinator redacts it again with the run's settled paths.
 fn run(
     request: RemuxRequest,
     cancellation: &Cancellation,
     telemetry: Progress<RemuxTelemetry>,
-) -> RemuxTerminal {
+) -> JobTerminal<()> {
     let mut command = remux_command(&request);
-    let progress = Arc::new(Mutex::new(ProgressLines::default()));
-    let reader = Arc::clone(&progress);
+    let mut progress = ProgressLines::default();
     let report = process_supervisor::run_streaming(
         &mut command,
         cancellation,
@@ -95,40 +74,51 @@ fn run(
         KnownPaths::default()
             .source(&request.input)
             .path(&request.output, Placeholder::Staging),
-        move |bytes| {
-            let mut progress = reader
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            read_progress(&mut progress, bytes, &telemetry)
-        },
+        &mut |bytes| read_progress(&mut progress, bytes, &telemetry),
     );
-    let message = match report.terminal {
-        ProcessTerminal::Cancelled => return RemuxTerminal::Cancelled,
-        ProcessTerminal::Success(_) => {
-            let progress = progress
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if progress.finish().is_ok() {
-                return RemuxTerminal::Completed(RemuxOutcome {
-                    output: request.output,
-                });
-            }
-            "FFmpeg remux ended without progress=end".to_owned()
+    let (message, kind) = match report.terminal {
+        ProcessTerminal::Cancelled => return JobTerminal::Cancelled,
+        ProcessTerminal::Success(_) if progress.finish().is_ok() => {
+            return JobTerminal::Completed(());
         }
-        ProcessTerminal::ToolFailed(status) => format!("FFmpeg remux exited with {status}"),
-        ProcessTerminal::SpawnFailed(failure) => {
-            format!("failed to start FFmpeg remux: {}", failure.message)
-        }
-        ProcessTerminal::SupervisionFailed(failure) => failure.message,
-        ProcessTerminal::CleanupFailed(failure) => {
-            format!("failed to settle FFmpeg remux: {}", failure.message)
-        }
-        ProcessTerminal::TimedOut => "FFmpeg remux exceeded its deadline".to_owned(),
+        ProcessTerminal::Success(_) => (
+            "FFmpeg remux ended without progress=end".to_owned(),
+            JobFailureKind::Other,
+        ),
+        ProcessTerminal::ToolFailed(status) => (
+            format!("FFmpeg remux exited with {status}"),
+            process_kind(ProcessFailureKind::Rejected {
+                code: status.code(),
+            }),
+        ),
+        ProcessTerminal::SpawnFailed(failure) => (
+            format!("failed to start FFmpeg remux: {}", failure.message),
+            process_kind(ProcessFailureKind::Unavailable),
+        ),
+        ProcessTerminal::SupervisionFailed(failure) => (
+            failure.message,
+            process_kind(ProcessFailureKind::Supervision),
+        ),
+        ProcessTerminal::CleanupFailed(failure) => (
+            format!("failed to settle FFmpeg remux: {}", failure.message),
+            process_kind(ProcessFailureKind::Cleanup),
+        ),
+        ProcessTerminal::TimedOut => (
+            "FFmpeg remux exceeded its deadline".to_owned(),
+            process_kind(ProcessFailureKind::TimedOut),
+        ),
     };
-    RemuxTerminal::Failed(RemuxFailure {
+    JobTerminal::Failed(JobFailure {
+        kind,
         message,
-        stderr_tail: String::from_utf8_lossy(report.stderr_tail.as_bytes()).into_owned(),
+        diagnostic: crfty_core::DiagnosticTail::truncated(
+            String::from_utf8_lossy(report.stderr_tail.as_bytes()).trim(),
+        ),
     })
+}
+
+fn process_kind(kind: ProcessFailureKind) -> JobFailureKind {
+    JobFailureKind::Process { kind }
 }
 
 fn remux_command(request: &RemuxRequest) -> Command {

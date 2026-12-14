@@ -8,7 +8,10 @@ use std::{
     time::Duration,
 };
 
-use crfty_engine::remux::{RemuxRequest, RemuxTerminal, start};
+use crfty_engine::{
+    ab_av1::JobTerminal,
+    remux::{RemuxRequest, start},
+};
 
 const EXPECTED_MAX_STDERR_TAIL_BYTES: usize = 16 * 1024;
 
@@ -47,7 +50,7 @@ fn exercise_remux_contract() {
         .expect("start remux")
         .wait()
         .expect("wait for remux");
-    assert!(matches!(report.terminal, RemuxTerminal::Completed(_)));
+    assert!(matches!(report.terminal, JobTerminal::Completed(())));
     assert_eq!(
         report
             .final_telemetry
@@ -67,9 +70,9 @@ fn exercise_remux_contract() {
     .wait()
     .expect("wait for failed remux");
     match failed.terminal {
-        RemuxTerminal::Failed(failure) => {
-            assert!(failure.stderr_tail.contains("incompatible stream"));
-            assert!(failure.stderr_tail.len() <= EXPECTED_MAX_STDERR_TAIL_BYTES);
+        JobTerminal::Failed(failure) => {
+            assert!(failure.diagnostic.as_str().contains("incompatible stream"));
+            assert!(failure.diagnostic.as_str().len() <= EXPECTED_MAX_STDERR_TAIL_BYTES);
         }
         terminal => panic!("expected remux failure, got {terminal:?}"),
     }
@@ -80,7 +83,7 @@ fn exercise_remux_contract() {
     wait_for_file(&heartbeat);
     job.cancel();
     let cancelled_report = job.wait().expect("wait for cancelled remux");
-    assert_eq!(cancelled_report.terminal, RemuxTerminal::Cancelled);
+    assert_eq!(cancelled_report.terminal, JobTerminal::Cancelled);
     let heartbeat_value = fs::read(&heartbeat).expect("read heartbeat");
     thread::sleep(Duration::from_millis(200));
     assert_eq!(

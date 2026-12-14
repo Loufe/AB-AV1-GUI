@@ -332,7 +332,7 @@ impl MediaInspector {
                 DIAGNOSTIC_STDERR_BYTES,
             ),
             KnownPaths::default().source(path),
-            |_| Ok(()),
+            &mut |_| Ok(()),
         );
         match report.terminal {
             ProcessTerminal::Success(_) if report.stdout.was_truncated() => {

@@ -9,16 +9,23 @@ use crfty_core::{AnalysisProfile, QualityMetric, WorkerArchitecture, WorkerOs, W
 use super::{Capabilities, Operation, Outcome};
 use crate::{
     ab_av1::{
-        AbAv1Runtime, JobFailureKind, JobTerminal, StartJobError, Telemetry,
-        attempt::{EncodeAttempt, MediaRun, RunWorkspace, SearchAttempt},
+        AbAv1Runtime, EncodeTelemetry, JobFailure, JobTerminal, SearchOutcome, SearchTelemetry,
+        StartJobError,
+        attempt::{EncodeAttempt, MediaRun, RunWorkspace, SearchAttempt, SettledSearch},
     },
-    coordinator::telemetry::measurement,
     job::{Cancellation, JobHandle},
     tools::{
         MediaTools, executable_revision,
         probe::{ProbeOutcome, probe_capabilities},
     },
 };
+
+/// The latest progress of the attempt a worker is executing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AttemptProgress<'a> {
+    Search(&'a SearchTelemetry),
+    Encode(&'a EncodeTelemetry),
+}
 
 const CANCEL_POLL: Duration = Duration::from_millis(20);
 
@@ -71,7 +78,7 @@ pub fn execute(
     operation: Operation,
     profile: &AnalysisProfile,
     cancel: &Cancellation,
-    progress: impl FnMut(&Telemetry),
+    mut progress: impl FnMut(AttemptProgress<'_>),
 ) -> Result<Outcome, String> {
     if cancel.is_cancelled() {
         return Ok(Outcome::Cancelled);
@@ -87,15 +94,8 @@ pub fn execute(
             settle(
                 job,
                 cancel,
-                Some(profile.metric),
-                progress,
-                |result| match measurement(result, profile.metric, None) {
-                    Ok(measured) if measured.predicted_size > 0 => Outcome::Searched(measured),
-                    _ => {
-                        tracing::warn!("worker search returned an invalid measurement");
-                        Outcome::Failed
-                    }
-                },
+                |update| progress(AttemptProgress::Search(update)),
+                |settled| searched(settled, profile.metric),
             )
         }
         Operation::Encode { crf } => {
@@ -110,29 +110,57 @@ pub fn execute(
                     decode_mode: profile.decode_mode,
                 },
             );
-            settle(job, cancel, None, progress, |()| {
-                match workspace.candidate().symlink_metadata() {
-                    Ok(info) if info.is_file() && info.len() > 0 => {
-                        Outcome::Encoded { bytes: info.len() }
-                    }
-                    _ => {
-                        tracing::warn!("worker encode produced no regular non-empty candidate");
+            settle(
+                job,
+                cancel,
+                |update| progress(AttemptProgress::Encode(update)),
+                |settled| match settled {
+                    Ok(()) => match workspace.candidate().symlink_metadata() {
+                        Ok(info) if info.is_file() && info.len() > 0 => {
+                            Outcome::Encoded { bytes: info.len() }
+                        }
+                        _ => {
+                            tracing::warn!("worker encode produced no regular non-empty candidate");
+                            Outcome::Failed
+                        }
+                    },
+                    Err(failure) => {
+                        tracing::warn!(kind = ?failure.kind, "worker media attempt failed");
                         Outcome::Failed
                     }
-                }
-            })
+                },
+            )
         }
     }
 }
 
-fn settle<T: Send + 'static>(
-    job: Result<JobHandle<JobTerminal<T>, Telemetry>, StartJobError>,
+/// Classifies a settled search exactly as a local slot does. A report must
+/// also predict a non-empty output.
+fn searched(settled: Result<SearchOutcome, JobFailure>, metric: QualityMetric) -> Outcome {
+    match SettledSearch::new(settled, metric, None) {
+        SettledSearch::Measured(measurement) if measurement.predicted_size > 0 => {
+            Outcome::Searched(measurement)
+        }
+        SettledSearch::NoMatch(last) => Outcome::NoMatch { last: Some(last) },
+        SettledSearch::Measured(_) | SettledSearch::Invalid(_) => {
+            tracing::warn!("worker search returned an invalid measurement");
+            Outcome::InvalidMeasurement
+        }
+        SettledSearch::Failed(failure) => {
+            tracing::warn!(kind = ?failure.kind, "worker media attempt failed");
+            Outcome::Failed
+        }
+    }
+}
+
+/// An error withholds the report: the job's processes may not have settled.
+fn settle<T: Send + 'static, P: Clone + PartialEq + Send + 'static>(
+    job: Result<JobHandle<JobTerminal<T>, P>, StartJobError>,
     cancel: &Cancellation,
-    search_metric: Option<QualityMetric>,
-    mut progress: impl FnMut(&Telemetry),
-    completed: impl FnOnce(T) -> Outcome,
+    mut progress: impl FnMut(&P),
+    settled: impl FnOnce(Result<T, JobFailure>) -> Outcome,
 ) -> Result<Outcome, String> {
-    let mut job = match job {
+    let job = match job {
         Ok(job) => job,
         Err(StartJobError::Busy) => return Err("Worker runtime is already occupied.".into()),
         Err(error) => {
@@ -140,56 +168,27 @@ fn settle<T: Send + 'static>(
             return Ok(Outcome::Failed);
         }
     };
-    let mut previous = None;
-    loop {
-        if cancel.is_cancelled() {
-            job.cancel();
+    let mut observed = None;
+    let report = job
+        .follow(CANCEL_POLL, Some(cancel), |update| {
+            progress(update);
+            observed = Some(update.clone());
+        })
+        .map_err(|error| error.to_string())?;
+    if let Some(update) = &report.final_telemetry
+        && observed.as_ref() != Some(update)
+    {
+        progress(update);
+    }
+    match report.terminal {
+        JobTerminal::Panicked { .. } => Err("Worker media supervisor panicked.".into()),
+        JobTerminal::Failed(failure) if failure.kind.cleanup_failed() => {
+            Err("Worker media cleanup failed.".into())
         }
-        let Some(report) = job
-            .recv_report(CANCEL_POLL)
-            .map_err(|error| error.to_string())?
-        else {
-            let latest = job.latest_telemetry();
-            if latest != previous {
-                if let Some(telemetry) = &latest {
-                    progress(telemetry);
-                }
-                previous = latest;
-            }
-            continue;
-        };
-        if let Some(telemetry) = &report.final_telemetry
-            && previous.as_ref() != Some(telemetry)
-        {
-            progress(telemetry);
-        }
-        return match report.terminal {
-            JobTerminal::Panicked { .. } => Err("Worker media supervisor panicked.".into()),
-            JobTerminal::Failed(failure) if failure.kind.cleanup_failed() => {
-                Err("Worker media cleanup failed.".into())
-            }
-            _ if cancel.is_cancelled() => Ok(Outcome::Cancelled),
-            JobTerminal::Cancelled => Ok(Outcome::Cancelled),
-            JobTerminal::Completed(value) => Ok(completed(value)),
-            JobTerminal::Failed(failure) => match failure.kind {
-                JobFailureKind::NoGoodCrf { last } => match search_metric {
-                    Some(metric) => match measurement(last, metric, None) {
-                        Ok(measured) => Ok(Outcome::NoMatch {
-                            last: Some(measured),
-                        }),
-                        Err(error) => {
-                            tracing::warn!(%error, "worker could not retain a failed search measurement");
-                            Ok(Outcome::NoMatch { last: None })
-                        }
-                    },
-                    None => Ok(Outcome::Failed),
-                },
-                kind => {
-                    tracing::warn!(?kind, "worker media attempt failed");
-                    Ok(Outcome::Failed)
-                }
-            },
-        };
+        _ if cancel.is_cancelled() => Ok(Outcome::Cancelled),
+        JobTerminal::Cancelled => Ok(Outcome::Cancelled),
+        JobTerminal::Completed(value) => Ok(settled(Ok(value))),
+        JobTerminal::Failed(failure) => Ok(settled(Err(failure))),
     }
 }
 
@@ -197,8 +196,8 @@ fn settle<T: Send + 'static>(
 mod tests {
     use super::*;
     use crate::{
-        ab_av1::{JobFailure, ProcessFailureKind},
-        job::CancellationSource,
+        ab_av1::{JobFailureKind, ProcessFailureKind},
+        job::{CancellationSource, Progress},
     };
 
     #[test]
@@ -210,35 +209,81 @@ mod tests {
             kind: ProcessFailureKind::Cleanup,
         };
         for terminal in [
-            JobTerminal::Failed(failure),
+            JobTerminal::<()>::Failed(failure),
             JobTerminal::Panicked {
                 cleanup_failure: None,
             },
         ] {
-            let (handle, task) = JobHandle::prepare(source.clone(), move |_, _| terminal);
+            let (handle, task) =
+                JobHandle::prepare(source.clone(), move |_, _: Progress<()>| terminal);
             task();
             assert!(
                 settle(
                     Ok(handle),
                     &source.token(),
-                    None,
-                    |_| {},
-                    |()| Outcome::Failed
+                    |_: &()| {},
+                    |_| Outcome::Failed
                 )
                 .is_err()
             );
         }
-        let (handle, task) = JobHandle::prepare(source.clone(), |_, _| JobTerminal::Completed(()));
+        let (handle, task) = JobHandle::prepare(source.clone(), |_, _: Progress<()>| {
+            JobTerminal::Completed(())
+        });
         drop(task);
         assert!(
             settle(
                 Ok(handle),
                 &source.token(),
-                None,
-                |_| {},
-                |()| Outcome::Failed
+                |_: &()| {},
+                |_| Outcome::Failed
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn an_unrecordable_search_result_ends_the_search_as_it_does_locally() {
+        let unrecordable = SearchOutcome {
+            crf: 30.0,
+            vmaf: 95.0,
+            predicted_size: 1,
+            predicted_percent: f64::from(u32::MAX),
+            predicted_duration: Duration::from_secs(1),
+            from_cache: false,
+        };
+        for settled in [
+            Ok(unrecordable.clone()),
+            Err(JobFailure::no_good_crf(unrecordable)),
+        ] {
+            assert_eq!(
+                searched(settled, QualityMetric::Vmaf),
+                Outcome::InvalidMeasurement
+            );
+        }
+        assert_eq!(
+            searched(Err(JobFailure::new("tool failed")), QualityMetric::Vmaf),
+            Outcome::Failed
+        );
+    }
+
+    #[test]
+    fn progress_reaches_the_worker_once_including_the_final_snapshot() -> Result<(), String> {
+        let source = CancellationSource::new();
+        let (handle, task) = JobHandle::prepare(source.clone(), |_, telemetry| {
+            telemetry.publish(7_u64);
+            JobTerminal::Completed(())
+        });
+        task();
+        let mut seen = Vec::new();
+        let outcome = settle(
+            Ok(handle),
+            &source.token(),
+            |update| seen.push(*update),
+            |_| Outcome::Encoded { bytes: 1 },
+        )?;
+        assert_eq!(outcome, Outcome::Encoded { bytes: 1 });
+        assert_eq!(seen, [7]);
+        Ok(())
     }
 }

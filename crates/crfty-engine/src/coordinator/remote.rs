@@ -187,6 +187,12 @@ impl RemoteRun<'_> {
                     Ok(next) => next,
                     Err(outcome) => return Ok(Err(outcome)),
                 },
+                Outcome::InvalidMeasurement => {
+                    return Ok(Err(self.failure(
+                        FailureKind::SearchRun,
+                        "Worker search returned an invalid measurement.",
+                    )));
+                }
                 Outcome::Failed => {
                     let Some(restarted) = ladder.restart_in_software() else {
                         return Ok(Err(self.stopped_search()));

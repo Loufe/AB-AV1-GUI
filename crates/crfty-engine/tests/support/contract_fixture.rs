@@ -1770,11 +1770,8 @@ fn encode_request(input: &Path, output: &Path) -> EncodeRequest {
     }
 }
 
-fn wait_for_telemetry<T: Send + 'static>(
-    job: &crfty_engine::job::JobHandle<
-        crfty_engine::ab_av1::JobTerminal<T>,
-        crfty_engine::ab_av1::Telemetry,
-    >,
+fn wait_for_telemetry<T: Send + 'static, P: Clone + Send + 'static>(
+    job: &crfty_engine::job::JobHandle<crfty_engine::ab_av1::JobTerminal<T>, P>,
 ) -> Result<(), Box<dyn Error>> {
     for _attempt in 0..500 {
         if job.latest_telemetry().is_some() {

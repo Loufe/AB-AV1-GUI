@@ -386,19 +386,15 @@ fn real_coordinator_remuxes_av1_mp4_without_reencoding() {
     fs::remove_dir_all(directory).expect("remove real-remux directory");
 }
 
-trait ExpectReport<T> {
-    fn expect_report(
-        self,
-    ) -> crfty_engine::job::JobReport<JobTerminal<T>, crfty_engine::ab_av1::Telemetry>;
+trait ExpectReport<T, P> {
+    fn expect_report(self) -> crfty_engine::job::JobReport<JobTerminal<T>, P>;
 }
 
-impl<T: Send + 'static> ExpectReport<T>
-    for crfty_engine::job::JobHandle<JobTerminal<T>, crfty_engine::ab_av1::Telemetry>
+impl<T: Send + 'static, P: Clone + Send + 'static> ExpectReport<T, P>
+    for crfty_engine::job::JobHandle<JobTerminal<T>, P>
 {
     #[expect(clippy::expect_used, reason = "fixture setup")]
-    fn expect_report(
-        mut self,
-    ) -> crfty_engine::job::JobReport<JobTerminal<T>, crfty_engine::ab_av1::Telemetry> {
+    fn expect_report(mut self) -> crfty_engine::job::JobReport<JobTerminal<T>, P> {
         self.recv_report(Duration::from_secs(60))
             .expect("receive adapter report")
             .expect("adapter report deadline")
@@ -600,8 +596,8 @@ fn encode_request(input: &Path, output: &Path, crf: f32, preset: u8) -> EncodeRe
     }
 }
 
-fn wait_for_telemetry<T: Send + 'static>(
-    job: &crfty_engine::job::JobHandle<JobTerminal<T>, crfty_engine::ab_av1::Telemetry>,
+fn wait_for_telemetry<T: Send + 'static, P: Clone + Send + 'static>(
+    job: &crfty_engine::job::JobHandle<JobTerminal<T>, P>,
 ) {
     for _attempt in 0..6_000 {
         if job.latest_telemetry().is_some() {

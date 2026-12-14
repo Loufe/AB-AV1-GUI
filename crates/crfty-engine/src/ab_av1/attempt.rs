@@ -11,12 +11,12 @@ use std::{
 
 use crfty_core::{
     AnalysisProfile, CRF_FIXED_SCALE, Crf, DecodeMode, PERCENT_BASIS_POINTS_SCALE, QualityMetric,
-    QualityTarget, VideoExtension,
+    QualityScore, QualityTarget, SearchMeasurement, VMAF_SCORE_FIXED_SCALE, VideoExtension,
 };
 
 use super::{
-    AbAv1Runtime, EncodeRequest, JobTerminal, SearchOutcome, SearchRequest, StartJobError,
-    Telemetry,
+    AbAv1Runtime, EncodeRequest, EncodeTelemetry, JobFailure, JobFailureKind, JobTerminal,
+    SearchOutcome, SearchRequest, SearchTelemetry, StartJobError,
 };
 use crate::{job::JobHandle, tools::MediaTools};
 
@@ -130,7 +130,7 @@ impl<'a> MediaRun<'a> {
     pub fn search(
         &self,
         attempt: SearchAttempt<'_>,
-    ) -> Result<JobHandle<JobTerminal<SearchOutcome>, Telemetry>, StartJobError> {
+    ) -> Result<JobHandle<JobTerminal<SearchOutcome>, SearchTelemetry>, StartJobError> {
         let SearchAttempt {
             profile,
             target,
@@ -161,7 +161,7 @@ impl<'a> MediaRun<'a> {
         &self,
         staging: &Path,
         attempt: EncodeAttempt,
-    ) -> Result<JobHandle<JobTerminal<()>, Telemetry>, StartJobError> {
+    ) -> Result<JobHandle<JobTerminal<()>, EncodeTelemetry>, StartJobError> {
         // The coordinator owns a pre-created local stage. An isolated slot must
         // never clobber an earlier candidate or follow a link in its place.
         if let Some(candidate) = self.private_candidate {
@@ -190,9 +190,115 @@ impl<'a> MediaRun<'a> {
     }
 }
 
+/// How a settled search ends. The local and remote runners both classify
+/// through this, so a result neither can record ends either search the same
+/// way.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SettledSearch {
+    Measured(SearchMeasurement),
+    /// ab-av1 found no CRF meeting the target; this is its last trial.
+    NoMatch(SearchMeasurement),
+    /// The search settled with a value no measurement can hold. It ends the
+    /// search and is never eligible for the software restart.
+    Invalid(String),
+    /// Any other settled failure. Unless it is a cleanup failure, the caller
+    /// may restart the search in software.
+    Failed(JobFailure),
+}
+
+impl SettledSearch {
+    /// `metric` selects the score the search ran under; `background_cores`
+    /// marks a duration measured on a restricted process tree.
+    pub(crate) fn new(
+        settled: Result<SearchOutcome, JobFailure>,
+        metric: QualityMetric,
+        background_cores: Option<std::num::NonZeroU16>,
+    ) -> Self {
+        let measure = |outcome| measurement(&outcome, metric, background_cores);
+        match settled {
+            Ok(outcome) => measure(outcome).map_or_else(Self::Invalid, Self::Measured),
+            Err(JobFailure {
+                kind: JobFailureKind::NoGoodCrf { last },
+                ..
+            }) => measure(last).map_or_else(Self::Invalid, Self::NoMatch),
+            Err(failure) => Self::Failed(failure),
+        }
+    }
+}
+
+/// The protocol has already rejected non-finite and out-of-range values; what
+/// remains is whether the percentage fits its fixed-point field.
+fn measurement(
+    outcome: &SearchOutcome,
+    metric: QualityMetric,
+    background_cores: Option<std::num::NonZeroU16>,
+) -> Result<SearchMeasurement, String> {
+    let (score, scale) = match metric {
+        QualityMetric::Vmaf => (outcome.vmaf, VMAF_SCORE_FIXED_SCALE),
+    };
+    let scaled_percent = outcome.predicted_percent * f64::from(PERCENT_BASIS_POINTS_SCALE);
+    if scaled_percent > f64::from(u32::MAX) {
+        return Err("ab-av1 returned an analysis value too large to persist".to_owned());
+    }
+    Ok(SearchMeasurement {
+        crf: Crf((outcome.crf * CRF_FIXED_SCALE as f32).round() as u32),
+        score: QualityScore((score * f32::from(scale)).round() as u16),
+        predicted_size: outcome.predicted_size,
+        predicted_percent_basis_points: scaled_percent.round() as u32,
+        predicted_duration_ms: outcome.predicted_duration.as_millis() as u64,
+        background_cores,
+        from_cache: outcome.from_cache,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn outcome(predicted_percent: f64) -> SearchOutcome {
+        SearchOutcome {
+            crf: 34.25,
+            vmaf: 95.5,
+            predicted_size: 123,
+            predicted_percent,
+            predicted_duration: Duration::from_millis(1500),
+            from_cache: true,
+        }
+    }
+
+    #[test]
+    fn settled_search_scales_results_and_ends_on_an_unrecordable_value() {
+        let cores = std::num::NonZeroU16::new(2);
+        let expected = SearchMeasurement {
+            crf: Crf(34_250),
+            score: QualityScore(9_550),
+            predicted_size: 123,
+            predicted_percent_basis_points: 4_125,
+            predicted_duration_ms: 1_500,
+            background_cores: cores,
+            from_cache: true,
+        };
+        let settle = |settled| SettledSearch::new(settled, QualityMetric::Vmaf, cores);
+        assert_eq!(
+            settle(Ok(outcome(41.25))),
+            SettledSearch::Measured(expected)
+        );
+        assert_eq!(
+            settle(Err(JobFailure::no_good_crf(outcome(41.25)))),
+            SettledSearch::NoMatch(expected)
+        );
+        let unrecordable = f64::from(u32::MAX);
+        assert!(matches!(
+            settle(Ok(outcome(unrecordable))),
+            SettledSearch::Invalid(_)
+        ));
+        assert!(matches!(
+            settle(Err(JobFailure::no_good_crf(outcome(unrecordable)))),
+            SettledSearch::Invalid(_)
+        ));
+        let failure = JobFailure::new("tool failed");
+        assert_eq!(settle(Err(failure.clone())), SettledSearch::Failed(failure));
+    }
 
     #[test]
     fn isolated_attempt_cannot_clobber_an_unrelated_or_pending_file()

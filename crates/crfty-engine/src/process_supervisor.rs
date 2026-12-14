@@ -164,23 +164,26 @@ pub fn run(
     cancellation: &Cancellation,
     limits: ProcessLimits,
 ) -> ProcessReport {
-    run_streaming(command, cancellation, limits, KnownPaths::default(), |_| {
-        Ok(())
-    })
+    run_streaming(
+        command,
+        cancellation,
+        limits,
+        KnownPaths::default(),
+        &mut |_| Ok(()),
+    )
 }
 
 /// Drains stdout while delivering bounded chunks to a machine-protocol consumer.
-/// A rejected chunk cancels the process before both readers are joined.
-pub(crate) fn run_streaming<F>(
+/// A rejected chunk cancels the process before both readers are joined. The
+/// readers are scoped to this call, so the consumer may borrow its caller's
+/// state: every chunk it will see has been delivered when this returns.
+pub(crate) fn run_streaming(
     command: &mut Command,
     cancellation: &Cancellation,
     limits: ProcessLimits,
     redactions: KnownPaths,
-    observer: F,
-) -> ProcessReport
-where
-    F: FnMut(&[u8]) -> Result<(), String> + Send + 'static,
-{
+    observer: &mut (impl FnMut(&[u8]) -> Result<(), String> + Send),
+) -> ProcessReport {
     if cancellation.is_cancelled() {
         return report(ProcessTerminal::Cancelled);
     }
@@ -228,76 +231,79 @@ where
         }
     };
 
-    // Reader failures stop this invocation only; the caller's token may be
-    // shared by later work in the same run and must reflect user intent alone.
-    let reader_stop = CancellationSource::new();
-    let reader_cancelled = reader_stop.token();
-    let stdout_stop = reader_stop.clone();
-    let stdout_reader = match thread::Builder::new()
-        .name("crfty-process-stdout".to_owned())
-        .spawn(move || read_head(stdout, limits.stdout_head_bytes, observer, stdout_stop))
-    {
-        Ok(reader) => reader,
-        Err(error) => {
-            drop(stderr);
-            return terminate_without_readers(
-                &mut child,
-                ProcessFailureStage::CaptureSetup,
-                format!("failed to start stdout reader: {error}"),
-            );
-        }
-    };
-    let stderr_stop = reader_stop.clone();
-    let stderr_reader = match thread::Builder::new()
-        .name("crfty-process-stderr".to_owned())
-        .spawn(move || {
-            read_tail_redacted(stderr, limits.stderr_tail_bytes, redactions, stderr_stop)
-        }) {
-        Ok(reader) => reader,
-        Err(error) => {
-            let intended = ProcessTerminal::SupervisionFailed(failure(
-                ProcessFailureStage::CaptureSetup,
-                format!("failed to start stderr reader: {error}"),
-            ));
-            let terminal = cleanup_terminal(intended, child.terminate_group_and_wait());
-            let stdout = join_reader(stdout_reader, ProcessFailureStage::JoinStdout);
-            return ProcessReport {
-                terminal: with_reader_failures(terminal, stdout.failure),
-                stdout: stdout.output,
-                stderr_tail: BoundedOutput::default(),
-            };
-        }
-    };
-
-    let started = Instant::now();
-    let intended = loop {
-        // A stopped reader supplies its own failure when both readers join.
-        if cancellation.is_cancelled() || reader_cancelled.is_cancelled() {
-            break ProcessTerminal::Cancelled;
-        }
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break ProcessTerminal::Success(status),
-            Ok(Some(status)) => break ProcessTerminal::ToolFailed(status),
-            Ok(None) => {}
+    thread::scope(|scope| {
+        // Reader failures stop this invocation only; the caller's token may be
+        // shared by later work in the same run and must reflect user intent alone.
+        let reader_stop = CancellationSource::new();
+        let reader_cancelled = reader_stop.token();
+        let stdout_stop = reader_stop.clone();
+        let stdout_reader = match thread::Builder::new()
+            .name("crfty-process-stdout".to_owned())
+            .spawn_scoped(scope, move || {
+                read_head(stdout, limits.stdout_head_bytes, observer, stdout_stop)
+            }) {
+            Ok(reader) => reader,
             Err(error) => {
-                break ProcessTerminal::SupervisionFailed(failure(
-                    ProcessFailureStage::Wait,
-                    error,
-                ));
+                drop(stderr);
+                return terminate_without_readers(
+                    &mut child,
+                    ProcessFailureStage::CaptureSetup,
+                    format!("failed to start stdout reader: {error}"),
+                );
             }
-        }
-        if limits
-            .timeout
-            .is_some_and(|timeout| started.elapsed() >= timeout)
-        {
-            break ProcessTerminal::TimedOut;
-        }
-        thread::sleep(STATUS_POLL_INTERVAL);
-    };
-    // Leader exit fixes the result, but descendants may still own pipes.
-    // Settle the group before joining either reader.
-    let terminal = cleanup_terminal(intended, child.terminate_group_and_wait());
-    finish(terminal, stdout_reader, stderr_reader)
+        };
+        let stderr_stop = reader_stop.clone();
+        let stderr_reader = match thread::Builder::new()
+            .name("crfty-process-stderr".to_owned())
+            .spawn_scoped(scope, move || {
+                read_tail_redacted(stderr, limits.stderr_tail_bytes, redactions, stderr_stop)
+            }) {
+            Ok(reader) => reader,
+            Err(error) => {
+                let intended = ProcessTerminal::SupervisionFailed(failure(
+                    ProcessFailureStage::CaptureSetup,
+                    format!("failed to start stderr reader: {error}"),
+                ));
+                let terminal = cleanup_terminal(intended, child.terminate_group_and_wait());
+                let stdout = join_reader(stdout_reader, ProcessFailureStage::JoinStdout);
+                return ProcessReport {
+                    terminal: with_reader_failures(terminal, stdout.failure),
+                    stdout: stdout.output,
+                    stderr_tail: BoundedOutput::default(),
+                };
+            }
+        };
+
+        let started = Instant::now();
+        let intended = loop {
+            // A stopped reader supplies its own failure when both readers join.
+            if cancellation.is_cancelled() || reader_cancelled.is_cancelled() {
+                break ProcessTerminal::Cancelled;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => break ProcessTerminal::Success(status),
+                Ok(Some(status)) => break ProcessTerminal::ToolFailed(status),
+                Ok(None) => {}
+                Err(error) => {
+                    break ProcessTerminal::SupervisionFailed(failure(
+                        ProcessFailureStage::Wait,
+                        error,
+                    ));
+                }
+            }
+            if limits
+                .timeout
+                .is_some_and(|timeout| started.elapsed() >= timeout)
+            {
+                break ProcessTerminal::TimedOut;
+            }
+            thread::sleep(STATUS_POLL_INTERVAL);
+        };
+        // Leader exit fixes the result, but descendants may still own pipes.
+        // Settle the group before joining either reader.
+        let terminal = cleanup_terminal(intended, child.terminate_group_and_wait());
+        finish(terminal, stdout_reader, stderr_reader)
+    })
 }
 
 fn terminate_without_readers(
@@ -334,8 +340,8 @@ fn cleanup_terminal(
 
 fn finish(
     terminal: ProcessTerminal,
-    stdout_reader: thread::JoinHandle<ReaderResult>,
-    stderr_reader: thread::JoinHandle<ReaderResult>,
+    stdout_reader: thread::ScopedJoinHandle<'_, ReaderResult>,
+    stderr_reader: thread::ScopedJoinHandle<'_, ReaderResult>,
 ) -> ProcessReport {
     let stdout = join_reader(stdout_reader, ProcessFailureStage::JoinStdout);
     let stderr = join_reader(stderr_reader, ProcessFailureStage::JoinStderr);
@@ -375,7 +381,7 @@ struct JoinedReader {
 }
 
 fn join_reader(
-    reader: thread::JoinHandle<ReaderResult>,
+    reader: thread::ScopedJoinHandle<'_, ReaderResult>,
     panic_stage: ProcessFailureStage,
 ) -> JoinedReader {
     match reader.join() {

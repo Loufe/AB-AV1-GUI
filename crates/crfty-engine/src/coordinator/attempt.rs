@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     ab_av1::{
-        JobTerminal, SearchOutcome, Telemetry as AdapterTelemetry,
+        EncodeTelemetry, JobTerminal, SearchOutcome,
         attempt::{EncodeAttempt, SearchAttempt},
     },
     job::{JobHandle, JobReport},
@@ -25,7 +25,7 @@ impl JobServices<'_> {
         self,
         output: &mut OutputRun<'_>,
         attempt: EncodeAttempt,
-    ) -> Result<JobReport<JobTerminal<()>, AdapterTelemetry>, FailureFacts> {
+    ) -> Result<JobReport<JobTerminal<()>, EncodeTelemetry>, FailureFacts> {
         let staging = self
             .commands
             .libraries
@@ -44,15 +44,7 @@ impl JobServices<'_> {
                 JobPhase::Encoding,
                 self.input_duration_ms.map(|ms| ms as f64),
             ),
-            |update| match update {
-                AdapterTelemetry::Encode(encode) => {
-                    Some((output_position(encode), Some(encode_rate_sample(encode))))
-                }
-                AdapterTelemetry::Search(_) => {
-                    tracing::warn!("unexpected search progress while encoding");
-                    None
-                }
-            },
+            |encode| (output_position(encode), Some(encode_rate_sample(encode))),
         )
         .map_err(|message| FailureFacts::new(FailureKind::Internal, message))
     }
@@ -80,76 +72,53 @@ impl JobServices<'_> {
             .media
             .search(attempt)
             .map_err(|error| FailureFacts::new(FailureKind::SearchStart, error.to_string()))?;
-        self.monitor(
-            handle,
-            tracker,
-            (JobPhase::Analyzing, None),
-            |update| match update {
-                AdapterTelemetry::Search(trial) => Some((
-                    JobProgress::Search {
-                        target,
-                        started_at,
-                        last_trial: Some(search_trial(trial)),
-                    },
-                    None,
-                )),
-                AdapterTelemetry::Encode(_) => {
-                    tracing::warn!("unexpected encode progress while searching");
-                    None
-                }
-            },
-        )
+        self.monitor(handle, tracker, (JobPhase::Analyzing, None), |trial| {
+            (
+                JobProgress::Search {
+                    target,
+                    started_at,
+                    last_trial: Some(search_trial(trial)),
+                },
+                None,
+            )
+        })
         .map(|report| report.terminal)
         .map_err(|message| FailureFacts::new(FailureKind::Internal, message))
     }
 
     pub(super) fn monitor<T: Send + 'static, P: Clone + PartialEq + Send + 'static>(
         self,
-        mut handle: JobHandle<T, P>,
+        handle: JobHandle<T, P>,
         tracker: &mut PhaseTracker,
         (phase, total_work): (JobPhase, Option<f64>),
-        map: impl Fn(&P) -> Option<(JobProgress, Option<RateSample>)>,
+        map: impl Fn(&P) -> (JobProgress, Option<RateSample>),
     ) -> Result<JobReport<T, P>, String> {
         let _registration = self.run.register_adapter(handle.cancellation_source());
         let started = Instant::now();
         let mut rates = RateTracker::new(total_work);
-        let mut last_update = None;
         let mut last_published = None;
-        loop {
-            if let Some(report) = handle
-                .recv_report(ADAPTER_REPORT_POLL_INTERVAL)
-                .map_err(|error| error.to_string())?
-            {
-                return Ok(report);
-            }
-            let Some(update) = handle.latest_telemetry() else {
-                continue;
-            };
-            if last_update.as_ref() == Some(&update) {
-                continue;
-            }
-            let mapped = map(&update);
-            // Re-reading the same snapshot would flatten the measured rate between real updates.
-            last_update = Some(update);
-            let Some((progress, sample)) = mapped else {
-                continue;
-            };
-            let elapsed = started.elapsed();
-            if let Some(sample) = sample {
-                rates.record(elapsed, &sample);
-            }
-            let published = (progress, rates.fps_centi(), rates.eta_ms(elapsed));
-            if last_published.as_ref() != Some(&published) {
-                self.commands.publish_telemetry(Telemetry {
-                    run_id: self.run.id(),
-                    sequence: tracker.next_sequence(),
-                    phase,
-                    progress: published.0.clone(),
-                    fps_centi: published.1,
-                    eta_ms: published.2,
-                });
-                last_published = Some(published);
-            }
-        }
+        // Each snapshot is observed once: re-reading the same one would
+        // flatten the measured rate between real updates.
+        handle
+            .follow(ADAPTER_REPORT_POLL_INTERVAL, None, |update| {
+                let (progress, sample) = map(update);
+                let elapsed = started.elapsed();
+                if let Some(sample) = sample {
+                    rates.record(elapsed, &sample);
+                }
+                let published = (progress, rates.fps_centi(), rates.eta_ms(elapsed));
+                if last_published.as_ref() != Some(&published) {
+                    self.commands.publish_telemetry(Telemetry {
+                        run_id: self.run.id(),
+                        sequence: tracker.next_sequence(),
+                        phase,
+                        progress: published.0.clone(),
+                        fps_centi: published.1,
+                        eta_ms: published.2,
+                    });
+                    last_published = Some(published);
+                }
+            })
+            .map_err(|error| error.to_string())
     }
 }
