@@ -11,10 +11,10 @@ use crate::{
     AnalysisResult, AnalysisRow, AnalysisRowEntry, AnalysisRowId, AnalysisScanFailure, AppState,
     BasicScanDisposition, ClaimId, Command, ContentKey, ConversionRun, Crf, CurrentFileIdentity,
     DurableDelta, EphemeralDelta, ExecutionSettings, FileTimeNs, ItemOutcome, JobAction,
-    MediaObservation, Operation, OutputState, OutputTarget, PathBinding, PathHash, Preparation,
-    QualityMetric, QualityScore, QueueAddRequest, QueueCommand, QueueItemId, Replacement, RunId,
-    SettingsCommand, SkipReason, SuccessReply, SystemCommand, ToolAvailability, ToolVerification,
-    UnixMillis, VideoCodec, WorkerCommand,
+    MediaObservation, MediaSkipReason, Operation, OutputState, OutputTarget, PathBinding, PathHash,
+    PolicySkipReason, Preparation, QualityMetric, QualityScore, QueueAddRequest, QueueCommand,
+    QueueItemId, Replacement, RunId, SettingsCommand, SuccessReply, SystemCommand,
+    ToolAvailability, ToolVerification, UnixMillis, VideoCodec, WorkerCommand,
 };
 
 #[test]
@@ -115,7 +115,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
                 output_target: OutputTarget::Replace,
                 execution: verified_execution(),
                 action: JobAction::Skip {
-                    reason: SkipReason::AlreadyAv1Matroska,
+                    reason: PolicySkipReason::Media(MediaSkipReason::AlreadyAv1Matroska),
                 },
             },
             analysis: None,

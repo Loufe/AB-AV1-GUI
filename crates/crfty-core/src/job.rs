@@ -474,7 +474,7 @@ pub enum JobAction {
     },
     Remux,
     Skip {
-        reason: crate::SkipReason,
+        reason: crate::PolicySkipReason,
     },
 }
 

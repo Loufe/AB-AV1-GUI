@@ -18,8 +18,8 @@ use fastframe_ui::{Column, Table, TableRows, TableState};
 use crate::{
     app::{Actions, Completion, View, file_dialog},
     display::{
-        intent_menu, operation, operation_menu, output, show_native_run_evidence, skip_reason,
-        status,
+        intent_menu, operation, operation_menu, output, show_native_run_evidence, status,
+        terminal_skip_reason,
     },
     runtime::{Model, accepted},
 };
@@ -338,7 +338,7 @@ impl QueueView {
             }
         }
         if let QueueItemState::Finished(ItemOutcome::Skipped { reason }) = &item.state {
-            ui.label(skip_reason(reason));
+            ui.label(terminal_skip_reason(reason));
         }
         let output = run.and_then(|run| state.outputs.get(&run.spec.run_id));
         let retained = output.and_then(crfty_core::OutputTransaction::retained_path);

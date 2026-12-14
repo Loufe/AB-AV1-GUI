@@ -8,7 +8,8 @@ use std::{
 
 use crfty_core::{
     ClaimedJob, Command, DurationMs, ItemOutcome, JobAction, JobPhase, JobProgress, LocatedTools,
-    PhaseSpan, RunId, SessionFinish, SystemCommand, Telemetry, ToolVerification, WorkerCommand,
+    PhaseSpan, RunId, SessionFinish, SystemCommand, Telemetry, TerminalSkipReason,
+    ToolVerification, WorkerCommand,
 };
 
 use crate::{
@@ -189,7 +190,7 @@ pub(super) fn process_job(
                 job,
                 &mut tracker,
                 ItemOutcome::Skipped {
-                    reason: reason.clone(),
+                    reason: TerminalSkipReason::Policy(*reason),
                 },
                 None,
             )?;

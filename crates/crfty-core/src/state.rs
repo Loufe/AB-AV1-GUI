@@ -10,7 +10,7 @@ use crate::{
     AnalysisAttempt, AnalysisIntent, AnalysisResult, AnalysisSnapshot, ContentKey, Crf, DecodeMode,
     DurationMs, ExecutionSettings, FailureFacts, FileRecord, HardwareDecoder, JobPhase, JobSpec,
     MeasuredSizes, MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision,
-    PathBinding, PathHash, QualityScore, QualityTarget, ReservedJob, Settings, SkipReason,
+    PathBinding, PathHash, QualityScore, QualityTarget, ReservedJob, Settings, TerminalSkipReason,
     ToolRevisions, UnixMillis, Verdict, VerdictKind, phase_duration,
 };
 
@@ -96,7 +96,7 @@ pub enum ItemOutcome {
     Stopped,
     Incomplete,
     Skipped {
-        reason: SkipReason,
+        reason: TerminalSkipReason,
     },
     Failed(FailureFacts),
 }

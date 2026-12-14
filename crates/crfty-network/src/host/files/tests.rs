@@ -11,8 +11,7 @@ use std::{
 };
 
 use crfty_core::{
-    ExecutionSettings, OutputTarget, OverwriteDecision,
-    queue_projection::{AddSummary, SkipKind},
+    ExecutionSettings, OutputTarget, OverwriteDecision, SkipKind, queue_projection::AddSummary,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, SleepPolicy, ToolsConfig},

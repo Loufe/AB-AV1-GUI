@@ -1,65 +1,31 @@
-use serde::{Deserialize, Serialize};
-
 use crate::{
     AnalysisIntent, AnalysisProfile, AnalysisResult, DecodeMode, DestructiveIdentity, DurableState,
-    ExecutionSettings, FileRecord, JobAction, MediaContainer, Operation, PathHash, RunId,
-    TimestampReliability, Verdict, VerdictKind, VideoCodec, VideoMeta,
+    ExecutionSettings, FileRecord, JobAction, MediaContainer, MediaSkipReason, Operation, PathHash,
+    PolicySkipReason, QueueAddSkipReason, RunId, TimestampReliability, Verdict, VerdictKind,
+    VideoCodec, VideoMeta,
 };
 
 pub(crate) const MIN_VIDEO_PIXELS: u64 = 921_600;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SkipReason {
-    LowResolution {
-        pixels: u64,
-        minimum: u64,
-    },
-    AlreadyAv1Matroska,
-    OutputExists,
-    /// Enqueue-time only: the file at the candidate path is recognized by
-    /// full destructive identity as the settled output of `source_run` (replace-mode output at
-    /// the input path).
-    AlreadyConverted {
-        source_run: RunId,
-    },
-    /// The content's standing verdict says a search already bottomed out at
-    /// (or below) the floor this request would try.
-    NotWorthwhile {
-        source_run: RunId,
-    },
-    /// Claim-time: the observed content carries a Converted/Remuxed verdict —
-    /// this file is bytewise identical to content that was already processed,
-    /// wherever it now lives.
-    ProbableDuplicate {
-        source_run: RunId,
-    },
-    /// Add-summary only: the path is already queued and not finished. Never a
-    /// terminal outcome.
-    AlreadyQueued,
-    /// Add-summary only: a queue path cannot round trip through the journal.
-    /// Never a terminal outcome.
-    PathNotPersistable,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Eligibility {
     Process,
     Remux,
-    Skip(SkipReason),
+    Skip(MediaSkipReason),
 }
 
 #[must_use]
 pub(crate) fn evaluate_eligibility(metadata: &VideoMeta, operation: Operation) -> Eligibility {
     let pixels = metadata.post_rotation_pixels();
     if pixels < MIN_VIDEO_PIXELS {
-        return Eligibility::Skip(SkipReason::LowResolution {
+        return Eligibility::Skip(MediaSkipReason::LowResolution {
             pixels,
             minimum: MIN_VIDEO_PIXELS,
         });
     }
     if metadata.codec == VideoCodec::Av1 {
         if metadata.container == MediaContainer::Matroska {
-            return Eligibility::Skip(SkipReason::AlreadyAv1Matroska);
+            return Eligibility::Skip(MediaSkipReason::AlreadyAv1Matroska);
         }
         if operation == Operation::Convert {
             return Eligibility::Remux;
@@ -160,7 +126,7 @@ pub(crate) fn evaluate_enqueue(
     timestamp_reliability: TimestampReliability,
     operation: Operation,
     intent: AnalysisIntent,
-) -> Option<SkipReason> {
+) -> Option<QueueAddSkipReason> {
     let binding = durable.paths.get(path_hash)?;
     let record = durable.records.get(&binding.content_key)?;
 
@@ -181,7 +147,7 @@ pub(crate) fn evaluate_enqueue(
             timestamp_reliability,
         )
     {
-        return Some(SkipReason::AlreadyConverted {
+        return Some(QueueAddSkipReason::AlreadyConverted {
             source_run: verdict.source_run,
         });
     }
@@ -204,22 +170,28 @@ pub(crate) fn evaluate_enqueue(
             // verdict about this content stands: converting it again is
             // duplicate work wherever the produced artifact lives now.
             VerdictKind::Converted { .. } | VerdictKind::Remuxed { .. } => {
-                return Some(SkipReason::ProbableDuplicate {
-                    source_run: verdict.source_run,
-                });
+                return Some(QueueAddSkipReason::Policy(
+                    PolicySkipReason::ProbableDuplicate {
+                        source_run: verdict.source_run,
+                    },
+                ));
             }
             VerdictKind::NotWorthwhile { .. } => {
                 // Execution targets are injected at claim, not add, so the
                 // enqueue tier cannot compare fallback floors; it defers to
                 // the standing judgment and leaves `Refresh` as the override.
-                return Some(SkipReason::NotWorthwhile {
-                    source_run: verdict.source_run,
-                });
+                return Some(QueueAddSkipReason::Policy(
+                    PolicySkipReason::NotWorthwhile {
+                        source_run: verdict.source_run,
+                    },
+                ));
             }
         }
     }
     match evaluate_eligibility(&record.metadata, operation) {
-        Eligibility::Skip(reason) => Some(reason),
+        Eligibility::Skip(reason) => {
+            Some(QueueAddSkipReason::Policy(PolicySkipReason::Media(reason)))
+        }
         Eligibility::Process | Eligibility::Remux => None,
     }
 }
@@ -251,7 +223,9 @@ pub(crate) fn select_job_action(
 ) -> JobAction {
     let eligibility = metadata.map(|metadata| evaluate_eligibility(metadata, operation));
     if let Some(Eligibility::Skip(reason)) = eligibility {
-        return JobAction::Skip { reason };
+        return JobAction::Skip {
+            reason: PolicySkipReason::Media(reason),
+        };
     }
 
     // Content identity is authoritative at claim: the record was resolved by
@@ -267,7 +241,7 @@ pub(crate) fn select_job_action(
         match &verdict.kind {
             VerdictKind::Converted { .. } | VerdictKind::Remuxed { .. } => {
                 return JobAction::Skip {
-                    reason: SkipReason::ProbableDuplicate {
+                    reason: PolicySkipReason::ProbableDuplicate {
                         source_run: verdict.source_run,
                     },
                 };
@@ -279,7 +253,7 @@ pub(crate) fn select_job_action(
                 // floor is untried ground and proceeds.
                 if execution.profile.metric == *metric && execution.fallback_floor >= *floor {
                     return JobAction::Skip {
-                        reason: SkipReason::NotWorthwhile {
+                        reason: PolicySkipReason::NotWorthwhile {
                             source_run: verdict.source_run,
                         },
                     };

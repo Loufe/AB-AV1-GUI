@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 use crate::{
     AnalysisDelta, AnalysisFileScan, AnalysisIntent, AnalysisResult, AnalysisRow, AnalysisRowEntry,
     AppState, Applied, ContentKey, Crf, DurableDelta, DurationMs, EphemeralDelta,
-    ExecutionUnavailable, FileRecord, JobAction, Operation, OverwriteDecision, QualityMetric,
-    QualityScore, QualityTarget, RunId, SkipReason, UnixMillis, Verdict, VerdictKind, VideoMeta,
+    ExecutionUnavailable, FileRecord, JobAction, Operation, OverwriteDecision, PolicySkipReason,
+    QualityMetric, QualityScore, QualityTarget, RunId, UnixMillis, Verdict, VerdictKind, VideoMeta,
     compose_execution, fold_analysis, observation::recovered_sizes, select_job_action,
 };
 
@@ -174,7 +174,7 @@ impl ConversionSummary {
 pub enum RowEligibility {
     Eligible,
     Remux,
-    Skip { reason: SkipReason },
+    Skip { reason: PolicySkipReason },
 }
 
 fn eligibility(action: JobAction) -> RowEligibility {
@@ -496,6 +496,7 @@ pub(crate) fn refresh_analysis_rows(
 
 #[cfg(test)]
 mod tests {
+    use crate::MediaSkipReason;
     use std::collections::BTreeSet;
 
     use super::*;
@@ -847,7 +848,7 @@ mod tests {
         assert_eq!(
             status.convert,
             RowEligibility::Skip {
-                reason: SkipReason::ProbableDuplicate {
+                reason: PolicySkipReason::ProbableDuplicate {
                     source_run: RunId(7),
                 }
             }
@@ -909,7 +910,7 @@ mod tests {
         assert_eq!(
             status.convert,
             RowEligibility::Skip {
-                reason: SkipReason::NotWorthwhile {
+                reason: PolicySkipReason::NotWorthwhile {
                     source_run: RunId(7),
                 }
             }
@@ -930,10 +931,10 @@ mod tests {
         let low_key = insert_record(&mut state, "low", low.clone());
         let status = scanned_status(&state, &low_key, &low);
         let expected = RowEligibility::Skip {
-            reason: SkipReason::LowResolution {
+            reason: PolicySkipReason::Media(MediaSkipReason::LowResolution {
                 pixels: 307_200,
                 minimum: crate::policy::MIN_VIDEO_PIXELS,
-            },
+            }),
         };
         assert_eq!(status.analyze, expected);
         assert_eq!(status.convert, expected);
@@ -942,7 +943,7 @@ mod tests {
         let av1_mkv_key = insert_record(&mut state, "av1-mkv", av1_mkv.clone());
         let status = scanned_status(&state, &av1_mkv_key, &av1_mkv);
         let expected = RowEligibility::Skip {
-            reason: SkipReason::AlreadyAv1Matroska,
+            reason: PolicySkipReason::Media(MediaSkipReason::AlreadyAv1Matroska),
         };
         assert_eq!(status.analyze, expected);
         assert_eq!(status.convert, expected);
@@ -982,7 +983,7 @@ mod tests {
         ));
         assert_eq!(status.historical, HistoricalLevel::Converted);
         let expected = RowEligibility::Skip {
-            reason: SkipReason::AlreadyAv1Matroska,
+            reason: PolicySkipReason::Media(MediaSkipReason::AlreadyAv1Matroska),
         };
         assert_eq!(status.analyze, expected);
         assert_eq!(status.convert, expected);

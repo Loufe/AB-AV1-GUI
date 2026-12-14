@@ -29,6 +29,7 @@ mod reducer;
 mod resources;
 mod search_ladder;
 mod settings;
+mod skip;
 mod state;
 mod time;
 mod transition;
@@ -94,8 +95,8 @@ pub use output::{
     FileSystemId, OutputDelta, OutputState, OutputTransaction, Replacement, RetainedArtifact,
     RetainedLocation,
 };
-pub use policy::{SkipReason, permitted_profiles, verdict_applies};
 pub(crate) use policy::{evaluate_enqueue, select_job_action};
+pub use policy::{permitted_profiles, verdict_applies};
 pub(crate) use projection::statistics;
 pub use projection::{ImportedStatistics, StatisticsPayload};
 pub use queue_actions::{
@@ -117,6 +118,10 @@ pub use resources::{ResourceFacts, ResourceIdentity};
 pub use search_ladder::SearchLadder;
 pub use settings::{
     DefaultOutputMode, PrivacySettings, Settings, ToolPathSettings, VideoExtension,
+};
+pub use skip::{
+    MediaSkipReason, PolicySkipReason, QueueAddSkipReason, QueueAdmissionSkipReason, SkipKind,
+    TerminalSkipReason,
 };
 pub use state::{
     AppSnapshot, AppState, ClaimId, ConfigDelta, ConversionRun, DurableDelta, DurableState,

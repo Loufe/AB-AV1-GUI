@@ -7,7 +7,7 @@ use crate::{
     AppState, ClaimId, Command, ConversionRun, DurableDelta, DurationMs, Effect, FailureFacts,
     FailureKind, ItemOutcome, JobAction, JobPhase, JobProgress, JournalEnvelope, JournalSequence,
     Operation, PhaseSpan, Preparation, QualityScore, QueueCommand, QueueItemId, QueueItemState,
-    RunId, SessionFinish, SessionState, SkipReason, SuccessReply, Telemetry, UnixMillis,
+    RunId, SessionFinish, SessionState, SuccessReply, Telemetry, TerminalSkipReason, UnixMillis,
     WorkerCommand, encode_record, encode_snapshot, observations, replay,
 };
 
@@ -390,7 +390,7 @@ fn checked_transitions_exclude_skips_and_reservation_only_terminals()
         claim_id: ClaimId(1),
         run_id: RunId(2),
         outcome: ItemOutcome::Skipped {
-            reason: SkipReason::OutputExists,
+            reason: TerminalSkipReason::OutputExists,
         },
         at: UnixMillis(100),
         phase_spans: Vec::new(),

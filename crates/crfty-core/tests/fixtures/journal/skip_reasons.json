@@ -1,0 +1,14 @@
+{
+  "policy": [
+    {"LowResolution": {"pixels": 307200, "minimum": 921600}},
+    "AlreadyAv1Matroska",
+    {"NotWorthwhile": {"source_run": 7}},
+    {"ProbableDuplicate": {"source_run": 9}}
+  ],
+  "terminal_only": "OutputExists",
+  "queue_add_only": [
+    {"AlreadyConverted": {"source_run": 11}},
+    "AlreadyQueued",
+    "PathNotPersistable"
+  ]
+}

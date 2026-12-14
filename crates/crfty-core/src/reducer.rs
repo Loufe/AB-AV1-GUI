@@ -9,14 +9,15 @@ use crate::{
     BasicScanDisposition, ClaimId, ClaimedJob, ConfigDelta, ContentKey, CurrentFileIdentity,
     DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome, JobSpec, LocatedTools,
     MediaObservation, MediaTool, NativeRecording, Operation, OutputDelta, OutputTarget,
-    OverwriteDecision, PathHash, PhaseSpan, QueueItem, QueueItemId, QueueItemState, ReservedJob,
-    RunId, ScanFacts, SessionAggregates, SessionState, Settings, SkipReason, StartRejection,
-    StatisticsPayload, Telemetry, TerminalStage, ToolAvailability, ToolPathSettings,
-    ToolVerification, UnixMillis, VideoMeta, apply_durable_transition, begin_analysis_generation,
-    clears_as_completed, compose_execution, decide_freshness, evaluate_enqueue, fold_analysis,
-    fold_config, force_stops, is_pending, is_removable, is_retryable, project_row_status,
-    refresh_analysis_rows, refresh_scope, rewrites_pending_work, select_job_action,
-    start_rejection, statistics, stops_after_current,
+    OverwriteDecision, PathHash, PhaseSpan, QueueAddSkipReason, QueueAdmissionSkipReason,
+    QueueItem, QueueItemId, QueueItemState, ReservedJob, RunId, ScanFacts, SessionAggregates,
+    SessionState, Settings, SkipKind, StartRejection, StatisticsPayload, Telemetry, TerminalStage,
+    ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis, VideoMeta,
+    apply_durable_transition, begin_analysis_generation, clears_as_completed, compose_execution,
+    decide_freshness, evaluate_enqueue, fold_analysis, fold_config, force_stops, is_pending,
+    is_removable, is_retryable, project_row_status, refresh_analysis_rows, refresh_scope,
+    rewrites_pending_work, select_job_action, skip::tally, start_rejection, statistics,
+    stops_after_current,
 };
 
 /// Sanity bound for a requester-supplied UTC offset: one day in minutes.
@@ -314,7 +315,7 @@ pub enum EphemeralDelta {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueAddSummary {
     pub added: u32,
-    pub skipped: Vec<(SkipReason, u32)>,
+    pub skipped: Vec<(QueueAddSkipReason, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -618,11 +619,11 @@ fn apply_analysis_command(
     let delta = match command {
         AnalysisCommand::Enqueue { request, files } => {
             let mut plan = crate::plan_analysis_enqueue(state, request, files)?;
-            let adds = plan_queue_adds(state, plan.requests)?;
+            // The standing Analysis rows have already supplied their policy decisions.
+            let adds = plan_queue_adds(state, plan.requests, |_| None)?;
             plan.summary.added = adds.added();
             for (reason, count) in adds.skipped {
-                plan.summary
-                    .exclude_many(crate::AnalysisQueueExclusion::Policy { reason }, count);
+                plan.summary.exclude_many(reason, count);
             }
             applied.durable = queue_added(adds.accepted);
             applied.reply = SuccessReply::AnalysisQueued(plan.summary);
@@ -1025,7 +1026,16 @@ fn apply_settings(state: &AppState, command: SettingsCommand) -> Result<Applied,
 fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejection> {
     match command {
         QueueCommand::AddMany { requests } => {
-            let adds = plan_queue_adds(state, requests)?;
+            let adds = plan_queue_adds(state, requests, |request| {
+                evaluate_enqueue(
+                    &state.durable,
+                    request.path_hash.as_ref()?,
+                    request.identity.as_ref(),
+                    request.timestamp_reliability,
+                    request.operation,
+                    request.intent,
+                )
+            })?;
             let mut applied = Applied::replying(SuccessReply::QueueAdded(QueueAddSummary {
                 added: adds.added(),
                 skipped: adds.skipped,
@@ -1163,12 +1173,12 @@ fn queue_added(items: Vec<QueueItem>) -> Option<DurableDelta> {
     (!items.is_empty()).then_some(DurableDelta::QueueAdded { items })
 }
 
-struct QueueAdds {
+struct QueueAdds<R> {
     accepted: Vec<QueueItem>,
-    skipped: Vec<(SkipReason, u32)>,
+    skipped: Vec<(R, u32)>,
 }
 
-impl QueueAdds {
+impl<R> QueueAdds<R> {
     fn added(&self) -> u32 {
         u32::try_from(self.accepted.len()).unwrap_or(u32::MAX)
     }
@@ -1176,10 +1186,15 @@ impl QueueAdds {
 
 /// Allocates ids only for accepted requests; any batch-wide rejection,
 /// including id exhaustion, consumes none.
-fn plan_queue_adds(
+fn plan_queue_adds<R>(
     state: &AppState,
     requests: Vec<QueueAddRequest>,
-) -> Result<QueueAdds, &'static str> {
+    policy_skip: impl Fn(&QueueAddRequest) -> Option<R>,
+) -> Result<QueueAdds<R>, &'static str>
+where
+    R: From<QueueAdmissionSkipReason>,
+    for<'a> SkipKind: From<&'a R>,
+{
     // One item per path: a path re-add is only meaningful once the standing
     // item is finished. Changing an item's operation is Edit's job, not a
     // second add's.
@@ -1198,23 +1213,14 @@ fn plan_queue_adds(
     for request in requests {
         request.output_target.validate()?;
         let skip = if !request.persistable() {
-            Some(SkipReason::PathNotPersistable)
+            Some(QueueAdmissionSkipReason::PathNotPersistable.into())
         } else if queued.contains(&request.input) {
-            Some(SkipReason::AlreadyQueued)
+            Some(QueueAdmissionSkipReason::AlreadyQueued.into())
         } else {
-            request.path_hash.as_ref().and_then(|path_hash| {
-                evaluate_enqueue(
-                    &state.durable,
-                    path_hash,
-                    request.identity.as_ref(),
-                    request.timestamp_reliability,
-                    request.operation,
-                    request.intent,
-                )
-            })
+            policy_skip(&request)
         };
         if let Some(reason) = skip {
-            crate::analysis_enqueue::tally(&mut adds.skipped, reason, 1, std::mem::discriminant);
+            tally(&mut adds.skipped, reason, 1);
             continue;
         }
         let id = QueueItemId::next_after(next_id)?;
