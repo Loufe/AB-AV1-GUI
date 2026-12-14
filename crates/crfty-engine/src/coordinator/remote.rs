@@ -4,8 +4,8 @@
 use std::{thread, time::Duration};
 
 use crfty_core::{
-    AnalysisAttempt, ClaimedJob, Crf, DecodeMode, FailureFacts, FailureKind, ItemOutcome, JobPhase,
-    JobProgress, SourceAssessment, Telemetry,
+    ClaimedJob, Crf, DecodeMode, FailureFacts, FailureKind, ItemOutcome, JobPhase, JobProgress,
+    SearchLadder, SourceAssessment, Telemetry,
 };
 
 use crate::{
@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::{
-    job::{SuccessfulJob, fallback_target, unqualified_search},
+    job::SuccessfulJob,
     output_flow::{
         PreparedOutput, abandon_output, begin_output, finish_successful_output,
         resolve_output_destination,
@@ -126,19 +126,17 @@ impl RemoteRun<'_> {
     }
 
     fn search(&mut self) -> Result<Result<(Crf, DecodeMode), ItemOutcome>, String> {
-        let execution = &self.job.spec.execution;
-        let mut profile = execution.profile.clone();
-        let mut target = execution.requested_target;
-        let mut attempts = Vec::new();
+        let mut ladder = SearchLadder::new(&self.job.spec.execution);
         loop {
             if let Some(failure) =
                 search_source_failure(&self.commands.libraries, self.job, SearchBoundary::Before)
             {
-                return Ok(Err(unqualified_search(failure, &profile, attempts)));
+                return Ok(Err(ladder.source_conflict(failure)));
             }
+            let target = ladder.target();
             if let Err(reason) = self
                 .owner
-                .authorize(Operation::Search { target }, profile.decode_mode)
+                .authorize(Operation::Search { target }, ladder.profile().decode_mode)
             {
                 return Ok(Err(self.failure(FailureKind::SearchStart, reason)));
             }
@@ -159,54 +157,48 @@ impl RemoteRun<'_> {
                 Ok(report) => report,
                 Err(reason) => return Ok(Err(self.failure(FailureKind::SearchRun, reason))),
             };
-            let measured = match outcome {
-                Outcome::Searched(measurement) => Some(measurement),
-                Outcome::NoMatch { last } => last,
-                _ => None,
-            };
+            // A worker whose tool panicked or left cleanup unsettled abandons
+            // the step without reporting, so every report but cancellation
+            // settled its attempt.
             if outcome != Outcome::Cancelled
                 && let Some(failure) =
                     search_source_failure(&self.commands.libraries, self.job, SearchBoundary::After)
             {
-                attempts.push(AnalysisAttempt {
-                    target,
-                    last_measurement: measured,
-                });
-                return Ok(Err(unqualified_search(failure, &profile, attempts)));
+                let last = match outcome {
+                    Outcome::Searched(measurement) => Some(measurement),
+                    Outcome::NoMatch { last } => last,
+                    _ => None,
+                };
+                return Ok(Err(ladder.source_conflict_after(failure, last)));
             }
-            match outcome {
+            ladder = match outcome {
                 Outcome::Searched(measurement) => {
+                    let selected = ladder.select(measurement);
                     require_accepted(
                         "record worker analysis",
                         self.owner
-                            .record_analysis(SourceAssessment::Matched, attempts),
+                            .record_analysis(SourceAssessment::Matched, selected.failed_attempts),
                     )?;
-                    return Ok(Ok((measurement.crf, profile.decode_mode)));
+                    return Ok(Ok((measurement.crf, selected.profile.decode_mode)));
                 }
-                Outcome::NoMatch { last } => attempts.push(AnalysisAttempt {
-                    target,
-                    last_measurement: last,
-                }),
-                Outcome::Failed if matches!(profile.decode_mode, DecodeMode::Hardware(_)) => {
-                    profile.decode_mode = DecodeMode::Software;
-                    target = execution.requested_target;
-                    attempts.clear();
-                    continue;
+                Outcome::NoMatch { last } => match ladder.no_match(last) {
+                    Ok(next) => next,
+                    Err(outcome) => return Ok(Err(outcome)),
+                },
+                Outcome::Failed => {
+                    let Some(restarted) = ladder.restart_in_software() else {
+                        return Ok(Err(self.stopped_search()));
+                    };
+                    tracing::warn!(
+                        run_id = self.run.id().0,
+                        "Worker hardware search failed. Retrying with software decode."
+                    );
+                    restarted
                 }
-                _ => {
-                    return Ok(Err(self.failure(
-                        FailureKind::SearchRun,
-                        "Worker quality search stopped.",
-                    )));
+                Outcome::Encoded { .. } | Outcome::Cancelled => {
+                    return Ok(Err(self.stopped_search()));
                 }
-            }
-            let Some(next) = fallback_target(execution, target) else {
-                return Ok(Err(ItemOutcome::NotWorthwhile {
-                    attempts,
-                    assessment: SourceAssessment::Matched,
-                }));
             };
-            target = next;
         }
     }
 
@@ -326,6 +318,10 @@ impl RemoteRun<'_> {
             tracing::warn!(run_id = self.run.id().0, %reason, "Remote run failed");
             failed(kind, reason)
         }
+    }
+
+    fn stopped_search(&self) -> ItemOutcome {
+        self.failure(FailureKind::SearchRun, "Worker quality search stopped.")
     }
 
     fn settle_source(&mut self) -> Result<(), String> {

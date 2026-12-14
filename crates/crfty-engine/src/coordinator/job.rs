@@ -1,14 +1,14 @@
-//! Coordinator policy for search fallback, decoder retry and output settlement.
+//! Local search over the core fallback ladder, decoder retry and output
+//! settlement.
 
 use crfty_core::{
-    AnalysisAttempt, AnalysisResult, ClaimedJob, DecodeMode, DestructiveIdentity,
-    ExecutionSettings, FailureFacts, FailureKind, ItemOutcome, JobPhase, OutputDelta,
-    OutputTransaction, QualityTarget, SourceAssessment, UnqualifiedSearch,
+    AnalysisResult, ClaimedJob, DecodeMode, DestructiveIdentity, FailureFacts, FailureKind,
+    ItemOutcome, JobPhase, OutputDelta, OutputTransaction, SearchLadder,
 };
 
 use crate::{
     ab_av1::{
-        JobFailureKind, JobTerminal,
+        JobFailure, JobFailureKind, JobTerminal,
         attempt::{EncodeAttempt, SearchAttempt},
     },
     driver::CommandSender,
@@ -428,117 +428,30 @@ pub(super) fn search_with_fallback(
     job: &ClaimedJob,
     tracker: &mut PhaseTracker,
 ) -> Result<AnalysisResult, ItemOutcome> {
-    let execution = &job.spec.execution;
-    let mut profile = execution.profile.clone();
-    let mut target = execution.requested_target;
-    let mut failed_attempts = Vec::new();
+    let mut ladder = SearchLadder::new(&job.spec.execution);
     loop {
         if let Some(failure) =
             search_source_failure(&services.commands.libraries, job, SearchBoundary::Before)
         {
-            return Err(unqualified_search(failure, &profile, failed_attempts));
+            return Err(ladder.source_conflict(failure));
         }
         let attempt = SearchAttempt {
             background_cores: job.spec.background_cores,
-            target,
-            profile: &profile,
+            target: ladder.target(),
+            profile: ladder.profile(),
         };
-        let terminal = services
+        let settled = match services
             .search_attempt(attempt, tracker)
-            .map_err(ItemOutcome::Failed)?;
-        let settled = match &terminal {
-            JobTerminal::Completed(_) => true,
-            JobTerminal::Failed(failure) => !failure.kind.cleanup_failed(),
-            JobTerminal::Cancelled | JobTerminal::Panicked { .. } => false,
-        };
-        if settled
-            && let Some(failure) =
-                search_source_failure(&services.commands.libraries, job, SearchBoundary::After)
+            .map_err(ItemOutcome::Failed)?
         {
-            let last = match terminal {
-                JobTerminal::Completed(outcome) => Some(outcome),
-                JobTerminal::Failed(failure) => match failure.kind {
-                    JobFailureKind::NoGoodCrf { last } => Some(last),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let last_measurement = last.and_then(|outcome| {
-                match measurement(outcome, profile.metric, job.spec.background_cores) {
-                    Ok(measurement) => Some(measurement),
-                    Err(error) => {
-                        tracing::warn!("could not retain unqualified search measurement: {error}");
-                        None
-                    }
-                }
-            });
-            failed_attempts.push(AnalysisAttempt {
-                target,
-                last_measurement,
-            });
-            return Err(unqualified_search(failure, &profile, failed_attempts));
-        }
-        match terminal {
-            JobTerminal::Completed(outcome) => {
-                let measured = measurement(outcome, profile.metric, job.spec.background_cores)
-                    .map_err(|message| {
-                        ItemOutcome::Failed(FailureFacts::new(FailureKind::SearchRun, message))
-                    })?;
-                return Ok(AnalysisResult {
-                    requested_target: execution.requested_target,
-                    successful_target: target,
-                    fallback_floor: execution.fallback_floor,
-                    fallback_step: execution.fallback_step,
-                    failed_attempts,
-                    measurement: measured,
-                    profile: profile.clone(),
-                });
+            JobTerminal::Completed(outcome) => Ok(outcome),
+            // Residue from an unsettled process tree or workspace must not
+            // be raced by another search, so cleanup failure ends both
+            // ladders with the primary failure still in its message.
+            JobTerminal::Failed(failure) if failure.kind.cleanup_failed() => {
+                return Err(search_failed(failure));
             }
-            JobTerminal::Failed(failure) => match failure.kind {
-                // Residue from an unsettled process tree or workspace must not
-                // be raced by another search, so cleanup failure ends both
-                // ladders with the primary failure still in its message.
-                kind if kind.cleanup_failed() => {
-                    return Err(ItemOutcome::Failed(
-                        FailureFacts::new(FailureKind::SearchRun, failure.message)
-                            .with_diagnostic(failure.diagnostic),
-                    ));
-                }
-                JobFailureKind::NoGoodCrf { last } => {
-                    let measured = measurement(last, profile.metric, job.spec.background_cores)
-                        .map_err(|message| {
-                            ItemOutcome::Failed(FailureFacts::new(FailureKind::SearchRun, message))
-                        })?;
-                    failed_attempts.push(AnalysisAttempt {
-                        target,
-                        last_measurement: Some(measured),
-                    });
-                }
-                JobFailureKind::Other | JobFailureKind::Process { .. } => {
-                    // Hardware→software retry (parse-free trigger): any
-                    // encode/score failure under hardware decode
-                    // restarts the whole VMAF ladder once with the software
-                    // profile. Attempts measured under hardware are discarded
-                    // so the recorded result is honest about the profile it
-                    // ran with; the widened `permitted_profiles` gate accepts
-                    // the divergent profile while the JobSpec stays as
-                    // requested.
-                    if matches!(profile.decode_mode, DecodeMode::Hardware(_)) {
-                        tracing::warn!(
-                            "hardware-decode search failed ({}); retrying with software decode",
-                            failure.message
-                        );
-                        profile.decode_mode = DecodeMode::Software;
-                        target = execution.requested_target;
-                        failed_attempts.clear();
-                        continue;
-                    }
-                    return Err(ItemOutcome::Failed(
-                        FailureFacts::new(FailureKind::SearchRun, failure.message)
-                            .with_diagnostic(failure.diagnostic),
-                    ));
-                }
-            },
+            JobTerminal::Failed(failure) => Err(failure),
             JobTerminal::Cancelled => return Err(ItemOutcome::Stopped),
             JobTerminal::Panicked { cleanup_failure } => {
                 let facts = FailureFacts::new(
@@ -556,39 +469,52 @@ pub(super) fn search_with_fallback(
                 };
                 return Err(ItemOutcome::Failed(facts));
             }
-        }
-        let Some(next) = fallback_target(execution, target) else {
-            return Err(ItemOutcome::NotWorthwhile {
-                attempts: failed_attempts,
-                assessment: SourceAssessment::Matched,
-            });
         };
-        target = next;
+        let metric = ladder.profile().metric;
+        let measure = |outcome| measurement(outcome, metric, job.spec.background_cores);
+        if let Some(failure) =
+            search_source_failure(&services.commands.libraries, job, SearchBoundary::After)
+        {
+            let last = match settled {
+                Ok(outcome)
+                | Err(JobFailure {
+                    kind: JobFailureKind::NoGoodCrf { last: outcome },
+                    ..
+                }) => measure(outcome)
+                    .inspect_err(|error| {
+                        tracing::warn!("could not retain unqualified search measurement: {error}");
+                    })
+                    .ok(),
+                Err(_) => None,
+            };
+            return Err(ladder.source_conflict_after(failure, last));
+        }
+        let invalid = |message: String| {
+            ItemOutcome::Failed(FailureFacts::new(FailureKind::SearchRun, message))
+        };
+        ladder = match settled {
+            Ok(outcome) => return Ok(ladder.select(measure(outcome).map_err(invalid)?)),
+            Err(JobFailure {
+                kind: JobFailureKind::NoGoodCrf { last },
+                ..
+            }) => ladder.no_match(Some(measure(last).map_err(invalid)?))?,
+            Err(failure) => {
+                let Some(restarted) = ladder.restart_in_software() else {
+                    return Err(search_failed(failure));
+                };
+                tracing::warn!(
+                    "hardware-decode search failed ({}); retrying with software decode",
+                    failure.message
+                );
+                restarted
+            }
+        };
     }
 }
 
-pub(super) fn fallback_target(
-    execution: &ExecutionSettings,
-    target: QualityTarget,
-) -> Option<QualityTarget> {
-    let next = QualityTarget(target.0.saturating_sub(execution.fallback_step));
-    (target > execution.fallback_floor
-        && execution.fallback_step > 0
-        && next >= execution.fallback_floor)
-        .then_some(next)
-}
-
-pub(super) fn unqualified_search(
-    mut failure: FailureFacts,
-    profile: &crfty_core::AnalysisProfile,
-    attempts: Vec<AnalysisAttempt>,
-) -> ItemOutcome {
-    if !attempts.is_empty() {
-        failure.unqualified_search = Some(Box::new(UnqualifiedSearch {
-            metric: profile.metric,
-            decode: profile.decode_mode,
-            attempts,
-        }));
-    }
-    ItemOutcome::Failed(failure)
+fn search_failed(failure: JobFailure) -> ItemOutcome {
+    ItemOutcome::Failed(
+        FailureFacts::new(FailureKind::SearchRun, failure.message)
+            .with_diagnostic(failure.diagnostic),
+    )
 }
