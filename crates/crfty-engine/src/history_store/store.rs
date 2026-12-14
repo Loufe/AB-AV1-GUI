@@ -12,7 +12,7 @@ use crfty_core::{
 use crate::lock::DataLock;
 
 use super::{
-    Page, PageRequest, Result, StoreError,
+    HistoryReadError, Page, PageRequest, Result, StoreError,
     database::{Database, Value},
     mapping::{self, Children, Facts},
     number,
@@ -108,10 +108,14 @@ impl HistoryReader {
 
     /// The rows and their path details must agree with the page revision,
     /// including when a scrub commits while the page is being read.
-    pub fn browse(&self, request: PageRequest<'_>) -> Result<BrowsePage> {
+    pub fn browse(
+        &self,
+        request: PageRequest<'_>,
+    ) -> std::result::Result<BrowsePage, HistoryReadError> {
+        let query = SqlQuery::build(&request)?;
         let mut database = Database::open_reader(&self.database_path)?;
         let transaction = database.transaction(false)?;
-        let page = select_page(transaction.database, request)?;
+        let page = select_page(transaction.database, query)?;
         let entries = page
             .ids
             .iter()
@@ -297,9 +301,13 @@ impl HistoryStore {
         read_detail(&mut self.database, id)
     }
 
-    pub fn page(&mut self, request: PageRequest<'_>) -> Result<Page> {
+    pub fn page(
+        &mut self,
+        request: PageRequest<'_>,
+    ) -> std::result::Result<Page, HistoryReadError> {
+        let query = SqlQuery::build(&request)?;
         let transaction = self.database.transaction(false)?;
-        let page = select_page(transaction.database, request)?;
+        let page = select_page(transaction.database, query)?;
         transaction.commit()?;
         Ok(page)
     }
@@ -430,8 +438,7 @@ fn read_detail(database: &mut Database, id: &ObservationId) -> Result<Option<Ent
     Ok(entry)
 }
 
-fn select_page(database: &Database, request: PageRequest<'_>) -> Result<Page> {
-    let query = SqlQuery::build(&request)?;
+fn select_page(database: &Database, mut query: SqlQuery) -> Result<Page> {
     let revision = metadata(database, "revision")?;
     let path_join = "LEFT JOIN observation_paths p ON p.owner=o.seq";
     let count_join = if query.searches_files() {
@@ -452,26 +459,20 @@ fn select_page(database: &Database, request: PageRequest<'_>) -> Result<Page> {
         }
         _ => return Err(StoreError("missing History count".to_owned())),
     };
-    let mut parameters = query.following_parameters.clone();
-    parameters.push(Value::Integer(
-        i64::try_from(request.limit + 1)
-            .map_err(|error| StoreError::context("page limit", error))?,
+    query.following_parameters.push(Value::Integer(
+        i64::try_from(query.limit + 1).map_err(|error| StoreError::context("page limit", error))?,
     ));
-    let row_join = if query.searches_files() || request.order == super::Order::File {
-        path_join
-    } else {
-        ""
-    };
+    let row_join = if query.needs_paths() { path_join } else { "" };
     let mut rows = database.query(
         &format!(
             "SELECT o.identity,o.seq,{} FROM observations o {row_join}
              WHERE ({}) AND ({}) ORDER BY {} LIMIT ?",
             query.column, query.filter, query.following, query.ordering
         ),
-        &parameters,
+        &query.following_parameters,
     )?;
-    let more = rows.len() > request.limit;
-    rows.truncate(request.limit);
+    let more = rows.len() > query.limit;
+    rows.truncate(query.limit);
     let mut ids = Vec::new();
     let mut next = None;
     for row in rows {
@@ -480,7 +481,9 @@ fn select_page(database: &Database, request: PageRequest<'_>) -> Result<Page> {
         };
         ids.push(parse_identity(identity)?);
         let seq = number::read_unsigned(seq_bytes)?;
-        next = more.then(|| query.cursor(value.clone(), seq));
+        if more && ids.len() == query.limit {
+            next = Some(query.cursor(value.clone(), seq));
+        }
     }
     Ok(Page {
         ids,

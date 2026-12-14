@@ -89,14 +89,16 @@ impl HistoryView {
             let (order, direction) = self.sort.order();
             let after = self.page_starts.last().cloned();
             match Task::spawn(context, "read History", move || {
-                commands.read_history(PageRequest {
-                    order,
-                    direction,
-                    outcomes,
-                    search: Some(search),
-                    after: after.as_ref(),
-                    limit: PAGE_SIZE,
-                })
+                commands
+                    .read_history(PageRequest {
+                        order,
+                        direction,
+                        outcomes,
+                        search: Some(search),
+                        after: after.as_ref(),
+                        limit: PAGE_SIZE,
+                    })
+                    .map_err(|error| error.to_string())
             }) {
                 Ok(task) => self.task = Some(task),
                 Err(error) => {

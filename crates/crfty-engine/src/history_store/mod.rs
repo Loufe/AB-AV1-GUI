@@ -40,3 +40,37 @@ impl fmt::Display for StoreError {
 impl std::error::Error for StoreError {}
 
 type Result<T> = std::result::Result<T, StoreError>;
+
+#[derive(Debug)]
+pub enum HistoryReadError {
+    ForeignCursor,
+    InvalidLimit,
+    EngineStopped,
+    Storage(StoreError),
+}
+
+impl From<StoreError> for HistoryReadError {
+    fn from(error: StoreError) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl fmt::Display for HistoryReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ForeignCursor => "History cursor belongs to a different query.",
+            Self::InvalidLimit => "History page limit must be in 1..=200.",
+            Self::EngineStopped => "The engine has stopped.",
+            Self::Storage(_) => "Could not read History.",
+        })
+    }
+}
+
+impl std::error::Error for HistoryReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Storage(error) => Some(error),
+            _ => None,
+        }
+    }
+}

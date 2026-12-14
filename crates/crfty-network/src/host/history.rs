@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use crfty_core::{DISPLAY_PAGE_SIZE, display_file_name};
-use crfty_engine::history_store::{Cursor, Direction, Order, PageRequest};
+use crfty_engine::history_store::{Cursor, Direction, HistoryReadError, Order, PageRequest};
 
 use super::{Host, random_key};
 use crate::wire::{HistoryEntry, HistoryFilter, HistoryOrder, HistoryPage, Response};
@@ -12,7 +12,7 @@ use crate::wire::{HistoryEntry, HistoryFilter, HistoryOrder, HistoryPage, Respon
 const MAX_CURSORS: usize = 256;
 
 #[derive(Default)]
-pub(super) struct Cursors(VecDeque<(String, HistoryFilter, Cursor)>);
+pub(super) struct Cursors(VecDeque<(String, Cursor)>);
 
 impl Host {
     pub(super) fn history(&self, cursor: Option<String>, filter: HistoryFilter) -> Response {
@@ -21,13 +21,7 @@ impl Host {
         };
         let after = match cursor {
             Some(key) => {
-                // Checked here so an engine read error means the read failed, not that
-                // the cursor came from another query.
-                let Some((_, _, cursor)) = cursors
-                    .0
-                    .iter()
-                    .find(|(id, query, _)| *id == key && *query == filter)
-                else {
+                let Some((_, cursor)) = cursors.0.iter().find(|(id, _)| *id == key) else {
                     return Response::Rejected;
                 };
                 Some(cursor)
@@ -51,23 +45,26 @@ impl Host {
                 Direction::Ascending
             },
             outcomes: filter.outcome.map(|outcome| BTreeSet::from([outcome])),
-            search: Some(filter.search.clone()),
+            search: Some(filter.search),
             after,
             limit: DISPLAY_PAGE_SIZE as usize,
         };
-        let Ok(page) = self.commands.read_history(request) else {
-            // The engine logs the storage cause, which can name a path.
-            tracing::warn!("Server could not read History for a controller");
-            return Response::Unavailable;
+        let page = match self.commands.read_history(request) {
+            Ok(page) => page,
+            Err(HistoryReadError::ForeignCursor) => return Response::Rejected,
+            Err(error) => {
+                tracing::warn!(%error, "Server could not read History for a controller");
+                return Response::Unavailable;
+            }
         };
         let next = if let Some(cursor) = page.next {
             let Ok(key) = random_key() else {
-                return Response::Rejected;
+                return Response::Unavailable;
             };
             if cursors.0.len() == MAX_CURSORS {
                 cursors.0.pop_front();
             }
-            cursors.0.push_back((key.clone(), filter, cursor));
+            cursors.0.push_back((key.clone(), cursor));
             Some(key)
         } else {
             None

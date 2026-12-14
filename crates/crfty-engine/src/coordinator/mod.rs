@@ -37,7 +37,7 @@ use crfty_core::{
 use crate::{
     ab_av1::AbAv1Runtime,
     driver::{CommandError, CommandSender, DriverEvent, DriverHandle, Reply},
-    history_store::{BrowsePage, HistoryReader, PageRequest, ScrubReport},
+    history_store::{BrowsePage, HistoryReadError, HistoryReader, PageRequest, ScrubReport},
     tools::discovery::{self, DiscoveryEnvironment},
 };
 
@@ -746,15 +746,16 @@ impl UserCommandSender {
         self.inner.scrub_history()
     }
 
-    fn history_reader(&self) -> Result<HistoryReader, String> {
-        let lock = self.lock.upgrade().ok_or("The engine has stopped.")?;
+    fn history_reader(&self) -> Result<HistoryReader, HistoryReadError> {
+        let lock = self.lock.upgrade().ok_or(HistoryReadError::EngineStopped)?;
         Ok(HistoryReader::new(&self.directory, lock))
     }
 
-    pub fn read_history(&self, request: PageRequest<'_>) -> Result<BrowsePage, String> {
-        self.history_reader()?.browse(request).map_err(|error| {
-            tracing::warn!(%error, "Could not read History page");
-            format!("Could not read History. {error}")
+    pub fn read_history(&self, request: PageRequest<'_>) -> Result<BrowsePage, HistoryReadError> {
+        self.history_reader()?.browse(request).inspect_err(|error| {
+            if let HistoryReadError::Storage(cause) = error {
+                tracing::warn!(%cause, "Could not read History page");
+            }
         })
     }
 
@@ -762,7 +763,8 @@ impl UserCommandSender {
         &self,
         offset: i32,
     ) -> Result<Option<Box<crfty_core::StatisticsPayload>>, String> {
-        self.history_reader()?
+        self.history_reader()
+            .map_err(|error| error.to_string())?
             .imported_statistics(offset)
             .map_err(|error| {
                 tracing::warn!(%error,"Could not read imported statistics");

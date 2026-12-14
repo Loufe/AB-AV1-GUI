@@ -4,7 +4,7 @@ pub use crfty_core::HistoryOutcome as OutcomeClass;
 use crfty_core::ObservationId;
 use serde::Deserialize;
 
-use super::{Result, StoreError, database::Value, number};
+use super::{HistoryReadError, database::Value, number};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Order {
@@ -85,6 +85,7 @@ pub struct Page {
 }
 
 pub(super) struct SqlQuery {
+    pub(super) limit: usize,
     identity: QueryIdentity,
     pub(super) filter: String,
     pub(super) parameters: Vec<Value>,
@@ -95,11 +96,9 @@ pub(super) struct SqlQuery {
 }
 
 impl SqlQuery {
-    pub(super) fn build(request: &PageRequest<'_>) -> Result<Self> {
+    pub(super) fn build(request: &PageRequest<'_>) -> Result<Self, HistoryReadError> {
         if !(1..=200).contains(&request.limit) {
-            return Err(StoreError(
-                "History page limit must be in 1..=200".to_owned(),
-            ));
+            return Err(HistoryReadError::InvalidLimit);
         }
         let identity = QueryIdentity {
             order: request.order,
@@ -121,9 +120,7 @@ impl SqlQuery {
                 .map(str::to_owned),
         };
         if request.after.is_some_and(|cursor| cursor.query != identity) {
-            return Err(StoreError(
-                "History cursor belongs to a different query".to_owned(),
-            ));
+            return Err(HistoryReadError::ForeignCursor);
         }
         let mut parameters = Vec::new();
         let outcome_filter = if identity.outcomes.is_empty() {
@@ -168,6 +165,7 @@ impl SqlQuery {
             }
         };
         Ok(Self {
+            limit: request.limit,
             identity,
             filter,
             parameters,
@@ -180,6 +178,10 @@ impl SqlQuery {
 
     pub(super) fn searches_files(&self) -> bool {
         self.identity.search.is_some()
+    }
+
+    pub(super) fn needs_paths(&self) -> bool {
+        self.searches_files() || self.identity.order == Order::File
     }
 
     pub(super) fn cursor(&self, value: Value, seq: u64) -> Cursor {

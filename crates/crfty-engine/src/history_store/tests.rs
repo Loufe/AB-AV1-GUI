@@ -949,3 +949,45 @@ fn windows_path_decoding_preserves_surrogates_and_rejects_incomplete_units() -> 
 
 #[path = "terminal_tests.rs"]
 mod terminal_tests;
+
+#[test]
+fn browse_validates_the_query_before_opening_storage()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use super::{HistoryReadError, query::SqlQuery};
+
+    let directory = tempfile::tempdir()?;
+    let lock = Arc::new(crate::lock::DataLock::acquire(directory.path())?);
+    let reader = HistoryReader::new(directory.path(), lock);
+    let request = || PageRequest {
+        order: Order::Date,
+        direction: Direction::Descending,
+        outcomes: None,
+        search: None,
+        after: None,
+        limit: 1,
+    };
+    let cursor = SqlQuery::build(&request())?.cursor(Value::Null, 1);
+    assert!(matches!(
+        reader.browse(PageRequest {
+            direction: Direction::Ascending,
+            after: Some(&cursor),
+            ..request()
+        }),
+        Err(HistoryReadError::ForeignCursor)
+    ));
+    assert!(matches!(
+        reader.browse(PageRequest {
+            limit: 0,
+            ..request()
+        }),
+        Err(HistoryReadError::InvalidLimit)
+    ));
+    assert!(matches!(
+        reader.browse(PageRequest {
+            after: Some(&cursor),
+            ..request()
+        }),
+        Err(HistoryReadError::Storage(_))
+    ));
+    Ok(())
+}
