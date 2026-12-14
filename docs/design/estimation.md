@@ -51,16 +51,16 @@ V2 estimated time from duration-scaled rates grouped by codec and resolution. It
 
 ## Bounded storage reads
 
-Estimation reads a fixed recent horizon in descending recording-sequence order. The first read captures the high-water mark. Each page advances over up to 500 raw observation rows even when none qualify. An indexed range for the associated attempt rows restores each observation before the typed accessors admit evidence. Native time, size and prediction-pair facts and translated facts can all appear in the same pass. Profile compatibility and weighting happen after admission. Path rows and operational ledgers lie outside these queries. Appends beyond the high-water mark and path scrubs leave the remaining observations unchanged.
+Estimation reads a fixed recent horizon in descending recording-sequence order. The first read captures the high-water mark. Each page advances over up to 500 raw observation rows even when none qualify. An indexed range for the associated audio stream and attempt rows restores each observation before the typed accessors admit evidence. Native time, size and prediction-pair facts and translated facts can all appear in the same pass. Profile compatibility and weighting happen after admission. Path rows and operational ledgers lie outside these queries. Appends beyond the high-water mark and path scrubs leave the remaining observations unchanged.
 
-The [test-only probe](../../crates/crfty-engine/src/history_store/estimation.rs) ran against the shipped SQLite schema and writer. SQLite's query plan showed bounded indexed searches for observations and attempts. The correctness tests checked an empty page with a continuation, analyzed-only and translated evidence, throttle provenance, retention of search and encode facts, and a fixed horizon across an interleaved append and scrub.
+The [test-only probe](../../crates/crfty-engine/src/history_store/estimation.rs) ran against the shipped SQLite schema and writer. SQLite's query plan showed bounded indexed searches for observations and their ordered child rows. The correctness tests checked an empty page with a continuation, analyzed-only and translated evidence, throttle provenance, retention of search and encode facts, and a fixed horizon across an interleaved append and scrub.
 
-The release workload used 50,000 interleaved synthetic rows with the [History storage corpus](history-storage-workload.md), SQLite 3.54.1, schema 7, and 21 warm trials on Linux x86-64, Ryzen 5 5600X, and tmpfs. It included connection setup, both evidence queries, and typed decoding and filtering. These timings cover database reading and reconstruction on one host. Model accuracy and desktop latency remain unmeasured.
+The release workload used 50,000 interleaved synthetic rows with the [History storage corpus](history-storage-workload.md), SQLite 3.54.1, schema 8, and 21 warm trials on Linux x86-64, Ryzen 5 5600X, and tmpfs. It included connection setup, both evidence queries, and typed decoding and filtering. These timings cover database reading and reconstruction on one host. Each native source had one audio stream and each translated conversion had two. The probe measures neither model accuracy nor desktop latency.
 
 | Read | Median | P95 |
 | --- | --- | --- |
-| First page of up to 500 records | 26.1 ms | 27.4 ms |
-| Full horizon of 10,000 records across 20 pages | 523.4 ms | 552.1 ms |
+| First page of up to 500 records | 35.6 ms | 38.0 ms |
+| Full horizon of 10,000 records across 20 pages | 720.8 ms | 743.1 ms |
 
 The full read belongs off the interaction path. The probe runs as a library test.
 
