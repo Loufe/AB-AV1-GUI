@@ -29,20 +29,19 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisGenerationId, AnalysisSelection, AppSnapshot, Command, ExecutionSettings,
-    HardwareDecoder, LocatedTools, ProjectionCommand, QueueCommand, Reply, SessionCommand,
-    SettingsCommand, SystemCommand, ToolAvailability, ToolRevisions, ToolVerification,
-    ToolsCommand,
+    AnalysisGenerationId, AnalysisSelection, Command, ExecutionSettings, HardwareDecoder,
+    LocatedTools, ProjectionCommand, QueueCommand, Reply, SessionCommand, SettingsCommand,
+    SystemCommand, ToolAvailability, ToolRevisions, ToolVerification, ToolsCommand,
 };
 
 use crate::{
     ab_av1::AbAv1Runtime,
-    driver::{CommandSender, DriverEvent, DriverHandle, DriverStartError},
+    driver::{CommandSender, DriverEvent, DriverHandle},
     history_store::{BrowsePage, HistoryReader, PageRequest, ScrubReport},
     tools::discovery::{self, DiscoveryEnvironment},
 };
 
-use self::recovery::recover_startup;
+use self::recovery::recover_interrupted;
 use self::supervision::supervise;
 
 /// Bound on queued events for a stalled consumer. A bulk queue addition
@@ -191,8 +190,7 @@ impl EngineRuntime {
             workers.runtimes.push(Arc::new(runtime));
         }
         let driver =
-            DriverHandle::start_with_logging(&config.data_dir, &config.config_path, log_directory)
-                .map_err(map_driver_start)?;
+            DriverHandle::start_with_logging(&config.data_dir, &config.config_path, log_directory)?;
         let driver = workers.driver.insert(driver);
         libraries
             .bind(&config.data_dir)
@@ -202,8 +200,8 @@ impl EngineRuntime {
         let driver_events = driver.take_events().ok_or_else(|| {
             EngineStartError::Failed("driver event receiver is missing".to_owned())
         })?;
-        let initial = match driver_events.recv() {
-            Ok(DriverEvent::Snapshot(snapshot)) => snapshot,
+        let initial_settings = match driver_events.recv() {
+            Ok(DriverEvent::Snapshot(snapshot)) => snapshot.settings,
             Ok(_) => {
                 return Err(EngineStartError::Failed(
                     "driver did not emit its snapshot first".to_owned(),
@@ -230,7 +228,7 @@ impl EngineRuntime {
         }
         let (availability, recovery_probe) = match &config.tools {
             ToolsConfig::Discover(environment) => {
-                discovery::discover_with_probe(environment, &initial.settings.tools)
+                discovery::discover_with_probe(environment, &initial_settings.tools)
             }
             ToolsConfig::Fixed(fixed) => (
                 ToolAvailability::Located {
@@ -263,25 +261,19 @@ impl EngineRuntime {
         }
         // The driver reports corruption before accepting startup commands.
         let startup_events: Vec<_> = driver_events.try_iter().collect();
-        let degraded = startup_events
-            .iter()
-            .any(|event| matches!(event, DriverEvent::Degraded(_)));
-        let recovered = if degraded {
-            initial.durable
-        } else {
-            recover_startup(
-                &driver.commands,
-                recovery_probe.clone(),
-                &workers.recovery.token(),
-                initial.durable,
-            )
-        };
+        // The driver declines recovery after a failed replay.
+        recover_interrupted(
+            &driver.commands,
+            recovery_probe.clone(),
+            &workers.recovery.token(),
+        );
+        // The snapshot subsumes every durable delta recovery committed.
+        let recovered = driver.commands.committed_snapshot().map_err(|error| {
+            EngineStartError::Failed(format!("failed to read the recovered state: {error}"))
+        })?;
         let (public_event_tx, public_event_rx) = mpsc::sync_channel(PUBLIC_EVENT_CHANNEL_CAPACITY);
         public_event_tx
-            .try_send(DriverEvent::Snapshot(AppSnapshot {
-                durable: recovered,
-                settings: initial.settings,
-            }))
+            .try_send(DriverEvent::Snapshot(recovered))
             .map_err(|error| {
                 EngineStartError::Failed(format!("failed to emit startup snapshot: {error}"))
             })?;
@@ -854,17 +846,6 @@ fn forward_events(
     wake_desktop();
 }
 
-fn map_driver_start(error: DriverStartError) -> EngineStartError {
-    match error {
-        DriverStartError::AlreadyRunning { lock_path } => {
-            EngineStartError::AlreadyRunning { lock_path }
-        }
-        DriverStartError::Failed(message) => {
-            EngineStartError::Failed(format!("driver error: {message}"))
-        }
-    }
-}
-
 pub(super) fn located_tools(availability: &ToolAvailability) -> Option<LocatedTools> {
     match availability {
         ToolAvailability::Located { tools, .. } => Some(tools.clone()),
@@ -1012,7 +993,7 @@ mod tests {
             .shutdown()?;
         assert!(matches!(
             DriverHandle::start(&config.data_dir, &config.config_path),
-            Err(DriverStartError::AlreadyRunning { .. })
+            Err(EngineStartError::AlreadyRunning { .. })
         ));
         engine.shutdown()?;
         DriverHandle::start(&config.data_dir, &config.config_path)?.shutdown()?;
