@@ -1,42 +1,34 @@
 #![forbid(unsafe_code)]
 
-use std::{collections::BTreeSet, fs, path::Path, time::Duration};
+pub mod support;
+
+use std::{fs, path::Path, time::Duration};
 
 use crfty_core::{
     AnalysisActivity, AnalysisDelta, AnalysisQueueRequest, AnalysisRowEntry, AnalysisSelection,
     AnalysisSnapshot, DefaultOutputMode, DurableDelta, EphemeralDelta, ExecutionSettings,
-    LocatedTool, LocatedTools, Operation, OutputTarget, QueueCommand, Settings, SettingsCommand,
-    ToolRevisions, ToolSource, fold_analysis,
+    Operation, OutputTarget, QueueCommand, Settings, SettingsCommand, ToolSource, fold_analysis,
 };
 use crfty_engine::{
-    coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
+    coordinator::{EngineConfig, EngineRuntime},
     driver::DriverEvent,
 };
 
 fn config(root: &Path) -> Result<EngineConfig, Box<dyn std::error::Error>> {
     let executable = std::env::current_exe()?;
-    let tool = LocatedTool {
-        path: executable,
-        source: ToolSource::Environment,
-    };
-    Ok(EngineConfig {
-        data_dir: root.to_path_buf(),
-        config_path: root.join("config.json"),
-        execution: ExecutionSettings::default(),
-        tools: ToolsConfig::Fixed(FixedTools {
-            tools: LocatedTools {
-                ab_av1: (tool.clone()).clone(),
-                ffmpeg: tool.clone(),
-                ffprobe: tool,
+    Ok(support::engine_config(
+        root,
+        support::fixed_tools(
+            crfty_engine::tools::MediaTools {
+                ab_av1: executable.clone(),
+                ffmpeg: executable.clone(),
+                ffprobe: executable,
             },
-            revisions: ToolRevisions {
-                ab_av1: "fixture".to_owned(),
-                ffmpeg: "fixture".to_owned(),
-                encoder: "fixture".to_owned(),
-            },
-            hardware_decoders: BTreeSet::new(),
-        }),
-    })
+            ToolSource::Environment,
+            support::revisions("fixture"),
+        ),
+        ExecutionSettings::default(),
+    ))
 }
 
 fn discover(

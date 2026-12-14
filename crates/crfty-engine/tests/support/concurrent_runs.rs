@@ -50,12 +50,6 @@ impl Trace<'_> {
     }
 
     fn start(&mut self, expected: u64, slot: ExecutionSlotId) -> Result<JobSpec> {
-        let SuccessReply::Reserved(Some(job)) =
-            self.commit(Command::Worker(WorkerCommand::ReserveNext))?
-        else {
-            return Err("expected a reservation".into());
-        };
-        assert_eq!(job.item_id, QueueItemId(expected));
         let mut observed = synthetic_media_observation();
         observed.path_hash = PathHash(format!("path-{expected}"));
         observed.binding.content_key = ContentKey(format!("video-{expected}"));
@@ -63,46 +57,26 @@ impl Trace<'_> {
             device: 1,
             inode: expected,
         };
-        let SuccessReply::Prepared(Preparation::Claimed(Some(claim))) =
-            self.commit(Command::Worker(WorkerCommand::PrepareReserved {
+        let run = journal::start_run(
+            |command| self.commit(command),
+            Placement::Local {
                 slot,
-                item_id: job.item_id,
-                claim_id: job.claim_id,
-                run_id: job.run_id,
                 observation: Some(Box::new(observed)),
-            }))?
-        else {
-            return Err("expected a prepared job".into());
-        };
-        assert_eq!(claim.spec.slot, slot);
-        self.commit(Command::Worker(WorkerCommand::Started {
-            item_id: job.item_id,
-            claim_id: job.claim_id,
-            run_id: job.run_id,
-            at: UnixMillis(1_000),
-        }))?;
-        Ok(claim.spec)
+            },
+        )?;
+        assert_eq!(run.item_id, QueueItemId(expected));
+        assert_eq!(run.slot, slot);
+        Ok(run)
     }
 
     fn finish(&mut self, job: &JobSpec, outcome: ItemOutcome) -> Result<()> {
         if outcome == ItemOutcome::Analyzed {
-            self.commit(Command::Worker(WorkerCommand::RecordAnalysis {
-                at: crfty_core::UnixMillis(20),
-                item_id: job.item_id,
-                claim_id: job.claim_id,
-                run_id: job.run_id,
-                result: Box::new(fixture_analysis(&job.execution)),
-            }))?;
+            self.commit(journal::record_analysis(
+                job,
+                fixture_analysis(&job.execution),
+            ))?;
         }
-        self.commit(Command::Worker(WorkerCommand::Terminal {
-            item_id: job.item_id,
-            claim_id: job.claim_id,
-            run_id: job.run_id,
-            outcome,
-            at: UnixMillis(2_000),
-            final_telemetry: None,
-            phase_spans: Vec::new(),
-        }))?;
+        self.commit(journal::terminal(job, outcome, None))?;
         Ok(())
     }
 }

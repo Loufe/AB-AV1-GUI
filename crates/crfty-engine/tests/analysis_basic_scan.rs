@@ -1,30 +1,30 @@
 #![forbid(unsafe_code)]
 
+pub mod support;
+
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
     time::{Duration, Instant},
 };
 
 use crfty_core::{
     AnalysisActivity, AnalysisDelta, AnalysisFileScan, AnalysisProfile, AnalysisRowEntry,
     AnalysisScanFailure, AnalysisSelection, AnalysisSnapshot, EphemeralDelta, ExecutionSettings,
-    LocatedTool, LocatedTools, ToolRevisions, ToolSource, fold_analysis,
+    ToolSource, fold_analysis,
 };
 use crfty_engine::{
-    coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
+    coordinator::{EngineConfig, EngineRuntime},
     driver::DriverEvent,
 };
 
 const FILE_COUNT: usize = 40;
 const EVENT_TIMEOUT: Duration = Duration::from_secs(15);
-static ENGINE_TEST_GATE: Mutex<()> = Mutex::new(());
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn basic_scan_streams_results_with_a_bounded_parallel_probe_pool() {
-    let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir().expect("fixture directory");
     let media_root = fixture.path().join("media");
     fs::create_dir(&media_root).expect("media directory");
@@ -35,8 +35,8 @@ fn basic_scan_streams_results_with_a_bounded_parallel_probe_pool() {
         )
         .expect("media fixture");
     }
-    let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
-    let ffmpeg = copy_as_tool(fixture.path(), "ffmpeg");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
+    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
     let engine = EngineRuntime::start(config(fixture.path(), ffmpeg, ffprobe)).expect("engine");
     let generation = engine
         .commands
@@ -118,15 +118,15 @@ fn basic_scan_streams_results_with_a_bounded_parallel_probe_pool() {
 #[test]
 #[expect(clippy::expect_used, reason = "test fixture and assertions")]
 fn selected_scan_rejects_invalid_ids_and_only_probes_the_requested_files() {
-    let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir().expect("fixture directory");
     let media = fixture.path().join("media");
     fs::create_dir(&media).expect("media directory");
     for name in ["one.mkv", "two.mkv"] {
         fs::write(media.join(name), vec![1_u8; 8192]).expect("media fixture");
     }
-    let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
-    let ffmpeg = copy_as_tool(fixture.path(), "ffmpeg");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
+    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
     let engine = EngineRuntime::start(config(fixture.path(), ffmpeg, ffprobe)).expect("engine");
     let generation = engine
         .commands
@@ -184,7 +184,7 @@ fn selected_scan_rejects_invalid_ids_and_only_probes_the_requested_files() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn cancelling_basic_scan_drops_queued_work_and_joins_running_probes() {
-    let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir().expect("fixture directory");
     let media_root = fixture.path().join("media");
     fs::create_dir(&media_root).expect("media directory");
@@ -195,8 +195,8 @@ fn cancelling_basic_scan_drops_queued_work_and_joins_running_probes() {
         )
         .expect("media fixture");
     }
-    let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
-    let ffmpeg = copy_as_tool(fixture.path(), "ffmpeg");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
+    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
     let engine = EngineRuntime::start(config(fixture.path(), ffmpeg, ffprobe)).expect("engine");
     let generation = engine
         .commands
@@ -256,7 +256,7 @@ fn cancelling_basic_scan_drops_queued_work_and_joins_running_probes() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn probe_failures_are_typed_scrubbed_and_do_not_abort_other_files() {
-    let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir().expect("fixture directory");
     let media_root = fixture.path().join("private-media-sensitive-directory");
     fs::create_dir(&media_root).expect("media directory");
@@ -269,8 +269,8 @@ fn probe_failures_are_typed_scrubbed_and_do_not_abort_other_files() {
     ] {
         fs::write(media_root.join(name), vec![1_u8; 8192]).expect("media fixture");
     }
-    let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
-    let ffmpeg = copy_as_tool(fixture.path(), "ffmpeg");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
+    let ffmpeg = support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
     let engine = EngineRuntime::start(config(fixture.path(), ffmpeg, ffprobe)).expect("engine");
     let generation = engine
         .commands
@@ -378,52 +378,18 @@ fn wait_for_probe_marker(directory: &Path) {
     panic!("ffprobe fixture never started");
 }
 
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn copy_as_tool(directory: &Path, name: &str) -> PathBuf {
-    let extension = std::env::consts::EXE_EXTENSION;
-    let file_name = if extension.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{name}.{extension}")
-    };
-    let destination = directory.join(file_name);
-    fs::copy(
-        PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
-        &destination,
-    )
-    .expect("copy fake tool");
-    destination
-}
-
 fn config(directory: &Path, ffmpeg: PathBuf, ffprobe: PathBuf) -> EngineConfig {
-    let revisions = ToolRevisions {
-        ab_av1: "analysis-test".to_owned(),
-        ffmpeg: "analysis-test".to_owned(),
-        encoder: "analysis-test".to_owned(),
-    };
-    let profile = AnalysisProfile::production();
-    EngineConfig {
-        data_dir: directory.to_path_buf(),
-        config_path: directory.join("config.json"),
-        tools: ToolsConfig::Fixed(FixedTools {
-            tools: LocatedTools {
-                ab_av1: (LocatedTool {
-                    source: ToolSource::Environment,
-                    path: ffmpeg.clone(),
-                })
-                .clone(),
-                ffmpeg: LocatedTool {
-                    source: ToolSource::Environment,
-                    path: ffmpeg.clone(),
-                },
-                ffprobe: LocatedTool {
-                    source: ToolSource::Environment,
-                    path: ffprobe,
-                },
+    support::engine_config(
+        directory,
+        support::fixed_tools(
+            crfty_engine::tools::MediaTools {
+                ab_av1: ffmpeg.clone(),
+                ffmpeg,
+                ffprobe,
             },
-            revisions,
-            hardware_decoders: std::collections::BTreeSet::new(),
-        }),
-        execution: ExecutionSettings::production(profile, false),
-    }
+            ToolSource::Environment,
+            support::revisions("analysis-test"),
+        ),
+        ExecutionSettings::production(AnalysisProfile::production(), false),
+    )
 }

@@ -91,3 +91,19 @@ required-features = ["contract-test-fixture"]
 [[test]]
 name = "media_probe"
 required-features = ["contract-test-fixture"]
+
+[[test]]
+name = "ab_av1_process"
+required-features = ["contract-test-fixture"]
+
+[[test]]
+name = "process_supervisor"
+required-features = ["contract-test-fixture"]
+
+[[test]]
+name = "remux_process"
+required-features = ["contract-test-fixture"]
+
+[[test]]
+name = "tools_native"
+required-features = ["contract-test-fixture"]

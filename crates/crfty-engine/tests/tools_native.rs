@@ -8,20 +8,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod support;
+
 #[path = "support/native_media.rs"]
 mod native_media;
 
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use crfty_core::{
-    AnalysisIntent, AnalysisProfile, DecodeMode, DecodePreference, DurableDelta, EphemeralDelta,
-    ExecutionSettings, Operation, OutputTarget, OverwriteDecision, QualityTarget, QueueAddRequest,
-    SessionCommand, Settings, SettingsCommand, ToolAvailability, ToolLocationFailure,
-    ToolPathSettings, ToolRevisions, ToolSource, ToolVerification,
+    AnalysisIntent, AnalysisProfile, DecodeMode, DecodePreference, DurableDelta, ExecutionSettings,
+    Operation, OutputTarget, OverwriteDecision, QualityTarget, QueueAddRequest, SessionCommand,
+    Settings, SettingsCommand, ToolAvailability, ToolLocationFailure, ToolPathSettings,
+    ToolRevisions, ToolSource, ToolVerification,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
@@ -39,14 +41,12 @@ const EVENT_TIMEOUT: Duration = Duration::from_secs(600);
 #[test]
 #[ignore = "requires CRFTY_FFMPEG and CRFTY_FFPROBE with libsvtav1 and libvmaf"]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory() {
-    let source_ffmpeg = absolute_environment_path("CRFTY_FFMPEG");
-    let source_ffprobe = absolute_environment_path("CRFTY_FFPROBE");
-    let base = env::temp_dir().join(format!(
-        "crfty tools tëst … 動画 {}-{}",
-        std::process::id(),
-        unique_suffix()
-    ));
+fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
+-> support::TestResult {
+    let source_ffmpeg = support::absolute_environment_path("CRFTY_FFMPEG")?;
+    let source_ffprobe = support::absolute_environment_path("CRFTY_FFPROBE")?;
+    let fixture_dir = support::temp_dir("tools tëst … 動画")?;
+    let base = fixture_dir.path();
     let tools_dir = base.join("media tööls");
     fs::create_dir_all(&tools_dir).expect("create tools directory");
     let ffmpeg = copy_tool(&source_ffmpeg, &tools_dir);
@@ -62,11 +62,12 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     })
     .expect("start coordinator in unicode directory");
     let _snapshot = engine.events.recv().expect("startup snapshot");
-    let missing = wait_for_tools(
+    let missing = support::wait_for_tools(
         &engine.events,
+        EVENT_TIMEOUT,
         |tools| matches!(tools, ToolAvailability::Missing { .. }),
         "missing tools before configuration",
-    );
+    )?;
     assert!(matches!(
         missing,
         ToolAvailability::Missing { ref failures }
@@ -87,11 +88,12 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
         .commands
         .submit_settings(SettingsCommand::Set { settings })
         .expect("settings reply");
-    let located = wait_for_tools(
+    let located = support::wait_for_tools(
         &engine.events,
+        EVENT_TIMEOUT,
         |tools| matches!(tools, ToolAvailability::Located { .. }),
         "tools located from settings paths",
-    );
+    )?;
     let ToolAvailability::Located {
         tools,
         verification: ToolVerification::Pending,
@@ -134,8 +136,9 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
         .submit_session(SessionCommand::Start)
         .expect("start reply");
 
-    let verified = wait_for_tools(
+    let verified = support::wait_for_tools(
         &engine.events,
+        EVENT_TIMEOUT,
         |tools| {
             matches!(
                 tools,
@@ -146,7 +149,7 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
             )
         },
         "verified tools",
-    );
+    )?;
     let ToolAvailability::Located {
         verification: ToolVerification::Verified { revisions, .. },
         ..
@@ -156,8 +159,9 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     };
     assert_real_revisions(&revisions);
 
-    let prepared = drain_until(
+    let prepared = support::drain_until(
         &engine.events,
+        EVENT_TIMEOUT,
         |event| {
             matches!(
                 event,
@@ -165,7 +169,7 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
             )
         },
         "prepared claim",
-    );
+    )?;
     let Some(DriverEvent::Durable(DurableDelta::ItemPrepared { spec, .. })) = prepared.last()
     else {
         unreachable!();
@@ -174,8 +178,9 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     assert_eq!(spec.execution.profile.revisions.ffmpeg, revisions.ffmpeg);
     assert_eq!(spec.execution.profile.revisions.encoder, revisions.encoder);
 
-    let finished = drain_until(
+    let finished = support::drain_until(
         &engine.events,
+        EVENT_TIMEOUT,
         |event| {
             matches!(
                 event,
@@ -183,7 +188,7 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
             )
         },
         "finished item",
-    );
+    )?;
     let Some(DriverEvent::Durable(DurableDelta::ItemFinished { outcome, .. })) = finished.last()
     else {
         unreachable!();
@@ -201,7 +206,7 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
         "av1"
     );
     engine.shutdown().expect("coordinator shutdown");
-    fs::remove_dir_all(&base).expect("remove unicode contract directory");
+    Ok(())
 }
 
 /// The probe reports the running build, so the exact strings are unknown
@@ -250,66 +255,4 @@ fn copy_tool(source: &Path, tools_dir: &Path) -> PathBuf {
     let destination = tools_dir.join(file_name);
     fs::copy(source, &destination).expect("copy tool into unicode directory");
     destination
-}
-
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn absolute_environment_path(name: &str) -> PathBuf {
-    let path = PathBuf::from(env::var_os(name).expect("media tool environment variable"));
-    assert!(
-        path.is_absolute() && path.is_file(),
-        "invalid {name}: {}",
-        path.display()
-    );
-    path
-}
-
-fn drain_until(
-    events: &std::sync::mpsc::Receiver<DriverEvent>,
-    predicate: impl Fn(&DriverEvent) -> bool,
-    what: &str,
-) -> Vec<DriverEvent> {
-    let deadline = Instant::now() + EVENT_TIMEOUT;
-    let mut seen = Vec::new();
-    loop {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .unwrap_or_else(|| panic!("timed out waiting for {what}"));
-        let event = events
-            .recv_timeout(remaining)
-            .unwrap_or_else(|error| panic!("stream ended waiting for {what}: {error}"));
-        let matched = predicate(&event);
-        seen.push(event);
-        if matched {
-            return seen;
-        }
-    }
-}
-
-fn wait_for_tools(
-    events: &std::sync::mpsc::Receiver<DriverEvent>,
-    predicate: impl Fn(&ToolAvailability) -> bool,
-    what: &str,
-) -> ToolAvailability {
-    let seen = drain_until(
-        events,
-        |event| {
-            matches!(
-                event,
-                DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(tools)) if predicate(tools)
-            )
-        },
-        what,
-    );
-    match seen.into_iter().next_back() {
-        Some(DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(tools))) => tools,
-        other => panic!("drained past the matching tools event: {other:?}"),
-    }
-}
-
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn unique_suffix() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system time after epoch")
-        .as_nanos()
 }

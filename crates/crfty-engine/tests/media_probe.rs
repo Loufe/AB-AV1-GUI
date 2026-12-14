@@ -1,10 +1,11 @@
 //! Real-process contracts for supervised probes and local slot dispatch.
 #![forbid(unsafe_code)]
 
+pub mod support;
+
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
@@ -15,7 +16,7 @@ use crfty_core::{
     SessionState, SuccessReply, ToolRevisions, ToolSource, VideoCodec,
 };
 use crfty_engine::{
-    coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
+    coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
     driver::DriverEvent,
     job::CancellationSource,
     media::{MediaError, MediaInspector},
@@ -27,15 +28,15 @@ mod local_slots;
 const EVENT_TIMEOUT: Duration = Duration::from_secs(15);
 const SHORT_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const MINIMUM_OUTPUT_BYTES: u64 = 1024;
-/// Run coordinator fixtures serially so marker deadlines do not compete.
-static ENGINE_TEST_GATE: Mutex<()> = Mutex::new(());
 
 #[test]
 fn container_follows_the_probe_even_when_the_suffix_disagrees()
 -> Result<(), Box<dyn std::error::Error>> {
     use crfty_core::MediaContainer;
     let fixture = tempfile::tempdir()?;
-    let inspector = MediaInspector::new(copy_as_tool(fixture.path(), "ffprobe"));
+    let inspector = MediaInspector::new(
+        support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture"),
+    );
     for (name, expected) in [
         ("matroska-in-mp4.mp4", MediaContainer::Matroska),
         ("descriptor", MediaContainer::Matroska),
@@ -55,7 +56,9 @@ fn container_follows_the_probe_even_when_the_suffix_disagrees()
 #[test]
 fn a_size_change_during_probe_rejects_the_observation() -> std::io::Result<()> {
     let fixture = tempfile::tempdir()?;
-    let inspector = MediaInspector::new(copy_as_tool(fixture.path(), "ffprobe"));
+    let inspector = MediaInspector::new(
+        support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture"),
+    );
     let input = fixture.path().join("grow-during-probe.mkv");
     fs::write(&input, b"video")?;
     assert!(matches!(
@@ -70,7 +73,9 @@ fn a_size_change_during_probe_rejects_the_observation() -> std::io::Result<()> {
 fn a_new_hard_link_during_probe_preserves_the_observation() -> Result<(), Box<dyn std::error::Error>>
 {
     let fixture = tempfile::tempdir()?;
-    let inspector = MediaInspector::new(copy_as_tool(fixture.path(), "ffprobe"));
+    let inspector = MediaInspector::new(
+        support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture"),
+    );
     let input = fixture.path().join("link-during-probe.mkv");
     fs::write(&input, b"video")?;
     let observed = inspector.observe(&input, &CancellationSource::new().token())?;
@@ -85,7 +90,7 @@ fn a_new_hard_link_during_probe_preserves_the_observation() -> Result<(), Box<dy
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn hung_probe_ends_at_the_deadline_with_its_descendants_dead() {
     let fixture = tempfile::tempdir().expect("fixture directory");
-    let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let input = fixture.path().join("hang-claim.mkv");
     fs::write(&input, vec![1_u8; 8192]).expect("input fixture");
     let inspector = MediaInspector::new(ffprobe).with_probe_timeout(SHORT_PROBE_TIMEOUT);
@@ -109,7 +114,7 @@ fn hung_probe_ends_at_the_deadline_with_its_descendants_dead() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn cancellation_interrupts_a_hung_probe_before_its_deadline() {
     let fixture = tempfile::tempdir().expect("fixture directory");
-    let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let input = fixture.path().join("hang-claim.mkv");
     fs::write(&input, vec![1_u8; 8192]).expect("input fixture");
     let heartbeat = input.with_extension("heartbeat");
@@ -141,7 +146,7 @@ fn cancellation_interrupts_a_hung_probe_before_its_deadline() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn verification_returns_the_identity_or_a_typed_verdict() {
     let fixture = tempfile::tempdir().expect("fixture directory");
-    let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let inspector = MediaInspector::new(ffprobe);
     let cancellation = CancellationSource::new();
 
@@ -188,7 +193,7 @@ fn verification_returns_the_identity_or_a_typed_verdict() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn rejected_probe_carries_the_tool_diagnostic() {
     let fixture = tempfile::tempdir().expect("fixture directory");
-    let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let input = fixture.path().join("reject-secret.mkv");
     fs::write(&input, vec![1_u8; 8192]).expect("input fixture");
     let inspector = MediaInspector::new(ffprobe);
@@ -210,7 +215,7 @@ fn rejected_probe_carries_the_tool_diagnostic() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn force_stop_reaches_a_hung_claim_time_probe() {
-    let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir().expect("fixture directory");
     let media_root = fixture.path().join("media");
     fs::create_dir(&media_root).expect("media directory");
@@ -260,7 +265,7 @@ fn force_stop_reaches_a_hung_claim_time_probe() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn force_stop_reaches_a_hung_output_verification_probe() {
-    let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir().expect("fixture directory");
     let media_root = fixture.path().join("media");
     fs::create_dir(&media_root).expect("media directory");
@@ -345,8 +350,8 @@ fn add_one(input: &Path) -> Vec<QueueAddRequest> {
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
 fn start_engine(directory: &Path) -> EngineRuntime {
-    let ffprobe = copy_as_tool(directory, "ffprobe");
-    let ffmpeg = copy_as_tool(directory, "ffmpeg");
+    let ffprobe = support::install_contract_tool(directory, "ffprobe").expect("tool fixture");
+    let ffmpeg = support::install_contract_tool(directory, "ffmpeg").expect("tool fixture");
     let engine = EngineRuntime::start(config(directory, ffmpeg, ffprobe)).expect("engine");
     let DriverEvent::Snapshot(_) = engine.events.recv().expect("startup snapshot") else {
         panic!("expected the startup snapshot first");
@@ -419,69 +424,26 @@ fn assert_heartbeat_stopped(heartbeat: &Path) {
     assert_eq!(before, after, "the heartbeat descendant outlived its tool");
 }
 
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn copy_as_tool(directory: &Path, name: &str) -> PathBuf {
-    let extension = std::env::consts::EXE_EXTENSION;
-    let file_name = if extension.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{name}.{extension}")
-    };
-    let destination = directory.join(file_name);
-    let fixture = env!("CARGO_BIN_EXE_crfty-contract-fixture");
-    // A concurrent fork can inherit the writable copy descriptor until
-    // exec, causing ETXTBSY when another test starts the tool.
-    #[cfg(unix)]
-    if destination.is_symlink() {
-        assert_eq!(
-            fs::read_link(&destination).expect("fixture target"),
-            Path::new(fixture)
-        );
-    } else {
-        std::os::unix::fs::symlink(fixture, &destination).expect("link fake tool");
-    }
-    #[cfg(not(unix))]
-    fs::copy(fixture, &destination).expect("copy fake tool");
-    destination
-}
-
 fn config(directory: &Path, ffmpeg: PathBuf, ffprobe: PathBuf) -> EngineConfig {
-    let revisions = ToolRevisions {
-        ab_av1: "probe-test".to_owned(),
-        ffmpeg: "probe-test".to_owned(),
-        encoder: "probe-test".to_owned(),
-    };
-    let profile = AnalysisProfile::production();
-    EngineConfig {
-        data_dir: directory.to_path_buf(),
-        config_path: directory.join("config.json"),
-        tools: ToolsConfig::Fixed(FixedTools {
-            tools: crfty_core::LocatedTools {
-                ab_av1: (crfty_core::LocatedTool {
-                    path: ffmpeg.clone(),
-                    source: ToolSource::Environment,
-                })
-                .clone(),
-                ffmpeg: crfty_core::LocatedTool {
-                    path: ffmpeg.clone(),
-                    source: ToolSource::Environment,
-                },
-                ffprobe: crfty_core::LocatedTool {
-                    path: ffprobe,
-                    source: ToolSource::Environment,
-                },
+    support::engine_config(
+        directory,
+        support::fixed_tools(
+            crfty_engine::tools::MediaTools {
+                ab_av1: ffmpeg.clone(),
+                ffmpeg,
+                ffprobe,
             },
-            revisions,
-            hardware_decoders: std::collections::BTreeSet::new(),
-        }),
-        execution: ExecutionSettings::production(profile, false),
-    }
+            ToolSource::Environment,
+            support::revisions("probe-test"),
+        ),
+        ExecutionSettings::production(AnalysisProfile::production(), false),
+    )
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn finalization_cancellation_preserves_the_correct_files_across_restart() {
-    let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
+    let _gate = support::lock_engine();
     for (name, replace, should_abandon) in [
         ("hang-ready-already-av1.mp4", false, true),
         ("hang-promoted-already-av1.mp4", false, false),
@@ -493,8 +455,10 @@ fn finalization_cancellation_preserves_the_correct_files_across_restart() {
         let input = media.join(name);
         let original = vec![1_u8; 8192];
         fs::write(&input, &original).expect("input");
-        let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
-        let ffmpeg = copy_as_tool(fixture.path(), "ffmpeg");
+        let ffprobe =
+            support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
+        let ffmpeg =
+            support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
         let configuration = config(fixture.path(), ffmpeg, ffprobe);
         let engine = EngineRuntime::start(configuration.clone()).expect("engine");
         let DriverEvent::Snapshot(mut snapshot) = engine.events.recv().expect("snapshot") else {
@@ -588,7 +552,7 @@ fn finalization_cancellation_preserves_the_correct_files_across_restart() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn output_verification_deadline_settles_descendants_and_returns_a_typed_timeout() {
     let fixture = tempfile::tempdir().expect("fixture directory");
-    let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
+    let ffprobe = support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
     let staging = fixture.path().join("hang-claim-output.mkv");
     fs::write(&staging, vec![1_u8; 8192]).expect("staging");
     let inspector = MediaInspector::new(ffprobe).with_probe_timeout(SHORT_PROBE_TIMEOUT);
@@ -613,7 +577,7 @@ fn output_verification_deadline_settles_descendants_and_returns_a_typed_timeout(
     reason = "real-process fixture setup and assertions"
 )]
 fn shutdown_releases_reservations_and_records_prepared_work_as_stopped() {
-    let _gate = ENGINE_TEST_GATE.lock().expect("engine test gate");
+    let _gate = support::lock_engine();
     for (name, prepared) in [
         ("hang-claim.mkv", false),
         ("hang-verify-already-av1.mp4", true),
@@ -623,8 +587,10 @@ fn shutdown_releases_reservations_and_records_prepared_work_as_stopped() {
         fs::create_dir(&media_root).expect("media directory");
         let input = media_root.join(name);
         fs::write(&input, vec![1_u8; 8192]).expect("input fixture");
-        let ffprobe = copy_as_tool(fixture.path(), "ffprobe");
-        let ffmpeg = copy_as_tool(fixture.path(), "ffmpeg");
+        let ffprobe =
+            support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
+        let ffmpeg =
+            support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
         let configuration = config(fixture.path(), ffmpeg, ffprobe);
         let engine = EngineRuntime::start(configuration.clone()).expect("engine");
         let _snapshot = engine.events.recv().expect("snapshot");
