@@ -126,11 +126,15 @@ mod tests {
     };
 
     fn converted(before: Option<u64>, after: Option<u64>) -> Observation {
-        Observation::Translated(TranslatedObservation {
+        Observation::Translated(Box::new(TranslatedObservation {
+            first_seen: None,
+            search_duration: None,
             origin: ImportOrigin::V2History,
             record_key: RecordKey::new("0123456789abcdef".to_owned())
                 .unwrap_or_else(|error| panic!("test key: {error}")),
             source: TranslatedSource {
+                audio: None,
+                bitrate_bps: None,
                 codec: None,
                 width: None,
                 height: None,
@@ -147,7 +151,7 @@ mod tests {
                 encode_duration: None,
             },
             updated_at: None,
-        })
+        }))
     }
 
     #[test]

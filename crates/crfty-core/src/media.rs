@@ -54,13 +54,51 @@ pub enum AudioCodec {
     Other(String),
 }
 
-/// One audio stream of the inspected file. Its only consumer today is the
-/// History projection; policy and remux read no audio facts, so this stays a
-/// summary rather than a full stream description.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Only technical identifiers can cross the pathless History boundary.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AudioStreamMeta {
-    pub codec: AudioCodec,
-    pub channels: u16,
+    pub codec: Option<AudioCodec>,
+    pub channels: Option<u16>,
+    pub sample_rate_hz: Option<u32>,
+    pub bitrate_bps: Option<u64>,
+    pub language: Option<String>,
+}
+
+impl AudioStreamMeta {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(AudioCodec::Other(name)) = &self.codec
+            && !valid_codec_name(name)
+        {
+            return Err("invalid audio codec identifier");
+        }
+        if self
+            .language
+            .as_ref()
+            .is_some_and(|code| !Self::valid_language(code))
+        {
+            return Err("invalid audio language code");
+        }
+        if self.channels == Some(0) || self.sample_rate_hz == Some(0) || self.bitrate_bps == Some(0)
+        {
+            return Err("audio measurements must be positive");
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn valid_language(code: &str) -> bool {
+        matches!(code.len(), 2 | 3)
+            && code.bytes().all(|byte| byte.is_ascii_lowercase())
+            && code != "und"
+    }
+}
+
+pub(crate) fn valid_codec_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +119,7 @@ pub struct VideoMeta {
 
 impl VideoMeta {
     pub(crate) fn validate_complete(&self) -> Result<(), &'static str> {
+        self.audio.iter().try_for_each(AudioStreamMeta::validate)?;
         validate_media_dimensions(self.width, self.height, self.duration_ms)
     }
 
@@ -102,6 +141,7 @@ impl VideoMeta {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaObservation {
+    pub observed_at: UnixMillis,
     pub path_hash: PathHash,
     pub binding: PathBinding,
     pub changed_ns: Option<crate::FileTimeNs>,
@@ -182,6 +222,7 @@ pub enum VerdictKind {
         output_size: Option<u64>,
     },
     NotWorthwhile {
+        best_prediction: Option<crate::SearchMeasurement>,
         metric: QualityMetric,
         requested: QualityTarget,
         floor: QualityTarget,
@@ -196,6 +237,8 @@ pub(crate) type AnalysisIndexEntries =
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileRecord {
+    pub first_observed: UnixMillis,
+    pub last_updated: UnixMillis,
     pub metadata: VideoMeta,
     #[serde(with = "analysis_index")]
     pub analyses: BTreeMap<AnalysisProfile, BTreeMap<QualityTarget, AnalysisResult>>,
@@ -227,8 +270,10 @@ mod analysis_index {
 
 impl FileRecord {
     #[must_use]
-    pub fn new(metadata: VideoMeta) -> Self {
+    pub fn new(metadata: VideoMeta, at: UnixMillis) -> Self {
         Self {
+            first_observed: at,
+            last_updated: at,
             metadata,
             analyses: BTreeMap::new(),
             verdict: None,

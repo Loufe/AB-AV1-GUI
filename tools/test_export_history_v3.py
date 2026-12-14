@@ -208,7 +208,7 @@ def test_cli_prints_counts_and_leaves_existing_output_after_invalid_input(tmp_pa
     assert "open History and choose Import V2 History" in accepted.stdout
     assert "/synthetic/movie.mkv" not in accepted.stdout
     previous = output.read_bytes()
-    assert json.loads(previous)["import_version"] == 1
+    assert json.loads(previous)["import_version"] == 2
 
     source.write_text(
         json.dumps({"schema_version": 2, "records": [make_record(path_hash="/synthetic/invalid.mkv")]}),
@@ -239,3 +239,35 @@ def test_cli_refuses_to_overwrite_the_source_or_a_hard_link_to_it(tmp_path):
         assert "Choose a different output file to preserve the V2 history." in rejected.stderr
         assert source.read_text(encoding="utf-8") == original
         assert output.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("status", ["analyzed", "not_worthwhile", "converted"])
+def test_enriched_facts_are_sparse_ordered_and_independent_of_path_and_update(status):
+    record = export_one(
+        status=status,
+        original_path=None,
+        first_seen="1970-01-02T00:00:00+00:00",
+        crf_search_time_sec=10.125,
+        bitrate_kbps=512.75,
+        audio_streams=[
+            {"codec": "AAC", "channels": 2, "sample_rate": 48000, "language": "ENG",
+             "bitrate_kbps": 128.5, "title": "private"},
+            {"codec": "synthetic/file", "language": "private", "bitrate_kbps": -1},
+        ],
+    )
+    assert record["first_seen_ms"] == 86400000
+    assert "updated_at_ms" not in record
+    assert record["search_time_ms"] == 10125
+    assert record["bitrate_bps"] == 512750
+    assert record["audio"] == [
+        {"codec": "aac", "channels": 2, "sample_rate_hz": 48000, "language": "eng", "bitrate_bps": 128500},
+        {},
+    ]
+
+
+def test_rescanned_output_cannot_supply_source_streams_or_bitrate():
+    record = export_one(status="converted", video_codec="av1", audio_streams=[{"codec": "aac"}],
+                        bitrate_kbps=345, crf_search_time_sec=12)
+    assert "audio" not in record and "bitrate_bps" not in record
+    assert record["search_time_ms"] == 12000
+    assert "audio" not in export_one(audio_streams=[])

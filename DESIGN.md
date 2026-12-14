@@ -37,7 +37,7 @@ Make the next action, its scope and its consequences clear. Keep frequent tasks 
 - **Queue** shows progress for each active job and moves selected pending items as one ordered block. Keep cleanup in the ellipsis menu and confirm force stop separately. See [queue behaviour](docs/QUEUE.md).
 - **Settings** groups related fields in a common label column. Save the validated draft together. Media tool paths apply when editing finishes and trigger a recheck.
 - **Statistics** groups net savings, file counts and timing for one history source and its date span. Separate file totals from run outcomes. Distinguish overall savings by bytes from the mean per-file reduction. Show coverage when sizes are missing.
-- Use decimal GB and GB/h. Imported timing covers encoding only. Native processing includes recorded quality searches.
+- Use decimal GB and GB/h. Processing time includes recorded quality searches and encoding in each cohort.
 - Align adjacent panels and keep chart values available as text. Show codec counts and shares, including unknowns. Use activity and success colours for the reduction histogram and flag larger outputs separately.
 
 ## Verification

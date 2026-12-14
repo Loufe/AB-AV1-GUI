@@ -247,6 +247,7 @@ pub(super) fn process_job(
         require_accepted(
             "record analysis",
             commands.submit(Command::Worker(WorkerCommand::RecordAnalysis {
+                at: crate::clock::now_millis(),
                 item_id: job.spec.item_id,
                 claim_id: job.spec.claim_id,
                 run_id: job.spec.run_id,

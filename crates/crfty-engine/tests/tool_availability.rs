@@ -324,6 +324,7 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
             at: UnixMillis(1_000),
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crfty_core::UnixMillis(20),
             assessment: crfty_core::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),

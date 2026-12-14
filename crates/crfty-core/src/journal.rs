@@ -7,7 +7,7 @@ use crate::{
     output::validate_output_delta, state::runtime_pair_matches,
 };
 
-pub const JOURNAL_SCHEMA_VERSION: u32 = 29;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 30;
 
 /// Compaction fires at an idle writer barrier when the journal is both large
 /// in absolute terms and dominated by dead upserts. The floor keeps
@@ -654,6 +654,7 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             crate::reducer::validate_started(state, *item_id, *claim_id, *run_id)?;
         }
         DurableDelta::AnalysisRecorded {
+            at: _,
             run_id,
             result,
             assessment,

@@ -315,7 +315,7 @@ mod tests {
     ) {
         let content_key = ContentKey(format!("content-{run:04}"));
         let frozen_source = crate::SourceFacts::from_media(content_key.clone(), &source);
-        let mut record = FileRecord::new(source);
+        let mut record = FileRecord::new(source, crate::UnixMillis(10));
         record.verdict = Some(Verdict {
             kind: VerdictKind::Converted {
                 output_content_key: ContentKey(format!("out-{run:04}")),
@@ -346,9 +346,10 @@ mod tests {
     fn add_analyzed(state: &mut DurableState, run: u64, source: VideoMeta, analyzing_ms: u64) {
         let content_key = ContentKey(format!("content-{run:04}"));
         let frozen_source = crate::SourceFacts::from_media(content_key.clone(), &source);
-        state
-            .records
-            .insert(content_key.clone(), FileRecord::new(source));
+        state.records.insert(
+            content_key.clone(),
+            FileRecord::new(source, crate::UnixMillis(10)),
+        );
         let mut analyzed = run_shell(run, &content_key, Operation::Analyze);
         analyzed.spec.source = Some(crate::test_support::prepared_source(frozen_source));
         analyzed.analysis = Some(analysis_with_prediction(60_000));
@@ -365,9 +366,10 @@ mod tests {
     ) {
         let content_key = ContentKey(format!("content-{run:04}"));
         let frozen_source = crate::SourceFacts::from_media(content_key.clone(), &source);
-        let mut record = FileRecord::new(source);
+        let mut record = FileRecord::new(source, crate::UnixMillis(10));
         record.verdict = Some(Verdict {
             kind: VerdictKind::NotWorthwhile {
+                best_prediction: None,
                 metric: crate::QualityMetric::Vmaf,
                 requested: QualityTarget(95),
                 floor: QualityTarget(90),

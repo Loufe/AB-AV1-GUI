@@ -148,6 +148,7 @@ fn record_search(
     assert_live_and_replay_agree(
         state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             item_id: ITEM,
             claim_id: CLAIM,
             run_id: RUN,
@@ -155,6 +156,7 @@ fn record_search(
             assessment,
         }),
         DurableDelta::AnalysisRecorded {
+            at: crate::UnixMillis(20),
             run_id: RUN,
             result,
             assessment,

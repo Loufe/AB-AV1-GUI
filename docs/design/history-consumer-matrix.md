@@ -1,6 +1,6 @@
 # History consumer matrix
 
-Status: working design note; the proposals below are recorded as decided in `docs/PLAN.md` (the metric tag as ADR-022), and parity rows await distillation into `docs/HISTORY.md`
+The [History contract](../HISTORY.md) defines the stored evidence and aggregate rules.
 
 ## Purpose and boundary
 
@@ -18,7 +18,7 @@ It selects no storage engine, designs no estimator (`docs/design/estimation.md`)
 
 Every V2 statistic survives as a V3 consumer, with richer evidence where collection allows (decided). The floor also names required evidence beyond survival: per-run CRF-search time, distinct first-seen and last-updated timestamps, the not-worthwhile reason, preset, bitrate, and per-stream audio evidence including bitrate (decided; the audio requirement realizes verdict E5).
 
-Three floor items already stand (read from source): search time persists as the analyzing span in each run's `phase_spans`, preset is part of the `AnalysisProfile` keying every recorded analysis, and the not-worthwhile reason survives as the typed verdict below. The remaining items are the gaps in their own section.
+A native analysis records its profile including preset. The analyzing phase supplies search time. The content record carries timestamps and its standing verdict.
 
 ## Availability stages
 
@@ -64,13 +64,13 @@ The V3 History view shows one row per observation and includes encode time and f
 | Date | native finish instant or translated update instant | Terminal or import | Date column |
 | Status | observation outcome | Terminal or import | Status column |
 | Resolution, Codec, Duration | prepared source facts or translated source metadata | Terminal or import | Codec column and details |
-| Audio, Bitrate | per-stream audio metadata, duration, and size | Scan | `VideoMeta` in operational state |
+| Audio, Bitrate | per-stream audio metadata, duration, and size | Scan | Prepared source and imported source facts |
 | Input, Output, Reduction | observed sizes with measured sizes preferred for display, and both sizes required for a reduction | Terminal or import | Input and Output columns, Change order in the History reader |
 | VMAF, CRF | native search evidence or translated quality values in their recorded metric | Terminal or import | Details |
 
 Failed, stopped, and incomplete rows are hidden by default. Their counts appear in the operational run summary independently of Statistics file aggregates.
 
-With per-stream audio bitrates available, the video-stream rate is the remainder of container bytes over duration. This is the E5 size basis (derived).
+Audio bitrate alone cannot establish [video-stream bytes](../ESTIMATION.md). Other streams and container overhead must also be accounted for.
 
 ## Rows retained for estimation
 
@@ -79,7 +79,7 @@ Estimation consumers and prediction goals are owned by `docs/design/estimation.m
 | Consumer | Required evidence | Stage |
 | --- | --- | --- |
 | Time cohorts | matched phase duration and prepared source codec, dimensions, and duration from a native rate sample. Deliberately throttled samples stay out of unthrottled cohorts | Terminal |
-| E5 size basis | settled sizes; per-stream audio bitrate and duration | Terminal, Scan |
+| E5 size basis | verified video-stream bytes and carried bytes | Terminal, Scan |
 | Evaluation backtest | retained prediction and measurement pairs, never reconciled | Search, Terminal |
 | E4 cold-start prior | translated observations' imported facts, tagged VMAF, in the toolchain-unversioned class | Import |
 
@@ -89,12 +89,6 @@ The V2 completion summary dialog reads a per-run in-memory session accumulator, 
 
 The V2 queue operation column and skip breakdown read current freshness-checked evidence in V3, never History rows (`docs/HISTORY.md`).
 
-## Fields the durable model does not yet hold
-
-**Per-stream audio bitrate (decided).** `AudioStreamMeta` holds codec and channels today (read from source). The floor and E5 require bitrate per stream. It arrives by extending the field list of the single ffprobe call Basic Scan already makes, adding no process and no file read, and stays absent where the container omits it. The scan's `-show_entries` allowlist excludes bitrate today, so the fetch list grows while the invocation count does not (read from source).
-
-**First-observed and last-updated (decided).** No durable type carries either; `Verdict.decided_at` and run timestamps exist (read from source). The content record gains a first-observed stamp folded once at its first `MediaObserved` and never overwritten, and a last-updated stamp refreshed by any fold that changes the record. The stamps must live on the record: compaction folds the journal into one snapshot line, so replay-derived stamps do not survive it (read from source). V2's writers disagreed with each other here, so there is no intentional V2 semantic to preserve (read from source).
-
 ## Metric-tagged quality evidence
 
 **Read from source.** `QualityTarget` and `QualityScore` are bare values in the metric their record names once: the analysis profile, a verdict, or a native observation. V2-origin evidence is VMAF by origin. Targets retain whole-point values and VMAF scores retain hundredths; Statistics returns normalized spreads per metric. The pinned interface exposes a `min_xpsnr` argument the adapter sets to none, telemetry classifies XPSNR sample work, and a search runs under exactly one quality flag.
@@ -103,9 +97,7 @@ The V2 queue operation column and skip breakdown read current freshness-checked 
 
 ## The not-worthwhile row
 
-**Read from source.** V2 persisted a free-text `skip_reason`; the typed verdict carrying the requested target and fallback floor supersedes it. The user-facing explanation composes from the highest-saving attempt's measurement and reads the live run today.
-
-**Decided.** The verdict embeds that highest-saving measurement, metric-tagged, so any future run pruning keeps its explanation. The embedded value is a prediction and stays typed as one, per the prediction and measurement rule in `docs/HISTORY.md`.
+The standing verdict keeps the smallest predicted size measurement available from the fallback attempts. The History inspector explains the rejected search using the same selection rule on the full attempt list.
 
 ## Field dispositions
 
@@ -125,15 +117,4 @@ A field is a free option when the stage's existing probe invocation can return i
 
 ## Enriched import
 
-Import v1 carries the V2 record key, status, sizes, codec, dimensions, duration, encode time, CRF, VMAF, targets, and the record's last update (read from source). V2 records hold more than the importer keeps (read from source on `main`).
-
-The enriched scope is the delta between the floor above and import v1 (derived, decided). It adds per-run CRF-search time, first-seen, per-stream audio evidence including bitrate, and the recorded video bitrate, an observation the view derivation cannot reconstruct where audio evidence is missing. Imported quality takes its VMAF units from the import origin. Preset is deliberately not carried: E4 records that the effective preset cannot be established after the fact, which is why imported evidence sits in a toolchain-unversioned class.
-
-## Open decisions
-
-- Which folds refresh the last-updated stamp.
-- How statistics spreads render when a second metric first appears.
-
-## Distillation
-
-Parity rows recording settled behaviour move into `docs/HISTORY.md`, frozen proposals land in `docs/PLAN.md` with an ADR for the metric-tagged schema, and this note is deleted when the freeze lands.
+The [exchange](../HISTORY_IMPORT.md) preserves the recorded V2 source fields. The V2 reader takes `bitrate_kbps` from the container format. This rate describes the whole file. It cannot substitute for video-stream bitrate. Quality is VMAF by origin under ADR-022. Tool revisions and effective preset remain unknown.

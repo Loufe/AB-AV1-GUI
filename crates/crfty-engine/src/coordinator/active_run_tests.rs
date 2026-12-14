@@ -108,6 +108,7 @@ fn start_run(commands: &CommandSender, slot: ExecutionSlotId) -> TestResult<JobS
     };
     let id = job.item_id.0;
     let observation = MediaObservation {
+        observed_at: crfty_core::UnixMillis(10),
         changed_ns: None,
         path_hash: PathHash(format!("path-{id}")),
         binding: PathBinding {

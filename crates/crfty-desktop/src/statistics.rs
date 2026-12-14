@@ -174,7 +174,7 @@ fn show_results(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool, bot
         data.imported_analyzed > 0 || data.remuxed_files > 0 || data.not_worthwhile_files > 0;
     let recorded = !imported && data.runs != crfty_core::RunTotals::default();
     if data.converted_files > 0 {
-        summary(ui, data, imported);
+        summary(ui, data);
         let footer = (u8::from(other_files) + u8::from(recorded)) as f32
             * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y);
         let layout = Dashboard::fit(
@@ -433,7 +433,7 @@ fn overall_reduction(input: u64, saved: i64) -> Option<f64> {
     (input > 0).then(|| 100. * saved as f64 / input as f64)
 }
 
-fn summary(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool) {
+fn summary(ui: &mut egui::Ui, data: &StatisticsPayload) {
     let p = palette(ui);
     let color = match data.total_reduction_bytes.cmp(&0) {
         std::cmp::Ordering::Less => p.warning,
@@ -485,14 +485,10 @@ fn summary(ui: &mut egui::Ui, data: &StatisticsPayload, imported: bool) {
                 .map_or_else(|| MISSING.to_owned(), |rate| format!("{rate:.2} GB/h"));
             metric(
                 time,
-                if imported { "Encoding time" } else { "Processing time" },
+                "Processing time",
                 egui::RichText::new(elapsed),
                 format!("Throughput  {rate}"),
-                if imported {
-                    "Input GB per encoding hour. Imported records omit quality search time."
-                } else {
-                    "Input GB per processing hour. Processing includes recorded quality searches and encoding."
-                },
+                "Input GB per processing hour. Processing includes recorded quality searches and encoding.",
             );
         });
     });
@@ -742,7 +738,10 @@ mod tests {
         };
         let mut totals = ImportedStatistics::new(0);
         totals.add(&ImportedFact {
-            source: TranslatedSource {
+            search_duration: None,
+            source: &TranslatedSource {
+                audio: None,
+                bitrate_bps: None,
                 codec: None,
                 width: None,
                 height: None,
@@ -827,7 +826,7 @@ mod tests {
         harness.get_by_label("Imported V2 History").click();
         harness.run_steps(3);
         harness.get_by_label("Imported V2 History");
-        harness.get_by_label("Encoding time");
+        harness.get_by_label("Processing time");
         harness.get_by_label("Sizes recorded for 0 of 1");
         assert!(harness.query_by_label("Other files").is_none());
         assert!(harness.query_by_label("Recorded runs").is_none());

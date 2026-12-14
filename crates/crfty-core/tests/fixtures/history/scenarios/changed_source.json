@@ -8,6 +8,7 @@
           "operation": "Convert",
           "throttled": false,
           "source": {
+            "audio": [],
             "content_key": "blake2b:dddd000000000001",
             "codec": "H264",
             "width": 1920,
@@ -85,6 +86,7 @@
           "operation": "Convert",
           "throttled": false,
           "source": {
+            "audio": [],
             "content_key": "blake2b:dddd000000000002",
             "codec": "H264",
             "width": 1920,

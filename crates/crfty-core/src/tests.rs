@@ -859,6 +859,7 @@ fn abandoned_and_conflicted_transactions_settle_without_an_artifact() {
 
 fn media_observation(content: &str) -> MediaObservation {
     MediaObservation {
+        observed_at: crate::UnixMillis(10),
         changed_ns: None,
         path_hash: PathHash(format!("path-{content}")),
         binding: PathBinding {
@@ -877,8 +878,9 @@ fn media_observation(content: &str) -> MediaObservation {
             duration_ms: 60_000,
             size_bytes: 10_000,
             audio: vec![crate::AudioStreamMeta {
-                codec: crate::AudioCodec::Aac,
-                channels: 2,
+                codec: Some(crate::AudioCodec::Aac),
+                channels: Some(2),
+                ..Default::default()
             }],
             subtitle_count: 0,
         },
@@ -1101,6 +1103,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
     output_metadata.codec = VideoCodec::Av1;
     output_metadata.size_bytes = output.destructive.size;
     let observed_output = MediaObservation {
+        observed_at: crate::UnixMillis(10),
         changed_ns: None,
         path_hash: PathHash("replace-path".to_owned()),
         binding: PathBinding {
@@ -1481,6 +1484,7 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
     let recorded = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -1854,6 +1858,7 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
     let recorded = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -2102,7 +2107,7 @@ fn policy_uses_post_rotation_pixel_floor_and_typed_av1_decisions() {
         evaluate_eligibility(&metadata, Operation::Convert),
         Eligibility::Remux
     );
-    let record = FileRecord::new(metadata.clone());
+    let record = FileRecord::new(metadata.clone(), crate::UnixMillis(10));
     assert_eq!(
         select_job_action(
             Some(&metadata),
@@ -2129,7 +2134,10 @@ fn policy_uses_post_rotation_pixel_floor_and_typed_av1_decisions() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn analysis_selection_prefers_exact_then_lowest_qualifying_target() {
     let settings = execution();
-    let mut record = FileRecord::new(media_observation("selection").metadata);
+    let mut record = FileRecord::new(
+        media_observation("selection").metadata,
+        crate::UnixMillis(10),
+    );
     let mut fallback = analysis();
     fallback.successful_target = QualityTarget(93);
     fallback.requested_target = QualityTarget(95);
@@ -2160,7 +2168,10 @@ fn analysis_selection_prefers_exact_then_lowest_qualifying_target() {
 #[test]
 fn analysis_selection_chooses_the_highest_reusable_fallback() {
     let settings = execution();
-    let mut record = FileRecord::new(media_observation("fallback selection").metadata);
+    let mut record = FileRecord::new(
+        media_observation("fallback selection").metadata,
+        crate::UnixMillis(10),
+    );
     let mut fallback = analysis();
     fallback.successful_target = QualityTarget(92);
     record.record_analysis(fallback.clone());
@@ -2182,7 +2193,10 @@ fn analysis_selection_chooses_the_highest_reusable_fallback() {
 #[test]
 fn analysis_metric_is_profile_identity_and_unknown_metrics_are_rejected()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut record = FileRecord::new(media_observation("metric-selection").metadata);
+    let mut record = FileRecord::new(
+        media_observation("metric-selection").metadata,
+        crate::UnixMillis(10),
+    );
     record.record_analysis(analysis());
     let wire = serde_json::to_value(&record)?;
     assert_eq!(
@@ -2267,6 +2281,7 @@ fn media_record_and_analysis_checkpoint_replay_as_one_state() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -2493,6 +2508,7 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
     let _analysis = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -3196,6 +3212,7 @@ fn assert_analysis_at_live_and_replay_boundaries(
     assert_live_and_replay_agree(
         state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id,
             claim_id,
@@ -3203,6 +3220,7 @@ fn assert_analysis_at_live_and_replay_boundaries(
             result: result.clone(),
         }),
         DurableDelta::AnalysisRecorded {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             run_id,
             result,
@@ -3288,6 +3306,7 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
         let _mismatched = apply_rejected(
             &mut state,
             Command::Worker(WorkerCommand::RecordAnalysis {
+                at: crate::UnixMillis(20),
                 assessment: crate::SourceAssessment::Matched,
                 item_id: QueueItemId(item),
                 claim_id: ClaimId(claim),
@@ -3303,6 +3322,7 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
     assert_live_and_replay_agree(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -3310,6 +3330,7 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
             result: result.clone(),
         }),
         DurableDelta::AnalysisRecorded {
+            at: crate::UnixMillis(20),
             assessment,
             run_id: RunId(2),
             result,
@@ -4128,6 +4149,7 @@ fn active_state() -> AppState {
     let _analysis = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -4325,6 +4347,7 @@ fn decisive_outcomes_upsert_the_record_verdict() {
         record_verdict(&skipped),
         Some(crate::Verdict {
             kind: crate::VerdictKind::NotWorthwhile {
+                best_prediction: None,
                 metric: QualityMetric::Vmaf,
                 requested: execution().requested_target,
                 floor: execution().fallback_floor,
@@ -4514,6 +4537,7 @@ fn verdict_freshness_is_a_full_identity_match_against_the_settled_output() {
     // Not-worthwhile is content-keyed; path state is irrelevant.
     let not_worthwhile = crate::Verdict {
         kind: crate::VerdictKind::NotWorthwhile {
+            best_prediction: None,
             metric: QualityMetric::Vmaf,
             requested: QualityTarget(95),
             floor: QualityTarget(90),
@@ -4578,6 +4602,7 @@ fn not_worthwhile_verdict(source_run: RunId) -> crate::Verdict {
     let execution = execution();
     crate::Verdict {
         kind: crate::VerdictKind::NotWorthwhile {
+            best_prediction: None,
             metric: QualityMetric::Vmaf,
             requested: execution.requested_target,
             floor: execution.fallback_floor,
@@ -4870,7 +4895,7 @@ fn enqueue_filters_ineligible_cached_metadata_only_when_fresh() {
 #[test]
 fn claim_short_circuits_content_with_a_decisive_verdict() {
     let metadata = media_observation("claim-content").metadata;
-    let mut record = FileRecord::new(metadata.clone());
+    let mut record = FileRecord::new(metadata.clone(), crate::UnixMillis(10));
     record.verdict = Some(converted_verdict(RunId(4)));
 
     assert_eq!(
@@ -4966,7 +4991,7 @@ fn claim_short_circuits_content_with_a_decisive_verdict() {
 #[test]
 fn claim_not_worthwhile_skip_respects_the_fallback_floor() {
     let metadata = media_observation("claim-floor").metadata;
-    let mut record = FileRecord::new(metadata.clone());
+    let mut record = FileRecord::new(metadata.clone(), crate::UnixMillis(10));
     record.verdict = Some(not_worthwhile_verdict(RunId(4)));
     let execution = execution();
     assert_eq!(
@@ -6030,7 +6055,10 @@ fn replay_rejects_retries_of_pending_and_edits_of_finished_items() {
 
 #[test]
 fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
-    let mut record = FileRecord::new(media_observation("refresh-content").metadata);
+    let mut record = FileRecord::new(
+        media_observation("refresh-content").metadata,
+        crate::UnixMillis(10),
+    );
     record.record_analysis(analysis());
     assert!(matches!(
         select_job_action(
@@ -6092,6 +6120,7 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -6222,6 +6251,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
     let _rejected = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -6237,6 +6267,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -6270,6 +6301,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
     let _rejected = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(4),
             claim_id: ClaimId(4),
@@ -6287,6 +6319,7 @@ fn worker_rejections_preserve_the_reason() {
     let _claimed = reserve_and_prepare(&mut state);
     let record = |run_id| {
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -6326,7 +6359,10 @@ fn analyses_recorded_under_hardware_decode_are_not_reused_elsewhere() {
     hardware.profile.decode_mode = DecodeMode::Hardware(crate::HardwareDecoder::H264Cuvid);
     let mut result = analysis();
     result.profile = hardware.profile.clone();
-    let mut record = FileRecord::new(media_observation("pin-content").metadata);
+    let mut record = FileRecord::new(
+        media_observation("pin-content").metadata,
+        crate::UnixMillis(10),
+    );
     record.record_analysis(result.clone());
     assert_eq!(crate::policy::select_analysis(&record, &execution()), None);
     let mut qsv = hardware.clone();
@@ -6367,6 +6403,7 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
             at: UnixMillis(1_000),
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -6513,20 +6550,24 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn file_record_round_trips_through_json() {
-    let mut record = FileRecord::new(VideoMeta {
-        codec: VideoCodec::H264,
-        container: MediaContainer::Matroska,
-        width: 1_280,
-        height: 720,
-        rotation_degrees: 0,
-        duration_ms: 60_000,
-        size_bytes: 10_000,
-        audio: vec![crate::AudioStreamMeta {
-            codec: crate::AudioCodec::Eac3,
-            channels: 6,
-        }],
-        subtitle_count: 2,
-    });
+    let mut record = FileRecord::new(
+        VideoMeta {
+            codec: VideoCodec::H264,
+            container: MediaContainer::Matroska,
+            width: 1_280,
+            height: 720,
+            rotation_degrees: 0,
+            duration_ms: 60_000,
+            size_bytes: 10_000,
+            audio: vec![crate::AudioStreamMeta {
+                codec: Some(crate::AudioCodec::Eac3),
+                channels: Some(6),
+                ..Default::default()
+            }],
+            subtitle_count: 2,
+        },
+        crate::UnixMillis(10),
+    );
     record.record_analysis(analysis());
     record.verdict = Some(crate::Verdict {
         kind: crate::VerdictKind::Remuxed {
@@ -6612,6 +6653,7 @@ fn finished_verdict_absorbs_the_measured_summary() {
     crate::fold(
         &mut state,
         &DurableDelta::AnalysisRecorded {
+            at: crate::UnixMillis(20),
             assessment: crate::SourceAssessment::Matched,
             run_id: RunId(3),
             result: Box::new(analysis()),
@@ -6713,6 +6755,7 @@ fn finished_verdict_absorbs_the_measured_summary() {
 fn not_worthwhile_verdict_applies_by_content_without_output() {
     let verdict = crate::Verdict {
         kind: crate::VerdictKind::NotWorthwhile {
+            best_prediction: None,
             metric: QualityMetric::Vmaf,
             requested: QualityTarget(95),
             floor: QualityTarget(90),
@@ -6820,6 +6863,11 @@ fn not_worthwhile_terminal_validates_attempt_consistency() {
         ],
     };
     assert!(validate_terminal_evidence(run, None, &coherent).is_ok());
+    let mut decided = run.clone();
+    decided.finished_at = Some(UnixMillis(30));
+    decided.outcome = Some(coherent);
+    assert!(matches!(decided.verdict().map(|verdict|verdict.kind),
+       Some(crate::VerdictKind::NotWorthwhile{best_prediction:Some(prediction),..}) if prediction==analysis().measurement));
 
     // An attempt above the requested target cannot belong to this job.
     let above_requested = ItemOutcome::NotWorthwhile {

@@ -357,6 +357,17 @@ pub struct SearchMeasurement {
     pub from_cache: bool,
 }
 
+impl AnalysisAttempt {
+    /// The smallest predicted output for the same input saves the most bytes.
+    #[must_use]
+    pub fn best_prediction(attempts: &[Self]) -> Option<SearchMeasurement> {
+        attempts
+            .iter()
+            .filter_map(|attempt| attempt.last_measurement)
+            .min_by_key(|measurement| measurement.predicted_size)
+    }
+}
+
 impl SearchMeasurement {
     #[must_use]
     pub fn foreground_duration_ms(&self) -> Option<u64> {

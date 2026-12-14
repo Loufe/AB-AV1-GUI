@@ -8,6 +8,7 @@
           "operation": "Convert",
           "throttled": false,
           "source": {
+            "audio": [],
             "content_key": "blake2b:3333000000000001",
             "codec": "H264",
             "width": 1920,
@@ -82,6 +83,7 @@
           "operation": "Convert",
           "throttled": false,
           "source": {
+            "audio": [],
             "content_key": "blake2b:3333000000000002",
             "codec": "H264",
             "width": 1920,
@@ -156,6 +158,7 @@
           "operation": "Convert",
           "throttled": false,
           "source": {
+            "audio": [],
             "content_key": "blake2b:3333000000000003",
             "codec": "H264",
             "width": 1920,
@@ -265,6 +268,7 @@
           "operation": "Convert",
           "throttled": false,
           "source": {
+            "audio": [],
             "content_key": "blake2b:3333000000000004",
             "codec": "H264",
             "width": 1920,
@@ -339,6 +343,7 @@
           "operation": "Convert",
           "throttled": false,
           "source": {
+            "audio": [],
             "content_key": "blake2b:3333000000000005",
             "codec": "H264",
             "width": 1920,
@@ -370,6 +375,7 @@
           "operation": "Convert",
           "throttled": false,
           "source": {
+            "audio": [],
             "content_key": "blake2b:3333000000000006",
             "codec": "H264",
             "width": 1920,
@@ -444,6 +450,7 @@
           "operation": "Convert",
           "throttled": false,
           "source": {
+            "audio": [],
             "content_key": "blake2b:3333000000000007",
             "codec": "H264",
             "width": 1920,

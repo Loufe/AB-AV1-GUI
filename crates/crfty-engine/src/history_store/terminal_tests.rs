@@ -106,6 +106,7 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
     });
     if let Some(result) = analysis {
         deltas.push(DurableDelta::AnalysisRecorded {
+            at: crfty_core::UnixMillis(20),
             run_id: RUN_ID,
             result: Box::new(result),
             assessment: SourceAssessment::Matched,
@@ -290,6 +291,39 @@ fn native_terminals_commit_with_their_observations_through_restart_and_compactio
         assert_eq!(loaded.state, committed.state);
         assert_eq!(loaded.next_sequence, committed.next_sequence);
         assert_eq!(loaded.delta_bytes, 0);
+        let record = loaded
+            .state
+            .records
+            .values()
+            .next()
+            .ok_or("missing content record")?;
+        let updated = if record.verdict.is_some() {
+            50
+        } else if retained || matches!(outcome, ItemOutcome::Analyzed) {
+            20
+        } else {
+            10
+        };
+        assert_eq!(
+            (record.first_observed, record.last_updated),
+            (UnixMillis(10), UnixMillis(updated))
+        );
+        let visible = reopened.page(PageRequest {
+            order: Order::Recorded,
+            direction: Direction::Ascending,
+            outcomes: None,
+            search: None,
+            after: None,
+            limit: 10,
+        })?;
+        let excluded = matches!(
+            class,
+            OutcomeClass::Stopped | OutcomeClass::Failed | OutcomeClass::Incomplete
+        );
+        assert_eq!(visible.ids.is_empty(), excluded);
+        if excluded {
+            assert!(entry.observation.statistics_fact().is_none());
+        }
         assert_eq!(reopened.detail(&id)?, Some(entry.clone()));
         let page = reopened.page(PageRequest {
             order: Order::Recorded,

@@ -1,8 +1,7 @@
 //! Storage proof for the pathless, recent-observation horizon used by estimation.
 
-use std::collections::BTreeMap;
-
 use crfty_core::{Observation, Operation};
+use std::collections::BTreeMap;
 
 use super::{
     Children, Database, HistoryReader, Result, StoreError, Value, mapping, metadata, number,
@@ -57,7 +56,7 @@ fn read_page(reader: &HistoryReader, after: Option<Cursor>, limit: usize) -> Res
         };
         let through = number::read_unsigned(seq)?.saturating_sub(1);
         page.next = (through > cursor.preceding).then_some(Cursor { through, ..cursor });
-        let mut children = read_attempts(database, through, cursor.through)?;
+        let mut children = read_children(database, through, cursor.through)?;
         for row in rows {
             let mut values = row.into_iter();
             let (Some(Value::Blob(sequence)), Some(Value::Text(identity))) =
@@ -98,43 +97,25 @@ fn select_sql(columns: &[String]) -> String {
     )
 }
 
-fn attempts_sql(columns: &[String]) -> String {
+fn children_sql(columns: &[String]) -> String {
     format!(
-        "SELECT owner,list,ordinal,{} FROM history_attempts
+        "SELECT owner,list,ordinal,{} FROM history_children
          WHERE owner>? AND owner<=? ORDER BY owner,list,ordinal",
         columns.join(",")
     )
 }
 
-fn read_attempts(
+fn read_children(
     database: &Database,
     preceding: u64,
     through: u64,
 ) -> Result<BTreeMap<u64, Children>> {
     let columns: Vec<_> = mapping::columns(true).into_keys().collect();
     let rows = database.query(
-        &attempts_sql(&columns),
+        &children_sql(&columns),
         &range_parameters(preceding, through),
     )?;
-    let mut children = BTreeMap::<u64, Children>::new();
-    for row in rows {
-        let mut values = row.into_iter();
-        let (Some(Value::Blob(sequence)), Some(Value::Text(list)), Some(Value::Integer(ordinal))) =
-            (values.next(), values.next(), values.next())
-        else {
-            return Err(StoreError("invalid History attempt position".to_owned()));
-        };
-        let attempts = children
-            .entry(number::read_unsigned(&sequence)?)
-            .or_default()
-            .entry(list)
-            .or_default();
-        if usize::try_from(ordinal).ok() != Some(attempts.len()) {
-            return Err(StoreError("History attempt list has a gap".to_owned()));
-        }
-        attempts.push(columns.iter().cloned().zip(values).collect());
-    }
-    Ok(children)
+    super::decode_children(rows, &columns)
 }
 
 fn range_parameters(preceding: u64, through: u64) -> [Value; 2] {

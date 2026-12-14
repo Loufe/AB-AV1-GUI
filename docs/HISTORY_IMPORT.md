@@ -18,11 +18,11 @@ Translated observations appear in History and contribute to the imported cohort 
 
 ## Exchange format
 
-The UTF-8 JSON file can be up to 256 MiB. The root object requires an integer `import_version` of `1` and a `records` array, which may be empty. Unknown or repeated fields reject the file. Omit any optional field whose value is unknown.
+The UTF-8 JSON file can be up to 256 MiB. The root object requires an integer `import_version` of `2` and a `records` array, which may be empty. Unknown or repeated fields reject the file. Omit any optional field whose value is unknown.
 
 ```json
 {
-  "import_version": 1,
+  "import_version": 2,
   "records": [
     {
       "record_key": "0123456789abcdef",
@@ -44,6 +44,10 @@ All numeric fields use unsigned integers. Sizes, durations, and timestamps are 6
 | `video_codec` | String | `av1`, `h264`, `hevc`, and `vp9` map to their known codecs. Other codec identifiers may contain ASCII letters, digits, underscores, and hyphens. |
 | `width`, `height` | Pixels | Reported source dimensions. |
 | `duration_ms` | Milliseconds | Reported source duration. |
+| `bitrate_bps` | Positive bits per second | Recorded container bitrate from the V2 format probe. |
+| `audio` | Ordered array of objects | One entry per reported source audio stream. |
+| `search_time_ms` | Milliseconds | Recorded CRF search duration for any decided outcome. |
+| `first_seen_ms` | Unix epoch milliseconds | V2 first-seen field. Some V2 writers reset it on completion. |
 | `output_size` | Bytes, converted only | Reported output size. |
 | `encoding_time_ms` | Milliseconds, converted only | Reported encode duration. |
 | `crf_thousandths` | CRF × 1000, converted or analyzed only | Recorded CRF. |
@@ -52,4 +56,6 @@ All numeric fields use unsigned integers. Sizes, durations, and timestamps are 6
 | `requested_target`, `floor_target` | 0–100, not worthwhile only | The requested VMAF target and fallback floor. The floor cannot exceed the target. |
 | `updated_at_ms` | Unix epoch milliseconds | The V2 record's last update, which may be later than its decision. |
 
-The converter omits source size, codec, dimensions, and duration together when a converted record reports AV1 or equal known source and output sizes. Either can indicate that V2 recorded output metadata during a rescan. Available source metadata remains V2-reported. An invalid codec identifier and a missing or unusable update timestamp stay absent. The exchange carries no modification time, first-seen instant, or cached analysis.
+Audio objects accept optional `codec` identifiers, `channels` (positive 16-bit), `sample_rate_hz` (positive 32-bit), `bitrate_bps` (positive 64-bit) and `language` (two or three lowercase ASCII letters except `und`). The converter drops titles and arbitrary tags. An empty object preserves an unidentified stream. The converter omits empty V2 lists because the V2 default cannot prove that the source had no audio.
+
+The converter omits source size, codec, dimensions, duration, bitrate and audio together when a converted record reports AV1 or equal known source and output sizes. Either can indicate that V2 recorded output metadata during a rescan. Available source metadata remains V2-reported. An invalid codec identifier and a missing or unusable update timestamp stay absent. First-seen and update times remain independent. Neither supplies a missing value for the other. The exchange carries no modification time, effective preset or reusable analysis.

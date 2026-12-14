@@ -6,6 +6,16 @@ The engine writes native terminal observations alongside operational state in SQ
 
 [Source continuity](design/source-continuity.md) gates reusable search evidence and successful output settlement. Source conflicts produce failed runs. History leaves their input and output sizes absent, and Queue exposes any verified artifact retained by settlement.
 
+## Source evidence
+
+The first media observation sets both timestamps on the content record. A metadata change, a recorded analysis or a decisive verdict updates the last timestamp. A path-only rebind, a cache hit and an unsuccessful terminal without new evidence leave both timestamps alone. Compaction preserves both wall-clock readings in event order even if the clock moves backward. Run durations use a monotonic clock.
+
+The existing ffprobe call reads audio streams in source order. Each stream can carry a codec, channels, sample rate, bitrate and language code. The prepared job freezes those facts for its History observation. Later scans cannot rewrite them. Titles and arbitrary tags stay out of History. The database stores audio and search attempts as ordered child rows and checks their counts on read.
+
+A not-worthwhile verdict retains the smallest predicted output among the available last measurements of its fallback attempts. No measurement means no prediction. The run retains all attempts. Neither a prediction nor an audio bitrate establishes measured video bytes.
+
+The [V2 exchange](HISTORY_IMPORT.md) preserves reported container bitrate, audio streams, search duration and source timestamps where available. The imported cohort includes recorded search time in converted processing totals. Throughput still requires a size pair and a positive encode duration for that same conversion. An imported first-seen timestamp cannot establish when a run began.
+
 ## History reports outcomes; it does not decide them
 
 A History entry describes work that reached a terminal outcome: a conversion, a remux, a not-worthwhile judgment, a completed analysis, or a failed, stopped, or incomplete run. Content that was only scanned has nothing to report and gets no entry. A skipped run decided nothing and gets no entry either; its reason belongs to the queue item that was skipped.
@@ -33,7 +43,7 @@ Each outcome carries only the evidence it can honestly hold. Everything below is
 | Analyzed | Search evidence: the analysis with its predictions | Search duration, source assessment |
 | Converted | Search evidence and encode evidence; a live encode carries both sizes and its decode mode | Encode duration, recovered sizes, output content key, assessments |
 | Remuxed | Remux evidence; a live remux carries both sizes | Recovered sizes, output content key, assessment |
-| Not worthwhile | Requested target, floor, and at least one fallback attempt | Each attempt's last measurement |
+| Not worthwhile | Requested target, floor, and at least one fallback attempt | Search duration and each attempt's last measurement |
 | Failed | Typed failure kind, including whether panic cleanup failed | Unqualified search attempts after a source conflict |
 | Stopped, Incomplete | Nothing beyond the run facts | |
 

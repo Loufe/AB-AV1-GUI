@@ -235,6 +235,7 @@ impl MediaInspector {
         let path_hash = path_hash(path)?;
         let (metadata, identity, changed_ns) = self.inspect(path, cancellation)?;
         Ok(MediaObservation {
+            observed_at: crate::clock::now_millis(),
             path_hash,
             binding: PathBinding {
                 identity: identity.destructive,
@@ -316,7 +317,7 @@ impl MediaInspector {
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=index,codec_type,codec_name,width,height,channels:stream_disposition=attached_pic:stream_tags=rotate:stream_side_data=rotation:format=duration,format_name",
+                "stream=index,codec_type,codec_name,width,height,channels,sample_rate,bit_rate:stream_disposition=attached_pic:stream_tags=rotate,language:stream_side_data=rotation:format=duration,format_name",
                 "-of",
                 "json",
             ])
@@ -400,8 +401,24 @@ fn parse_probe_document(size_bytes: u64, bytes: &[u8]) -> io::Result<ProbeInspec
         match stream.codec_type.as_str() {
             "video" if video.is_none() => video = Some(stream),
             "audio" => audio.push(AudioStreamMeta {
-                codec: audio_codec(&stream.codec_name),
-                channels: stream.channels,
+                codec: (!stream.codec_name.is_empty()).then(|| audio_codec(&stream.codec_name)),
+                channels: (stream.channels > 0).then_some(stream.channels),
+                bitrate_bps: stream
+                    .bit_rate
+                    .as_deref()
+                    .and_then(|value| value.parse().ok())
+                    .filter(|&value| value > 0),
+                sample_rate_hz: stream
+                    .sample_rate
+                    .as_deref()
+                    .and_then(|value| value.parse().ok())
+                    .filter(|&value| value > 0),
+                language: stream
+                    .tags
+                    .as_ref()
+                    .and_then(|tags| tags.language.as_ref())
+                    .map(|code| code.to_ascii_lowercase())
+                    .filter(|code| AudioStreamMeta::valid_language(code)),
             }),
             "subtitle" => subtitle_count = subtitle_count.saturating_add(1),
             _ => {}
@@ -466,7 +483,7 @@ fn parse_probe_document(size_bytes: u64, bytes: &[u8]) -> io::Result<ProbeInspec
     })
 }
 
-fn audio_codec(codec_name: &str) -> AudioCodec {
+pub(crate) fn audio_codec(codec_name: &str) -> AudioCodec {
     let codec_name = codec_name.to_ascii_lowercase();
     match codec_name.as_str() {
         "aac" => AudioCodec::Aac,
@@ -810,6 +827,8 @@ struct ProbeStream {
     height: u32,
     #[serde(default)]
     channels: u16,
+    bit_rate: Option<String>,
+    sample_rate: Option<String>,
     #[serde(default)]
     disposition: ProbeDisposition,
     tags: Option<ProbeTags>,
@@ -825,6 +844,7 @@ struct ProbeDisposition {
 
 #[derive(Deserialize)]
 struct ProbeTags {
+    language: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_i16")]
     rotate: Option<i16>,
 }
@@ -950,6 +970,29 @@ mod tests {
         let second = PathBuf::from(OsString::from_wide(&[0x0043, 0x003a, 0x005c, 0xd801]));
         assert_eq!(first.to_string_lossy(), second.to_string_lossy());
         assert_ne!(hash_native_path(&first), hash_native_path(&second));
+    }
+
+    #[test]
+    fn audio_streams_keep_order_and_omit_unusable_tags() -> std::io::Result<()> {
+        let inspection=super::parse_probe_document(42,br#"{"streams":[
+            {"codec_type":"video","codec_name":"h264","width":16,"height":9},
+            {"codec_type":"audio","codec_name":"aac","channels":2,"sample_rate":"48000","bit_rate":"128000","tags":{"language":"ENG","title":"private"}},
+            {"codec_type":"audio","bit_rate":"N/A","sample_rate":"0","tags":{"language":"/private/name"}}],
+            "format":{"duration":"1","format_name":"matroska"}}"#)?;
+        assert_eq!(
+            inspection.video.audio,
+            vec![
+                super::AudioStreamMeta {
+                    codec: Some(super::AudioCodec::Aac),
+                    channels: Some(2),
+                    sample_rate_hz: Some(48000),
+                    bitrate_bps: Some(128000),
+                    language: Some("eng".into())
+                },
+                Default::default()
+            ]
+        );
+        Ok(())
     }
 
     #[test]

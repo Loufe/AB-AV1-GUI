@@ -911,6 +911,7 @@ impl RemoteSlot {
         let reply = binding
             .writer
             .submit(Command::Worker(WorkerCommand::RecordAnalysis {
+                at: crate::clock::now_millis(),
                 item_id: binding.item_id,
                 claim_id: binding.step.claim,
                 run_id: binding.step.run,

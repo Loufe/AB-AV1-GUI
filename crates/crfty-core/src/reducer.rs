@@ -242,6 +242,7 @@ pub enum WorkerCommand {
     },
     Output(OutputDelta),
     RecordAnalysis {
+        at: UnixMillis,
         item_id: QueueItemId,
         claim_id: ClaimId,
         run_id: RunId,
@@ -1621,6 +1622,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             Ok(applied)
         }
         WorkerCommand::RecordAnalysis {
+            at,
             item_id,
             claim_id,
             run_id,
@@ -1639,6 +1641,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             }
             let mut applied = Applied::accepted();
             applied.durable.push(DurableDelta::AnalysisRecorded {
+                at,
                 run_id,
                 result,
                 assessment,

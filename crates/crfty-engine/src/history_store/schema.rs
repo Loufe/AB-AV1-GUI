@@ -4,7 +4,7 @@ use super::{
     mapping, number,
 };
 
-const HISTORY_SCHEMA_VERSION: i64 = 7;
+const HISTORY_SCHEMA_VERSION: i64 = 8;
 
 pub(super) fn initialize(writer: &mut Database) -> Result<()> {
     let version = writer.query("PRAGMA user_version", &[])?;
@@ -22,7 +22,7 @@ pub(super) fn initialize(writer: &mut Database) -> Result<()> {
     let transaction = writer.transaction(true)?;
     let database = transaction.database;
     let facts = columns(false);
-    let attempts = columns(true);
+    let children = columns(true);
     database.batch(&format!(
         "CREATE TABLE history_meta (
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -41,11 +41,11 @@ pub(super) fn initialize(writer: &mut Database) -> Result<()> {
             {facts},
             {}
         );
-        CREATE TABLE history_attempts (
+        CREATE TABLE history_children (
             owner BLOB NOT NULL REFERENCES observations(seq),
             list TEXT NOT NULL,
             ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
-            {attempts},
+            {children},
             PRIMARY KEY(owner,list,ordinal),
             {}
         );
@@ -95,8 +95,8 @@ pub(super) fn initialize(writer: &mut Database) -> Result<()> {
     transaction.commit()
 }
 
-fn columns(attempt: bool) -> String {
-    mapping::columns(attempt)
+fn columns(child: bool) -> String {
+    mapping::columns(child)
         .into_iter()
         .map(|(name, kind)| format!("{name} {kind}"))
         .collect::<Vec<_>>()

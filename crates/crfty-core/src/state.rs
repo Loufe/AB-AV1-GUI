@@ -301,7 +301,8 @@ impl ConversionRun {
                     output_size,
                 }
             }
-            ItemOutcome::NotWorthwhile { .. } => VerdictKind::NotWorthwhile {
+            ItemOutcome::NotWorthwhile { attempts, .. } => VerdictKind::NotWorthwhile {
+                best_prediction: crate::AnalysisAttempt::best_prediction(attempts),
                 metric: self.spec.execution.profile.metric,
                 requested: self.spec.execution.requested_target,
                 floor: self.spec.execution.fallback_floor,
@@ -378,6 +379,7 @@ pub enum DurableDelta {
         at: UnixMillis,
     },
     AnalysisRecorded {
+        at: UnixMillis,
         run_id: RunId,
         result: Box<AnalysisResult>,
         assessment: crate::SourceAssessment,
@@ -878,8 +880,15 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
             state
                 .records
                 .entry(observation.binding.content_key.clone())
-                .and_modify(|record| record.metadata = observation.metadata.clone())
-                .or_insert_with(|| FileRecord::new(observation.metadata.clone()));
+                .and_modify(|record| {
+                    if record.metadata != observation.metadata {
+                        record.metadata = observation.metadata.clone();
+                        record.last_updated = observation.observed_at;
+                    }
+                })
+                .or_insert_with(|| {
+                    FileRecord::new(observation.metadata.clone(), observation.observed_at)
+                });
         }
         DurableDelta::RemoteSettled { run_id } => {
             state.remote_holds.remove(run_id);
@@ -932,6 +941,7 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
             }
         }
         DurableDelta::AnalysisRecorded {
+            at,
             run_id,
             result,
             assessment,
@@ -943,6 +953,7 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
                     && let Some(record) = state.records.get_mut(content_key)
                 {
                     record.record_analysis(result.as_ref().clone());
+                    record.last_updated = *at;
                 }
             }
         }
@@ -975,6 +986,7 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
                     && let Some(record) = state.records.get_mut(content_key)
                 {
                     record.verdict = Some(verdict);
+                    record.last_updated = *at;
                 }
             }
         }

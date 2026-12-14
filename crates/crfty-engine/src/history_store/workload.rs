@@ -113,6 +113,13 @@ impl Corpus {
         let started = instant(index);
         record.run_id = RunId(index + 1);
         record.source = Some(SourceFacts {
+            audio: vec![crfty_core::AudioStreamMeta {
+                codec: Some(crfty_core::AudioCodec::Aac),
+                channels: Some(2),
+                sample_rate_hz: Some(48_000),
+                bitrate_bps: (!key.is_multiple_of(3)).then_some(128_000),
+                language: None,
+            }],
             content_key: ContentKey(format!("blake2b:{key:016x}")),
             codec: if key.is_multiple_of(3) {
                 VideoCodec::Av1

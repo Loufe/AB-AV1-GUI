@@ -88,6 +88,7 @@ impl Trace<'_> {
     fn finish(&mut self, job: &JobSpec, outcome: ItemOutcome) -> Result<()> {
         if outcome == ItemOutcome::Analyzed {
             self.commit(Command::Worker(WorkerCommand::RecordAnalysis {
+                at: crfty_core::UnixMillis(20),
                 item_id: job.item_id,
                 claim_id: job.claim_id,
                 run_id: job.run_id,

@@ -25,8 +25,9 @@ pub(crate) fn meta(codec: VideoCodec, size_bytes: u64) -> VideoMeta {
         duration_ms: 600_000,
         size_bytes,
         audio: vec![AudioStreamMeta {
-            codec: AudioCodec::Aac,
-            channels: 2,
+            codec: Some(AudioCodec::Aac),
+            channels: Some(2),
+            ..Default::default()
         }],
         subtitle_count: 0,
     }

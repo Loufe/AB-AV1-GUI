@@ -25,10 +25,10 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
     std::fs::write(
         &export,
         r#"{
-            "import_version": 1,
+            "import_version": 2,
             "records": [
                 {"record_key":"0000000000000001","status":"converted","path":"/tmp/imported-source.mkv"},
-                {"record_key":"0000000000000002","status":"analyzed"},
+                {"record_key":"0000000000000002","status":"analyzed","audio":[{"codec":"opus","channels":2,"language":"eng"}],"search_time_ms":65000,"first_seen_ms":86400000},
                 {"record_key":"0000000000000001","status":"converted"},
                 {"record_key":"0000000000000001","status":"converted","output_size":1234}
             ]
@@ -102,6 +102,9 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
         .click();
     harness.run();
     harness.get_by_label("Imported from V2 History");
+    harness.get_by_label("Audio 1 · Opus · eng · 2 ch");
+    harness.get_by_label("Quality search 1:05");
+    harness.get_by_label("First seen 1970-01-02 UTC");
     harness.get_by_label("Source path unavailable");
     assert!(harness.query_by_label("Open source").is_none());
     assert!(harness.query_by_label("Show source folder").is_none());

@@ -3,6 +3,7 @@
   "operation": "Convert",
   "throttled": false,
   "source": {
+    "audio": [],
     "content_key": "blake2b:aaaabbbbccccdddd",
     "codec": "Av1",
     "width": 3840,

@@ -556,8 +556,9 @@ mod tests {
             duration_ms: 60_000,
             size_bytes: 1_000,
             audio: vec![AudioStreamMeta {
-                codec: AudioCodec::Aac,
-                channels: 2,
+                codec: Some(AudioCodec::Aac),
+                channels: Some(2),
+                ..Default::default()
             }],
             subtitle_count: 0,
         }
@@ -573,10 +574,10 @@ mod tests {
 
     fn insert_record(state: &mut AppState, name: &str, metadata: VideoMeta) -> ContentKey {
         let content_key = key(name);
-        state
-            .durable
-            .records
-            .insert(content_key.clone(), FileRecord::new(metadata));
+        state.durable.records.insert(
+            content_key.clone(),
+            FileRecord::new(metadata, crate::UnixMillis(10)),
+        );
         content_key
     }
 
@@ -908,6 +909,7 @@ mod tests {
             &mut state,
             &content_key,
             VerdictKind::NotWorthwhile {
+                best_prediction: None,
                 metric: crate::QualityMetric::Vmaf,
                 requested: QualityTarget(95),
                 floor: QualityTarget(90),
@@ -1033,6 +1035,7 @@ mod tests {
                 output_size: None,
             }),
             Some(VerdictKind::NotWorthwhile {
+                best_prediction: None,
                 metric: crate::QualityMetric::Vmaf,
                 requested: QualityTarget(95),
                 floor: QualityTarget(90),
@@ -1095,6 +1098,7 @@ mod tests {
         let metadata = hd();
         applied.durable.push(DurableDelta::MediaObserved {
             observation: Box::new(crate::MediaObservation {
+                observed_at: crate::UnixMillis(10),
                 changed_ns: None,
                 path_hash: crate::PathHash("movie".to_owned()),
                 binding: crate::PathBinding {

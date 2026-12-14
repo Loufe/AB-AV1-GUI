@@ -122,7 +122,7 @@ fn run(path: &Path) -> Result<()> {
             Step::Import { batch, expect } => {
                 let planned = crfty_core::plan_import(batch.clone(), |id| {
                     match committed.get(&ObservationId::Translated(id.clone())) {
-                        Some(Observation::Translated(observation)) => Some(observation),
+                        Some(Observation::Translated(observation)) => Some(observation.as_ref()),
                         _ => None,
                     }
                 });
@@ -131,7 +131,8 @@ fn run(path: &Path) -> Result<()> {
                         assert_eq!(report, expected, "{at}");
                         let plan = planned.map_err(|_| "expected valid import plan")?;
                         for candidate in plan.inserts {
-                            let observation = Observation::Translated(candidate.observation);
+                            let observation =
+                                Observation::Translated(Box::new(candidate.observation));
                             committed.insert(observation.id(), observation);
                         }
                     }

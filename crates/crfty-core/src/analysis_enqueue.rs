@@ -325,7 +325,10 @@ mod tests {
             let mut state = state(Vec::new());
             state.durable.records.insert(
                 ContentKey("history-only".to_owned()),
-                crate::FileRecord::new(crate::test_support::meta(VideoCodec::H264, 100)),
+                crate::FileRecord::new(
+                    crate::test_support::meta(VideoCodec::H264, 100),
+                    crate::UnixMillis(10),
+                ),
             );
             let applied = enqueue(&mut state, selection, Vec::new());
             assert_eq!(

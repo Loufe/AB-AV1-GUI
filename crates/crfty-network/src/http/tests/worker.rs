@@ -44,6 +44,7 @@ fn post(port: u16, path: &str, token: &str, body: &str) -> Result<String> {
 
 fn observed() -> MediaObservation {
     MediaObservation {
+        observed_at: crfty_core::UnixMillis(10),
         changed_ns: None,
         path_hash: PathHash("synthetic".into()),
         binding: PathBinding {

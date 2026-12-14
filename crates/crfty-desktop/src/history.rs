@@ -363,6 +363,87 @@ pub(crate) fn show_page(
     }
 }
 
+fn show_audio(ui: &mut egui::Ui, streams: &[crfty_core::AudioStreamMeta]) {
+    use crfty_core::AudioCodec;
+    for (index, stream) in streams.iter().enumerate() {
+        let mut fields = vec![format!("Audio {}", index + 1)];
+        if let Some(codec) = &stream.codec {
+            fields.push(
+                match codec {
+                    AudioCodec::Aac => "AAC",
+                    AudioCodec::Ac3 => "AC-3",
+                    AudioCodec::Eac3 => "E-AC-3",
+                    AudioCodec::Dts => "DTS",
+                    AudioCodec::Opus => "Opus",
+                    AudioCodec::Flac => "FLAC",
+                    AudioCodec::Mp3 => "MP3",
+                    AudioCodec::Other(name) => name,
+                }
+                .to_owned(),
+            );
+        }
+        if let Some(code) = &stream.language {
+            fields.push(code.clone());
+        }
+        if let Some(channels) = stream.channels {
+            fields.push(format!("{channels} ch"));
+        }
+        if let Some(rate) = stream.sample_rate_hz {
+            fields.push(format!("{rate} Hz"));
+        }
+        if let Some(rate) = stream.bitrate_bps {
+            fields.push(format!("{rate} bit/s"));
+        }
+        if fields.len() == 1 {
+            fields.push(MISSING.to_owned());
+        }
+        ui.label(fields.join(" · "));
+    }
+}
+
+fn show_source_evidence(ui: &mut egui::Ui, observation: &Observation) {
+    let (time, audio) = match observation {
+        Observation::Native(native) => {
+            let time = match &native.outcome {
+                ObservedOutcome::Analyzed { search }
+                | ObservedOutcome::Converted { search, .. } => search.duration,
+                ObservedOutcome::NotWorthwhile { duration, .. } => *duration,
+                _ => None,
+            };
+            (
+                time,
+                native.source.as_ref().map(|source| source.audio.as_slice()),
+            )
+        }
+        Observation::Translated(imported) => {
+            for (label, stamp) in [
+                ("First seen", imported.first_seen),
+                ("Updated", imported.updated_at),
+            ] {
+                if let Some(time) = stamp
+                    .and_then(|at| i64::try_from(at.0).ok())
+                    .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+                {
+                    ui.label(format!(
+                        "{label} {} UTC",
+                        time.to_zoned_datetime(jiff::tz::TimeZone::UTC).date()
+                    ));
+                }
+            }
+            if let Some(rate) = imported.source.bitrate_bps {
+                ui.label(format!("Recorded container bitrate {rate} bit/s"));
+            }
+            (imported.search_duration, imported.source.audio.as_deref())
+        }
+    };
+    if let Some(elapsed) = time {
+        ui.label(format!("Quality search {}", duration(elapsed.0)));
+    }
+    if let Some(streams) = audio {
+        show_audio(ui, streams);
+    }
+}
+
 fn show_detail(ui: &mut egui::Ui, entry: &impl Record, actions: Option<&mut Actions>) {
     match entry.source() {
         Some(path) => ui.strong(path.to_string_lossy()),
@@ -382,12 +463,21 @@ fn show_detail(ui: &mut egui::Ui, entry: &impl Record, actions: Option<&mut Acti
         Observation::Native(native) => match &native.outcome {
             ObservedOutcome::Failed { kind, .. } => status(ui, failure_label(*kind), true),
             ObservedOutcome::NotWorthwhile {
-                requested, floor, ..
+                requested,
+                floor,
+                attempts,
+                ..
             } => {
                 ui.label(format!(
                     "No worthwhile result between VMAF {} and {}",
                     requested.0, floor.0
                 ));
+                if let Some(best) = crfty_core::AnalysisAttempt::best_prediction(attempts) {
+                    ui.label(format!(
+                        "Smallest predicted output {}",
+                        crate::display::bytes(best.predicted_size)
+                    ));
+                }
             }
             outcome => show_native_run_evidence(ui, outcome),
         },
@@ -416,6 +506,7 @@ fn show_detail(ui: &mut egui::Ui, entry: &impl Record, actions: Option<&mut Acti
             show_measurements(ui, facts.after, facts.took.map(DurationMs));
         }
     }
+    show_source_evidence(ui, entry.observation());
     if let (Some(actions), Some(path), Observation::Native(_)) =
         (actions, entry.source(), entry.observation())
     {

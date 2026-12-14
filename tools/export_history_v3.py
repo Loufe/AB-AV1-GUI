@@ -24,7 +24,7 @@ import sys
 import tempfile
 
 _V2_SCHEMA_VERSION = 2
-IMPORT_VERSION = 1
+IMPORT_VERSION = 2
 DEFAULT_OUTPUT_NAME = "crfty_history_import.json"
 
 _STATUSES = ("analyzed", "not_worthwhile", "converted")
@@ -78,10 +78,27 @@ def _set(record: dict, field: str, value: int | str | None) -> None:
         record[field] = value
 
 
+def _audio_facts(stream: dict) -> dict:
+    facts = {}
+    codec = _text(stream.get("codec"))
+    if codec and _CODEC_NAME.fullmatch(codec):
+        facts["codec"] = codec.lower()
+    language = _text(stream.get("language"))
+    if language and re.fullmatch("[a-zA-Z]{2,3}", language) and language.lower() != "und":
+        facts["language"] = language.lower()
+    _set(facts, "channels", _safe_int(stream.get("channels"), 65535) or None)
+    _set(facts, "sample_rate_hz", _safe_int(stream.get("sample_rate"), _MAX_U32) or None)
+    _set(facts, "bitrate_bps", _scaled_int(stream.get("bitrate_kbps"), 1000) or None)
+    return facts
+
+
 def _record_facts(source: dict, key: str, status: str) -> dict:
     record = {"record_key": key, "status": status}
     _set(record, "path", _text(source.get("original_path")))
     _set(record, "updated_at_ms", _timestamp_ms(source.get("last_updated")))
+
+    _set(record, "first_seen_ms", _timestamp_ms(source.get("first_seen")))
+    _set(record, "search_time_ms", _scaled_int(source.get("crf_search_time_sec"), _MS_PER_SECOND))
 
     size = _safe_int(source.get("file_size_bytes"))
     codec = _text(source.get("video_codec"))
@@ -94,6 +111,10 @@ def _record_facts(source: dict, key: str, status: str) -> dict:
     )
     if not output_metadata:
         _set(record, "size", size)
+        _set(record, "bitrate_bps", _scaled_int(source.get("bitrate_kbps"), 1000) or None)
+        audio = source.get("audio_streams")
+        if isinstance(audio, list) and audio and all(isinstance(stream, dict) for stream in audio):
+            record["audio"] = [_audio_facts(stream) for stream in audio]
         if codec is not None and _CODEC_NAME.fullmatch(codec):
             record["video_codec"] = codec
         _set(record, "width", _safe_int(source.get("width"), _MAX_U32))

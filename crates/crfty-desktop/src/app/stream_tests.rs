@@ -381,7 +381,7 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
     let export = directory.path().join("import.json");
     std::fs::write(
         &export,
-        r#"{"import_version":1,"records":[{"record_key":"0000000000000001","status":"converted"}]}"#,
+        r#"{"import_version":2,"records":[{"record_key":"0000000000000001","status":"converted"}]}"#,
     )?;
     let engine = EngineRuntime::start(config(directory.path()))?;
     let commands = engine.commands.clone();

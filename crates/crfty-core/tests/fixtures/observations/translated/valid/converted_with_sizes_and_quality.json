@@ -1,7 +1,14 @@
 {
   "origin": "V2History",
   "record_key": "3f9a0c1d2b4e5f60",
+  "first_seen": 1699900000000,
+  "search_duration": 5000,
   "source": {
+    "bitrate_bps": 106667,
+    "audio": [
+      { "codec": "Aac", "language": "eng", "channels": 2, "sample_rate_hz": 48000, "bitrate_bps": 64000 },
+      { "codec": "Opus", "language": null, "channels": 1, "sample_rate_hz": null, "bitrate_bps": null }
+    ],
     "codec": "H264",
     "width": 1920,
     "height": 1080,

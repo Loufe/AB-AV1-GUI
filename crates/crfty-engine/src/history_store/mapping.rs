@@ -17,7 +17,7 @@ enum Shape {
     Optional(Box<Self>),
     Object(Vec<(&'static str, Self)>),
     Enum(Vec<(&'static str, Self)>),
-    Attempts,
+    List(&'static str, &'static LazyLock<Self>),
 }
 
 macro_rules! object {
@@ -77,7 +77,7 @@ fn search() -> Shape {
     object!("analysis": object!(
         "requested_target": Shape::Number, "successful_target": Shape::Number,
         "fallback_floor": Shape::Number, "fallback_step": Shape::Number,
-        "failed_attempts": Shape::Attempts, "measurement": measurement(), "profile": profile()
+        "failed_attempts": Shape::List("attempt", &ATTEMPT), "measurement": measurement(), "profile": profile()
     ), "duration": optional(Shape::Number), "assessment": assessment())
 }
 
@@ -88,6 +88,15 @@ fn sizes() -> Shape {
 fn quality() -> Shape {
     object!("crf": optional(Shape::Number), "score": optional(Shape::Number), "target": optional(Shape::Number))
 }
+
+static AUDIO: LazyLock<Shape> = LazyLock::new(|| {
+    object!(
+        "codec": optional(variants!("Aac": Shape::Unit, "Ac3": Shape::Unit, "Eac3": Shape::Unit,
+            "Dts": Shape::Unit, "Opus": Shape::Unit, "Flac": Shape::Unit, "Mp3": Shape::Unit, "Other": Shape::Text)),
+        "channels": optional(Shape::Number), "sample_rate_hz": optional(Shape::Number),
+        "bitrate_bps": optional(Shape::Number), "language": optional(Shape::Text)
+    )
+});
 
 static ATTEMPT: LazyLock<Shape> =
     LazyLock::new(|| object!("target": Shape::Number, "last_measurement": optional(measurement())));
@@ -105,7 +114,8 @@ static OBSERVATION: LazyLock<Shape> = LazyLock::new(|| {
             )),
             "throttled": Shape::Bool,
             "operation": variants!("Analyze": Shape::Unit, "Convert": Shape::Unit),
-            "source": optional(object!("content_key": Shape::Text, "codec": codec(), "width": Shape::Number,
+            "source": optional(object!("audio": Shape::List("audio", &AUDIO),
+                "content_key": Shape::Text, "codec": codec(), "width": Shape::Number,
                 "height": Shape::Number, "duration_ms": Shape::Number, "size_bytes": Shape::Number)),
             "revisions": object!("ab_av1": Shape::Text, "ffmpeg": Shape::Text, "encoder": Shape::Text),
             "outcome": variants!(
@@ -117,7 +127,7 @@ static OBSERVATION: LazyLock<Shape> = LazyLock::new(|| {
                 "Remuxed": object!("remux": object!(
                     "measurement": variants!("Live": object!("sizes": sizes()), "Recovered": object!("sizes": optional(sizes()))),
                     "output_content_key": optional(Shape::Text), "assessment": assessment())),
-                "NotWorthwhile": object!("metric": metric(), "requested": Shape::Number, "floor": Shape::Number, "attempts": Shape::Attempts),
+                "NotWorthwhile": object!("duration": optional(Shape::Number), "metric": metric(), "requested": Shape::Number, "floor": Shape::Number, "attempts": Shape::List("attempt", &ATTEMPT)),
                 "Failed": object!("kind": variants!(
                     "SearchStart": Shape::Unit, "SearchRun": Shape::Unit, "EncodeStart": Shape::Unit,
                     "EncodeRun": Shape::Unit, "RemuxStart": Shape::Unit, "RemuxRun": Shape::Unit,
@@ -125,7 +135,7 @@ static OBSERVATION: LazyLock<Shape> = LazyLock::new(|| {
                     "OutputPromote": Shape::Unit, "OutputConflict": Shape::Unit,
                     "SourceConflict": object!("assessment": source_assessment()), "Internal": Shape::Unit
                 ), "unqualified_search": optional(object!(
-                    "metric": metric(), "decode": decode(), "attempts": Shape::Attempts
+                    "metric": metric(), "decode": decode(), "attempts": Shape::List("attempt", &ATTEMPT)
                 ))),
                 "Stopped": Shape::Unit, "Incomplete": Shape::Unit
             ),
@@ -133,7 +143,9 @@ static OBSERVATION: LazyLock<Shape> = LazyLock::new(|| {
         ),
         "Translated": object!(
             "origin": variants!("V2History": Shape::Unit), "record_key": Shape::Text,
-            "source": object!("codec": optional(codec()), "width": optional(Shape::Number),
+            "first_seen": optional(Shape::Number), "search_duration": optional(Shape::Number),
+            "source": object!("audio": optional(Shape::List("audio", &AUDIO)),
+                "bitrate_bps": optional(Shape::Number), "codec": optional(codec()), "width": optional(Shape::Number),
                 "height": optional(Shape::Number), "duration_ms": optional(Shape::Number), "size_bytes": optional(Shape::Number)),
             "outcome": variants!("Analyzed": object!("quality": quality()),
                 "Converted": object!("quality": quality(), "output_size": optional(Shape::Number), "encode_duration": optional(Shape::Number)),
@@ -189,20 +201,23 @@ pub(super) fn unpack(facts: &Facts, children: &Children) -> Result<Observation> 
     Ok(observation)
 }
 
-pub(super) fn columns(attempt: bool) -> BTreeMap<String, &'static str> {
+pub(super) fn columns(child: bool) -> BTreeMap<String, &'static str> {
     let mut columns = BTreeMap::new();
-    if attempt {
+    if child {
         ATTEMPT.columns("attempt", &mut columns);
+        AUDIO.columns("audio", &mut columns);
     } else {
         OBSERVATION.columns("fact", &mut columns);
     }
     columns
 }
 
-pub(super) fn shape_checks(attempt: bool) -> String {
+pub(super) fn shape_checks(child: bool) -> String {
     let mut checks = Vec::new();
-    if attempt {
-        ATTEMPT.checks("attempt", "1", &mut checks);
+    if child {
+        let audio = "list IN ('fact_native_source_audio','fact_translated_source_audio')";
+        ATTEMPT.checks("attempt", &format!("NOT ({audio})"), &mut checks);
+        AUDIO.checks("audio", audio, &mut checks);
     } else {
         OBSERVATION.checks("fact", "1", &mut checks);
     }
@@ -288,12 +303,17 @@ impl Shape {
                     children,
                 )?;
             }
-            Self::Attempts => {
+            Self::List(prefix, shape) => {
                 let array = json.as_array().ok_or_else(invalid)?;
+                let count = u64::try_from(array.len()).map_err(|_| invalid())?;
+                facts.insert(
+                    format!("{name}_count"),
+                    Value::Blob(number::unsigned(count)),
+                );
                 let mut entries = Vec::new();
                 for json in array {
                     let mut entry = Facts::new();
-                    ATTEMPT.write("attempt", json, &mut entry, children)?;
+                    shape.write(prefix, json, &mut entry, children)?;
                     entries.push(entry);
                 }
                 children.insert(name.to_owned(), entries);
@@ -353,11 +373,16 @@ impl Shape {
                 )?;
                 Ok(Json::Object(Map::from_iter([(tag.clone(), body)])))
             }
-            Self::Attempts => {
+            Self::List(prefix, shape) => {
                 let entries = children.get(name).map(Vec::as_slice).unwrap_or_default();
+                if Self::Number.read(&format!("{name}_count"), facts, children)? != entries.len() {
+                    return Err(StoreError(
+                        "History child count disagrees with stored evidence".to_owned(),
+                    ));
+                }
                 entries
                     .iter()
-                    .map(|entry| ATTEMPT.read("attempt", entry, children))
+                    .map(|entry| shape.read(prefix, entry, children))
                     .collect::<Result<Vec<_>>>()
                     .map(Json::Array)
             }
@@ -390,7 +415,8 @@ impl Shape {
                     shape.columns(&format!("{name}_{}", tag.to_ascii_lowercase()), columns);
                 }
             }
-            Self::Unit | Self::Attempts => {}
+            Self::Unit => {}
+            Self::List(..) => Self::Number.columns(&format!("{name}_count"), columns),
         }
     }
 
@@ -408,7 +434,8 @@ impl Shape {
                 name,
                 format!("typeof({name})='integer' AND {name} IN (0,1)"),
             )),
-            Self::Unit | Self::Attempts => {}
+            Self::Unit => {}
+            Self::List(..) => Self::Number.checks(&format!("{name}_count"), guard, checks),
             Self::Optional(shape) => {
                 let marker = format!("{name}_present");
                 Self::Bool.checks(&marker, guard, checks);
@@ -444,16 +471,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_last_stream_is_not_an_empty_stream_list() -> Result<()> {
+        let observation=Observation::Translated(serde_json::from_str(include_str!(
+            "../../../crfty-core/tests/fixtures/observations/translated/valid/converted_with_sizes_and_quality.json"
+        )).map_err(|error|StoreError::context("translated fixture",error))?);
+        let mut packed = pack(&observation)?;
+        assert_eq!(unpack(&packed.facts, &packed.children)?, observation);
+        packed.children.clear();
+        assert!(unpack(&packed.facts, &packed.children).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn sparse_translated_facts_round_trip_with_all_unsigned_bits() -> Result<()> {
         use crfty_core::{
             ImportOrigin, RecordKey, TranslatedObservation, TranslatedOutcome, TranslatedQuality,
             TranslatedSource, UnixMillis,
         };
-        let observation = Observation::Translated(TranslatedObservation {
+        let observation = Observation::Translated(Box::new(TranslatedObservation {
+            first_seen: None,
+            search_duration: None,
             origin: ImportOrigin::V2History,
             record_key: RecordKey::new("0123456789abcdef".to_owned())
                 .map_err(|error| StoreError::context("record key", error))?,
             source: TranslatedSource {
+                audio: None,
+                bitrate_bps: None,
                 codec: Some(crfty_core::VideoCodec::Other("custom".to_owned())),
                 width: None,
                 height: None,
@@ -468,7 +511,7 @@ mod tests {
                 },
             },
             updated_at: Some(UnixMillis(u64::MAX)),
-        });
+        }));
         let packed = pack(&observation)?;
         assert_eq!(unpack(&packed.facts, &packed.children)?, observation);
         Ok(())

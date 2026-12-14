@@ -42,7 +42,7 @@ use crate::{
 #[serde(deny_unknown_fields)]
 pub enum Observation {
     Native(Box<NativeObservation>),
-    Translated(TranslatedObservation),
+    Translated(Box<TranslatedObservation>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -99,6 +99,7 @@ pub struct NativeObservation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceFacts {
+    pub audio: Vec<crate::AudioStreamMeta>,
     pub content_key: ContentKey,
     pub codec: VideoCodec,
     pub width: u32,
@@ -113,6 +114,7 @@ impl SourceFacts {
         let (width, height) = metadata.post_rotation_dimensions();
         Self {
             content_key,
+            audio: metadata.audio.clone(),
             codec: metadata.codec.clone(),
             width,
             height,
@@ -150,6 +152,7 @@ pub enum ObservedOutcome {
     /// [`EncodeMeasurement::Live`]'s decode mode; a queue retry is a new run
     /// and therefore a new observation.
     NotWorthwhile {
+        duration: Option<DurationMs>,
         metric: QualityMetric,
         requested: QualityTarget,
         floor: QualityTarget,
@@ -326,8 +329,9 @@ pub struct PredictionPair<'a> {
 /// deduplicated against native observations, since the two share no
 /// identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportedFact {
-    pub source: TranslatedSource,
+pub struct ImportedFact<'a> {
+    pub search_duration: Option<DurationMs>,
+    pub source: &'a TranslatedSource,
     pub metric: QualityMetric,
     pub kind: ImportedKind,
     pub updated_at: Option<UnixMillis>,
@@ -406,15 +410,16 @@ impl Observation {
     /// Eligible for the imported cohort: every translated observation.
     /// Native observations are never imported evidence.
     #[must_use]
-    pub fn imported_fact(&self) -> Option<ImportedFact> {
+    pub fn imported_fact(&self) -> Option<ImportedFact<'_>> {
         let Self::Translated(translated) = self else {
             return None;
         };
         Some(imported_fact(
-            translated.source.clone(),
+            &translated.source,
             translated.origin.quality_metric(),
             translated.outcome.clone(),
             translated.updated_at,
+            translated.search_duration,
         ))
     }
 
@@ -427,11 +432,12 @@ impl Observation {
 }
 
 fn imported_fact(
-    source: TranslatedSource,
+    source: &TranslatedSource,
     metric: QualityMetric,
     outcome: TranslatedOutcome,
     updated_at: Option<UnixMillis>,
-) -> ImportedFact {
+    search_duration: Option<DurationMs>,
+) -> ImportedFact<'_> {
     let kind = match outcome {
         TranslatedOutcome::Converted {
             quality,
@@ -451,6 +457,7 @@ fn imported_fact(
         TranslatedOutcome::Analyzed { quality } => ImportedKind::Analyzed { quality },
     };
     ImportedFact {
+        search_duration,
         source,
         metric,
         kind,
@@ -463,6 +470,12 @@ impl NativeObservation {
     /// from folded state satisfies this; deserialized fixtures prove which
     /// shapes the contract rejects.
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(source) = &self.source {
+            source
+                .audio
+                .iter()
+                .try_for_each(crate::AudioStreamMeta::validate)?;
+        }
         if let Some(remote) = self.remote
             && (!remote.slot.is_remote()
                 || self.source.is_none()
@@ -501,6 +514,7 @@ impl NativeObservation {
                 requested,
                 floor,
                 attempts,
+                ..
             } => {
                 metric.validate_range(*requested, *floor)?;
                 if attempts.is_empty() {
@@ -869,6 +883,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
             },
         },
         ItemOutcome::NotWorthwhile { attempts, .. } => ObservedOutcome::NotWorthwhile {
+            duration: phase_duration(&run.phase_spans, JobPhase::Analyzing),
             metric: run.spec.execution.profile.metric,
             requested: run.spec.execution.requested_target,
             floor: run.spec.execution.fallback_floor,
@@ -957,7 +972,7 @@ mod tests {
             {
                 state.records.insert(
                     content_key.clone(),
-                    FileRecord::new(meta(VideoCodec::Hevc, 8_000)),
+                    FileRecord::new(meta(VideoCodec::Hevc, 8_000), crate::UnixMillis(10)),
                 );
             }
             state.conversion_runs.insert(run.spec.run_id, run);
@@ -1389,10 +1404,10 @@ mod tests {
             .into_iter()
             .map(|native| Observation::Native(Box::new(native)))
             .collect();
-        found.push(Observation::Translated(translated(
+        found.push(Observation::Translated(Box::new(translated(
             "00000000000000a1",
             converted_quality(),
-        )));
+        ))));
         let standing_run = |name: &str| {
             standing(&found, &key(name)).map(|found| match found.id() {
                 ObservationId::Native(run_id) => run_id,
@@ -1419,10 +1434,14 @@ mod tests {
 
     fn translated(record_key: &str, outcome: TranslatedOutcome) -> TranslatedObservation {
         TranslatedObservation {
+            first_seen: None,
+            search_duration: None,
             origin: ImportOrigin::V2History,
             record_key: RecordKey::new(record_key.to_owned())
                 .unwrap_or_else(|error| panic!("{record_key}: {error}")),
             source: TranslatedSource {
+                audio: None,
+                bitrate_bps: None,
                 codec: Some(VideoCodec::H264),
                 width: Some(1920),
                 height: Some(1080),
@@ -1463,7 +1482,7 @@ mod tests {
 
         let mut imported = translated("00000000000000a1", converted_quality());
         imported.updated_at = Some(FINISHED);
-        let wrapped = Observation::Translated(imported.clone());
+        let wrapped = Observation::Translated(Box::new(imported.clone()));
         assert_eq!(wrapped.id(), ObservationId::Translated(imported.id()));
         assert_eq!(wrapped.dated_at(), Some(FINISHED));
         assert_eq!(wrapped.decisive_fact(), None);
@@ -1477,8 +1496,10 @@ mod tests {
 
     #[test]
     fn imported_facts_come_from_translated_observations_only() {
-        let converted =
-            Observation::Translated(translated("00000000000000a1", converted_quality()));
+        let converted = Observation::Translated(Box::new(translated(
+            "00000000000000a1",
+            converted_quality(),
+        )));
         let Some(fact) = converted.imported_fact() else {
             panic!("translated conversion is an imported fact");
         };
@@ -1519,20 +1540,20 @@ mod tests {
         );
         unsized_output.source.size_bytes = Some(8_000);
         for half_known in [unsized_source, unsized_output] {
-            let observation = Observation::Translated(half_known);
+            let observation = Observation::Translated(Box::new(half_known));
             assert!(matches!(
                 observation.imported_fact().map(|fact| fact.kind),
                 Some(ImportedKind::Converted { sizes: None, .. })
             ));
         }
 
-        let declined = Observation::Translated(translated(
+        let declined = Observation::Translated(Box::new(translated(
             "00000000000000a4",
             TranslatedOutcome::NotWorthwhile {
                 requested: Some(QualityTarget(95)),
                 floor: None,
             },
-        ));
+        )));
         assert_eq!(
             declined.imported_fact().map(|fact| fact.kind),
             Some(ImportedKind::NotWorthwhile {
@@ -1541,7 +1562,7 @@ mod tests {
             })
         );
 
-        let analyzed = Observation::Translated(translated(
+        let analyzed = Observation::Translated(Box::new(translated(
             "00000000000000a5",
             TranslatedOutcome::Analyzed {
                 quality: TranslatedQuality {
@@ -1550,7 +1571,7 @@ mod tests {
                     target: None,
                 },
             },
-        ));
+        )));
         assert_eq!(
             analyzed.imported_fact().map(|fact| fact.kind),
             Some(ImportedKind::Analyzed {

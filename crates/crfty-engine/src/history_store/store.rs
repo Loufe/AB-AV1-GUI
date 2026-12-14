@@ -65,6 +65,15 @@ impl HistoryReader {
             if rows.is_empty() {
                 break;
             }
+            let owners = rows
+                .iter()
+                .map(|row| {
+                    row.first()
+                        .cloned()
+                        .ok_or_else(|| StoreError("missing imported sequence".to_owned()))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut children = read_children(transaction.database, &owners)?;
             for row in rows {
                 let mut values = row.into_iter();
                 let (Some(Value::Blob(seq)), Some(Value::Text(identity))) =
@@ -76,7 +85,12 @@ impl HistoryReader {
                 };
                 after = seq;
                 let facts = columns.iter().cloned().zip(values).collect();
-                let observation = mapping::unpack(&facts, &Children::new())?;
+                let observation = mapping::unpack(
+                    &facts,
+                    &children
+                        .remove(&number::read_unsigned(&after)?)
+                        .unwrap_or_default(),
+                )?;
                 if observation.id() != parse_identity(&identity)? {
                     return Err(StoreError(
                         "History identity disagrees with its facts".to_owned(),
@@ -241,12 +255,12 @@ impl HistoryStore {
                     detail(transaction.database, &ObservationId::Translated(id.clone()))?
                 && let Observation::Translated(observation) = entry.observation
             {
-                existing.insert(id, observation);
+                existing.insert(id, *observation);
             }
         }
         let plan = plan_import(batch, |id| existing.get(id)).map_err(ImportError::Rejected)?;
         for candidate in plan.inserts {
-            let observation = Observation::Translated(candidate.observation);
+            let observation = Observation::Translated(Box::new(candidate.observation));
             let packed = mapping::pack(&observation)?;
             let paths = candidate
                 .path
@@ -355,18 +369,18 @@ pub(super) fn insert(
         ),
     ]);
     insert_facts(database, "observations", &facts)?;
-    for (list, attempts) in packed.children {
-        for (ordinal, mut attempt) in attempts.into_iter().enumerate() {
-            attempt.insert("owner".to_owned(), Value::Blob(number::unsigned(seq)));
-            attempt.insert("list".to_owned(), Value::Text(list.clone()));
-            attempt.insert(
+    for (list, entries) in packed.children {
+        for (ordinal, mut entry) in entries.into_iter().enumerate() {
+            entry.insert("owner".to_owned(), Value::Blob(number::unsigned(seq)));
+            entry.insert("list".to_owned(), Value::Text(list.clone()));
+            entry.insert(
                 "ordinal".to_owned(),
                 Value::Integer(
                     i64::try_from(ordinal)
-                        .map_err(|error| StoreError::context("attempt ordinal", error))?,
+                        .map_err(|error| StoreError::context("child ordinal", error))?,
                 ),
             );
-            insert_facts(database, "history_attempts", &attempt)?;
+            insert_facts(database, "history_children", &entry)?;
         }
     }
     if let Some(paths) = paths {
@@ -496,6 +510,35 @@ pub(super) fn advance_revision(database: &Database) -> Result<()> {
     Ok(())
 }
 
+fn read_children(database: &Database, owners: &[Value]) -> Result<BTreeMap<u64, Children>> {
+    let columns: Vec<_> = mapping::columns(true).into_keys().collect();
+    let placeholders = vec!["?"; owners.len()].join(",");
+    let rows=database.query(&format!("SELECT owner,list,ordinal,{} FROM history_children WHERE owner IN ({placeholders}) ORDER BY owner,list,ordinal",columns.join(",")),owners)?;
+    decode_children(rows, &columns)
+}
+
+fn decode_children(rows: Vec<Vec<Value>>, columns: &[String]) -> Result<BTreeMap<u64, Children>> {
+    let mut children = BTreeMap::<u64, Children>::new();
+    for row in rows {
+        let mut values = row.into_iter();
+        let (Some(Value::Blob(sequence)), Some(Value::Text(list)), Some(Value::Integer(ordinal))) =
+            (values.next(), values.next(), values.next())
+        else {
+            return Err(StoreError("invalid History child position".to_owned()));
+        };
+        let entries = children
+            .entry(number::read_unsigned(&sequence)?)
+            .or_default()
+            .entry(list)
+            .or_default();
+        if usize::try_from(ordinal).ok() != Some(entries.len()) {
+            return Err(StoreError("History child list has a gap".to_owned()));
+        }
+        entries.push(columns.iter().cloned().zip(values).collect());
+    }
+    Ok(children)
+}
+
 fn detail(database: &Database, id: &ObservationId) -> Result<Option<Entry>> {
     let observation_columns: Vec<_> = mapping::columns(false).into_keys().collect();
     let observation_rows = database.query(
@@ -517,28 +560,9 @@ fn detail(database: &Database, id: &ObservationId) -> Result<Option<Entry>> {
         .into_iter()
         .zip(observation_values)
         .collect();
-    let attempt_columns: Vec<_> = mapping::columns(true).into_keys().collect();
-    let attempt_rows = database.query(
-        &format!(
-            "SELECT list,ordinal,{} FROM history_attempts WHERE owner=? ORDER BY list,ordinal",
-            attempt_columns.join(",")
-        ),
-        &[Value::Blob(number::unsigned(seq))],
-    )?;
-    let mut children = Children::new();
-    for row in attempt_rows {
-        let mut values = row.into_iter();
-        let (Some(Value::Text(list)), Some(Value::Integer(ordinal))) =
-            (values.next(), values.next())
-        else {
-            return Err(StoreError("invalid History attempt position".to_owned()));
-        };
-        let entries = children.entry(list).or_default();
-        if usize::try_from(ordinal).ok() != Some(entries.len()) {
-            return Err(StoreError("History attempt list has a gap".to_owned()));
-        }
-        entries.push(attempt_columns.iter().cloned().zip(values).collect());
-    }
+    let children = read_children(database, &[Value::Blob(number::unsigned(seq))])?
+        .remove(&seq)
+        .unwrap_or_default();
     let observation = mapping::unpack(&facts, &children)?;
     if observation.id() != *id {
         return Err(StoreError(

@@ -6,7 +6,7 @@ use crfty_core::{
 };
 
 use super::{
-    Cursor, HORIZON, MAX_PAGE, attempts_sql, mapping, number, range_parameters, read_page,
+    Cursor, HORIZON, MAX_PAGE, children_sql, mapping, number, range_parameters, read_page,
     select_sql,
 };
 use crate::history_store::{HistoryReader, HistoryStore, database::Value};
@@ -128,8 +128,8 @@ fn evidence_query_uses_the_sequence_range_index() -> Result<(), Box<dyn Error>> 
         parameters.get(1),
         Some(&Value::Blob(number::unsigned(u64::MAX)))
     );
-    let attempt_columns: Vec<_> = mapping::columns(true).into_keys().collect();
-    let attempt_parameters = range_parameters(cursor.preceding, cursor.through);
+    let child_columns: Vec<_> = mapping::columns(true).into_keys().collect();
+    let child_parameters = range_parameters(cursor.preceding, cursor.through);
     for (sql, parameters, search, bounds) in [
         (
             select_sql(&columns),
@@ -138,9 +138,9 @@ fn evidence_query_uses_the_sequence_range_index() -> Result<(), Box<dyn Error>> 
             "seq>? AND seq<?",
         ),
         (
-            attempts_sql(&attempt_columns),
-            attempt_parameters.as_slice(),
-            "SEARCH history_attempts USING INDEX",
+            children_sql(&child_columns),
+            child_parameters.as_slice(),
+            "SEARCH history_children USING INDEX",
             "owner>? AND owner<?",
         ),
     ] {
@@ -189,7 +189,7 @@ fn measure_estimation_horizon() -> Result<(), Box<dyn Error>> {
                     source,
                     output: None,
                 });
-                (Observation::Translated(record.observation), paths)
+                (Observation::Translated(Box::new(record.observation)), paths)
             };
             let sequence = index + 1;
             if sequence > total - HORIZON && super::admits(&observation) {

@@ -430,6 +430,7 @@ fn driver_persists_settings_and_restores_them_after_restart() {
 
 fn synthetic_media_observation() -> MediaObservation {
     MediaObservation {
+        observed_at: crfty_core::UnixMillis(10),
         changed_ns: None,
         path_hash: PathHash("path-imported-movie".to_owned()),
         binding: PathBinding {
@@ -452,15 +453,16 @@ fn synthetic_media_observation() -> MediaObservation {
             duration_ms: 60_000,
             size_bytes: 10_000,
             audio: vec![AudioStreamMeta {
-                codec: AudioCodec::Aac,
-                channels: 2,
+                codec: Some(AudioCodec::Aac),
+                channels: Some(2),
+                ..Default::default()
             }],
             subtitle_count: 0,
         },
     }
 }
 
-const IMPORT_JSON: &str = r#"{"import_version":1,"records":[
+const IMPORT_JSON: &str = r#"{"import_version":2,"records":[
     {"record_key":"0123456789abcdef","status":"converted","size":1000,"output_size":300,"path":"/synthetic/video.mkv"},
     {"record_key":"1123456789abcdef","status":"analyzed"},
     {"record_key":"0123456789abcdef","status":"converted","size":1000,"output_size":300},
@@ -492,7 +494,7 @@ fn imported_statistics_count_each_key_across_read_pages() -> Result<(), Box<dyn 
         .collect();
     fs::write(
         &file,
-        serde_json::to_vec(&serde_json::json!({"import_version":1,"records":records}))?,
+        serde_json::to_vec(&serde_json::json!({"import_version":2,"records":records}))?,
     )?;
     let engine = EngineRuntime::start(import_config(path))?;
     for inserted in [401, 0] {
@@ -1258,6 +1260,7 @@ fn seed_active_output_run(
             at: UnixMillis(1_000),
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crfty_core::UnixMillis(20),
             assessment: crfty_core::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -1775,6 +1778,7 @@ fn seed_output_recovery(
             at: UnixMillis(1_000),
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crfty_core::UnixMillis(20),
             assessment: crfty_core::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -3204,6 +3208,7 @@ fn resources_protect_late_adds_and_retries_until_settlement()
             at: UnixMillis(1_000),
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crfty_core::UnixMillis(20),
             assessment: crfty_core::SourceAssessment::Matched,
             item_id: QueueItemId(2),
             claim_id: ClaimId(3),

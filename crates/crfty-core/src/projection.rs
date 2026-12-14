@@ -136,7 +136,7 @@ impl ImportedStatistics {
     pub fn new(offset: i32) -> Self {
         Self(StatisticsAccumulator::new(offset))
     }
-    pub fn add(&mut self, fact: &crate::ImportedFact) {
+    pub fn add(&mut self, fact: &crate::ImportedFact<'_>) {
         self.0.add_imported(fact);
     }
     pub fn finish(self) -> Option<StatisticsPayload> {
@@ -232,7 +232,7 @@ impl StatisticsAccumulator {
         }
     }
 
-    fn add_imported(&mut self, imported: &crate::ImportedFact) {
+    fn add_imported(&mut self, imported: &crate::ImportedFact<'_>) {
         match &imported.kind {
             crate::ImportedKind::Converted {
                 quality,
@@ -242,7 +242,7 @@ impl StatisticsAccumulator {
                 finished_at: imported.updated_at,
                 codec: imported.source.codec.as_ref(),
                 sizes: *sizes,
-                analyzing_ms: 0,
+                analyzing_ms: imported.search_duration.map_or(0, |duration| duration.0),
                 encoding_ms: encode_duration.map(|duration| duration.0),
                 quality: quality.score.map(|score| MetricScore {
                     metric: imported.metric,
@@ -526,9 +526,10 @@ mod tests {
                 finished_run(run_id, &content_key, outcome, UnixMillis(DAY_MS * 19_000)),
             );
         }
-        state
-            .records
-            .insert(content_key, FileRecord::new(meta(VideoCodec::Av1, 1)));
+        state.records.insert(
+            content_key,
+            FileRecord::new(meta(VideoCodec::Av1, 1), crate::UnixMillis(10)),
+        );
         let payload = assessed_statistics(&state, 0);
         assert_eq!(payload.converted_files, 1);
         assert_eq!(payload.total_reduction_bytes, 7_000);
@@ -700,10 +701,14 @@ mod tests {
         sizes: bool,
         time: bool,
     ) -> Result<Observation, &'static str> {
-        Ok(Observation::Translated(TranslatedObservation {
+        Ok(Observation::Translated(Box::new(TranslatedObservation {
+            first_seen: None,
+            search_duration: None,
             origin: ImportOrigin::V2History,
             record_key: RecordKey::new(format!("{id:016x}"))?,
             source: TranslatedSource {
+                audio: None,
+                bitrate_bps: None,
                 codec,
                 width: None,
                 height: None,
@@ -720,7 +725,7 @@ mod tests {
                 output_size: sizes.then_some(500_000_000),
                 encode_duration: time.then_some(DurationMs(3_600_000)),
             },
-        }))
+        })))
     }
 
     #[test]
@@ -731,7 +736,10 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            let observation = imported(id, None, sizes, time)?;
+            let mut observation = imported(id, None, sizes, time)?;
+            if let Observation::Translated(source) = &mut observation {
+                source.search_duration = Some(DurationMs(3_600_000));
+            }
             assert!(observation.statistics_fact().is_none());
             assert!(observation.rate_sample(Operation::Convert).is_none());
             totals.add(&observation.imported_fact().ok_or("missing imported fact")?);
@@ -741,8 +749,8 @@ mod tests {
         assert_eq!(payload.first_epoch_day, None);
         assert_eq!(payload.converted_files, 3);
         assert_eq!(payload.total_input_bytes, 2 * 1_073_741_824);
-        assert_eq!(payload.total_time_ms, 7_200_000);
-        assert_eq!(payload.gigabytes_per_hour, Some(1.073741824));
+        assert_eq!(payload.total_time_ms, 18_000_000);
+        assert_eq!(payload.gigabytes_per_hour, Some(0.536870912));
         assert_eq!(
             payload.quality,
             vec![QualitySpread {
@@ -820,7 +828,7 @@ mod tests {
     fn verdict_without_a_reportable_observation_cannot_supply_statistics() {
         let mut state = DurableState::default();
         let content_key = key("native");
-        let mut record = FileRecord::new(meta(VideoCodec::H264, 5_000));
+        let mut record = FileRecord::new(meta(VideoCodec::H264, 5_000), crate::UnixMillis(10));
         record.verdict = Some(Verdict {
             kind: VerdictKind::Converted {
                 output_content_key: key("native-out"),

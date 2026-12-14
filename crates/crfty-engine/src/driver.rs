@@ -1870,7 +1870,7 @@ mod tests {
             Some(&metadata.codec),
         );
         let key = ContentKey("fixture".into());
-        let mut record = FileRecord::new(metadata.clone());
+        let mut record = FileRecord::new(metadata.clone(), crfty_core::UnixMillis(10));
         let result = AnalysisResult {
             requested_target: execution.requested_target,
             successful_target: execution.requested_target,
@@ -1924,6 +1924,7 @@ mod tests {
                 generation: AnalysisGenerationId(1),
                 row_id: AnalysisRowId(1),
                 observation: Box::new(MediaObservation {
+                    observed_at: crfty_core::UnixMillis(10),
                     changed_ns: None,
                     path_hash: PathHash("fixture-path".into()),
                     binding: PathBinding {

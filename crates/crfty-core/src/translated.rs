@@ -92,6 +92,8 @@ pub struct TranslatedId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TranslatedObservation {
+    pub first_seen: Option<UnixMillis>,
+    pub search_duration: Option<DurationMs>,
     pub origin: ImportOrigin,
     pub record_key: RecordKey,
     pub source: TranslatedSource,
@@ -107,6 +109,8 @@ pub struct TranslatedObservation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TranslatedSource {
+    pub audio: Option<Vec<crate::AudioStreamMeta>>,
+    pub bitrate_bps: Option<u64>,
     pub codec: Option<VideoCodec>,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -153,16 +157,20 @@ impl TranslatedObservation {
         }
     }
 
-    /// Validates imported technical facts, including the only free-form
-    /// technical field supplied by the V2 exchange.
+    /// Validates imported technical facts, including technical identifiers.
     pub fn validate(&self) -> Result<(), &'static str> {
         if let Some(VideoCodec::Other(name)) = &self.source.codec
-            && (name.is_empty()
-                || !name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
+            && !crate::media::valid_codec_name(name)
         {
             return Err("video codec must be a codec identifier");
+        }
+        if self.source.bitrate_bps == Some(0) {
+            return Err("recorded bitrate must be positive");
+        }
+        if let Some(audio) = &self.source.audio {
+            audio
+                .iter()
+                .try_for_each(crate::AudioStreamMeta::validate)?;
         }
         let metric = self.origin.quality_metric();
         match &self.outcome {
@@ -281,6 +289,8 @@ mod tests {
 
     fn sparse_source() -> TranslatedSource {
         TranslatedSource {
+            audio: None,
+            bitrate_bps: None,
             codec: None,
             width: None,
             height: None,
@@ -291,6 +301,8 @@ mod tests {
 
     fn converted(record_key: &str, crf: u32) -> TranslatedObservation {
         TranslatedObservation {
+            first_seen: None,
+            search_duration: None,
             origin: ImportOrigin::V2History,
             record_key: key(record_key),
             source: sparse_source(),

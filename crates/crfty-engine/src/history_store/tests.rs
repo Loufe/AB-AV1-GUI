@@ -89,6 +89,7 @@ fn browse_reads_committed_observations_and_keeps_their_keys_after_scrub_and_rest
 
 fn media(rotation: i16) -> crfty_core::MediaObservation {
     crfty_core::MediaObservation {
+        observed_at: UnixMillis(if rotation == 0 { 10 } else { 30 }),
         changed_ns: None,
         path_hash: crfty_core::PathHash("synthetic-path-hash".to_owned()),
         binding: crfty_core::PathBinding {
@@ -110,7 +111,16 @@ fn media(rotation: i16) -> crfty_core::MediaObservation {
             rotation_degrees: rotation,
             duration_ms: 1000,
             size_bytes: 1000,
-            audio: Vec::new(),
+            audio: vec![
+                crfty_core::AudioStreamMeta {
+                    codec: Some(crfty_core::AudioCodec::Opus),
+                    channels: Some(2),
+                    sample_rate_hz: Some(48000),
+                    bitrate_bps: Some(128000),
+                    language: Some("eng".to_owned()),
+                },
+                Default::default(),
+            ],
             subtitle_count: 0,
         },
     }
@@ -316,6 +326,17 @@ fn scans_on_both_sides_of_terminal_and_batch_partitioning_preserve_prepared_fact
         drop(together);
         let mut reopened = HistoryStore::open(second.path())?;
         assert_eq!(reopened.detail(&id)?, Some(entry));
+        let replay = ready(&mut reopened)?;
+        let record = replay
+            .state
+            .records
+            .values()
+            .next()
+            .ok_or("missing compacted record")?;
+        assert_eq!(
+            (record.first_observed, record.last_updated),
+            (UnixMillis(10), UnixMillis(30))
+        );
     }
 
     Ok(())
@@ -472,7 +493,7 @@ fn reservation_only_ids_are_independent_of_history_and_unknown_operations_remain
         store
             .detail(&ObservationId::Translated(imported.id()))?
             .map(|entry| entry.observation),
-        Some(Observation::Translated(imported))
+        Some(Observation::Translated(Box::new(imported)))
     );
     assert_eq!(
         store
@@ -796,7 +817,7 @@ fn full_range_numbers_sort_and_continue_across_signed_integer_boundary()
             *encode_duration = Some(crfty_core::DurationMs(value));
         }
         ids.push(ObservationId::Translated(observation.id()));
-        store.record(Observation::Translated(observation), None, false)?;
+        store.record(Observation::Translated(Box::new(observation)), None, false)?;
     }
     for order in [
         Order::Date,
@@ -858,12 +879,16 @@ fn last_unsigned_sequence_can_commit_and_the_next_record_rolls_back()
         "../../../crfty-core/tests/fixtures/observations/translated/valid/converted_without_sizes.json"
     ))?;
     let id = ObservationId::Translated(observation.id());
-    store.record(Observation::Translated(observation.clone()), None, false)?;
+    store.record(
+        Observation::Translated(Box::new(observation.clone())),
+        None,
+        false,
+    )?;
     assert_eq!(store.detail(&id)?.map(|entry| entry.seq), Some(u64::MAX));
     observation.record_key = crfty_core::RecordKey::new("000000000000abcd".to_owned())?;
     assert!(
         store
-            .record(Observation::Translated(observation), None, false)
+            .record(Observation::Translated(Box::new(observation)), None, false)
             .is_err()
     );
     assert_eq!(store::metadata(&store.database, "revision")?, 1);

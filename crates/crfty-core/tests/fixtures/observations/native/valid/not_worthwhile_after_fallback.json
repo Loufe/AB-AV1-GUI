@@ -3,6 +3,7 @@
   "operation": "Convert",
   "throttled": false,
   "source": {
+    "audio": [],
     "content_key": "blake2b:2222333344445555",
     "codec": "Hevc",
     "width": 1280,

@@ -19,7 +19,7 @@ use serde::{
     de::{MapAccess, Visitor, value::MapAccessDeserializer},
 };
 
-pub(crate) const IMPORT_SCHEMA_VERSION: u32 = 1;
+pub(crate) const IMPORT_SCHEMA_VERSION: u32 = 2;
 pub(crate) const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
 
 const CONVERTER_HINT: &str =
@@ -129,7 +129,42 @@ fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Re
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ImportAudio {
+    #[serde(default, deserialize_with = "present")]
+    codec: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    channels: Option<u16>,
+    #[serde(default, deserialize_with = "present")]
+    language: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    sample_rate_hz: Option<u32>,
+    #[serde(default, deserialize_with = "present")]
+    bitrate_bps: Option<u64>,
+}
+
+impl From<Object<ImportAudio>> for crfty_core::AudioStreamMeta {
+    fn from(Object(audio): Object<ImportAudio>) -> Self {
+        Self {
+            codec: audio.codec.as_deref().map(crate::media::audio_codec),
+            channels: audio.channels,
+            language: audio.language,
+            sample_rate_hz: audio.sample_rate_hz,
+            bitrate_bps: audio.bitrate_bps,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ImportRecord {
+    #[serde(default, deserialize_with = "present")]
+    audio: Option<Vec<Object<ImportAudio>>>,
+    #[serde(default, deserialize_with = "present")]
+    bitrate_bps: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    first_seen_ms: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    search_time_ms: Option<u64>,
     record_key: RecordKey,
     status: ImportStatus,
     #[serde(default, deserialize_with = "present")]
@@ -260,9 +295,15 @@ impl ImportRecord {
             }
         };
         let observation = TranslatedObservation {
+            first_seen: self.first_seen_ms.map(UnixMillis),
+            search_duration: self.search_time_ms.map(DurationMs),
             origin: ImportOrigin::V2History,
             record_key: self.record_key,
             source: TranslatedSource {
+                audio: self
+                    .audio
+                    .map(|streams| streams.into_iter().map(Into::into).collect()),
+                bitrate_bps: self.bitrate_bps,
                 codec: self.video_codec.map(video_codec),
                 width: self.width,
                 height: self.height,
@@ -298,7 +339,7 @@ mod tests {
     use super::*;
 
     fn file(records: Vec<Value>) -> Vec<u8> {
-        json!({ "import_version": 1, "records": records })
+        json!({ "import_version": 2, "records": records })
             .to_string()
             .into_bytes()
     }
@@ -312,6 +353,10 @@ mod tests {
                 "path": r"C:\Synthetic\Movie.mkv",
                 "status": "converted",
                 "size": u64::MAX,
+                "first_seen_ms": 1000,
+                "search_time_ms": 123,
+                "bitrate_bps": 6000000,
+                "audio": [{"codec":"aac","channels":2,"sample_rate_hz":48000,"bitrate_bps":128000,"language":"eng"},{}],
                 "video_codec": "mpeg2video",
                 "width": 1920,
                 "height": 1080,
@@ -333,10 +378,23 @@ mod tests {
             Some(Path::new(r"C:\Synthetic\Movie.mkv"))
         );
         assert_eq!(full.observation.record_key.as_str(), "0123456789abcdef");
+        assert_eq!(full.observation.first_seen, Some(UnixMillis(1000)));
+        assert_eq!(full.observation.search_duration, Some(DurationMs(123)));
         assert_eq!(full.observation.origin, ImportOrigin::V2History);
         assert_eq!(
             full.observation.source,
             TranslatedSource {
+                bitrate_bps: Some(6000000),
+                audio: Some(vec![
+                    crfty_core::AudioStreamMeta {
+                        codec: Some(crfty_core::AudioCodec::Aac),
+                        channels: Some(2),
+                        sample_rate_hz: Some(48000),
+                        bitrate_bps: Some(128000),
+                        language: Some("eng".into())
+                    },
+                    Default::default()
+                ]),
                 size_bytes: Some(u64::MAX),
                 codec: Some(VideoCodec::Other("mpeg2video".to_owned())),
                 width: Some(1920),
@@ -415,6 +473,12 @@ mod tests {
     #[test]
     fn rejects_invalid_exchange_records_and_reports_no_readable_values() {
         for record in [
+            json!({"record_key":"0123456789abcdef","status":"converted","audio":[{"language":"/secret/raw.mkv"}]}),
+            json!({"record_key":"0123456789abcdef","status":"converted","audio":[{"title":"private"}]}),
+            json!({"record_key":"0123456789abcdef","status":"converted","audio":[{"codec":"/secret/raw.mkv"}]}),
+            json!({"record_key":"0123456789abcdef","status":"converted","audio":[{"bitrate_bps":0}]}),
+            json!({"record_key":"0123456789abcdef","status":"converted","audio":[{"channels":null}]}),
+            json!({"record_key":"0123456789abcdef","status":"converted","audio":[[]]}),
             json!({"status": "converted", "path": "/secret/raw.mkv"}),
             json!({"record_key": "/secret/raw.mkv", "status": "analyzed"}),
             json!({"record_key": "ABCDEF0123456789", "status": "converted"}),
@@ -447,14 +511,14 @@ mod tests {
 
     #[test]
     fn rejects_unknown_versions_and_container_fields() {
-        let error = parse_import(br#"{"import_version": 2, "records": []}"#);
-        assert_eq!(error, Err(ImportError::UnsupportedVersion { found: 2 }));
+        let error = parse_import(br#"{"import_version": 1, "records": []}"#);
+        assert_eq!(error, Err(ImportError::UnsupportedVersion { found: 1 }));
         for bytes in [
-            br#"{"import_version": 1, "records": [], "unknown": true}"#.as_slice(),
-            br#"{"import_version": 1, "import_version": 1, "records": []}"#.as_slice(),
+            br#"{"import_version": 2, "records": [], "unknown": true}"#.as_slice(),
+            br#"{"import_version": 2, "import_version": 2, "records": []}"#.as_slice(),
             br#"{"schema_version": 2, "records": []}"#.as_slice(),
             br#"[1, []]"#.as_slice(),
-            br#"{"import_version": 1, "records": [["0123456789abcdef", "analyzed"]]}"#.as_slice(),
+            br#"{"import_version": 2, "records": [["0123456789abcdef", "analyzed"]]}"#.as_slice(),
             b"not json".as_slice(),
         ] {
             assert!(matches!(

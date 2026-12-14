@@ -594,6 +594,7 @@ fn publication_requires_a_settled_remote_process_and_preserves_the_original() {
     apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            at: crate::UnixMillis(20),
             item_id: job.item_id,
             claim_id: job.claim_id,
             run_id: job.run_id,
