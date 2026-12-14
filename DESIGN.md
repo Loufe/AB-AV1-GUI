@@ -15,6 +15,7 @@ Make the next action, its scope and its consequences clear. Keep frequent tasks 
 - Keep status and counts beside the heading when space permits. Group related controls and align labels, values and panel edges.
 - Use the [shared controls](crates/crfty-desktop/src/ui/mod.rs) and [desktop theme](crates/crfty-desktop/src/ui/theme.rs). The theme owns typography, spacing, density and colours for egui and Fastframe.
 - Reserve orange for the primary action and current view. Use blue for selection and activity, green for success, amber for warnings and red for failure. Pair colour with text.
+- Give an item's status the same label and colour in every view. Converted, remuxed and analyzed are green, stopped and interrupted are amber and failed is red. Mute pending, skipped and not worthwhile. Keep blue for work in progress.
 - Measure available space in logical points after display scaling. See the [responsive layout proposal](docs/design/responsive-layout.md) for alternatives by view.
 - Queue, Analysis and History share the [resizable inspector](crates/crfty-desktop/src/ui/inspector.rs). Place details beside the table when its comparison columns still fit. Otherwise place them below. Remember width and height separately.
 - Keep text sizes stable as the window grows. Use subtle alternating rows and check text contrast on selected and hovered rows in both themes.

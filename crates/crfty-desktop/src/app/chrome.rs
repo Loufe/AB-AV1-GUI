@@ -24,7 +24,7 @@ impl Desktop {
         self.view = view;
     }
 
-    pub(super) fn chrome(&mut self, ui: &mut Ui) {
+    pub(super) fn chrome(&mut self, ui: &mut Ui, summary: &queue::QueueSummary) {
         if let Some(view) = navigation_shortcut(ui) {
             self.navigate(ui.ctx(), view);
         }
@@ -104,15 +104,7 @@ impl Desktop {
             )))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let pending = self
-                        .model
-                        .snapshot
-                        .durable
-                        .queue
-                        .iter()
-                        .filter(|i| queue::pending(i))
-                        .count();
-                    let tools_missing = self.model.tools.blocking_summary().is_some();
+                    let tools_missing = self.model.tools.blocks_media_work();
                     let (color, status) = match self.model.health {
                         Health::Ready if self.model.session != SessionState::Idle => {
                             (p.active, "Running")
@@ -126,9 +118,8 @@ impl Desktop {
                     ui.add(Icon::Circle.size(12.).color(color));
                     ui.colored_label(color, status);
                     if self.model.session != SessionState::Idle {
-                        let mut runs = self.model.snapshot.durable.active_run_ids();
-                        let first = runs.next();
-                        let active = usize::from(first.is_some()) + runs.count();
+                        let active = summary.active.len();
+                        let first = summary.active.first().map(|row| row.run_id);
                         let mut label = match (&self.model.session, active) {
                             (SessionState::StopAfterCurrent, _) => queue::DRAIN_STATUS.to_owned(),
                             (SessionState::ForceStopping, _) => "Stopping".to_owned(),
@@ -160,7 +151,10 @@ impl Desktop {
                         self.settings.open_tools();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.link(format!("Queue  ·  {pending} pending")).clicked() {
+                        if ui
+                            .link(format!("Queue  ·  {} pending", summary.pending))
+                            .clicked()
+                        {
                             self.navigate(ui.ctx(), View::Queue);
                         }
                     });

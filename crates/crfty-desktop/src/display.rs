@@ -1,18 +1,44 @@
-use std::path::Path;
-
 use crfty_core::{
-    AnalysisIntent, CRF_FIXED_SCALE, DurationMs, JobPhase, ObservedOutcome, Operation,
+    AnalysisIntent, CRF_FIXED_SCALE, Crf, DurationMs, JobPhase, ObservedOutcome, Operation,
     OutputTarget, QualityMetric, SearchPrediction, SkipReason, VideoCodec,
 };
+use crfty_network::wire::Status;
 use eframe::egui;
+
+use crate::ui::Palette;
 
 pub(crate) const MISSING: &str = "—";
 
-pub(crate) fn basename(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
+pub(crate) fn crf(value: Crf) -> String {
+    format!("{:.2}", f64::from(value.0) / f64::from(CRF_FIXED_SCALE))
+}
+
+/// Queue, History and Statistics name an item's state the same way.
+pub(crate) const fn outcome(status: Status) -> &'static str {
+    match status {
+        Status::Queued => "Pending",
+        Status::Active => "Running",
+        Status::Analyzed => "Analyzed",
+        Status::Converted => "Converted",
+        Status::Remuxed => "Remuxed",
+        Status::NotWorthwhile => "Not worthwhile",
+        Status::Stopped => "Stopped",
+        Status::Incomplete => "Interrupted",
+        Status::Skipped => "Skipped",
+        Status::Failed => "Failed",
+    }
+}
+
+/// Activity colour is reserved for work in progress; finished work uses the
+/// success, warning and failure roles from the design guide.
+pub(crate) const fn outcome_color(status: Status, colors: &Palette) -> egui::Color32 {
+    match status {
+        Status::Active => colors.active,
+        Status::Analyzed | Status::Converted | Status::Remuxed => colors.success,
+        Status::Queued | Status::NotWorthwhile | Status::Skipped => colors.muted,
+        Status::Stopped | Status::Incomplete => colors.warning,
+        Status::Failed => colors.danger,
+    }
 }
 
 pub(crate) fn bytes(value: u64) -> String {
@@ -64,10 +90,10 @@ pub(crate) fn show_prediction(ui: &mut egui::Ui, prediction: &SearchPrediction) 
     let time = prediction
         .predicted_duration_ms
         .map_or_else(|| "—".to_owned(), duration);
-    let crf = f64::from(prediction.crf.0) / f64::from(CRF_FIXED_SCALE);
+    let crf = crf(prediction.crf);
     let score = prediction.metric.normalize(prediction.score);
     let line = format!(
-        "Predicted output {size} · Predicted encode time {time} · CRF {crf:.2} · {metric} {score:.2}"
+        "Predicted output {size} · Predicted encode time {time} · CRF {crf} · {metric} {score:.2}"
     );
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui
@@ -81,7 +107,7 @@ pub(crate) fn show_prediction(ui: &mut egui::Ui, prediction: &SearchPrediction) 
         for (label, value) in [
             ("Predicted output", size),
             ("Predicted encode time", time),
-            ("CRF", format!("{crf:.2}")),
+            ("CRF", crf),
             (metric, format!("{score:.2}")),
         ] {
             ui.colored_label(crate::ui::palette(ui).muted, label);

@@ -730,20 +730,31 @@ impl Default for ToolAvailability {
 }
 
 impl ToolAvailability {
+    /// Whether media work cannot proceed; `blocking_summary` explains why.
+    #[must_use]
+    pub const fn blocks_media_work(&self) -> bool {
+        self.blocking_failures().is_some()
+    }
+
     /// Path-free reason media work cannot proceed, or `None` when it can.
     #[must_use]
     pub fn blocking_summary(&self) -> Option<String> {
-        match self {
-            Self::Missing { failures } if failures.is_empty() => {
-                Some("media tool discovery has not reported".to_owned())
-            }
-            Self::Missing { failures } => Some(
+        self.blocking_failures().map(|failures| {
+            if failures.is_empty() {
+                "media tool discovery has not reported".to_owned()
+            } else {
                 failures
                     .iter()
                     .map(ToolLocationFailure::summary)
                     .collect::<Vec<_>>()
-                    .join("; "),
-            ),
+                    .join("; ")
+            }
+        })
+    }
+
+    const fn blocking_failures(&self) -> Option<&[ToolLocationFailure]> {
+        match self {
+            Self::Missing { failures } => Some(failures.as_slice()),
             Self::Located { .. } => None,
         }
     }

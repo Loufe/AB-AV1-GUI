@@ -221,6 +221,13 @@ fn validate_response(
             Answer::FileError(_),
         )
         | (Query::Start | Query::Drain | Query::CancelRun { .. }, Answer::Accepted)
+        | (
+            Query::History { .. }
+            | Query::Statistics { .. }
+            | Query::Settings
+            | Query::SaveSettings(_),
+            Answer::Unavailable,
+        )
         | (_, Answer::Rejected | Answer::Unknown) => Ok(reply),
         _ => Err(Incompatible),
     }

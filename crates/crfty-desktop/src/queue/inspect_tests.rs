@@ -94,7 +94,10 @@ fn queue_inspects_prediction_and_measurement_only_for_the_completed_attempt()
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(780.0, 520.0))
                 .build_ui_state(
-                    |ui, (view, model): &mut (QueueView, Model)| view.show(ui, model, &mut actions),
+                    |ui, (view, model): &mut (QueueView, Model)| {
+                        let summary = view.summary(model);
+                        view.show(ui, model, &summary, &mut actions);
+                    },
                     (QueueView::default(), converted()),
                 );
             harness.ctx.set_theme(theme);
@@ -172,7 +175,10 @@ fn queue_offers_cancellation_for_an_assigned_run_and_dismisses_a_stale_confirmat
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(780.0, 520.0))
                 .build_ui_state(
-                    |ui, (view, model): &mut (QueueView, Model)| view.show(ui, model, &mut actions),
+                    |ui, (view, model): &mut (QueueView, Model)| {
+                        let summary = view.summary(model);
+                        view.show(ui, model, &summary, &mut actions);
+                    },
                     (view, model),
                 );
             harness.ctx.set_theme(theme);
@@ -274,7 +280,10 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(780.0, 520.0))
                 .build_ui_state(
-                    |ui, (view, model): &mut (QueueView, Model)| view.show(ui, model, &mut actions),
+                    |ui, (view, model): &mut (QueueView, Model)| {
+                        let summary = view.summary(model);
+                        view.show(ui, model, &summary, &mut actions);
+                    },
                     (view, model),
                 );
             harness.ctx.set_theme(theme);

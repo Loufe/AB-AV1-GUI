@@ -5,7 +5,7 @@ mod theme;
 
 use eframe::egui::{self, Button, Response, RichText, Ui};
 use fastframe_ui::Table;
-pub(crate) use theme::{Density, palette};
+pub(crate) use theme::{Density, Palette, palette};
 
 pub(crate) fn primary(ui: &mut Ui, enabled: bool, label: impl Into<String>, tip: &str) -> Response {
     let button =

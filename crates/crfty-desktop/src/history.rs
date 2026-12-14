@@ -1,21 +1,23 @@
 use std::{collections::BTreeSet, path::Path};
 
 use crfty_core::{
-    CRF_FIXED_SCALE, DurationMs, FailureKind, HistoryBrowseFacts, HistoryOutcome, Observation,
-    ObservedOutcome, QualityMetric, SourceAssessment, TranslatedOutcome,
+    DurationMs, FailureKind, HistoryBrowseFacts, HistoryOutcome, Observation, ObservedOutcome,
+    QualityMetric, SourceAssessment, TranslatedOutcome, UnixMillis, display_file_name,
 };
 use crfty_engine::{
     coordinator::UserCommandSender,
     history_store::{BrowsePage, Cursor, Direction, Entry, Order, PageRequest},
     os_actions::{open_path, reveal_path},
 };
+use crfty_network::wire::Status;
 use eframe::egui;
 use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
 
 use crate::{
     app::{Actions, View},
     display::{
-        MISSING, codec, duration, opt_bytes, show_measurements, show_native_run_evidence, status,
+        MISSING, codec, crf, duration, opt_bytes, outcome, outcome_color, show_measurements,
+        show_native_run_evidence, status,
     },
     runtime::Task,
     ui::{palette, secondary, table},
@@ -272,11 +274,11 @@ pub(crate) fn filters(
         );
         let label = ui.label("Status");
         egui::ComboBox::from_id_salt("history-status")
-            .selected_text(status.map_or("Completed work", outcome_label))
+            .selected_text(status.map_or("Completed work", |choice| outcome(choice.into())))
             .show_ui(ui, |ui| {
                 ui.selectable_value(status, None, "Completed work");
-                for outcome in OUTCOMES {
-                    ui.selectable_value(status, Some(outcome), outcome_label(outcome));
+                for choice in OUTCOMES {
+                    ui.selectable_value(status, Some(choice), outcome(choice.into()));
                 }
             })
             .response
@@ -330,7 +332,7 @@ pub(crate) fn show_page(
                 ui.strong(format!(
                     "Record {}  ·  {}",
                     entry.seq(),
-                    outcome_label(HistoryOutcome::of(entry.observation()))
+                    outcome(HistoryOutcome::of(entry.observation()).into())
                 ));
                 if crate::ui::tool(
                     ui,
@@ -420,14 +422,8 @@ fn show_source_evidence(ui: &mut egui::Ui, observation: &Observation) {
                 ("First seen", imported.first_seen),
                 ("Updated", imported.updated_at),
             ] {
-                if let Some(time) = stamp
-                    .and_then(|at| i64::try_from(at.0).ok())
-                    .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                {
-                    ui.label(format!(
-                        "{label} {} UTC",
-                        time.to_zoned_datetime(jiff::tz::TimeZone::UTC).date()
-                    ));
+                if let Some(date) = stamp.and_then(|at| date(at, jiff::tz::TimeZone::UTC)) {
+                    ui.label(format!("{label} {date} UTC"));
                 }
             }
             if let Some(rate) = imported.source.bitrate_bps {
@@ -487,11 +483,8 @@ fn show_detail(ui: &mut egui::Ui, entry: &impl Record, actions: Option<&mut Acti
             | TranslatedOutcome::Converted { quality, .. } = &translated.outcome
             {
                 ui.horizontal_wrapped(|ui| {
-                    if let Some(crf) = quality.crf {
-                        ui.label(format!(
-                            "CRF {:.2}",
-                            f64::from(crf.0) / f64::from(CRF_FIXED_SCALE)
-                        ));
+                    if let Some(value) = quality.crf {
+                        ui.label(format!("CRF {}", crf(value)));
                     }
                     if let Some(score) = quality.score {
                         let metric = translated.origin.quality_metric();
@@ -563,16 +556,9 @@ fn failure_label(kind: FailureKind) -> &'static str {
     }
 }
 
-fn outcome_label(outcome: HistoryOutcome) -> &'static str {
-    match outcome {
-        HistoryOutcome::Converted => "Converted",
-        HistoryOutcome::Remuxed => "Remuxed",
-        HistoryOutcome::NotWorthwhile => "Not worthwhile",
-        HistoryOutcome::Analyzed => "Analyzed",
-        HistoryOutcome::Failed => "Failed",
-        HistoryOutcome::Stopped => "Stopped",
-        HistoryOutcome::Incomplete => "Interrupted",
-    }
+fn date(at: UnixMillis, zone: jiff::tz::TimeZone) -> Option<jiff::civil::Date> {
+    let time = jiff::Timestamp::from_millisecond(i64::try_from(at.0).ok()?).ok()?;
+    Some(time.to_zoned_datetime(zone).date())
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -653,17 +639,10 @@ impl Record for Entry {
         self.paths.as_ref().map(|paths| paths.source.as_path())
     }
     fn name(&self) -> String {
-        self.paths.as_ref().map_or_else(
-            || "Path unavailable".to_owned(),
-            |paths| {
-                let source = paths.source.to_string_lossy();
-                source
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .filter(|name| !name.is_empty())
-                    .map_or_else(|| "Path unavailable".to_owned(), str::to_owned)
-            },
-        )
+        self.paths
+            .as_ref()
+            .and_then(|paths| display_file_name(&paths.source))
+            .unwrap_or_else(|| "Path unavailable".to_owned())
     }
 }
 
@@ -683,7 +662,7 @@ impl<R: Record> TableDelegate for Rows<'_, R> {
             format!(
                 "{}, {}",
                 entry.name(),
-                outcome_label(HistoryOutcome::of(entry.observation()))
+                outcome(HistoryOutcome::of(entry.observation()).into())
             )
         })
     }
@@ -696,19 +675,11 @@ impl<R: Record> TableDelegate for Rows<'_, R> {
         match cell.key {
             "name" => cell.label(ui, entry.name()),
             "status" => {
-                let colors = palette(ui);
-                let outcome = HistoryOutcome::of(observation);
-                let color = match outcome {
-                    HistoryOutcome::Failed => colors.danger,
-                    HistoryOutcome::Stopped | HistoryOutcome::Incomplete => colors.warning,
-                    HistoryOutcome::Converted | HistoryOutcome::Remuxed => colors.success,
-                    HistoryOutcome::Analyzed => colors.active,
-                    HistoryOutcome::NotWorthwhile => colors.muted,
-                };
+                let status = Status::from(HistoryOutcome::of(observation));
                 cell.label(
                     ui,
-                    egui::RichText::new(outcome_label(outcome))
-                        .color(color)
+                    egui::RichText::new(outcome(status))
+                        .color(outcome_color(status, &palette(ui)))
                         .strong(),
                 )
             }
@@ -716,16 +687,8 @@ impl<R: Record> TableDelegate for Rows<'_, R> {
                 ui,
                 observation
                     .dated_at()
-                    .and_then(|at| i64::try_from(at.0).ok())
-                    .and_then(|millis| jiff::Timestamp::from_millisecond(millis).ok())
-                    .map_or_else(
-                        || MISSING.to_owned(),
-                        |time| {
-                            time.to_zoned_datetime(jiff::tz::TimeZone::system())
-                                .date()
-                                .to_string()
-                        },
-                    ),
+                    .and_then(|at| date(at, jiff::tz::TimeZone::system()))
+                    .map_or_else(|| MISSING.to_owned(), |date| date.to_string()),
             ),
             "codec" => cell.label(
                 ui,

@@ -205,5 +205,24 @@ fn client_rejects_incompatible_or_excessive_responses_without_exposing_their_con
     Ok(())
 }
 
+#[test]
+fn only_reads_of_stored_data_can_report_them_unavailable() {
+    for read in [
+        wire::Request::Settings,
+        wire::Request::Statistics {
+            utc_offset_minutes: 0,
+        },
+    ] {
+        assert_eq!(
+            validate_response(&read, wire::Response::Unavailable),
+            Ok(wire::Response::Unavailable)
+        );
+    }
+    assert_eq!(
+        validate_response(&wire::Request::Start, wire::Response::Unavailable),
+        Err(RequestError::Incompatible)
+    );
+}
+
 #[cfg(target_os = "linux")]
 mod worker;

@@ -231,6 +231,17 @@ fn only_complete_adds_report_success() {
     }
 }
 
+#[test]
+fn a_failed_server_read_is_not_reported_as_a_declined_action() {
+    let warning = |response: Response| match command_notice(&Request::Settings, &response) {
+        Some(Notice::Warning(message)) => message,
+        Some(Notice::Success(_)) | None => String::new(),
+    };
+    let unavailable = warning(Response::Unavailable);
+    assert!(unavailable.contains("could not read"));
+    assert_ne!(unavailable, warning(Response::Rejected));
+}
+
 fn analysis_page(generation: &str) -> crfty_network::wire::AnalysisPage {
     use crfty_core::{
         AnalysisActivity, AnalysisDisplayText, AnalysisFileScan, AnalysisRow, AnalysisRowEntry,

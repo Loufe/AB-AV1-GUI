@@ -1,9 +1,9 @@
-use crfty_core::{CRF_FIXED_SCALE, QualityMetric, RunId};
+use crfty_core::{QualityMetric, RunId};
 use crfty_network::wire::{ActiveRow, Activity};
 use eframe::egui;
 
 use crate::{
-    display::{bytes, duration, phase},
+    display::{bytes, crf, duration, phase},
     ui::palette,
 };
 
@@ -79,9 +79,9 @@ fn job(ui: &mut egui::Ui, row: &ActiveRow, worker: &str) {
                         "trials"
                     };
                     ui.label(format!(
-                        "{} {unit} complete · Last CRF {:.2} at VMAF {:.2}",
+                        "{} {unit} complete · Last CRF {} at VMAF {:.2}",
                         trial.completed,
-                        f64::from(trial.crf.0) / f64::from(CRF_FIXED_SCALE),
+                        crf(trial.crf),
                         QualityMetric::Vmaf.normalize(trial.vmaf),
                     ));
                 } else {

@@ -6,7 +6,10 @@ use crfty_core::{
     QueueItem, QueueItemEdit, QueueItemId, QueueItemState, SessionCommand, SessionState,
 };
 use crfty_engine::os_actions::{open_path, reveal_path};
-use crfty_network::{projection::active_rows, wire::Activity};
+use crfty_network::{
+    projection::active_row,
+    wire::{ActiveRow, Activity},
+};
 use eframe::egui;
 use fastframe_ui::{Column, Table, TableRows, TableState};
 
@@ -59,18 +62,59 @@ impl Default for QueueView {
     }
 }
 
+/// Queue facts the status bar and Queue view read every frame, gathered in
+/// one pass because the queue can hold tens of thousands of items.
+#[derive(Default)]
+pub(crate) struct QueueSummary {
+    pub(crate) pending: usize,
+    failed: usize,
+    replacements: usize,
+    pub(crate) active: Vec<ActiveRow>,
+    /// Indices into this frame's queue, in queue order.
+    selected: Vec<usize>,
+}
+
 impl QueueView {
-    pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
+    pub(crate) fn summary(&self, model: &Model) -> QueueSummary {
+        let durable = &model.snapshot.durable;
+        let selection = &self.table.selection;
+        let mut summary = QueueSummary::default();
+        for (index, item) in durable.queue.iter().enumerate() {
+            match &item.state {
+                QueueItemState::Queued => {
+                    summary.pending += 1;
+                    summary.replacements += usize::from(replaces_original(item));
+                }
+                QueueItemState::Finished(ItemOutcome::Failed(_)) => summary.failed += 1,
+                _ => {}
+            }
+            summary
+                .active
+                .extend(active_row(durable, &model.telemetry, item));
+            if !selection.is_empty() && selection.contains(item.id.0) {
+                summary.selected.push(index);
+            }
+        }
+        summary
+    }
+
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        model: &Model,
+        summary: &QueueSummary,
+        actions: &mut Actions,
+    ) {
         let queue = &model.snapshot.durable.queue;
         let control = model.writable() && actions.can_control();
         if queue.is_empty() && matches!(self.confirm, Some(QueueCommandConfirmation::Clear(_))) {
             self.confirm = None;
         }
-        self.toolbar(ui, model, actions);
+        self.toolbar(ui, model, summary, actions);
         self.confirm_action(ui, model, actions);
-        let active = active_rows(&model.snapshot.durable, &model.telemetry).collect::<Vec<_>>();
+        let active = summary.active.as_slice();
         if !active.is_empty() {
-            progress::show(ui, &active, "Local worker", None);
+            progress::show(ui, active, "Local worker", None);
             session_totals(ui, model);
             if active
                 .iter()
@@ -85,9 +129,10 @@ impl QueueView {
             return;
         }
 
-        let selected_rows: Vec<_> = queue
+        let selected_rows: Vec<_> = summary
+            .selected
             .iter()
-            .filter(|item| self.table.selection.contains(item.id.0))
+            .filter_map(|&index| queue.get(index))
             .collect();
         if selected_rows.len() != self.table.selection.len() {
             let cursor = self
@@ -150,7 +195,7 @@ impl QueueView {
                 ui,
                 &mut rows::Rows::Local {
                     queue,
-                    active: &active,
+                    active,
                     revision: model.queue_revision,
                 },
             );
@@ -468,6 +513,12 @@ pub(crate) fn pending(item: &QueueItem) -> bool {
     item.state == QueueItemState::Queued
 }
 
+fn replaces_original(item: &QueueItem) -> bool {
+    pending(item)
+        && item.operation == Operation::Convert
+        && item.output_target == OutputTarget::Replace
+}
+
 fn clearable(item: &QueueItem) -> bool {
     matches!(&item.state, QueueItemState::Finished(outcome) if !matches!(outcome, ItemOutcome::Failed(_)))
 }
@@ -702,7 +753,10 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(900.0, 520.0))
             .build_ui_state(
-                |ui, (view, model): &mut (QueueView, Model)| view.show(ui, model, &mut actions),
+                |ui, (view, model): &mut (QueueView, Model)| {
+                    let summary = view.summary(model);
+                    view.show(ui, model, &summary, &mut actions);
+                },
                 (view, model),
             );
         harness.get_by_label("Clear the queue?");
@@ -738,7 +792,10 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(780.0, 520.0))
             .build_ui_state(
-                |ui, (view, model): &mut (QueueView, Model)| view.show(ui, model, &mut actions),
+                |ui, (view, model): &mut (QueueView, Model)| {
+                    let summary = view.summary(model);
+                    view.show(ui, model, &summary, &mut actions);
+                },
                 (QueueView::default(), model),
             );
         assert!(harness.query_by_label("Remove selected").is_none());
@@ -818,9 +875,8 @@ mod tests {
             .with_size(egui::vec2(900.0, 400.0))
             .build_ui_state(
                 |ui, model: &mut Model| {
-                    let active =
-                        active_rows(&model.snapshot.durable, &model.telemetry).collect::<Vec<_>>();
-                    progress::show(ui, &active, "Local worker", None);
+                    let summary = QueueView::default().summary(model);
+                    progress::show(ui, &summary.active, "Local worker", None);
                 },
                 model,
             );
@@ -911,7 +967,8 @@ mod tests {
             .build_ui_state(
                 |ui, (view, model): &mut (QueueView, Model)| {
                     model.drain_events(&receive, ui.ctx());
-                    view.show(ui, model, &mut actions);
+                    let summary = view.summary(model);
+                    view.show(ui, model, &summary, &mut actions);
                 },
                 (QueueView::default(), model),
             );
@@ -967,6 +1024,72 @@ mod tests {
                 .eq([a, b, d, c])
         );
         Ok(())
+    }
+
+    #[test]
+    fn summary_counts_the_queue_in_one_pass_and_keeps_selection_in_queue_order() {
+        use crfty_core::{ClaimId, FailureFacts, FailureKind, RunId};
+
+        let item = |id, operation, output_target, state| QueueItem {
+            id: QueueItemId(id),
+            input: PathBuf::from(format!("synthetic-{id}.mkv")),
+            operation,
+            intent: AnalysisIntent::ReuseIfFresh,
+            output_target,
+            overwrite: OverwriteDecision::FollowSettings,
+            state,
+        };
+        let suffix = OutputTarget::Suffix {
+            suffix: "-av1".into(),
+        };
+        let failed = || {
+            QueueItemState::Finished(ItemOutcome::Failed(FailureFacts::new(
+                FailureKind::EncodeRun,
+                "synthetic failure",
+            )))
+        };
+        let mut model = Model::default();
+        model.snapshot.durable.queue = vec![
+            item(
+                1,
+                Operation::Convert,
+                OutputTarget::Replace,
+                QueueItemState::Running {
+                    claim_id: ClaimId(1),
+                    run_id: RunId(7),
+                },
+            ),
+            item(
+                2,
+                Operation::Convert,
+                OutputTarget::Replace,
+                QueueItemState::Queued,
+            ),
+            item(
+                3,
+                Operation::Analyze,
+                OutputTarget::Replace,
+                QueueItemState::Queued,
+            ),
+            item(4, Operation::Convert, suffix, QueueItemState::Queued),
+            item(5, Operation::Convert, OutputTarget::Replace, failed()),
+            item(6, Operation::Convert, OutputTarget::Replace, failed()),
+            item(
+                7,
+                Operation::Convert,
+                OutputTarget::Replace,
+                QueueItemState::Finished(ItemOutcome::Analyzed),
+            ),
+        ];
+        let mut view = QueueView::default();
+        view.table.selection.set([6, 2, 99]);
+
+        let summary = view.summary(&model);
+        assert_eq!(summary.pending, 3);
+        assert_eq!(summary.failed, 2);
+        assert_eq!(summary.replacements, 1);
+        assert!(summary.active.iter().map(|row| row.run_id).eq([RunId(7)]));
+        assert_eq!(summary.selected, [1, 5]);
     }
 
     #[test]

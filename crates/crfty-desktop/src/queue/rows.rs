@@ -1,10 +1,13 @@
 use super::pending;
 use crate::{
-    display::{operation, output, phase},
+    display::{operation, outcome, outcome_color, output, phase},
     ui::palette,
 };
 use crfty_core::{JobPhase, Operation, QueueItem};
-use crfty_network::wire::{ActiveRow, QueueView, Status};
+use crfty_network::{
+    projection::queue_row,
+    wire::{ActiveRow, QueueView, Status},
+};
 use eframe::egui;
 use fastframe_ui::{Column, TableCell, TableDelegate, TableRows};
 
@@ -40,17 +43,9 @@ impl Row<'_> {
     }
 
     fn label(&self) -> &'static str {
-        match self.status {
-            Status::Queued => "Pending",
-            Status::Active => self.phase.map_or("Running", phase),
-            Status::Analyzed => "Analyzed",
-            Status::Converted => "Converted",
-            Status::Remuxed => "Remuxed",
-            Status::NotWorthwhile => "Not worthwhile",
-            Status::Stopped => "Stopped",
-            Status::Incomplete => "Interrupted",
-            Status::Skipped => "Skipped",
-            Status::Failed => "Failed",
+        match (self.status, self.phase) {
+            (Status::Active, Some(active)) => phase(active),
+            (status, _) => outcome(status),
         }
     }
 }
@@ -60,15 +55,12 @@ impl Rows<'_> {
         let (row, id, active) = match self {
             Self::Local { queue, active, .. } => {
                 let item = queue.get(index)?;
+                let row = queue_row(item);
                 (
                     Row {
-                        name: item
-                            .input
-                            .file_name()
-                            .unwrap_or(item.input.as_os_str())
-                            .to_string_lossy(),
-                        operation: item.operation,
-                        status: Status::from(&item.state),
+                        name: std::borrow::Cow::Owned(row.name),
+                        operation: row.operation,
+                        status: row.status,
                         phase: None,
                         local: Some(item),
                     },
@@ -164,16 +156,18 @@ impl TableDelegate for Rows<'_> {
                 cell.label(ui, operation(item.operation));
             }
             "status" => {
-                let colors = palette(ui);
-                let label = egui::RichText::new(item.label());
+                let label = egui::RichText::new(item.label())
+                    .color(outcome_color(item.status, &palette(ui)));
                 let styled = match item.status {
-                    Status::Queued | Status::Skipped | Status::NotWorthwhile => {
-                        label.color(colors.muted)
-                    }
-                    Status::Failed => label.strong().color(colors.danger),
-                    Status::Stopped | Status::Incomplete => label.color(colors.warning),
-                    Status::Active => label.strong().color(colors.active),
-                    _ => label.color(colors.success),
+                    Status::Active | Status::Failed => label.strong(),
+                    Status::Queued
+                    | Status::Analyzed
+                    | Status::Converted
+                    | Status::Remuxed
+                    | Status::NotWorthwhile
+                    | Status::Stopped
+                    | Status::Incomplete
+                    | Status::Skipped => label,
                 };
                 cell.label(ui, styled);
             }
