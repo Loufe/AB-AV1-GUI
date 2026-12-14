@@ -65,7 +65,9 @@ run_batch() {
     source=$(request "$(jq -nc --arg id "$library" '{browse:{role:"input",directory:$id,offset:0}}')" |
         jq -er --arg name "$folder" '.listing.entries[] | select(.name==$name).id')
     request "$(jq -nc --arg src "$source" --arg dst "$destination" '{add:{source:$src,destination:$dst}}')" |
-        jq -e --argjson count "$count" '.added.added == $count' >/dev/null
+        jq -e '. == "accepted"' >/dev/null
+    await_view '.view.add != "running"'
+    request "$view" | jq -e --argjson count "$count" '.view.add.finished.added.added == $count' >/dev/null
     local started=$EPOCHREALTIME
     request '"start"' | jq -e '. == "accepted"' >/dev/null
     if [[ $count == 2 ]]; then

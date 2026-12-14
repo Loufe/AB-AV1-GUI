@@ -134,8 +134,9 @@ history='{"history":{"cursor":null,"filter":{"search":"","outcome":null,"order":
 settings=$(request '"settings"' | jq -ce '.settings | .hardware_decode = false')
 request "{\"save_settings\":$settings}" | jq -e '. == "accepted"' >/dev/null
 request '"settings"' | jq -e '.settings.hardware_decode == false' >/dev/null
-request "$add" | jq -e '.added.added == 1' >/dev/null
-request "$view" | jq -e --arg name "$name" '.view.rows[0].name == $name' >/dev/null
+request "$add" | jq -e '. == "accepted"' >/dev/null
+wait_for "$view" '.view.add != "running"'
+request "$view" | jq -e --arg name "$name" '.view.add.finished.added.added == 1 and .view.rows[0].name == $name' >/dev/null
 id=$(request "$view" | jq -er '.view.rows[0].id')
 request "{\"edit\":{\"remove\":{\"id\":$id}}}" | jq -e '. == "accepted"' >/dev/null
 request "$(jq -nc --arg src "$input_ref" '{discover:{source:$src}}')" | jq -e '. == "accepted"' >/dev/null

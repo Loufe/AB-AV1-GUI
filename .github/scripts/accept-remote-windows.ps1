@@ -179,6 +179,8 @@ try {
         $view = Get-QueueView
         $view.pending -eq 1 -and $view.total -eq 1 -and $view.rows[0].name -ceq $name
     } 15 "the Windows file selection in the Linux queue"
+    # The controller can start the queue only after it shows the add result.
+    $null = Wait-DesktopText $window 'Added\s+1\b' $image
     Send-ControllerKeys $controller.Process @('^{ENTER}')
     Wait-Until {
         $view = Get-QueueView
