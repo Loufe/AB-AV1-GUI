@@ -48,7 +48,7 @@ impl Workspace {
         self.refresh = false;
         self.queue.selection.clear();
         self.confirm_clear = false;
-        self.analysis.invalidate();
+        self.analysis.suspend();
         self.history.invalidate();
         self.saved = None;
         self.draft = None;
@@ -58,7 +58,7 @@ impl Workspace {
         match (request, response) {
             (Request::Analysis { .. }, Response::Analysis(page)) => self.analysis.receive(page),
             (Request::Discover { .. }, _) => {
-                self.analysis.invalidate();
+                self.analysis.suspend();
                 self.refresh |= self.view == View::Analysis;
             }
             (

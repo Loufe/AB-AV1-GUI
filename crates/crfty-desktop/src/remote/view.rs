@@ -17,7 +17,7 @@ use crate::{
 
 pub(crate) struct Window {
     contribution: Contribution,
-    controller: Controller,
+    pub(super) controller: Controller,
     show_worker: bool,
 }
 

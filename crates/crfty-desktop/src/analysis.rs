@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod large_folder_tests;
 mod order;
 mod summary;
 pub(crate) mod toolbar;
@@ -92,58 +94,62 @@ impl AnalysisView {
             status(ui, detail, true);
         }
 
-        let selected: Vec<_> = self
-            .table
-            .selection
-            .keys()
-            .map(AnalysisRowId)
-            .filter(is_file)
-            .collect();
-        ui.horizontal_wrapped(|ui| {
-            toolbar::commands(
-                ui,
-                model,
-                current,
-                actions,
-                &toolbar::Scope {
-                    selected: &selected,
-                    filtered_files: self.filtered_files.as_deref(),
-                    total: self.summary.files,
-                    has_selection: !self.table.selection.is_empty(),
-                },
-            );
-            if let Some(visible) = &self.filtered_files {
-                ui.end_row();
-                let hidden_selected = if selected.is_empty() {
-                    0
-                } else {
-                    selected.len()
-                        - visible
-                            .iter()
-                            .filter(|id| self.table.selection.contains(id.0))
-                            .count()
-                };
-                let mut count = format!("{} selected · {} visible", selected.len(), visible.len());
-                if hidden_selected > 0 {
-                    count.push_str(&format!(" · {hidden_selected} selected hidden by filter"));
-                }
-                let colors = palette(ui);
-                ui.colored_label(
-                    if hidden_selected > 0 {
-                        colors.warning
+        let selection = &self.table.selection;
+        let selected_count = selection.len()
+            - self
+                .summary
+                .unreadable_folders
+                .iter()
+                .filter(|id| selection.contains(id.0))
+                .count();
+        let scope = toolbar::Scope {
+            selected_count,
+            selected_files: &|| {
+                selection
+                    .keys()
+                    .map(AnalysisRowId)
+                    .filter(is_file)
+                    .collect()
+            },
+            filtered_files: self.filtered_files.as_deref(),
+            total: self.summary.files,
+            has_selection: !selection.is_empty(),
+        };
+        let clear_selection = ui
+            .horizontal_wrapped(|ui| {
+                toolbar::commands(ui, model, current, actions, &scope);
+                if let Some(visible) = &self.filtered_files {
+                    ui.end_row();
+                    let hidden_selected = if selected_count == 0 {
+                        0
                     } else {
-                        colors.muted
-                    },
-                    count,
-                );
-                if self.summary.files > visible.len() && self.table.selection.is_empty() {
-                    ui.colored_label(colors.warning, "All includes filtered files");
+                        selected_count
+                            - visible.iter().filter(|id| selection.contains(id.0)).count()
+                    };
+                    let mut count =
+                        format!("{selected_count} selected · {} visible", visible.len());
+                    if hidden_selected > 0 {
+                        count.push_str(&format!(" · {hidden_selected} selected hidden by filter"));
+                    }
+                    let colors = palette(ui);
+                    ui.colored_label(
+                        if hidden_selected > 0 {
+                            colors.warning
+                        } else {
+                            colors.muted
+                        },
+                        count,
+                    );
+                    if self.summary.files > visible.len() && selection.is_empty() {
+                        ui.colored_label(colors.warning, "All includes filtered files");
+                    }
                 }
-            }
-            if !self.table.selection.is_empty() && ui.link("Clear selection").clicked() {
-                self.table.selection.clear();
-            }
-        });
+                !selection.is_empty() && ui.link("Clear selection").clicked()
+            })
+            .inner;
+        if clear_selection {
+            self.table.selection.clear();
+        }
 
         if self.visible.is_empty() {
             ui.label(if !self.filter.trim().is_empty() {
@@ -156,12 +162,12 @@ impl AnalysisView {
             return;
         }
         let columns = columns(true);
-        if let Some(row) = self
+        let detail_row = self
             .table
             .selection
             .cursor()
-            .and_then(|key| current.rows.get(&AnalysisRowId(key)))
-        {
+            .and_then(|key| current.rows.get(&AnalysisRowId(key)));
+        if let Some(row) = detail_row {
             details(ui, row);
         }
         let table = table(ui, Table::new(&mut self.table, &columns))
@@ -178,6 +184,13 @@ impl AnalysisView {
                 },
             );
         self.table_id = Some(table.response.id);
+        reveal_with_inspector(
+            ui,
+            detail_row,
+            &table,
+            self.table.selection.cursor(),
+            self.visible.iter().map(|id| id.0),
+        );
         if table.sort_changed {
             self.revision = None;
             ui.ctx().request_repaint();
@@ -229,12 +242,12 @@ pub(crate) fn remote_table(
     page: &crfty_network::wire::AnalysisPage,
     visible: &[&AnalysisRow],
     filtered: bool,
-) {
-    if let Some(row) = state
+) -> Option<egui::Id> {
+    let detail_row = state
         .selection
         .cursor()
-        .and_then(|id| page.rows.iter().find(|r| r.id.0 == id))
-    {
+        .and_then(|id| page.rows.iter().find(|r| r.id.0 == id));
+    if let Some(row) = detail_row {
         details(ui, row);
     }
     if visible.is_empty() {
@@ -245,15 +258,40 @@ pub(crate) fn remote_table(
         } else {
             "No videos found. Check file extensions in Settings."
         });
-        return;
+        return None;
     }
     let columns = columns(false);
-    table(ui, Table::new(state, &columns))
+    let table = table(ui, Table::new(state, &columns))
         .id_salt(("server-analysis", &page.generation, page.offset))
         .accessibility_label("Analysis files")
         .multi_select(true)
         .max_height(ui.available_height())
         .show(ui, &mut Rows::Remote(visible));
+    reveal_with_inspector(
+        ui,
+        detail_row,
+        &table,
+        state.selection.cursor(),
+        visible.iter().map(|row| row.id.0),
+    );
+    Some(table.response.id)
+}
+
+fn reveal_with_inspector(
+    ui: &egui::Ui,
+    detail_row: Option<&AnalysisRow>,
+    table: &fastframe_ui::TableResponse,
+    cursor: Option<u64>,
+    mut keys: impl Iterator<Item = u64>,
+) {
+    // The inspector may reduce the table height on the frame after the first pick.
+    if detail_row.is_none()
+        && table.selection_changed
+        && let Some(cursor) = cursor
+        && let Some(index) = keys.position(|key| key == cursor)
+    {
+        table.scroll_to_row(ui, index, None);
+    }
 }
 
 pub(crate) fn activity(activity: &AnalysisActivity) -> &'static str {
@@ -436,8 +474,21 @@ fn show_details(ui: &mut egui::Ui, row: &AnalysisRow) {
         ));
     }
     if let Some(standing) = standing(row) {
-        if let ApplicableLevel::Analyzed { prediction } = &standing.applicable {
-            show_prediction(ui, prediction);
+        match &standing.applicable {
+            ApplicableLevel::Analyzed { prediction } => show_prediction(ui, prediction),
+            ApplicableLevel::Scanned {
+                reuse: ReuseStanding::Inapplicable,
+            } => {
+                status(
+                    ui,
+                    "The earlier quality search cannot be reused for this file.",
+                    false,
+                );
+                if standing.analyze == RowEligibility::Eligible {
+                    ui.label("Queue Analyze to get a current prediction.");
+                }
+            }
+            _ => {}
         }
         ui.horizontal_wrapped(|ui| {
             if standing.analyze == standing.convert {
@@ -521,14 +572,17 @@ impl TableDelegate for Rows<'_> {
     }
 
     fn row_key(&self, row: usize) -> u64 {
-        self.row(row).map_or(0, |row| row.id.0)
+        match self {
+            Self::Local { ids, .. } => ids.get(row).map_or(0, |id| id.0),
+            Self::Remote(rows) => rows.get(row).map_or(0, |row| row.id.0),
+        }
     }
 
     fn row_label(&self, row: usize) -> Option<String> {
         self.row(row).map(|row| {
             let mut label = format!(
                 "{}, {}, {}",
-                row.display_name.text,
+                row.display_path.text,
                 level(row),
                 opt_bytes(output_bytes(row))
             );
@@ -616,7 +670,7 @@ mod tests {
 
     use super::*;
 
-    fn file(id: u64, name: &str) -> AnalysisRow {
+    pub(super) fn file(id: u64, name: &str) -> AnalysisRow {
         let display = |text: &str| AnalysisDisplayText {
             text: text.to_owned(),
             lossy: false,
@@ -632,7 +686,7 @@ mod tests {
         }
     }
 
-    fn analyzed(id: u64, name: &str, input: u64, output: u64) -> AnalysisRow {
+    pub(super) fn analyzed(id: u64, name: &str, input: u64, output: u64) -> AnalysisRow {
         use crfty_core::{
             ContentKey, Crf, HistoricalLevel, MediaContainer, QualityMetric, QualityScore,
             QualityTarget, SearchPrediction, VideoCodec,
@@ -677,7 +731,11 @@ mod tests {
         row
     }
 
-    fn converted(id: u64, input_size: Option<u64>, output_size: Option<u64>) -> AnalysisRow {
+    pub(super) fn converted(
+        id: u64,
+        input_size: Option<u64>,
+        output_size: Option<u64>,
+    ) -> AnalysisRow {
         let mut row = file(id, "settled.mkv");
         row.entry = AnalysisRowEntry::File {
             scan: AnalysisFileScan::SettledOutput {
@@ -714,14 +772,16 @@ mod tests {
                 converted(2, Some(400), Some(100)),
                 analyzed(3, "large.mkv", 10_000, 9_000),
                 analyzed(4, "growth.mkv", 300, 500),
+                converted(5, Some(800), Some(500)),
+                file(6, "unknown.mkv"),
             ]
             .into_iter()
             .map(|row| (row.id, row))
             .collect(),
         };
         for (sort, expected) in [
-            (fastframe_ui::ColumnSort::Ascending, [4, 2, 3, 1]),
-            (fastframe_ui::ColumnSort::Descending, [3, 2, 4, 1]),
+            (fastframe_ui::ColumnSort::Ascending, [4, 2, 5, 3, 1, 6]),
+            (fastframe_ui::ColumnSort::Descending, [3, 2, 5, 4, 1, 6]),
         ] {
             let sort = fastframe_ui::TableSort {
                 column: "saved".to_owned(),

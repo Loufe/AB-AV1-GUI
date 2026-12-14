@@ -281,10 +281,37 @@ fn remote_analysis_preserves_selection_only_within_its_generation() -> Result<()
         );
     harness.run();
     harness
-        .get_by_role_and_label(egui::Role::Row, "Clip: 01?.mkv, Discovered, —")
+        .get_by_role_and_label(egui::Role::Row, "Films/Clip: 01?.mkv, Discovered, —")
         .click();
     harness.run();
     harness.get_by_label("Scan selected (1)").click();
+    harness.run();
+    assert_eq!(
+        harness.state_mut().1.take(),
+        Some(Request::BasicScan {
+            generation: "server-1".into(),
+            selection: Selection::Rows(vec![12])
+        })
+    );
+    let mut failed = analysis_page("server-1");
+    failed.activity = crfty_core::AnalysisActivity::Ready;
+    failed.rows.first_mut().ok_or("missing test row")?.entry = crfty_core::AnalysisRowEntry::File {
+        scan: crfty_core::AnalysisFileScan::Failed {
+            failure: crfty_core::AnalysisScanFailure::Missing,
+        },
+    };
+    harness.state_mut().0.receive(Some(failed));
+    harness.run();
+    harness.get_by_role_and_label(egui::Role::Row, "Films/Clip: 01?.mkv, Scan failed, —");
+    assert!(
+        harness
+            .query_all_by_value("File is missing")
+            .next()
+            .is_some()
+    );
+    harness.get_by_label("Scan selected (1)").focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
     harness.run();
     assert_eq!(
         harness.state_mut().1.take(),
@@ -370,6 +397,99 @@ fn disconnect_requires_fresh_server_state_and_drops_expired_actions() -> Result<
         .analysis
         .receive(Some(analysis_page("new-server-1")));
     assert!(!client.allows(&old));
+    Ok(())
+}
+
+#[test]
+fn reconnect_keeps_analysis_focus_and_selection_when_the_server_confirms_the_page()
+-> Result<(), String> {
+    let mut client = controller()?;
+    client.workspace.view = View::Analysis;
+    let mut current = analysis_page("host-1");
+    client.workspace.analysis.receive(Some(current.clone()));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(780., 520.))
+        .build_ui_state(
+            |ui, window: &mut Window| window.render(ui),
+            Window::new(&egui::Context::default(), client, "home".into(), false),
+        );
+    let table_focused = |harness: &Harness<'_, Window>| {
+        harness
+            .get_by_role_and_label(egui::Role::Table, "Analysis files")
+            .is_focused()
+    };
+    harness
+        .get_by_role_and_label(egui::Role::Table, "Analysis files")
+        .focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    assert!(table_focused(&harness));
+    assert!(
+        !harness
+            .get_by_label("Scan selected (1)")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    let request = Request::BasicScan {
+        generation: "host-1".into(),
+        selection: crfty_network::wire::Selection::Rows(vec![12]),
+    };
+    harness
+        .state_mut()
+        .controller
+        .failed("Link lost".into(), true);
+    harness.run();
+    assert!(table_focused(&harness));
+    assert!(
+        harness
+            .get_by_label("Scan selected (1)")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(!harness.state().controller.allows(&request));
+
+    harness
+        .state_mut()
+        .controller
+        .accept(exchange(Request::View { offset: 0 }, 0, |_| {
+            Ok(Response::View(page()))
+        }));
+    assert!(!harness.state().controller.allows(&request));
+    current.activity = crfty_core::AnalysisActivity::Ready;
+    let confirm = |client: &mut Controller, analysis: crfty_network::wire::AnalysisPage| {
+        client.workspace.refresh = false;
+        client.accept(Update {
+            page: Ok(page()),
+            reply: Some((
+                Request::Analysis { offset: 0 },
+                Response::Analysis(Some(analysis)),
+            )),
+            notice: None,
+        });
+    };
+    confirm(&mut harness.state_mut().controller, current.clone());
+    harness.run();
+    assert!(table_focused(&harness));
+    assert!(harness.state().controller.allows(&request));
+    assert!(
+        !harness
+            .get_by_label("Scan selected (1)")
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    current.generation = "restarted-host-1".into();
+    confirm(&mut harness.state_mut().controller, current);
+    harness.run();
+    assert!(!harness.state().controller.allows(&request));
+    assert!(harness.query_by_label("Scan selected (1)").is_none());
+    assert!(
+        harness
+            .get_by_role_and_label(egui::Role::TextInput, "Filter this page")
+            .is_focused()
+    );
     Ok(())
 }
 
