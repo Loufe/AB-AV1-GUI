@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
-    sync::mpsc,
 };
 
 use crfty_core::{
@@ -13,7 +12,7 @@ use crfty_core::{
     QueueCommand, QueueItemId, ResourceFacts, ResourceIdentity, RunId, WorkerCommand,
 };
 
-use super::{CommandSender, DriverCommand, SubmitError};
+use super::{CommandSender, CoreRequest, DriverRead, SubmitError};
 use crate::media::destructive_identity;
 
 pub(super) enum Inspection {
@@ -23,12 +22,10 @@ pub(super) enum Inspection {
 }
 
 impl Inspection {
-    pub(super) fn for_command(command: &DriverCommand) -> Option<Self> {
-        match command {
-            DriverCommand::QueuePaths { .. } | DriverCommand::AnalysisQueue { .. } => {
-                Some(Self::Add)
-            }
-            DriverCommand::Core(command) => match command.as_ref() {
+    pub(super) fn for_request(request: &CoreRequest) -> Option<Self> {
+        match request {
+            CoreRequest::QueuePaths { .. } | CoreRequest::AnalysisQueue { .. } => Some(Self::Add),
+            CoreRequest::Core(command) => match command.as_ref() {
                 Command::Queue(QueueCommand::AddMany { .. })
                 | Command::Analysis(AnalysisCommand::Enqueue { .. }) => Some(Self::Add),
                 Command::Queue(QueueCommand::Retry { item_id, .. }) => Some(Self::Retry(*item_id)),
@@ -41,7 +38,6 @@ impl Inspection {
                 })) => Some(Self::Write(*run_id)),
                 _ => None,
             },
-            _ => None,
         }
     }
 
@@ -66,21 +62,14 @@ impl Inspection {
 impl CommandSender {
     pub(super) fn inspect(
         &self,
-        command: &DriverCommand,
+        request: &CoreRequest,
         inspection: Inspection,
     ) -> Result<ResourceFacts, SubmitError> {
-        let (reply, receiver) = mpsc::sync_channel(1);
-        self.send_driver(
-            DriverCommand::ReadResources { inspection, reply },
-            ResourceFacts::new(),
-        )?;
-        let mut paths = receiver
-            .recv()
-            .map_err(|_| SubmitError::ReplyDisconnected)?;
+        let mut paths = self.read(|reply| DriverRead::Resources { inspection, reply })?;
         if paths.is_empty() {
             return Ok(ResourceFacts::new());
         }
-        extend_paths(command, &mut paths);
+        extend_paths(request, &mut paths);
         let mut facts = ResourceFacts::new();
         let mut parents = BTreeMap::new();
         for path in paths {
@@ -105,12 +94,12 @@ impl CommandSender {
     }
 }
 
-fn extend_paths(command: &DriverCommand, paths: &mut Vec<PathBuf>) {
-    match command {
-        DriverCommand::QueuePaths { files, .. } => {
+fn extend_paths(request: &CoreRequest, paths: &mut Vec<PathBuf>) {
+    match request {
+        CoreRequest::QueuePaths { files, .. } => {
             paths.extend(files.iter().map(|file| file.path.clone()))
         }
-        DriverCommand::AnalysisQueue { request, registry } => {
+        CoreRequest::AnalysisQueue { request, registry } => {
             let selected = match &request.selection {
                 AnalysisSelection::AllFiles => None,
                 AnalysisSelection::Selected { row_ids } => {
@@ -132,7 +121,7 @@ fn extend_paths(command: &DriverCommand, paths: &mut Vec<PathBuf>) {
                     .map(|(_, row)| row.path.clone()),
             );
         }
-        DriverCommand::Core(command) => match command.as_ref() {
+        CoreRequest::Core(command) => match command.as_ref() {
             Command::Queue(QueueCommand::AddMany { requests }) => {
                 paths.extend(requests.iter().map(|request| request.input.clone()))
             }
@@ -147,7 +136,6 @@ fn extend_paths(command: &DriverCommand, paths: &mut Vec<PathBuf>) {
             })) => paths.push(next_path.clone()),
             _ => {}
         },
-        _ => {}
     }
 }
 

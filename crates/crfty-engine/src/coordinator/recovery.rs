@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use crfty_core::{
-    Command, DurableDelta, DurableState, ItemOutcome, OutputDelta, OutputState, QueueItemState,
-    RunId, WorkerCommand, fold,
+    Command, DurableState, ItemOutcome, OutputDelta, OutputState, QueueItemState, RunId,
+    WorkerCommand,
 };
 
 use crate::{driver::CommandSender, job::Cancellation, output::OutputManager};
@@ -28,29 +28,29 @@ impl RecoveryWorker {
     }
 
     pub(super) fn settle(&self, commands: &CommandSender) {
-        if self.cancellation.is_cancelled() {
-            return;
-        }
-        match commands.recovery_snapshot() {
-            Ok(Some(state)) => {
-                recover_startup(commands, self.ffprobe.clone(), &self.cancellation, state);
-            }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(%error, "could not read work pending recovery"),
-        }
+        recover_interrupted(commands, self.ffprobe.clone(), &self.cancellation);
     }
 }
 
-pub(super) fn recover_startup(
+/// Settles work a previous process left active. Each output decision reads
+/// the driver's committed state after the preceding recovery write, so
+/// recovery keeps no copy of durable state and the driver remains the only
+/// state anyone publishes.
+pub(super) fn recover_interrupted(
     commands: &CommandSender,
     ffprobe: Option<PathBuf>,
     cancellation: &Cancellation,
-    mut state: DurableState,
-) -> DurableState {
+) {
+    if cancellation.is_cancelled() {
+        return;
+    }
+    let Some(initial) = pending_recovery(commands) else {
+        return;
+    };
     let can_probe = ffprobe.is_some();
     let manager =
         OutputManager::for_media(ffprobe, cancellation.clone(), commands.libraries.clone());
-    let active: Vec<_> = state
+    let active: Vec<_> = initial
         .queue
         .iter()
         .filter_map(|item| match item.state {
@@ -67,33 +67,27 @@ pub(super) fn recover_startup(
         .collect();
     for (item_id, claim_id, run_id, reservation_only) in active {
         if cancellation.is_cancelled() {
-            return state;
+            return;
         }
         if reservation_only {
-            if accepted(
+            accepted(
                 commands.submit(Command::Worker(WorkerCommand::ReleaseReservation {
                     item_id,
                     claim_id,
                     run_id,
                 })),
-            ) {
-                fold(
-                    &mut state,
-                    &DurableDelta::ReservationReleased {
-                        item_id,
-                        claim_id,
-                        run_id,
-                    },
-                );
-            }
+            );
             continue;
         }
+        let Some(mut state) = pending_recovery(commands) else {
+            return;
+        };
         while let Some(transaction) = state.outputs.get(&run_id).cloned() {
             if transaction.is_settled() {
                 break;
             }
             if cancellation.is_cancelled() {
-                return state;
+                return;
             }
             if !can_probe
                 && matches!(
@@ -108,17 +102,20 @@ pub(super) fn recover_startup(
             let delta = match manager.recover_once(&transaction) {
                 Ok(Some(delta)) => delta,
                 Ok(None) => break,
-                Err(error) if error.is_cancelled() => return state,
+                Err(error) if error.is_cancelled() => return,
                 Err(error) => OutputDelta::Conflict {
                     run_id,
                     kind: error.conflict_kind(),
                     detail: format!("startup output recovery failed: {error}"),
                 },
             };
-            if !accepted(commands.submit(Command::Worker(WorkerCommand::Output(delta.clone())))) {
-                return state;
+            if !accepted(commands.submit(Command::Worker(WorkerCommand::Output(delta)))) {
+                return;
             }
-            fold(&mut state, &DurableDelta::Output(delta));
+            let Some(next) = pending_recovery(commands) else {
+                return;
+            };
+            state = next;
         }
         let output_settled = state
             .outputs
@@ -137,31 +134,27 @@ pub(super) fn recover_startup(
             };
             // Honest timestamp: this is when the outcome was decided, which
             // for a crash-recovered run is recovery time, not encode time.
-            let at = now_millis();
-            if accepted(commands.submit(Command::Worker(WorkerCommand::Terminal {
+            accepted(commands.submit(Command::Worker(WorkerCommand::Terminal {
                 item_id,
                 claim_id,
                 run_id,
-                outcome: outcome.clone(),
-                at,
+                outcome,
+                at: now_millis(),
                 phase_spans: Vec::new(),
                 final_telemetry: None,
-            }))) {
-                fold(
-                    &mut state,
-                    &DurableDelta::ItemFinished {
-                        item_id,
-                        claim_id,
-                        run_id,
-                        outcome,
-                        at,
-                        phase_spans: Vec::new(),
-                    },
-                );
-            }
+            })));
         }
     }
-    state
+}
+
+/// The driver's durable state while interrupted work remains, or `None`
+/// once replay failed, a session runs, or nothing is left to settle.
+fn pending_recovery(commands: &CommandSender) -> Option<DurableState> {
+    commands
+        .recovery_snapshot()
+        .inspect_err(|error| tracing::warn!(%error, "could not read work pending recovery"))
+        .ok()
+        .flatten()
 }
 
 /// Derives the terminal outcome for a recovered run: a run that never started

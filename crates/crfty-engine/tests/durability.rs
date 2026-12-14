@@ -24,10 +24,10 @@ use crfty_core::{
 };
 use crfty_engine::{
     coordinator::{
-        EngineConfig, EngineOptions, EngineRuntime, FixedTools, PUBLIC_EVENT_CHANNEL_CAPACITY,
-        SleepPolicy, ToolsConfig,
+        EngineConfig, EngineOptions, EngineRuntime, EngineStartError, FixedTools,
+        PUBLIC_EVENT_CHANNEL_CAPACITY, SleepPolicy, ToolsConfig,
     },
-    driver::{DriverEvent, DriverHandle, DriverStartError},
+    driver::{DriverEvent, DriverHandle},
     history_store::{Direction, HistoryStore, OperationalState, Order, OutcomeClass, PageRequest},
     job::CancellationSource,
     libraries::Libraries,
@@ -161,7 +161,7 @@ fn data_lock_makes_a_second_driver_start_fail_as_already_running() {
     let second = DriverHandle::start(path, &config_path);
     assert!(matches!(
         second,
-        Err(DriverStartError::AlreadyRunning { .. })
+        Err(EngineStartError::AlreadyRunning { .. })
     ));
     driver.shutdown().expect("driver shutdown");
     // Releasing the lock is what admits the next instance.

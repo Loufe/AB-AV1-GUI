@@ -8,11 +8,11 @@ use std::{
     thread,
 };
 
-use crfty_core::{Command, Effect, LocatedTools, Reply, RunId, SystemCommand, WorkerCommand};
+use crfty_core::{Command, LocatedTools, Reply, RunId, SystemCommand, WorkerCommand};
 
 use crate::{
     ab_av1::AbAv1Runtime,
-    driver::CommandSender,
+    driver::{CommandSender, SupervisorEffect},
     job::{Cancellation, CancellationSource},
     tools::discovery,
 };
@@ -251,7 +251,7 @@ impl Drop for SessionWorker {
 }
 
 pub(super) fn supervise(
-    effects: mpsc::Receiver<Effect>,
+    effects: mpsc::Receiver<SupervisorEffect>,
     commands: CommandSender,
     runtimes: Vec<Arc<AbAv1Runtime>>,
     config: EngineConfig,
@@ -265,7 +265,7 @@ pub(super) fn supervise(
     };
     while let Ok(effect) = effects.recv() {
         match effect {
-            Effect::StartWorker => {
+            SupervisorEffect::StartWorker => {
                 if let Err(error) = session.stop_and_join() {
                     report_worker_crash(&commands, error);
                     return Err(error.to_owned());
@@ -314,14 +314,14 @@ pub(super) fn supervise(
                     }
                 }
             }
-            Effect::CancelRun { run_id } => session.cancellation.cancel_run(run_id),
-            Effect::Drain => session.cancellation.drain(),
-            Effect::ForceStop => session.cancellation.force(),
-            Effect::QueueChanged => session.cancellation.wake(),
+            SupervisorEffect::CancelRun { run_id } => session.cancellation.cancel_run(run_id),
+            SupervisorEffect::Drain => session.cancellation.drain(),
+            SupervisorEffect::ForceStop => session.cancellation.force(),
+            SupervisorEffect::QueueChanged => session.cancellation.wake(),
             // Discovery is a handful of file-type checks, so it runs inline.
             // The slot is replaced before the reducer hears of the result, so
             // a session starting on the new report finds the new tools.
-            Effect::DiscoverTools { configured } => {
+            SupervisorEffect::DiscoverTools { configured } => {
                 let ToolsConfig::Discover(environment) = &config.tools else {
                     continue;
                 };
@@ -343,12 +343,7 @@ pub(super) fn supervise(
                     Err(error) => tracing::error!("failed to report rediscovered tools: {error}"),
                 }
             }
-            Effect::WriteSettings { .. } => {
-                let error = "driver leaked a settings effect to the supervisor";
-                report_worker_crash(&commands, error);
-                return Err(error.to_owned());
-            }
-            Effect::StopWorkers | Effect::StopDriver => break,
+            SupervisorEffect::Stop => break,
         }
     }
     session.cancellation.force();

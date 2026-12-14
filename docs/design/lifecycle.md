@@ -12,9 +12,9 @@ Startup, shutdown, cancellation, and the always-on guards. Related decisions: AD
 4. Open SQLite and replay its operational journal
 5. Start the driver and report media tool locations
 6. Commit authorized output recovery through the driver when replay succeeds
-7. Publish the resulting snapshot
+7. Publish the driver's snapshot of the recovered state
 
-Tool availability and version checks run after the window appears. The lock precedes settings and database reads. A leftover sentinel reports an abnormal shutdown on the next startup. When replay fails, the engine suspends queue writes and skips pending output recovery. Readable History remains available through the engine reader.
+Recovery reads the driver's committed state before each decision and keeps no copy of its own, so startup and live runs publish from the same owner. Tool availability and version checks run after the window appears. The lock precedes settings and database reads. A leftover sentinel reports an abnormal shutdown on the next startup. When replay fails, the engine suspends queue writes and skips pending output recovery. Readable History remains available through the engine reader.
 
 ## Shutdown and close
 
