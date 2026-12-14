@@ -24,7 +24,7 @@ use crate::{
 };
 
 use super::job::{run_encode, run_remux, search_with_fallback};
-use super::output_flow::{begin_output, resolve_output_destination};
+use super::output_flow::{OutputRun, resolve_output_destination};
 use super::supervision::{ActiveCancellation, RunScope};
 use super::{EngineConfig, ToolsConfig, require_accepted};
 use crate::clock::now_millis;
@@ -216,11 +216,13 @@ pub(super) fn process_job(
                 Ok(destination) => destination,
                 Err(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
             };
-            let output = match begin_output(commands, output_manager(), job, destination)? {
-                Ok(output) => output,
-                Err(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
-            };
-            return run_remux(services, job, output, &mut tracker);
+            let output =
+                match OutputRun::begin(commands, job, &mut tracker, output_manager(), destination)?
+                {
+                    Ok(output) => output,
+                    Err(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
+                };
+            return run_remux(services, job, output);
         }
         JobAction::Analyze { .. } | JobAction::Encode { .. } => {}
     }
@@ -271,11 +273,12 @@ pub(super) fn process_job(
     let Some(destination) = destination else {
         return Err("encode job has no resolved output destination".to_owned());
     };
-    let output = match begin_output(commands, output_manager(), job, destination)? {
+    let output = match OutputRun::begin(commands, job, &mut tracker, output_manager(), destination)?
+    {
         Ok(output) => output,
         Err(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
     };
-    run_encode(services, job, output, analysis, &mut tracker)
+    run_encode(services, job, output, analysis)
 }
 
 pub(super) fn terminal(

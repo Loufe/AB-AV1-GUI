@@ -19,10 +19,7 @@ use crate::{
 
 use super::{
     job::SuccessfulJob,
-    output_flow::{
-        PreparedOutput, abandon_output, begin_output, finish_successful_output,
-        resolve_output_destination,
-    },
+    output_flow::{OutputRun, resolve_output_destination},
     require_accepted,
     session::{PhaseTracker, publish_phase, terminal},
     source::{SearchBoundary, assess_source, search_source_failure, source_failure},
@@ -38,25 +35,28 @@ pub(super) fn process_remote(
     job: &ClaimedJob,
     owner: &mut RemoteSlot,
 ) -> Result<(), String> {
+    let mut tracker = PhaseTracker::new();
     let mut remote = RemoteRun {
         commands,
         job,
         run,
         owner,
-        tracker: PhaseTracker::new(),
     };
-    remote.phase(JobPhase::Preparing);
+    remote.phase(&mut tracker, JobPhase::Preparing);
     let destination = match resolve_output_destination(commands, job) {
         Ok(destination) => destination,
-        Err(outcome) => return remote.finish(outcome),
+        Err(outcome) => return remote.finish(&mut tracker, outcome),
     };
     let (Some(source), Some(extension)) =
         (job.spec.source.clone(), Source::extension(&job.spec.input))
     else {
-        return remote.finish(failed(
-            FailureKind::Internal,
-            "Remote assignment has no transferable source.",
-        ));
+        return remote.finish(
+            &mut tracker,
+            failed(
+                FailureKind::Internal,
+                "Remote assignment has no transferable source.",
+            ),
+        );
     };
     let source_identity = source.identity.clone();
     if let Err(reason) = remote.owner.bind_input(Source::new(
@@ -66,18 +66,18 @@ pub(super) fn process_remote(
         extension,
     )) {
         let outcome = remote.failure(FailureKind::EncodeStart, reason);
-        return remote.finish(outcome);
+        return remote.finish(&mut tracker, outcome);
     }
     let (crf, decoder) = if let Some(analysis) = job.spec.action.selected_analysis() {
         (analysis.measurement.crf, analysis.profile.decode_mode)
     } else {
-        match remote.search()? {
+        match remote.search(&mut tracker)? {
             Ok(settings) => settings,
-            Err(outcome) => return remote.finish(outcome),
+            Err(outcome) => return remote.finish(&mut tracker, outcome),
         }
     };
     if run.probes().is_cancelled() {
-        return remote.finish(ItemOutcome::Stopped);
+        return remote.finish(&mut tracker, ItemOutcome::Stopped);
     }
     // Accepted bytes belong to the coordinator. Further stop signals do not
     // interrupt verification and publication of that accepted candidate.
@@ -102,12 +102,12 @@ pub(super) fn process_remote(
                 || remote.failure(FailureKind::OutputPrepare, &error.to_string()),
                 ItemOutcome::Failed,
             );
-            return remote.finish(outcome);
+            return remote.finish(&mut tracker, outcome);
         }
     };
-    let output = match begin_output(commands, manager, job, destination)? {
+    let output = match OutputRun::begin(commands, job, &mut tracker, manager, destination)? {
         Ok(output) => output,
-        Err(outcome) => return remote.finish(outcome),
+        Err(outcome) => return remote.finish(&mut tracker, outcome),
     };
     remote.encode(output, expected, crf, decoder)
 }
@@ -117,15 +117,17 @@ struct RemoteRun<'a> {
     job: &'a ClaimedJob,
     run: &'a RunScope<'a>,
     owner: &'a mut RemoteSlot,
-    tracker: PhaseTracker,
 }
 
 impl RemoteRun<'_> {
-    fn phase(&mut self, phase: JobPhase) {
-        publish_phase(self.commands, self.run.id(), &mut self.tracker, phase);
+    fn phase(&self, tracker: &mut PhaseTracker, phase: JobPhase) {
+        publish_phase(self.commands, self.run.id(), tracker, phase);
     }
 
-    fn search(&mut self) -> Result<Result<(Crf, DecodeMode), ItemOutcome>, String> {
+    fn search(
+        &mut self,
+        tracker: &mut PhaseTracker,
+    ) -> Result<Result<(Crf, DecodeMode), ItemOutcome>, String> {
         let mut ladder = SearchLadder::new(&self.job.spec.execution);
         loop {
             if let Some(failure) =
@@ -140,10 +142,10 @@ impl RemoteRun<'_> {
             {
                 return Ok(Err(self.failure(FailureKind::SearchStart, reason)));
             }
-            let started_at = self.tracker.enter(JobPhase::Analyzing);
+            let started_at = tracker.enter(JobPhase::Analyzing);
             self.commands.publish_telemetry(Telemetry {
                 run_id: self.run.id(),
-                sequence: self.tracker.next_sequence(),
+                sequence: tracker.next_sequence(),
                 phase: JobPhase::Analyzing,
                 progress: JobProgress::Search {
                     target,
@@ -153,7 +155,7 @@ impl RemoteRun<'_> {
                 fps_centi: None,
                 eta_ms: None,
             });
-            let (outcome, _) = match self.wait_report() {
+            let (outcome, _) = match self.wait_report(tracker) {
                 Ok(report) => report,
                 Err(reason) => return Ok(Err(self.failure(FailureKind::SearchRun, reason))),
             };
@@ -204,15 +206,11 @@ impl RemoteRun<'_> {
 
     fn encode(
         &mut self,
-        output: PreparedOutput,
+        mut output: OutputRun<'_>,
         expected: ExpectedAv1,
         crf: Crf,
         mut decode_mode: DecodeMode,
     ) -> Result<(), String> {
-        let PreparedOutput {
-            manager,
-            transaction,
-        } = output;
         let outcome = loop {
             if let Some(failure) = source_failure(
                 assess_source(&self.commands.libraries, self.job),
@@ -220,33 +218,28 @@ impl RemoteRun<'_> {
             ) {
                 break ItemOutcome::Failed(failure);
             }
-            let stage = match manager.open_upload_stage(&transaction) {
+            let stage = match output.open_upload_stage() {
                 Ok(stage) => stage,
                 Err(error) => break self.failure(FailureKind::OutputPrepare, &error.to_string()),
             };
             if let Err(reason) = self.owner.authorize_encode(crf, decode_mode, stage) {
                 break self.failure(FailureKind::EncodeStart, reason);
             }
-            self.phase(JobPhase::Encoding);
-            match self.wait_report() {
+            self.phase(output.tracker(), JobPhase::Encoding);
+            match self.wait_report(output.tracker()) {
                 Ok((Outcome::Encoded { .. }, _)) => {
                     let candidate = self
                         .owner
                         .candidate_identity()
                         .ok_or("accepted worker upload has no staging identity")?;
                     self.settle_source()?;
-                    finish_successful_output(
-                        self.commands,
-                        self.job,
-                        manager,
-                        transaction,
+                    output.committed(
                         SuccessfulJob::RemoteEncode {
                             decode_mode,
                             candidate,
                             expected,
                         },
                         None,
-                        &mut self.tracker,
                     )?;
                     self.owner.confirm_candidate();
                     return Ok(());
@@ -268,28 +261,20 @@ impl RemoteRun<'_> {
             }
         };
         self.settle_source()?;
-        abandon_output(
-            &manager,
-            self.commands,
-            self.job,
-            &transaction,
-            outcome,
-            None,
-            &mut self.tracker,
-        )
+        output.abandoned(outcome)
     }
 
-    fn wait_report(&mut self) -> Result<(Outcome, bool), &'static str> {
+    fn wait_report(&mut self, tracker: &mut PhaseTracker) -> Result<(Outcome, bool), &'static str> {
         let mut previous = None;
         loop {
             let progress = self.owner.upload_progress();
             if let Some(progress) = progress
                 && previous != Some(progress)
             {
-                self.tracker.enter(JobPhase::Receiving);
+                tracker.enter(JobPhase::Receiving);
                 self.commands.publish_telemetry(Telemetry {
                     run_id: self.run.id(),
-                    sequence: self.tracker.next_sequence(),
+                    sequence: tracker.next_sequence(),
                     phase: JobPhase::Receiving,
                     progress: JobProgress::Transfer {
                         received_bytes: progress.received_bytes,
@@ -331,9 +316,9 @@ impl RemoteRun<'_> {
         Ok(())
     }
 
-    fn finish(&mut self, outcome: ItemOutcome) -> Result<(), String> {
+    fn finish(&mut self, tracker: &mut PhaseTracker, outcome: ItemOutcome) -> Result<(), String> {
         self.settle_source()?;
-        terminal(self.commands, self.job, &mut self.tracker, outcome, None)
+        terminal(self.commands, self.job, tracker, outcome, None)
     }
 }
 

@@ -4,14 +4,14 @@
 use std::path::PathBuf;
 
 use crfty_core::{
-    Command, DurableDelta, DurableState, EncodeCompletion, FailureFacts, FailureKind, ItemOutcome,
-    JobAction, OutputDelta, OutputState, QueueItemState, RemuxCompletion, RunId, WorkerCommand,
-    fold,
+    Command, DurableDelta, DurableState, ItemOutcome, OutputDelta, OutputState, QueueItemState,
+    RunId, WorkerCommand, fold,
 };
 
 use crate::{driver::CommandSender, job::Cancellation, output::OutputManager};
 
-use super::{require_accepted, source::source_failure};
+use super::output_flow::{Reporter, settled_outcome};
+use super::require_accepted;
 use crate::clock::now_millis;
 
 pub(super) struct RecoveryWorker {
@@ -164,11 +164,10 @@ pub(super) fn recover_startup(
     state
 }
 
-/// Derives the terminal outcome for a recovered run from its settled output
-/// transaction: a promoted-and-settled output is a success even though the
-/// process died before acknowledging it, distinguished as Converted or
-/// Remuxed by the prepared action; a conflicted settlement is a structured
-/// failure; everything else (abandoned staging, no output) lacks a recorded completion.
+/// Derives the terminal outcome for a recovered run: a run that never started
+/// an output lacks a recorded completion, and a started output answers
+/// through the same settlement mapping a live run uses, so a promoted output
+/// is a success even though the process died before acknowledging it.
 fn recovered_outcome(state: &DurableState, run_id: RunId) -> Result<ItemOutcome, &'static str> {
     let Some(run) = state.conversion_runs.get(&run_id) else {
         return Err("active prepared item has no conversion run");
@@ -176,28 +175,7 @@ fn recovered_outcome(state: &DurableState, run_id: RunId) -> Result<ItemOutcome,
     let Some(transaction) = state.outputs.get(&run_id) else {
         return Ok(ItemOutcome::Incomplete);
     };
-    if transaction.settled_identity().is_some() {
-        return match &run.spec.action {
-            JobAction::Remux => Ok(ItemOutcome::Remuxed(RemuxCompletion::RecoveredAtStartup)),
-            JobAction::Encode { .. } => {
-                Ok(ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup))
-            }
-            _ => Err("successfully settled output belongs to a non-output action"),
-        };
-    }
-    match &transaction.state {
-        OutputState::Retained { artifact } => {
-            source_failure(artifact.assessment, "during output recovery")
-                .map(ItemOutcome::Failed)
-                .ok_or("retained output has a matching source assessment")
-        }
-        OutputState::Conflict { .. } => Ok(ItemOutcome::Failed(FailureFacts::new(
-            FailureKind::OutputConflict,
-            "output transaction settled as a conflict",
-        ))),
-        OutputState::Abandoned => Ok(ItemOutcome::Incomplete),
-        _ => Err("terminal recovery requires settled output"),
-    }
+    settled_outcome(transaction, Reporter::Recovery(&run.spec.action))
 }
 
 fn accepted(reply: Result<crfty_core::Reply, crate::driver::SubmitError>) -> bool {
