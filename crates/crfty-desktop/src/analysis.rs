@@ -35,151 +35,275 @@ pub(crate) struct AnalysisView {
     filter: String,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Source<'a> {
+    Local(&'a AnalysisGeneration),
+    Remote(&'a crfty_network::wire::AnalysisPage),
+}
+
+impl<'a> Source<'a> {
+    fn row(self, id: AnalysisRowId) -> Option<&'a AnalysisRow> {
+        match self {
+            Self::Local(generation) => generation.rows.get(&id),
+            Self::Remote(page) => {
+                // File pages preserve the generation's row-ID order.
+                let index = page.rows.binary_search_by_key(&id, |row| row.id).ok()?;
+                page.rows.get(index)
+            }
+        }
+    }
+
+    fn is_file(self, id: AnalysisRowId) -> bool {
+        self.row(id)
+            .is_some_and(|row| matches!(row.entry, AnalysisRowEntry::File { .. }))
+    }
+
+    fn folder(self, row: &AnalysisRow) -> String {
+        let Self::Local(generation) = self else {
+            return row
+                .display_path
+                .text
+                .rsplit_once('/')
+                .and_then(|(folder, _)| display_file_name(std::path::Path::new(folder)))
+                .unwrap_or_else(|| MISSING.to_owned());
+        };
+        let Some(parent) = row.parent.and_then(|id| generation.rows.get(&id)) else {
+            return MISSING.to_owned();
+        };
+        let path = std::path::Path::new(&parent.display_path.text);
+        generation
+            .roots
+            .iter()
+            .find_map(|root| {
+                let relative = path.strip_prefix(&root.text).ok()?;
+                Some(if relative.as_os_str().is_empty() {
+                    basename_root(&root.text)
+                } else {
+                    relative.display().to_string()
+                })
+            })
+            .unwrap_or_else(|| parent.display_name.text.clone())
+    }
+}
+
+fn basename_root(path: &str) -> String {
+    display_file_name(std::path::Path::new(path)).unwrap_or_else(|| path.to_owned())
+}
+
 impl AnalysisView {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
         let current = model.read.analysis.current.as_ref();
         let generation = current.map(|current| current.id);
-        let filter_id = ui.make_persistent_id("analysis-filter");
         if self.generation != generation {
             self.generation = generation;
-            if let Some(table_id) = self.table_id.take()
-                && generation.is_some()
-            {
-                ui.memory_mut(|memory| {
-                    if memory.has_focus(table_id) {
-                        memory.request_focus(filter_id);
-                    }
-                });
-            }
-            self.table.selection.clear();
-            self.revision = None;
-            self.filter.clear();
+            self.reset(ui);
         }
-
         let Some(current) = current else {
-            ui.heading("Analysis");
-            crate::ui::empty(
-                ui,
-                fastframe_ui::Icon::Search,
-                "Find videos worth converting",
-                "Scan folders for metadata, then queue an optional analysis to predict output size.",
-            );
-            ui.vertical_centered(|ui| toolbar::choose(ui, model, actions));
+            Self::empty(ui, |ui| toolbar::choose(ui, model, actions));
             return;
         };
-        let changed = self.revision != Some(model.analysis_revision);
-        if changed {
-            self.summary = summary::Summary::from_generation(current);
-        }
-        let is_file = |id: &AnalysisRowId| {
-            current
-                .rows
-                .get(id)
-                .is_some_and(|row| matches!(row.entry, AnalysisRowEntry::File { .. }))
+        let blocking = model.read.tools.blocking_summary();
+        let access = toolbar::Access {
+            can_cancel: actions.can_control(),
+            can_control: model.writable() && actions.can_control(),
+            scan_blocked: blocking.as_deref(),
         };
-        ui.horizontal_wrapped(|ui| {
-            section(ui, "Analysis", &self.summary.subtitle);
-            let tools_changed =
-                order::controls(ui, filter_id, &mut self.filter, &mut self.table.sort);
-            if changed || tools_changed {
-                self.revision = Some(model.analysis_revision);
-                self.visible = visible_rows(current, &self.filter, self.table.sort.as_ref());
-                self.filtered_files = (!self.filter.trim().is_empty())
-                    .then(|| self.visible.iter().copied().filter(is_file).collect());
-            }
-        });
+        if self.revision != Some(model.analysis_revision) {
+            self.summary = summary::Summary::from_generation(current);
+            self.revision = Some(model.analysis_revision);
+            self.rebuild(Source::Local(current));
+        }
+        if let Some(command) = self.render(
+            ui,
+            Source::Local(current),
+            access,
+            |_| {},
+            |ui| toolbar::choose(ui, model, actions),
+        ) {
+            toolbar::submit(ui, actions, current.id, command);
+        }
+    }
+
+    pub(crate) fn empty(ui: &mut egui::Ui, choose: impl FnOnce(&mut egui::Ui)) {
+        ui.heading("Analysis");
+        crate::ui::empty(
+            ui,
+            fastframe_ui::Icon::Search,
+            "Find videos worth converting",
+            "Scan folders for metadata, then queue an optional analysis to predict output size.",
+        );
+        ui.vertical_centered(choose);
+    }
+
+    pub(crate) fn reset(&mut self, ui: &egui::Ui) -> bool {
+        self.table.selection.clear();
+        self.revision = None;
+        self.filter.clear();
+        let focused = self
+            .table_id
+            .take()
+            .is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
+        if focused {
+            ui.memory_mut(|memory| memory.request_focus(ui.make_persistent_id("analysis-filter")));
+        }
+        focused
+    }
+
+    fn rebuild(&mut self, source: Source<'_>) {
+        self.visible = match source {
+            Source::Local(generation) => visible_rows(
+                generation.rows.values(),
+                &self.filter,
+                self.table.sort.as_ref(),
+            ),
+            Source::Remote(page) => visible_rows(page.rows.iter(), &self.filter, None),
+        };
+        // An unfiltered page is still a subset of the server generation.
+        let partial_page =
+            matches!(source, Source::Remote(page) if page.total > page.rows.len() as u64);
+        self.filtered_files =
+            (partial_page || !self.filter.trim().is_empty()).then(|| match source {
+                Source::Remote(_) => self.visible.clone(),
+                Source::Local(_) => self
+                    .visible
+                    .iter()
+                    .copied()
+                    .filter(|&id| source.is_file(id))
+                    .collect(),
+            });
+    }
+
+    pub(crate) fn render(
+        &mut self,
+        ui: &mut egui::Ui,
+        source: Source<'_>,
+        access: toolbar::Access<'_>,
+        notices: impl FnOnce(&mut egui::Ui),
+        controls: impl FnOnce(&mut egui::Ui),
+    ) -> Option<toolbar::Command> {
+        let remote = matches!(source, Source::Remote(_));
+        let filter_id = ui.make_persistent_id("analysis-filter");
+
+        let (state, total, subtitle) = match source {
+            Source::Local(generation) => (
+                &generation.activity,
+                self.summary.files,
+                std::borrow::Cow::Borrowed(self.summary.subtitle.as_str()),
+            ),
+            Source::Remote(page) => (
+                &page.activity,
+                usize::try_from(page.total).unwrap_or(usize::MAX),
+                std::borrow::Cow::Owned(format!(
+                    "{} · {} files",
+                    activity(&page.activity),
+                    page.total
+                )),
+            ),
+        };
+        let changed = ui
+            .horizontal_wrapped(|ui| {
+                section(ui, "Analysis", &subtitle);
+                order::controls(
+                    ui,
+                    filter_id,
+                    &mut self.filter,
+                    (!remote).then_some(&mut self.table.sort),
+                )
+            })
+            .inner;
+        if changed || remote {
+            self.rebuild(source);
+        }
         self.summary
             .show_prediction(ui, self.filtered_files.is_some());
-        if let AnalysisActivity::Failed { detail } = &current.activity {
+        if let AnalysisActivity::Failed { detail } = state {
             status(ui, detail, true);
         }
-
+        notices(ui);
         let selection = &self.table.selection;
-        let selected_count = selection.len()
-            - self
-                .summary
-                .unreadable_folders
+        let selected_count = match source {
+            Source::Local(_) => {
+                selection.len()
+                    - self
+                        .summary
+                        .unreadable_folders
+                        .iter()
+                        .filter(|id| selection.contains(id.0))
+                        .count()
+            }
+            Source::Remote(page) => page
+                .rows
                 .iter()
-                .filter(|id| selection.contains(id.0))
-                .count();
+                .filter(|row| selection.contains(row.id.0))
+                .count(),
+        };
         let scope = toolbar::Scope {
             selected_count,
             selected_files: &|| {
                 selection
                     .keys()
                     .map(AnalysisRowId)
-                    .filter(is_file)
+                    .filter(|&id| source.is_file(id))
                     .collect()
             },
             filtered_files: self.filtered_files.as_deref(),
-            total: self.summary.files,
+            total,
             has_selection: !selection.is_empty(),
         };
-        let clear_selection = ui
+        let (command, clear) = ui
             .horizontal_wrapped(|ui| {
-                toolbar::commands(ui, model, current, actions, &scope);
-                if let Some(visible) = &self.filtered_files {
-                    ui.end_row();
-                    let hidden_selected = if selected_count == 0 {
-                        0
-                    } else {
-                        selected_count
-                            - visible.iter().filter(|id| selection.contains(id.0)).count()
-                    };
-                    let mut count =
-                        format!("{selected_count} selected · {} visible", visible.len());
-                    if hidden_selected > 0 {
-                        count.push_str(&format!(" · {hidden_selected} selected hidden by filter"));
-                    }
-                    let colors = palette(ui);
-                    ui.colored_label(
-                        if hidden_selected > 0 {
-                            colors.warning
-                        } else {
-                            colors.muted
-                        },
-                        count,
-                    );
-                    if self.summary.files > visible.len() && selection.is_empty() {
-                        ui.colored_label(colors.warning, "All includes filtered files");
-                    }
-                }
-                !selection.is_empty() && ui.link("Clear selection").clicked()
+                controls(ui);
+                let command = toolbar::commands(ui, state, access, &scope, remote);
+                scope.status(ui, &self.table, remote);
+                (
+                    command,
+                    scope.has_selection && ui.link("Clear selection").clicked(),
+                )
             })
             .inner;
-        if clear_selection {
+        if clear {
             self.table.selection.clear();
         }
+        self.show_rows(ui, source, state);
+        command
+    }
 
+    fn show_rows(&mut self, ui: &mut egui::Ui, source: Source<'_>, activity: &AnalysisActivity) {
+        let detail_row = self
+            .table
+            .selection
+            .cursor()
+            .and_then(|key| source.row(AnalysisRowId(key)));
+        if let Some(row) = detail_row {
+            details(ui, row);
+        }
         if self.visible.is_empty() {
             ui.label(if !self.filter.trim().is_empty() {
                 "No matching files. Edit the filter to show more."
-            } else if current.activity == AnalysisActivity::Discovering {
+            } else if *activity == AnalysisActivity::Discovering {
                 "Looking for videos…"
             } else {
                 "No videos found. Check the extensions in Settings or choose another folder."
             });
             return;
         }
-        let columns = columns(true);
-        let detail_row = self
-            .table
-            .selection
-            .cursor()
-            .and_then(|key| current.rows.get(&AnalysisRowId(key)));
-        if let Some(row) = detail_row {
-            details(ui, row);
-        }
+        let columns = columns(matches!(source, Source::Local(_)));
+        let salt = match source {
+            Source::Local(generation) => egui::IdSalt::new(("analysis-table", generation.id.0)),
+            Source::Remote(page) => {
+                egui::IdSalt::new(("server-analysis", &page.generation, page.offset))
+            }
+        };
         let table = table(ui, Table::new(&mut self.table, &columns))
-            .id_salt(("analysis-table", current.id.0))
+            .id_salt(salt)
             .accessibility_label("Analysis files")
             .reorder_columns(true)
             .multi_select(true)
             .max_height(ui.available_height())
             .show(
                 ui,
-                &mut Rows::Local {
-                    generation: current,
+                &mut Rows {
+                    source,
                     ids: &self.visible,
                 },
             );
@@ -236,47 +360,6 @@ fn details(ui: &mut egui::Ui, row: &AnalysisRow) {
     });
 }
 
-pub(crate) fn remote_table(
-    ui: &mut egui::Ui,
-    state: &mut TableState,
-    page: &crfty_network::wire::AnalysisPage,
-    visible: &[&AnalysisRow],
-    filtered: bool,
-) -> Option<egui::Id> {
-    let detail_row = state
-        .selection
-        .cursor()
-        .and_then(|id| page.rows.iter().find(|r| r.id.0 == id));
-    if let Some(row) = detail_row {
-        details(ui, row);
-    }
-    if visible.is_empty() {
-        ui.label(if filtered {
-            "No matching files on this page."
-        } else if page.activity == AnalysisActivity::Discovering {
-            "Looking for videos…"
-        } else {
-            "No videos found. Check file extensions in Settings."
-        });
-        return None;
-    }
-    let columns = columns(false);
-    let table = table(ui, Table::new(state, &columns))
-        .id_salt(("server-analysis", &page.generation, page.offset))
-        .accessibility_label("Analysis files")
-        .multi_select(true)
-        .max_height(ui.available_height())
-        .show(ui, &mut Rows::Remote(visible));
-    reveal_with_inspector(
-        ui,
-        detail_row,
-        &table,
-        state.selection.cursor(),
-        visible.iter().map(|row| row.id.0),
-    );
-    Some(table.response.id)
-}
-
 fn reveal_with_inspector(
     ui: &egui::Ui,
     detail_row: Option<&AnalysisRow>,
@@ -294,7 +377,7 @@ fn reveal_with_inspector(
     }
 }
 
-pub(crate) fn activity(activity: &AnalysisActivity) -> &'static str {
+fn activity(activity: &AnalysisActivity) -> &'static str {
     match activity {
         AnalysisActivity::Discovering => "Discovering files",
         AnalysisActivity::Discovered => "Discovery complete",
@@ -557,69 +640,24 @@ fn eligibility(eligibility: &RowEligibility) -> &'static str {
     }
 }
 
-enum Rows<'a> {
-    Remote(&'a [&'a AnalysisRow]),
-    Local {
-        generation: &'a AnalysisGeneration,
-        ids: &'a [AnalysisRowId],
-    },
+struct Rows<'a> {
+    source: Source<'a>,
+    ids: &'a [AnalysisRowId],
 }
 
 impl Rows<'_> {
     fn row(&self, index: usize) -> Option<&AnalysisRow> {
-        match self {
-            Self::Local { generation, ids } => {
-                ids.get(index).and_then(|id| generation.rows.get(id))
-            }
-            Self::Remote(rows) => rows.get(index).copied(),
-        }
+        self.source.row(*self.ids.get(index)?)
     }
-
-    fn folder(&self, row: &AnalysisRow) -> String {
-        let Self::Local { generation, .. } = self else {
-            return row
-                .display_path
-                .text
-                .rsplit_once('/')
-                .map_or(MISSING, |(folder, _)| folder)
-                .to_owned();
-        };
-        let Some(parent) = row.parent.and_then(|id| generation.rows.get(&id)) else {
-            return MISSING.to_owned();
-        };
-        let path = std::path::Path::new(&parent.display_path.text);
-        generation
-            .roots
-            .iter()
-            .find_map(|root| {
-                let relative = path.strip_prefix(&root.text).ok()?;
-                Some(if relative.as_os_str().is_empty() {
-                    basename_root(&root.text)
-                } else {
-                    relative.display().to_string()
-                })
-            })
-            .unwrap_or_else(|| parent.display_name.text.clone())
-    }
-}
-
-fn basename_root(path: &str) -> String {
-    display_file_name(std::path::Path::new(path)).unwrap_or_else(|| path.to_owned())
 }
 
 impl TableDelegate for Rows<'_> {
     fn row_count(&self) -> usize {
-        match self {
-            Self::Local { ids, .. } => ids.len(),
-            Self::Remote(rows) => rows.len(),
-        }
+        self.ids.len()
     }
 
     fn row_key(&self, row: usize) -> u64 {
-        match self {
-            Self::Local { ids, .. } => ids.get(row).map_or(0, |id| id.0),
-            Self::Remote(rows) => rows.get(row).map_or(0, |row| row.id.0),
-        }
+        self.ids.get(row).map_or(0, |id| id.0)
     }
 
     fn row_label(&self, row: usize) -> Option<String> {
@@ -645,7 +683,7 @@ impl TableDelegate for Rows<'_> {
             "file" => cell
                 .label(ui, &row.display_name.text)
                 .on_hover_text(&row.display_path.text),
-            "folder" => cell.label(ui, self.folder(row)),
+            "folder" => cell.label(ui, self.source.folder(row)),
             "level" => {
                 let level = Level::of(row);
                 cell.label(
@@ -723,6 +761,76 @@ mod tests {
             display_name: display(name),
             display_path: display(name),
         }
+    }
+
+    #[test]
+    fn server_page_limits_visible_commands_without_changing_all_or_disclosing_roots() {
+        use crfty_core::AnalysisSelection;
+        use crfty_network::wire::AnalysisPage;
+        let page = AnalysisPage {
+            generation: "server-4".into(),
+            activity: AnalysisActivity::Discovered,
+            offset: 0,
+            total: 300,
+            unreadable_folders: 0,
+            unavailable_entries: 0,
+            rows: vec![file(4, "Films/2026/scene.mkv"), file(8, r"clip\one.mkv")],
+        };
+        let source = Source::Remote(&page);
+        assert_eq!(
+            source
+                .row(AnalysisRowId(4))
+                .map(|row| source.folder(row))
+                .as_deref(),
+            Some("2026")
+        );
+        assert_eq!(
+            source
+                .row(AnalysisRowId(8))
+                .map(|row| source.folder(row))
+                .as_deref(),
+            Some(MISSING)
+        );
+        let mut view = AnalysisView::default();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(780., 520.))
+            .build_ui_state(
+                |ui, selected: &mut Option<AnalysisSelection>| {
+                    if let Some(toolbar::Command::Scan(selection)) = view.render(
+                        ui,
+                        source,
+                        toolbar::Access {
+                            can_control: true,
+                            can_cancel: true,
+                            scan_blocked: None,
+                        },
+                        |_| {},
+                        |_| {},
+                    ) {
+                        *selected = Some(selection);
+                    }
+                },
+                None,
+            );
+        assert!(
+            harness
+                .query_all_by_value("All includes files outside this view")
+                .next()
+                .is_some()
+        );
+        harness.get_by_label("Scan options").click();
+        harness.run_steps(3);
+        harness.get_by_label("Scan visible (2)").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state(),
+            &Some(AnalysisSelection::Selected {
+                row_ids: vec![AnalysisRowId(4), AnalysisRowId(8)]
+            })
+        );
+        harness.get_by_label("Scan all (300)").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state(), &Some(AnalysisSelection::AllFiles));
     }
 
     pub(super) fn analyzed(id: u64, name: &str, input: u64, output: u64) -> AnalysisRow {
@@ -827,7 +935,7 @@ mod tests {
                 sort,
             };
             assert_eq!(
-                visible_rows(&generation, "", Some(&sort)),
+                visible_rows(generation.rows.values(), "", Some(&sort)),
                 expected.map(AnalysisRowId)
             );
         }
@@ -862,7 +970,7 @@ mod tests {
                     sort: direction,
                 };
                 assert_eq!(
-                    visible_rows(&generation, "", Some(&sort)),
+                    visible_rows(generation.rows.values(), "", Some(&sort)),
                     expected.map(AnalysisRowId)
                 );
             }
