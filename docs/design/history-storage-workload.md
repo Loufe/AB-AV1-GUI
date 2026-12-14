@@ -38,7 +38,7 @@ The decided guardrail is first paint under 100 milliseconds at 50,000 records. S
 | Native outcomes | 55 percent converted, 15 percent analyzed, 10 percent not worthwhile, 5 percent remuxed, 8 percent failed, 4 percent stopped, 3 percent incomplete |
 | Translated outcomes | 70 percent converted, 20 percent not worthwhile, 10 percent analyzed |
 | Sources | 70 percent of content keys observed once; the rest observed 2 to 20 times |
-| Audio | One AAC stream per native source, with bitrate absent for every third content key. Translated conversions carry two streams. |
+| Audio | One Advanced Audio Coding (AAC) stream per native source, with bitrate absent for every third content key. Translated conversions carry two streams. |
 | Attempts | 1 to 11 per not-worthwhile observation; 0 to 5 failed fallback attempts per search |
 | Assessment | 60 percent of native analyzed observations hold a matched search assessment; 60 percent of native converted observations hold matched search and encode assessments; all others are unassessed |
 | Paths | 95 percent of native and 80 percent of translated observations hold a path row; converted and remuxed native rows also hold an output path |
