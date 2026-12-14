@@ -177,26 +177,15 @@ pub(super) fn pack(observation: &Observation) -> Result<Packed> {
     Ok(packed)
 }
 
-pub(super) fn unpack(facts: &Facts, children: &Children) -> Result<Observation> {
-    let json = OBSERVATION.read("fact", facts, children)?;
+pub(super) fn unpack(facts: &Facts, mut children: Children) -> Result<Observation> {
+    let json = OBSERVATION.read("fact", facts, &mut children)?;
     let observation: Observation = serde_json::from_value(json)
         .map_err(|error| StoreError::context("decode relational History facts", error))?;
     observation
         .validate()
         .map_err(|error| StoreError::context("invalid stored History shape", error))?;
-    let expected = pack(&observation)?;
-    let expected_lists: std::collections::BTreeSet<_> = expected
-        .children
-        .iter()
-        .filter(|(_, entries)| !entries.is_empty())
-        .map(|(list, _)| list)
-        .collect();
-    let stored_lists: std::collections::BTreeSet<_> = children
-        .iter()
-        .filter(|(_, entries)| !entries.is_empty())
-        .map(|(list, _)| list)
-        .collect();
-    if stored_lists != expected_lists {
+    // Only lists belonging to the decoded outcome can contribute evidence.
+    if children.values().any(|entries| !entries.is_empty()) {
         return Err(StoreError(
             "History child evidence disagrees with its observation shape".to_owned(),
         ));
@@ -325,7 +314,7 @@ impl Shape {
         Ok(())
     }
 
-    fn read(&self, name: &str, facts: &Facts, children: &Children) -> Result<Json> {
+    fn read(&self, name: &str, facts: &Facts, children: &mut Children) -> Result<Json> {
         let invalid = || StoreError(format!("stored History shape mismatch at {name}"));
         match self {
             Self::Number => match facts.get(name) {
@@ -377,7 +366,7 @@ impl Shape {
                 Ok(Json::Object(Map::from_iter([(tag.clone(), body)])))
             }
             Self::List(prefix, shape) => {
-                let entries = children.get(name).map(Vec::as_slice).unwrap_or_default();
+                let entries = children.remove(name).unwrap_or_default();
                 if Self::Number.read(&format!("{name}_count"), facts, children)? != entries.len() {
                     return Err(StoreError(
                         "History child count disagrees with stored evidence".to_owned(),
@@ -478,10 +467,9 @@ mod tests {
         let observation=Observation::Translated(serde_json::from_str(include_str!(
             "../../../crfty-core/tests/fixtures/observations/translated/valid/converted_with_sizes_and_quality.json"
         )).map_err(|error|StoreError::context("translated fixture",error))?);
-        let mut packed = pack(&observation)?;
-        assert_eq!(unpack(&packed.facts, &packed.children)?, observation);
-        packed.children.clear();
-        assert!(unpack(&packed.facts, &packed.children).is_err());
+        let packed = pack(&observation)?;
+        assert!(unpack(&packed.facts, Children::new()).is_err());
+        assert_eq!(unpack(&packed.facts, packed.children)?, observation);
         Ok(())
     }
 
@@ -515,8 +503,12 @@ mod tests {
             },
             updated_at: Some(UnixMillis(u64::MAX)),
         }));
-        let packed = pack(&observation)?;
-        assert_eq!(unpack(&packed.facts, &packed.children)?, observation);
+        let mut packed = pack(&observation)?;
+        packed
+            .children
+            .insert("fact_native_source_audio".to_owned(), vec![Facts::new()]);
+        assert!(unpack(&packed.facts, packed.children).is_err());
+        assert_eq!(unpack(&packed.facts, Children::new())?, observation);
         Ok(())
     }
 }

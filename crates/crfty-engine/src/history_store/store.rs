@@ -411,11 +411,15 @@ pub(super) fn insert(
 }
 
 fn insert_facts(database: &Database, table: &str, facts: &Facts) -> Result<()> {
-    let columns = facts.keys().cloned().collect::<Vec<_>>().join(",");
+    let columns = facts
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(",");
     let placeholders = vec!["?"; facts.len()].join(",");
     database.execute(
         &format!("INSERT INTO {table}({columns}) VALUES({placeholders})"),
-        &facts.values().cloned().collect::<Vec<_>>(),
+        facts.values(),
     )?;
     Ok(())
 }

@@ -34,7 +34,7 @@ pub(super) fn read(
     let mut children = read_children(database, &owners)?;
     rows.into_iter()
         .map(|(seq, identity, facts)| {
-            let observation = mapping::unpack(&facts, &children.remove(&seq).unwrap_or_default())?;
+            let observation = mapping::unpack(&facts, children.remove(&seq).unwrap_or_default())?;
             if observation.id() != identity {
                 return Err(StoreError(
                     "History identity disagrees with its facts".to_owned(),

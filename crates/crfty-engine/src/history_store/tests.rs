@@ -778,7 +778,7 @@ fn relational_mapping_round_trips_every_valid_observation_fixture()
             };
             let packed = mapping::pack(&observation)?;
             assert_eq!(
-                mapping::unpack(&packed.facts, &packed.children)?,
+                mapping::unpack(&packed.facts, packed.children)?,
                 observation
             );
         }

@@ -63,7 +63,11 @@ impl Database {
             .map_err(|error| StoreError::context("execute SQLite batch", error))
     }
 
-    pub(super) fn execute(&self, sql: &str, parameters: &[Value]) -> Result<u64> {
+    pub(super) fn execute<'a>(
+        &self,
+        sql: &str,
+        parameters: impl IntoIterator<Item = &'a Value>,
+    ) -> Result<u64> {
         let changed = self
             .connection
             .prepare_cached(sql)
