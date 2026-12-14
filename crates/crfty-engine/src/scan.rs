@@ -90,8 +90,11 @@ pub(crate) struct VideoEntry {
     pub is_directory: bool,
 }
 
-pub(crate) struct VideoDirectory {
-    pub entries: Vec<VideoEntry>,
+pub(crate) type VideoDirectory = DirectoryContents<VideoEntry>;
+
+pub(crate) struct DirectoryContents<T> {
+    pub entries: Vec<T>,
+    /// First entry error and total number of failed lookups.
     pub errors: Option<(io::Error, u32)>,
 }
 
@@ -121,15 +124,33 @@ pub(crate) fn read_video_directory(
         return Ok(None);
     }
     let entries = fs::read_dir(path).map_err(DirectoryReadError::Unreadable)?;
-    let mut contents = VideoDirectory {
+    let Some(mut contents) = collect_entries(
+        entries,
+        |entry| video_entry(&entry, extensions),
+        &is_cancelled,
+    ) else {
+        return Ok(None);
+    };
+    contents
+        .entries
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    Ok((!is_cancelled()).then_some(contents))
+}
+
+pub(crate) fn collect_entries<T>(
+    entries: impl IntoIterator<Item = io::Result<fs::DirEntry>>,
+    mut read_entry: impl FnMut(fs::DirEntry) -> io::Result<Option<T>>,
+    is_cancelled: impl Fn() -> bool,
+) -> Option<DirectoryContents<T>> {
+    let mut contents = DirectoryContents {
         entries: Vec::new(),
         errors: None,
     };
     for entry in entries {
         if is_cancelled() {
-            return Ok(None);
+            return None;
         }
-        match entry.and_then(|entry| video_entry(&entry, extensions)) {
+        match entry.and_then(&mut read_entry) {
             Ok(Some(entry)) => contents.entries.push(entry),
             Ok(None) => {}
             Err(error) => {
@@ -138,10 +159,7 @@ pub(crate) fn read_video_directory(
             }
         }
     }
-    contents
-        .entries
-        .sort_by(|left, right| left.path.cmp(&right.path));
-    Ok((!is_cancelled()).then_some(contents))
+    Some(contents)
 }
 
 fn video_entry(

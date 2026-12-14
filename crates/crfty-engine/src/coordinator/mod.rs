@@ -680,7 +680,7 @@ impl UserCommandSender {
         &self,
         role: crate::libraries::LibraryRole,
         directory: Option<&crate::libraries::LibraryEntry>,
-    ) -> std::io::Result<Vec<crate::libraries::LibraryEntry>> {
+    ) -> std::io::Result<crate::libraries::LibraryListing> {
         let settings = self
             .inner
             .committed_settings()
@@ -695,37 +695,38 @@ impl UserCommandSender {
         &self,
         source: &crate::libraries::LibraryEntry,
         destination: &crate::libraries::LibraryEntry,
-    ) -> std::io::Result<Reply> {
+    ) -> std::io::Result<(Reply, u32)> {
         let settings = self
             .inner
             .committed_settings()
             .map_err(std::io::Error::other)?;
-        let (files, directory) =
+        let expansion =
             self.inner
                 .libraries
                 .expand(source, destination, &settings.scan_extensions)?;
         // Reject an existing symlink or read-only subtree before the queue
         // write. Never create a directory until an encode needs one.
-        for file in &files {
+        for file in &expansion.files {
             let target = crfty_core::OutputTarget::SeparateFolder {
-                directory: directory.clone(),
+                directory: expansion.destination.clone(),
                 source_root: file.source_root.clone(),
             };
             let (output, _) = output_path::resolve_output_for(&file.path, &target)
                 .map_err(std::io::Error::other)?;
             self.inner.libraries.check_output(&output, false)?;
         }
-        Ok(self
+        let reply = self
             .inner
             .enqueue_paths(
-                files,
-                Some(directory),
+                expansion.files,
+                Some(expansion.destination),
                 crfty_core::Operation::Convert,
                 crfty_core::AnalysisIntent::ReuseIfFresh,
             )
             .unwrap_or_else(|error| Reply::DurabilityUnknown {
                 reason: error.to_string(),
-            }))
+            });
+        Ok((reply, expansion.skipped))
     }
 
     pub fn submit_session(
