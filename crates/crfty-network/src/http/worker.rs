@@ -38,7 +38,7 @@ const LOST: &str = "Worker authorization lost. Check the server and tunnel.";
 const STORAGE: &str = "Check the worker scratch directory, available space and ownership.";
 const SETTLEMENT_UNKNOWN: &str = "Output settlement unknown. Worker candidate retained.";
 
-pub fn run_worker(
+pub(crate) fn run_worker(
     profile: Profile,
     parent: &Path,
     lifecycle: WorkerLifecycle,

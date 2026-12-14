@@ -9,7 +9,7 @@ pub(crate) fn inhibit_sleep() -> Option<impl Sized> {
         .idle(true)
         .reason("Converting video")
         .app_name("CRFty")
-        .app_reverse_domain("io.github.loufe.crfty")
+        .app_reverse_domain(crate::startup::APP_ID)
         .create();
     match guard {
         Ok(guard) => Some(guard),

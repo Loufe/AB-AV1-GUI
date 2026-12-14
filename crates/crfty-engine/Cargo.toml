@@ -27,6 +27,7 @@ required-features = ["contract-test-fixture"]
 [dependencies]
 blake2 = { version = "0.10.6", default-features = false }
 crfty-core = { path = "../crfty-core" }
+directories = "6.0.0"
 getrandom = "0.4.3"
 regex = "1.13.1"
 rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"] }

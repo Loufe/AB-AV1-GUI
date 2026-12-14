@@ -557,6 +557,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "crfty-cli"
+version = "3.0.0-alpha.0"
+dependencies = [
+ "blake2",
+ "crfty-core",
+ "crfty-engine",
+ "crfty-network",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "crfty-core"
 version = "3.0.0-alpha.0"
 dependencies = [
@@ -569,11 +583,9 @@ dependencies = [
 name = "crfty-desktop"
 version = "3.0.0-alpha.0"
 dependencies = [
- "blake2",
  "crfty-core",
  "crfty-engine",
  "crfty-network",
- "directories",
  "eframe",
  "egui_kittest",
  "egui_plot",
@@ -581,8 +593,6 @@ dependencies = [
  "fastframe-ui",
  "jiff",
  "rfd",
- "serde_json",
- "signal-hook",
  "tempfile",
  "tracing",
 ]
@@ -594,6 +604,7 @@ dependencies = [
  "blake2",
  "crfty-core",
  "dbus",
+ "directories",
  "file-id",
  "getrandom 0.4.3",
  "keepawake",

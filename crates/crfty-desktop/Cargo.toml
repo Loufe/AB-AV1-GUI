@@ -14,7 +14,6 @@ path = "src/main.rs"
 crfty-core = { path = "../crfty-core" }
 crfty-engine = { path = "../crfty-engine" }
 crfty-network = { path = "../crfty-network" }
-directories = "6.0.0"
 eframe = { version = "0.38.0", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 egui_plot = "0.39.0"
 fastframe-ui = { git = "https://github.com/crmne/fastframe", rev = "f142683166d072838277c8502e83786d492c00b2" }
@@ -23,9 +22,6 @@ rfd = "0.17.2"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-serde_json.workspace = true
-blake2 = { version = "0.10.6", default-features = false }
-crfty-engine = { path = "../crfty-engine", features = ["contract-test-fixture"] }
 egui_kittest = { version = "0.38.0", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
 
@@ -34,6 +30,3 @@ workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0.11"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-signal-hook = { version = "0.3.18", default-features = false }
