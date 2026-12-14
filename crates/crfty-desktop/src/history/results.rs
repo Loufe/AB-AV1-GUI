@@ -1,0 +1,199 @@
+//! A continuation belongs to the query and revision that produced it.
+//! The desktop only needs to keep the cursor and return it to its source.
+
+use crfty_core::{DISPLAY_PAGE_SIZE, HistoryOutcome};
+use eframe::egui;
+use fastframe_ui::TableState;
+
+use super::{Record, Sort, filters, show_page};
+use crate::{
+    app::Actions,
+    ui::{pager, palette},
+};
+
+pub(crate) struct Results<R, C> {
+    pub(crate) search: String,
+    pub(crate) outcome: Option<HistoryOutcome>,
+    pub(crate) sort: Sort,
+    starts: Vec<(u64, C)>,
+    pub(super) page: Option<Page<R, C>>,
+    pub(super) table: TableState,
+    scroll_to_start: bool,
+}
+
+pub(super) struct Page<R, C> {
+    pub(super) entries: Vec<R>,
+    pub(super) matched: u64,
+    pub(super) revision: u64,
+    next: Option<C>,
+    offset: u64,
+    confirmed: bool,
+}
+
+impl<R, C> Default for Results<R, C> {
+    fn default() -> Self {
+        Self {
+            search: String::new(),
+            outcome: None,
+            sort: Sort::default(),
+            starts: Vec::new(),
+            page: None,
+            table: TableState::default(),
+            scroll_to_start: false,
+        }
+    }
+}
+
+impl<R: Record, C> Results<R, C> {
+    pub(crate) fn cursor(&self) -> Option<&C> {
+        self.starts.last().map(|(_, cursor)| cursor)
+    }
+
+    pub(crate) fn receive(
+        &mut self,
+        entries: Vec<R>,
+        matched: u64,
+        revision: u64,
+        next: Option<C>,
+    ) -> bool {
+        if self
+            .starts
+            .last()
+            .is_some_and(|(origin, _)| *origin != revision)
+        {
+            self.restart();
+            return false;
+        }
+        if self
+            .table
+            .selection
+            .cursor()
+            .is_some_and(|key| !entries.iter().any(|row| row.seq() == key))
+        {
+            self.table.selection.clear();
+        }
+        self.page = Some(Page {
+            entries,
+            matched,
+            revision,
+            next,
+            offset: self.starts.len() as u64 * DISPLAY_PAGE_SIZE,
+            confirmed: true,
+        });
+        true
+    }
+
+    /// A disconnected controller can still show the last received range.
+    /// Its cursors cannot be submitted to a new server session.
+    pub(crate) fn invalidate(&mut self) {
+        if let Some(page) = &mut self.page {
+            page.confirmed = false;
+        }
+        self.starts.clear();
+        self.table.selection.clear();
+        self.scroll_to_start = true;
+    }
+
+    pub(super) fn restart(&mut self) {
+        self.starts.clear();
+        self.scroll_to_start = true;
+        self.page = None;
+    }
+
+    pub(crate) fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        ready: bool,
+        search_limit: usize,
+        extra: impl FnOnce(&mut egui::Ui) -> bool,
+    ) -> bool {
+        let (step, refresh) = ui
+            .horizontal_wrapped(|ui| {
+                ui.heading("History");
+                let step = self.page.as_ref().and_then(|page| {
+                    if page.offset == 0 && page.next.is_none() {
+                        let noun = if page.matched == 1 {
+                            "record"
+                        } else {
+                            "records"
+                        };
+                        ui.colored_label(palette(ui).muted, format!("{} {noun}", page.matched));
+                        return None;
+                    }
+                    pager::show(
+                        ui,
+                        ready && page.confirmed,
+                        page.offset..page.offset + page.entries.len() as u64,
+                        page.matched,
+                        page.next.is_some(),
+                        " records",
+                    )
+                });
+                let refresh = ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), extra)
+                    .inner;
+                (step, refresh)
+            })
+            .inner;
+
+        if filters(
+            ui,
+            &mut self.search,
+            search_limit,
+            &mut self.outcome,
+            &mut self.sort,
+        ) || refresh
+        {
+            self.table.selection.clear();
+            self.restart();
+            return true;
+        }
+        let Some(step) = step else { return false };
+        match step {
+            pager::Step::Previous => {
+                self.starts.pop();
+            }
+            pager::Step::Next => {
+                if let Some(page) = &mut self.page
+                    && let Some(cursor) = page.next.take()
+                {
+                    self.starts.push((page.revision, cursor));
+                }
+            }
+        }
+        self.table.selection.clear();
+        self.scroll_to_start = true;
+        self.page = None;
+        true
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: Option<&mut Actions>) {
+        let Some(page) = &self.page else {
+            ui.spinner();
+            ui.label("Reading History");
+            return;
+        };
+        if page.entries.is_empty() {
+            let (headline, help) = if self.search.is_empty() && self.outcome.is_none() {
+                (
+                    "No completed work yet",
+                    "Use the status filter to see failed, stopped or interrupted runs.",
+                )
+            } else {
+                (
+                    "No matching records",
+                    "Try another file name or reset the filters.",
+                )
+            };
+            crate::ui::empty(ui, fastframe_ui::Icon::Clock, headline, help);
+            return;
+        }
+        show_page(
+            ui,
+            &mut self.table,
+            &mut self.scroll_to_start,
+            &page.entries,
+            actions,
+        );
+    }
+}

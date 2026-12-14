@@ -24,8 +24,11 @@ use crate::{
 };
 
 pub(crate) mod import;
+pub(crate) mod results;
 
-const PAGE_SIZE: usize = 50;
+use results::Results;
+
+const PAGE_SIZE: usize = crfty_core::DISPLAY_PAGE_SIZE as usize;
 const OUTCOMES: [HistoryOutcome; 7] = [
     HistoryOutcome::Converted,
     HistoryOutcome::Remuxed,
@@ -40,14 +43,7 @@ const OUTCOMES: [HistoryOutcome; 7] = [
 pub(crate) struct HistoryView {
     task: Option<Task<BrowsePage>>,
     requested: bool,
-    page: Option<BrowsePage>,
-    page_starts: Vec<Cursor>,
-    page_revision: Option<u64>,
-    scroll_to_start: bool,
-    search: String,
-    outcome: Option<HistoryOutcome>,
-    sort: Sort,
-    table: TableState,
+    results: Results<Entry, Cursor>,
     error: Option<String>,
 }
 
@@ -72,7 +68,14 @@ impl HistoryView {
             self.task = None;
             if self.requested {
                 match result {
-                    Ok(page) => self.accept_page(page),
+                    Ok(page) => {
+                        self.requested = self.results.receive(
+                            page.entries,
+                            page.matched,
+                            page.revision,
+                            page.next,
+                        )
+                    }
                     Err(error) => self.error = Some(error),
                 }
             }
@@ -84,10 +87,13 @@ impl HistoryView {
         {
             self.requested = true;
             let commands = commands.clone();
-            let search = self.search.clone();
-            let outcomes = self.outcome.map(|outcome| BTreeSet::from([outcome]));
-            let (order, direction) = self.sort.order();
-            let after = self.page_starts.last().cloned();
+            let search = self.results.search.clone();
+            let outcomes = self
+                .results
+                .outcome
+                .map(|outcome| BTreeSet::from([outcome]));
+            let (order, direction) = self.results.sort.order();
+            let after = self.results.cursor().cloned();
             match Task::spawn(context, "read History", move || {
                 commands
                     .read_history(PageRequest {
@@ -109,104 +115,28 @@ impl HistoryView {
         }
     }
 
-    fn accept_page(&mut self, page: BrowsePage) {
-        if !self.page_starts.is_empty() && self.page_revision != Some(page.revision) {
-            self.restart();
-            return;
-        }
-        if self
-            .table
-            .selection
-            .cursor()
-            .is_some_and(|key| !page.entries.iter().any(|entry| entry.seq == key))
-        {
-            self.table.selection.clear();
-        }
-        self.page_revision = Some(page.revision);
-        self.page = Some(page);
-    }
-
     fn restart(&mut self) {
-        self.page_starts.clear();
-        self.page_revision = None;
-        self.request_page();
-    }
-
-    fn request_page(&mut self) {
+        self.results.restart();
         self.requested = false;
-        self.page = None;
         self.error = None;
-        self.scroll_to_start = true;
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: &mut Actions, can_import: bool) {
-        let (mut previous, mut next) = (false, false);
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("History");
-            if let Some(page) = &self.page
-                && !page.entries.is_empty()
+        if self.results.controls(ui, true, usize::MAX, |ui| {
+            if secondary(
+                ui,
+                can_import && actions.can_use_files(),
+                "Import V2 History…",
+                "Choose a V2 History export to add imported records.",
+            )
+            .clicked()
             {
-                let offset = self.page_starts.len() * PAGE_SIZE;
-                if !self.page_starts.is_empty() || page.next.is_some() {
-                    previous = crate::ui::tool(
-                        ui,
-                        fastframe_ui::Icon::ChevronLeft,
-                        "Previous page",
-                        "Show the previous page",
-                        !self.page_starts.is_empty(),
-                        false,
-                    )
-                    .clicked();
-                    next = crate::ui::tool(
-                        ui,
-                        fastframe_ui::Icon::ChevronRight,
-                        "Next page",
-                        "Show the next page",
-                        page.next.is_some(),
-                        false,
-                    )
-                    .clicked();
-                }
-                ui.colored_label(
-                    palette(ui).muted,
-                    if offset == 0 && page.next.is_none() {
-                        if page.matched == 1 {
-                            "1 record".to_owned()
-                        } else {
-                            format!("{} records", page.matched)
-                        }
-                    } else {
-                        format!(
-                            "{}–{} of {} records",
-                            offset + 1,
-                            offset + page.entries.len(),
-                            page.matched
-                        )
-                    },
-                );
+                import::pick(ui, actions);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if secondary(
-                    ui,
-                    can_import && actions.can_use_files(),
-                    "Import V2 History…",
-                    "Choose a V2 History export to add imported records.",
-                )
-                .clicked()
-                {
-                    import::pick(ui, actions);
-                }
-            });
-        });
-        if filters(
-            ui,
-            &mut self.search,
-            usize::MAX,
-            &mut self.outcome,
-            &mut self.sort,
-        ) {
-            self.table.selection.clear();
-            self.restart();
+            false
+        }) {
+            self.requested = false;
+            self.error = None;
             ui.ctx().request_repaint();
         }
         if let Some(error) = &self.error {
@@ -217,52 +147,11 @@ impl HistoryView {
             }
             return;
         }
-        let Some(page) = &self.page else {
-            ui.spinner();
-            ui.label("Reading History");
-            return;
-        };
-        if page.entries.is_empty() {
-            if self.search.is_empty() && self.outcome.is_none() {
-                crate::ui::empty(
-                    ui,
-                    fastframe_ui::Icon::Clock,
-                    "No completed work yet",
-                    "Use the status filter to see failed, stopped or interrupted runs.",
-                );
-            } else {
-                crate::ui::empty(
-                    ui,
-                    fastframe_ui::Icon::Clock,
-                    "No matching records",
-                    "Try another file name or reset the filters.",
-                );
-            }
-            return;
-        }
-        if previous || next {
-            if previous {
-                self.page_starts.pop();
-            } else if let Some(cursor) = &page.next {
-                self.page_starts.push(cursor.clone());
-            }
-            self.table.selection.clear();
-            self.request_page();
-            ui.ctx().request_repaint();
-            return;
-        }
-
-        show_page(
-            ui,
-            &mut self.table,
-            &mut self.scroll_to_start,
-            &page.entries,
-            Some(actions),
-        );
+        self.results.show(ui, Some(actions));
     }
 }
 
-pub(crate) fn filters(
+fn filters(
     ui: &mut egui::Ui,
     text: &mut String,
     search_limit: usize,
@@ -320,7 +209,7 @@ pub(crate) fn filters(
     search_changed || *status != previous_outcome || *sort_by != previous_sort
 }
 
-pub(crate) fn show_page(
+fn show_page(
     ui: &mut egui::Ui,
     state: &mut TableState,
     scroll_to_start: &mut bool,
@@ -712,4 +601,4 @@ impl<R: Record> TableDelegate for Rows<'_, R> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
