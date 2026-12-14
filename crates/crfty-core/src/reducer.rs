@@ -710,7 +710,11 @@ fn apply_analysis_command(
             activity_delta(generation, AnalysisActivity::Failed { detail })
         }
         AnalysisCommand::Cancel { generation } => {
-            if !state.analysis.generation(generation)?.activity.is_live() {
+            let activity = &state.analysis.generation(generation)?.activity;
+            if *activity == AnalysisActivity::Cancelled {
+                return Ok(applied);
+            }
+            if !activity.is_live() {
                 return rejected("Analysis generation has already ended");
             }
             activity_delta(generation, AnalysisActivity::Cancelled)

@@ -3,8 +3,8 @@ use crate::test_support::{
 };
 use crate::{
     AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisDirectoryFailure, AnalysisFileScan,
-    AnalysisGenerationId, AnalysisRowEntry, AnalysisRowId, AppState, Command, DiscoveredKind,
-    DiscoveryOrigin, EphemeralDelta, SuccessReply,
+    AnalysisGenerationId, AnalysisRowEntry, AnalysisRowId, AppState, Applied, Command,
+    DiscoveredKind, DiscoveryOrigin, EphemeralDelta, SuccessReply,
 };
 
 fn discover_root(state: &mut AppState, root: &str, generation: AnalysisGenerationId) {
@@ -277,7 +277,7 @@ fn activity_follows_stage_commands_and_rejects_stale_or_wrong_stage_work() {
                 applied.ephemeral,
                 [EphemeralDelta::Analysis(AnalysisDelta::ActivityChanged {
                     generation,
-                    activity: expected
+                    activity: expected.clone(),
                 })]
             );
             let before = ended.clone();
@@ -289,11 +289,17 @@ fn activity_follows_stage_commands_and_rejects_stale_or_wrong_stage_work() {
                 &finish_scan,
                 &fail_discovery,
                 &fail_scan,
-                &cancel,
             ] {
                 let _ = apply_rejected(&mut ended, Command::Analysis(command.clone()));
                 assert_eq!(ended, before);
             }
+            let repeated_cancel = Command::Analysis(cancel.clone());
+            if expected == AnalysisActivity::Cancelled {
+                assert_eq!(apply_ok(&mut ended, repeated_cancel), Applied::accepted());
+            } else {
+                let _ = apply_rejected(&mut ended, repeated_cancel);
+            }
+            assert_eq!(ended, before);
         }
         let _ = apply_ok(&mut state, Command::Analysis(advance.clone()));
     }
