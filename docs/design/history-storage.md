@@ -39,6 +39,14 @@ A non-order `u64` may be bit-reinterpreted as signed `i64` only when decoding an
 
 One read transaction supplies page rows, total match count, continuation, and revision. Readers release it after each page. File-name ordering and literal search use the core normalization contract; scrub removes path-derived sort and search values. Direction and absent-value handling must preserve sequence-descending ties in both directions. Indexes require a query plan and measured benefit.
 
+### Bounded page reads
+
+A nonempty [detailed page](../../crates/crfty-engine/src/history_store/store.rs) takes six SQLite reads in one transaction. The first three read the revision, count matches and select ordered identifiers. The identifier query asks for one extra match to detect a continuation. The last three load observations by identity, ordered child evidence by owner and optional paths by owner. An empty page stops after the first three reads.
+
+The reader restores the requested order from the identifier list. Missing paths are valid after a scrub. A missing observation, mismatched identity or gap in a child list fails the read. Statistics, estimation and import comparisons use the [same decoder](../../crates/crfty-engine/src/history_store/records.rs) without reading paths.
+
+Each connection caches prepared statements by SQL text. Fixed fields use named, typed SQLite accessors. The decoder walks the names in the result metadata to associate the wide observation and child fields with their values. Column order carries no meaning. Core validates operational journal rows during replay.
+
 ## Versions and degraded reads
 
 The SQL schema version and serialized operational payload version are separate. From 3.0.0 onward, retained History migrations preserve identities, immutable facts, recording sequences, revision, and scrubbed-path absence. SQL schema 10 stores the fallback range and tool revisions as groups of typed columns. The database tracks the next operational sequence independently. Journal schema 33 groups the requested job parameters and preserves the overwrite decision through reservation and preparation. Earlier pre-release schemas require a fresh data directory. The engine checks the schema before configuring write-ahead logging and initializes version zero only when the database has an empty schema.
@@ -108,6 +116,22 @@ The operational workload appends 199 batches to a copy of that store. It adds an
 
 Each operation used 21 trials on the same machine with the operating system file cache intact. This replay workload uses queue churn below the automatic compaction threshold. It gives no basis to tune the thresholds yet. The Desktop artifacts workflow runs the storage workload on Windows and Linux, with results for each reader order, imports, database sizes, and the active SQLite settings in the job logs.
 
+### Detailed page timings
+
+The [release workload](../../crates/crfty-engine/tests/history_storage_workload.rs) timed the first page with details on 35,000 native and 15,000 translated observations. The default date order and outcome filter matched 44,750 records. Each call opened a reader and returned the count, revision, continuation and decoded entries. The measurements exclude rendering.
+
+| Entries | Reads before | Reads batched | Before, median / p95 (ms) | Batched, median / p95 (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 6 | 6 | 11.26 / 11.86 | 11.75 / 12.76 |
+| 50 | 153 | 6 | 22.41 / 25.81 | 13.02 / 13.28 |
+| 200 | 603 | 6 | 52.35 / 53.79 | 18.58 / 19.67 |
+
+Both builds used SQLite 3.54.1, schema 10 and 21 trials per size on Debian 13 with four available CPUs on a Ryzen 5 5600X. The temporary directory used tmpfs with the file cache intact. The baseline used revision `8a14cc5` with the same three page sizes. Its loop issued three reads per identifier after the first three queries. The [regression test](../../crates/crfty-engine/src/history_store/tests.rs) counts reads for the batched implementation, excluding transaction boundaries.
+
+The median fell by 42% at the desktop page size and 65% at the maximum size. A single record was slightly slower. The exact count still scans matching data, and decoding work still grows with the returned evidence. These timings describe this synthetic workload.
+
+To repeat the measurement, run `cargo test --release --locked -p crfty-engine --features contract-test-fixture --test history_storage_workload -- --ignored --nocapture`.
+
 ### Hosted release builds
 
 The [Windows and Linux release jobs](https://github.com/Loufe/AB-AV1-GUI/actions/runs/49005171625) measured the same workload at `106e8bd`. Both used SQLite 3.54.1 with schema 5 and the writer settings above. The closed History stores occupied 79,052,800 bytes on Ubuntu 24.04 and 81,915,904 bytes on Windows. Each cell gives the median and 95th percentile over 21 trials in milliseconds.
@@ -128,7 +152,7 @@ The [desktop workload](../../crates/crfty-desktop/src/history/tests.rs) uses the
 
 On Debian 13 with four available CPUs on a Ryzen 5 5600X and an ext4 temporary directory, 21 release trials gave a median of 24.9 ms and a 95th percentile of 30.8 ms. Both were below the 100 ms guardrail. The trials share the operating system file cache.
 
-SQLite’s query plan for the default view scans the observations table for the exact count. The page query walks `history_dated_DESC` in order and reads up to 51 matches to detect a continuation. For up to 50 rows, SQLite looks up each observation by its unique identity and uses owner indexes for attempts and paths. The count can grow in cost with the database even though the desktop receives a bounded page.
+SQLite’s query plan for the default view scans the observations table for the exact count. The page query walks `history_dated_DESC` in order and reads up to 51 matches to detect a continuation. The [batched reader](#bounded-page-reads) uses the identity and owner indexes to load the first 50 records and their details. The count can grow in cost with the database even though the desktop receives a bounded page.
 
 Run the measurement with a temporary directory on the filesystem under test.
 

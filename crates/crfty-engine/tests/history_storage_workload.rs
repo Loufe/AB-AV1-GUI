@@ -232,15 +232,21 @@ fn workload() -> Result<()> {
         execution: ExecutionSettings::default(),
     })?;
     let reader = engine.history_reader();
-    repeated("Desktop first page with details", READ_TRIALS, || {
-        let page = reader.browse(PageRequest {
-            limit: 50,
-            ..page_request()
-        })?;
-        assert_eq!(page.matched, BROWSE_MATCHES);
-        assert_eq!(page.entries.len(), 50);
-        Ok(())
-    })?;
+    for limit in [1, 50, 200] {
+        repeated(
+            &format!("Desktop first page with details ({limit})"),
+            READ_TRIALS,
+            || {
+                let page = reader.browse(PageRequest {
+                    limit,
+                    ..page_request()
+                })?;
+                assert_eq!(page.matched, BROWSE_MATCHES);
+                assert_eq!(page.entries.len(), limit);
+                Ok(())
+            },
+        )?;
+    }
     drop((reader, engine));
     report_sizes(directory.path(), "Closed History store")?;
     let mut store = HistoryStore::open(directory.path())?;

@@ -6,6 +6,7 @@ mod mapping;
 mod number;
 mod operational;
 mod query;
+mod records;
 mod schema;
 mod store;
 #[cfg(test)]
