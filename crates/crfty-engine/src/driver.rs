@@ -118,7 +118,7 @@ impl From<SubmitError> for CommandError {
 /// committed, so the requester cannot safely retry the command.
 fn unexpected_reply(reply: SuccessReply) -> CommandError {
     tracing::error!(
-        ?reply,
+        kind = ?std::mem::discriminant(&reply),
         "The writer answered a command with another command's reply"
     );
     CommandError::DurabilityUnknown {

@@ -36,7 +36,7 @@ One item exists per path. Re-adding a queued path is counted in the summary rath
 
 The reducer allocates queue IDs only for accepted requests. `QueueAdded` advances a durable high-water mark that survives removal, restart, and compaction; callers never supply IDs. Allocation and membership belong to the same durable batch, and exhaustion rejects that batch without partial additions.
 
-Analysis actions use one current generation and native paths supplied by the engine registry. Scanned rows filter by the chosen operation's current eligibility, which Basic Scan derived from the same policy. Rows still awaiting Basic Scan carry no enqueue facts, so they enqueue unfiltered and defer every verdict to claim time. All rows then pass through `AddMany`'s shared path rules. The action's typed result is its only summary and counts selection, scan, and policy exclusions. Historical levels and estimates do not prevent enqueue. The complete action contract is in [`docs/ANALYSIS.md`](../ANALYSIS.md).
+Analysis actions use one current generation and native paths supplied by the engine registry. Scanned rows filter by the chosen operation's current eligibility, which Basic Scan derived from the same policy. Rows still awaiting Basic Scan carry no enqueue facts, so they enqueue unfiltered and defer every verdict to claim time. All rows then pass through `AddToQueue`'s shared path rules. The action's typed result is its only summary and counts selection, scan, and policy exclusions. Historical levels and estimates do not prevent enqueue. The complete action contract is in [`docs/ANALYSIS.md`](../ANALYSIS.md).
 
 ### Consequences
 

@@ -53,8 +53,8 @@ One desktop function words every summary, both for local Notices and for a contr
 | `AlreadyConverted` | Already converted | Direct add |
 | `NotWorthwhile` | Previous search found no worthwhile result | Policy |
 | `ProbableDuplicate` | Matching content was already processed | Policy |
-| `AlreadyQueued` | Already queued | `AddMany` |
-| `PathNotPersistable` | Path cannot be stored | `AddMany` |
+| `AlreadyQueued` | Already queued | `AddToQueue` |
+| `PathNotPersistable` | Path cannot be stored | `AddToQueue` |
 | `Folder` | Folder | Analysis selection |
 | `DuplicateIdentity` | Duplicate file | Analysis selection |
 | `ScanFailed` | Scan failed | Analysis selection |
@@ -104,7 +104,7 @@ The supervisor joins any previous dispatcher before starting a session. The disp
 
 1. When a slot is free, the dispatcher submits `ReserveNext`. It requires a running session with no reservation awaiting preparation. It selects the first queued row and persists its reservation and fresh identities. An empty queue returns no job.
 2. The dispatcher opens a cancellation scope and inspects the input. Probe failure is logged and preparation continues without reusable observation facts. Force Stop during inspection abandons the reservation as stopped.
-3. `PrepareReserved` validates the reservation, checks the execution slot and composes execution from current driver-owned settings, verified tools, the observed codec, and the item's overwrite decision. It chooses the action and any reusable analysis, persists changed media facts and the immutable `JobSpec`, creates the run, and marks the item `Claimed`.
+3. `PrepareCommand::Local` validates the reservation, checks the execution slot and composes execution from current driver-owned settings, verified tools, the observed codec, and the item's overwrite decision. It chooses the action and any reusable analysis, persists changed media facts and the immutable `JobSpec`, creates the run, and marks the item `Claimed`.
 4. `Started` persists the start timestamp and marks the matching prepared item `Running`.
 5. The assigned slot executes the prepared action, records successful analysis when needed, settles any output transaction, and submits one terminal command. The dispatcher can prepare the next file while that work proceeds if a slot is free.
 6. After all active work settles, `Finished` checks the queue under the writer before returning the session to idle. An item added before this check keeps a running session open. An item added after it becomes idle waits for the next Start.
@@ -154,7 +154,7 @@ When unsettled output requires unavailable media tools, recovery leaves the item
 
 ### Unconfirmed remote processes
 
-The dispatcher prefers available local slots. When they are busy, a registered worker can take a separate-folder conversion with an observed input. `PrepareRemote` binds the worker’s tool revisions and decoder capabilities, selects compatible analysis and records an exclusive hold on the source in the same commit. The worker can receive its first operation only after that commit. A settled report for the last operation lets the coordinator release the hold. Publication requires confirmed settlement.
+The dispatcher prefers available local slots. When they are busy, a registered worker can take a separate-folder conversion with an observed input. `PrepareCommand::Remote` binds the worker’s tool revisions and decoder capabilities, selects compatible analysis and records an exclusive hold on the source in the same commit. The worker can receive its first operation only after that commit. A settled report for the last operation lets the coordinator release the hold. Publication requires confirmed settlement.
 
 A lost connection or expired lease cannot prove that a process exited. Recovery can record an incomplete run while keeping its source protected. A retry or new add that matches the held path, path hash, native file ID or probable content key fails preparation and identifies the earlier run. The dispatcher continues with other files. Missing identity evidence also blocks the assignment. The hold survives removal of the original queue row, journal compaction and restart. For an interrupted run, an operator may confirm that the worker has stopped. Once the hold is released, retry the file explicitly.
 
