@@ -1691,12 +1691,10 @@ mod tests {
         Ok(())
     }
 
-    fn record_fixture_failure(
-        driver: &super::DriverHandle,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn failure_commands() -> [Command; 6] {
         use crfty_core::{FailureFacts, FailureKind};
 
-        for command in [
+        [
             add_command("synthetic.mkv"),
             Command::System(SystemCommand::ToolsDiscovered {
                 availability: fixture_tools(),
@@ -1722,7 +1720,59 @@ mod tests {
                 phase_spans: Vec::new(),
                 final_telemetry: None,
             }),
-        ] {
+        ]
+    }
+
+    #[test]
+    fn driver_batch_commits_terminal_evidence_before_queue_removal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut store = HistoryStore::open(directory.path())?;
+        let mut state = AppState::default();
+        state.settings.privacy.anonymize_history = false;
+        let (events, _events) = mpsc::channel();
+        let (effects, _effects) = mpsc::channel();
+        let (reply, replies) = mpsc::sync_channel(7);
+        let batch = failure_commands()
+            .into_iter()
+            .chain([Command::Queue(QueueCommand::RemoveMany {
+                item_ids: vec![QueueItemId(1)],
+            })])
+            .map(|command| Envelope {
+                resources: Default::default(),
+                command: command.into(),
+                reply: reply.clone(),
+            })
+            .collect();
+        let outcome = process_batch(
+            &mut state,
+            &mut store,
+            &mut AcceptingConfig,
+            None,
+            batch,
+            &events,
+            &effects,
+        );
+        assert!(!outcome.should_stop);
+        assert_eq!(replies.try_iter().filter(Result::is_ok).count(), 7);
+        assert!(state.durable.queue.is_empty());
+        drop(store);
+        let mut reopened = HistoryStore::open(directory.path())?;
+        let OperationalState::Ready(replayed) = reopened.operations()? else {
+            return Err("could not replay committed batch".into());
+        };
+        assert_eq!(replayed.state, state.durable);
+        let entry = reopened
+            .detail(&crfty_core::ObservationId::Native(RunId(2)))?
+            .ok_or("missing failure")?;
+        assert!(entry.paths.is_some());
+        Ok(())
+    }
+
+    fn record_fixture_failure(
+        driver: &super::DriverHandle,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for command in failure_commands() {
             let reply = driver.commands.submit(command);
             assert!(reply.is_ok(), "{reply:?}");
         }
