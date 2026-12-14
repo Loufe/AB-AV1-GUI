@@ -1840,12 +1840,12 @@ mod tests {
 
     fn state_with_reusable_analysis() -> Result<AppState, String> {
         use crfty_core::{
-            AnalysisActivity, AnalysisCommand, AnalysisDisplayText, AnalysisFileScan,
-            AnalysisGenerationId, AnalysisResult, AnalysisRow, AnalysisRowEntry, AnalysisRowId,
-            ContentKey, Crf, DestructiveIdentity, FileRecord, FileSystemId, FileTimeNs,
-            HardwareDecoder, LocatedTool, LocatedTools, MediaContainer, MediaObservation,
-            PathBinding, PathHash, QualityScore, SearchMeasurement, ToolSource, ToolVerification,
-            VideoCodec, VideoMeta, compose_execution,
+            AnalysisCommand, AnalysisDisplayText, AnalysisGenerationId, AnalysisResult,
+            AnalysisRowId, ContentKey, Crf, DestructiveIdentity, DiscoveredEntry, DiscoveredKind,
+            FileRecord, FileSystemId, FileTimeNs, HardwareDecoder, LocatedTool, LocatedTools,
+            MediaContainer, MediaObservation, PathBinding, PathHash, QualityScore,
+            SearchMeasurement, ToolSource, ToolVerification, VideoCodec, VideoMeta,
+            compose_execution,
         };
 
         let mut state = AppState {
@@ -1925,32 +1925,38 @@ mod tests {
             text: text.into(),
             lossy: false,
         };
+        let generation = AnalysisGenerationId(1);
+        let root_id = AnalysisRowId(1);
+        let file_id = AnalysisRowId(2);
         for command in [
             AnalysisCommand::Begin {
                 roots: vec![display("fixture")],
             },
-            AnalysisCommand::UpsertRows {
-                generation: AnalysisGenerationId(1),
-                rows: vec![AnalysisRow {
-                    id: AnalysisRowId(1),
+            AnalysisCommand::DiscoverEntries {
+                generation,
+                entries: vec![DiscoveredEntry {
+                    id: root_id,
                     parent: None,
-                    display_name: display("video.mkv"),
-                    display_path: display("fixture/video.mkv"),
-                    entry: AnalysisRowEntry::File {
-                        scan: AnalysisFileScan::Discovered,
-                    },
+                    kind: DiscoveredKind::Folder,
+                    display_name: display("fixture"),
+                    display_path: display("fixture"),
                 }],
             },
-            AnalysisCommand::SetActivity {
-                generation: AnalysisGenerationId(1),
-                activity: AnalysisActivity::Discovered,
+            AnalysisCommand::DiscoverEntries {
+                generation,
+                entries: vec![DiscoveredEntry {
+                    id: file_id,
+                    parent: Some(root_id),
+                    kind: DiscoveredKind::File,
+                    display_name: display("video.mkv"),
+                    display_path: display("fixture/video.mkv"),
+                }],
             },
-            AnalysisCommand::BeginBasicScan {
-                generation: AnalysisGenerationId(1),
-            },
+            AnalysisCommand::FinishDiscovery { generation },
+            AnalysisCommand::BeginBasicScan { generation },
             AnalysisCommand::ObserveFile {
-                generation: AnalysisGenerationId(1),
-                row_id: AnalysisRowId(1),
+                generation,
+                row_id: file_id,
                 observation: Box::new(MediaObservation {
                     observed_at: crfty_core::UnixMillis(10),
                     changed_ns: None,
@@ -2474,11 +2480,10 @@ mod tests {
     #[test]
     fn analysis_paths_are_captured_when_the_driver_handles_the_action()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::analysis::{AnalysisGenerationRegistry, NativeEntryKind};
+        use crate::analysis::AnalysisGenerationRegistry;
         use crfty_core::{
-            AnalysisCommand, AnalysisDisplayText, AnalysisFileScan, AnalysisGenerationId,
-            AnalysisQueueRequest, AnalysisQueueSummary, AnalysisRow, AnalysisRowEntry,
-            AnalysisSelection,
+            AnalysisCommand, AnalysisDisplayText, AnalysisGenerationId, AnalysisQueueRequest,
+            AnalysisQueueSummary, AnalysisSelection, DiscoveredEntry, DiscoveredKind,
         };
         use std::sync::{Arc, Mutex};
 
@@ -2493,48 +2498,62 @@ mod tests {
             registry: Arc::clone(&registry),
         };
         let mut state = AppState::default();
+        let root_display = AnalysisDisplayText {
+            text: "native".to_owned(),
+            lossy: false,
+        };
         apply(
             &mut state,
             Command::Analysis(AnalysisCommand::Begin {
-                roots: vec![AnalysisDisplayText {
-                    text: "native".to_owned(),
-                    lossy: false,
-                }],
+                roots: vec![root_display.clone()],
             }),
         )
         .map_err(|rejection| rejection.reason)?;
         let mut registry = registry.lock().map_err(|_| "registry poisoned")?;
+        let root_id = registry
+            .insert("native".into(), "native".into(), DiscoveredKind::Folder)
+            .map_err(|()| "row ID exhausted")?;
         let id = registry
             .insert(
                 "native/new.mkv".into(),
                 "native".into(),
-                None,
-                NativeEntryKind::File,
+                DiscoveredKind::File,
             )
             .map_err(|()| "row ID exhausted")?;
         registry
             .insert(
                 "native/unpublished.mkv".into(),
                 "native".into(),
-                None,
-                NativeEntryKind::File,
+                DiscoveredKind::File,
             )
             .map_err(|()| "row ID exhausted")?;
         drop(registry);
+        apply(
+            &mut state,
+            Command::Analysis(AnalysisCommand::DiscoverEntries {
+                generation,
+                entries: vec![DiscoveredEntry {
+                    id: root_id,
+                    parent: None,
+                    kind: DiscoveredKind::Folder,
+                    display_name: root_display.clone(),
+                    display_path: root_display,
+                }],
+            }),
+        )
+        .map_err(|rejection| rejection.reason)?;
         let display = AnalysisDisplayText {
             text: "display only".to_owned(),
             lossy: false,
         };
         apply(
             &mut state,
-            Command::Analysis(AnalysisCommand::UpsertRows {
+            Command::Analysis(AnalysisCommand::DiscoverEntries {
                 generation,
-                rows: vec![AnalysisRow {
+                entries: vec![DiscoveredEntry {
                     id,
-                    parent: None,
-                    entry: AnalysisRowEntry::File {
-                        scan: AnalysisFileScan::Discovered,
-                    },
+                    parent: Some(root_id),
+                    kind: DiscoveredKind::File,
                     display_name: display.clone(),
                     display_path: display,
                 }],

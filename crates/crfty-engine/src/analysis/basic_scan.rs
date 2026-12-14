@@ -13,8 +13,8 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisActivity, AnalysisCommand, AnalysisDiagnosticTail, AnalysisGenerationId, AnalysisRowId,
-    AnalysisScanFailure, BasicScanDisposition, Command, CurrentFileIdentity, Reply,
+    AnalysisCommand, AnalysisDiagnosticTail, AnalysisGenerationId, AnalysisRowId,
+    AnalysisScanFailure, BasicScanDisposition, Command, CurrentFileIdentity, DiscoveredKind, Reply,
 };
 
 use crate::{
@@ -22,8 +22,8 @@ use crate::{
     media::{self, MediaError, MediaInspector},
 };
 
+use super::lock;
 use super::runtime::AnalysisGenerationRegistry;
-use super::{NativeEntryKind, lock};
 use crate::job::CancellationSource;
 
 const MIN_SCAN_WORKERS: usize = 4;
@@ -48,7 +48,7 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
         .rows
         .iter()
         .filter(|(id, row)| {
-            row.kind == NativeEntryKind::File
+            row.kind == DiscoveredKind::File
                 && request
                     .selected
                     .as_ref()
@@ -59,10 +59,6 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
             path: row.path.clone(),
         })
         .collect();
-    if tasks.is_empty() {
-        submit_scan_activity(commands, request.generation, AnalysisActivity::Ready);
-        return;
-    }
     let available = thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(MIN_SCAN_WORKERS);
@@ -126,22 +122,27 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
             }
         }
     });
-    if infrastructure_failed.load(Ordering::Acquire) {
-        submit_scan_activity(
-            commands,
-            request.generation,
-            AnalysisActivity::Failed {
-                detail: "Basic Scan could not complete its bounded worker pool".to_owned(),
-            },
-        );
-    } else if !request.cancellation.token().is_cancelled() {
-        match commands.submit(Command::Analysis(AnalysisCommand::FinishBasicScan {
-            generation: request.generation,
-        })) {
-            Ok(Reply::Accepted | Reply::Rejected { .. }) => {}
-            Ok(reply) => tracing::warn!("unexpected Basic Scan completion reply: {reply:?}"),
-            Err(error) => tracing::warn!("failed to submit Basic Scan completion: {error}"),
+    let generation = request.generation;
+    let completion = if infrastructure_failed.load(Ordering::Acquire) {
+        AnalysisCommand::FailBasicScan {
+            generation,
+            detail: "Basic Scan could not complete its bounded worker pool".to_owned(),
         }
+    } else if !request.cancellation.token().is_cancelled() {
+        AnalysisCommand::FinishBasicScan { generation }
+    } else {
+        return;
+    };
+    match commands.submit(Command::Analysis(completion)) {
+        Ok(Reply::Accepted | Reply::Rejected { .. }) => {}
+        Ok(reply) => tracing::warn!(
+            generation = generation.0,
+            "unexpected Basic Scan completion reply: {reply:?}"
+        ),
+        Err(error) => tracing::warn!(
+            generation = generation.0,
+            "failed to submit Basic Scan completion: {error}"
+        ),
     }
 }
 
@@ -326,20 +327,5 @@ fn submit_scan_failure(
         Ok(Reply::Rejected { reason } | Reply::DurabilityUnknown { reason }) => Err(reason),
         Ok(reply) => Err(format!("unexpected Basic Scan failure reply: {reply:?}")),
         Err(error) => Err(error.to_string()),
-    }
-}
-
-fn submit_scan_activity(
-    commands: &CommandSender,
-    generation: AnalysisGenerationId,
-    activity: AnalysisActivity,
-) {
-    match commands.submit(Command::Analysis(AnalysisCommand::SetActivity {
-        generation,
-        activity,
-    })) {
-        Ok(Reply::Accepted | Reply::Rejected { .. }) => {}
-        Ok(reply) => tracing::warn!("unexpected Analysis activity reply: {reply:?}"),
-        Err(error) => tracing::warn!("failed to submit Analysis activity: {error}"),
     }
 }

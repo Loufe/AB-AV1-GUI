@@ -11,15 +11,15 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisActivity, AnalysisCommand, AnalysisGenerationId, AnalysisRowId, AnalysisSelection,
-    Command, LocatedTools, Reply,
+    AnalysisCommand, AnalysisGenerationId, AnalysisRowId, AnalysisSelection, Command,
+    DiscoveredKind, LocatedTools, Reply,
 };
 
 use crate::{driver::CommandSender, job::CancellationSource};
 
 use super::basic_scan::{BasicScanRequest, run_basic_scan_request};
 use super::discovery::{DiscoveryRequest, deduplicate_roots, display_text, run_discovery_request};
-use super::{AnalysisError, AnalysisNativeRow, NativeEntryKind, lock, wait};
+use super::{AnalysisError, AnalysisNativeRow, lock, wait};
 
 #[derive(Debug)]
 pub(crate) struct AnalysisGenerationRegistry {
@@ -50,7 +50,7 @@ impl AnalysisGenerationRegistry {
         self.rows
             .iter()
             .filter(|(id, row)| {
-                row.kind == NativeEntryKind::File
+                row.kind == DiscoveredKind::File
                     && selected.as_ref().is_none_or(|ids| ids.contains(id))
             })
             .map(|(id, row)| crfty_core::AnalysisQueueFile {
@@ -66,8 +66,7 @@ impl AnalysisGenerationRegistry {
         &mut self,
         path: PathBuf,
         source_root: PathBuf,
-        parent: Option<AnalysisRowId>,
-        kind: NativeEntryKind,
+        kind: DiscoveredKind,
     ) -> Result<AnalysisRowId, ()> {
         let id = AnalysisRowId(self.next_row_id);
         self.next_row_id = self.next_row_id.checked_add(1).ok_or(())?;
@@ -76,7 +75,6 @@ impl AnalysisGenerationRegistry {
             AnalysisNativeRow {
                 path,
                 source_root,
-                parent,
                 kind,
             },
         );
@@ -303,7 +301,7 @@ impl AnalysisRuntime {
                     || row_ids.iter().any(|id| {
                         !rows
                             .get(id)
-                            .is_some_and(|row| row.kind == NativeEntryKind::File)
+                            .is_some_and(|row| row.kind == DiscoveredKind::File)
                     })
                 {
                     return Err(AnalysisError::Rejected(
@@ -374,10 +372,8 @@ impl AnalysisRuntime {
         }
         match self
             .commands
-            .submit(Command::Analysis(AnalysisCommand::SetActivity {
-                generation,
-                activity: AnalysisActivity::Cancelled,
-            }))? {
+            .submit(Command::Analysis(AnalysisCommand::Cancel { generation }))?
+        {
             Reply::Accepted => {
                 lock(&self.control.state).cancelled_generation = Some(generation);
                 Ok(())
@@ -453,7 +449,9 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use crfty_core::{AnalysisDelta, AnalysisSnapshot, EphemeralDelta, fold_analysis};
+    use crfty_core::{
+        AnalysisActivity, AnalysisDelta, AnalysisSnapshot, EphemeralDelta, fold_analysis,
+    };
 
     use super::super::test_support::test_directory;
     use super::*;

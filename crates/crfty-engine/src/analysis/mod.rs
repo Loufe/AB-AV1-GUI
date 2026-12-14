@@ -17,7 +17,7 @@ use std::{
     sync::{Condvar, Mutex, MutexGuard},
 };
 
-use crfty_core::AnalysisRowId;
+use crfty_core::DiscoveredKind;
 
 use crate::driver::SubmitError;
 
@@ -62,14 +62,7 @@ impl From<SubmitError> for AnalysisError {
 pub(crate) struct AnalysisNativeRow {
     pub(crate) path: PathBuf,
     pub(crate) source_root: PathBuf,
-    pub(crate) parent: Option<AnalysisRowId>,
-    pub(crate) kind: NativeEntryKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NativeEntryKind {
-    Folder,
-    File,
+    pub(crate) kind: DiscoveredKind,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
