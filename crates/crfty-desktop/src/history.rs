@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, path::Path};
 
+use crfty_core::queue_projection::Status;
 use crfty_core::{
     DurationMs, FailureKind, HistoryBrowseFacts, HistoryOutcome, Observation, ObservedOutcome,
     QualityMetric, SourceAssessment, TranslatedOutcome, UnixMillis, display_file_name,
@@ -9,7 +10,6 @@ use crfty_engine::{
     history_store::{BrowsePage, Cursor, Direction, Entry, Order, PageRequest},
     os_actions::{open_path, reveal_path},
 };
-use crfty_network::wire::Status;
 use eframe::egui;
 use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
 

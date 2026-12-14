@@ -6,36 +6,38 @@ use super::*;
 
 #[test]
 fn idle_reason_uses_known_server_queue_facts() {
-    use crfty_network::wire::{QueueRow, Tools};
+    use crfty_core::queue_projection::{QueuePage, QueueRow, Tools};
 
     let mut page = QueueView {
-        offset: 0,
-        total: 1,
-        pending: 1,
-        rows: vec![QueueRow {
-            blocked_by: None,
-            id: 1,
-            name: "Synthetic.mkv".into(),
-            operation: Operation::Analyze,
-            status: Status::Queued,
-            actions: crfty_core::ItemActions::default(),
-        }],
-        active: Vec::new(),
+        queue: QueuePage {
+            offset: 0,
+            total: 1,
+            pending: 1,
+            rows: vec![QueueRow {
+                blocked_by: None,
+                id: 1,
+                name: "Synthetic.mkv".into(),
+                operation: Operation::Analyze,
+                status: Status::Queued,
+                actions: crfty_core::ItemActions::default(),
+            }],
+            active: Vec::new(),
+            session: SessionState::Idle,
+            tools: Tools::Verified,
+            actions: crfty_core::queue_actions(
+                &crfty_core::DurableState::default(),
+                &crfty_core::SessionState::Idle,
+                &crfty_core::ToolAvailability::default(),
+            ),
+        },
         health: Health::Ready,
-        session: Session::Idle,
-        tools: Tools::Verified,
-        actions: crfty_core::queue_actions(
-            &crfty_core::DurableState::default(),
-            &crfty_core::SessionState::Idle,
-            &crfty_core::ToolAvailability::default(),
-        ),
         add: None,
     };
     assert!(idle_reason(&page, true).contains("status is unavailable"));
     assert!(idle_reason(&page, false).contains("Start the server queue"));
-    page.session = Session::Running;
+    page.queue.session = SessionState::Running;
     assert!(idle_reason(&page, false).contains("runs on the server"));
-    page.offset = 50;
+    page.queue.offset = 50;
     assert!(idle_reason(&page, false).contains("Waiting for an eligible conversion"));
 }
 

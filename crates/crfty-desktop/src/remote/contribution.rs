@@ -2,11 +2,11 @@
 
 use std::{sync::Arc, time::Duration};
 
-use crfty_core::Operation;
+use crfty_core::{Operation, SessionState, queue_projection::Status};
 use crfty_network::{
     Client, WorkerFailure, WorkerLifecycle, WorkerPhase, WorkerProgress, WorkerShutdown,
     WorkerSnapshot, run_contribution,
-    wire::{Health, QueueView, Session, Status},
+    wire::{Health, QueueView},
 };
 use eframe::egui;
 
@@ -267,7 +267,7 @@ impl Contribution {
             };
             ui.label(status);
             if let Some(run) = snapshot.run {
-                if let Some(active) = page.active.iter().find(|active| active.run_id == run) {
+                if let Some(active) = page.queue.active.iter().find(|active| active.run_id == run) {
                     ui.label(&active.row.name);
                 }
                 ui.label(format!("Run {}", run.0));
@@ -326,15 +326,18 @@ fn idle_reason(page: &QueueView, disconnected: bool) -> &'static str {
         "Waiting for work. Server queue status is unavailable."
     } else if page.health != Health::Ready {
         "Waiting for the server queue to become available."
-    } else if page.pending == 0 {
+    } else if page.queue.pending == 0 {
         "Waiting for work. The server queue has no pending files."
     } else {
-        match page.session {
-            Session::Idle => "Waiting for work. Start the server queue to assign more files.",
-            Session::Draining | Session::Stopping => "The server queue is finishing assigned work.",
-            Session::Running
-                if page.offset == 0
+        match page.queue.session {
+            SessionState::Idle => "Waiting for work. Start the server queue to assign more files.",
+            SessionState::StopAfterCurrent | SessionState::ForceStopping => {
+                "The server queue is finishing assigned work."
+            }
+            SessionState::Running
+                if page.queue.offset == 0
                     && page
+                        .queue
                         .rows
                         .iter()
                         .find(|row| row.status == Status::Queued)
@@ -342,7 +345,7 @@ fn idle_reason(page: &QueueView, disconnected: bool) -> &'static str {
             {
                 "The next queued job is Analysis and runs on the server."
             }
-            Session::Running => {
+            SessionState::Running => {
                 "Waiting for an eligible conversion. The server assigns whole files in queue order."
             }
         }

@@ -9,9 +9,10 @@ mod requests;
 mod view;
 mod workspace;
 
+use crfty_core::queue_projection::AddSummary;
 use crfty_network::{
     Client, Profile, RequestError,
-    wire::{AddOutcome, AddStatus, AddSummary, Health, QueueEdit, QueueView, Request, Response},
+    wire::{AddOutcome, AddStatus, Health, QueueEdit, QueueView, Request, Response},
 };
 use eframe::egui;
 use std::{
@@ -207,7 +208,7 @@ impl Controller {
             return false;
         }
         let ready = self.disconnected.is_none() && self.page.health == Health::Ready;
-        let actions = &self.page.actions;
+        let actions = &self.page.queue.actions;
         match request {
             Request::Start => ready && actions.start.is_ok(),
             Request::Drain => ready && actions.stop_after_current,
@@ -215,6 +216,7 @@ impl Controller {
                 ready
                     && self
                         .page
+                        .queue
                         .active
                         .iter()
                         .any(|active| active.run_id == *run_id && active.row.actions.cancel)
@@ -222,6 +224,7 @@ impl Controller {
             Request::Edit(edit) => {
                 let row = |id: &u64| {
                     self.page
+                        .queue
                         .rows
                         .iter()
                         .find(|row| row.id == *id)
@@ -261,7 +264,7 @@ impl Controller {
         ) {
             self.notice = None;
         }
-        if let Err(message) = self.requests.submit(ctx, request, self.page.offset) {
+        if let Err(message) = self.requests.submit(ctx, request, self.page.queue.offset) {
             self.failed(message, false);
         }
     }
@@ -327,27 +330,28 @@ impl Controller {
                 self.workspace.view,
                 View::History | View::Statistics | View::Analysis
             )
-            && (self
-                .page
-                .active
-                .iter()
-                .any(|row| !page.active.iter().any(|next| next.row.id == row.row.id))
-                || self.page.session != page.session
-                || self.page.rows != page.rows)
+            && (self.page.queue.active.iter().any(|row| {
+                !page
+                    .queue
+                    .active
+                    .iter()
+                    .any(|next| next.row.id == row.row.id)
+            }) || self.page.queue.session != page.queue.session
+                || self.page.queue.rows != page.queue.rows)
         {
             self.workspace.refresh = true;
         }
-        if self.page.offset != page.offset
+        if self.page.queue.offset != page.queue.offset
             || self
                 .workspace
                 .queue
                 .selection
                 .cursor()
-                .is_some_and(|id| !page.rows.iter().any(|row| row.id == id))
+                .is_some_and(|id| !page.queue.rows.iter().any(|row| row.id == id))
         {
             self.workspace.queue.selection.clear();
         }
-        if self.page.rows != page.rows || self.page.total != page.total {
+        if self.page.queue.rows != page.queue.rows || self.page.queue.total != page.queue.total {
             self.workspace.confirm_clear = false;
         }
         self.page = page;
@@ -373,7 +377,7 @@ impl Controller {
             && self.browser.is_none()
             && std::mem::take(&mut self.workspace.refresh)
         {
-            self.submit(ctx, self.workspace.query(self.page.offset));
+            self.submit(ctx, self.workspace.query(self.page.queue.offset));
             return;
         }
         let delay = deadline.saturating_duration_since(Instant::now());
@@ -387,7 +391,7 @@ impl Controller {
                 self.workspace.analysis.query()
             } else {
                 Request::View {
-                    offset: self.page.offset,
+                    offset: self.page.queue.offset,
                 }
             };
             self.submit(ctx, request);

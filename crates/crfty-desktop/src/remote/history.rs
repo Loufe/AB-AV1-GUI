@@ -1,6 +1,7 @@
+use crfty_core::DISPLAY_PAGE_SIZE;
 use crfty_core::{HistoryOutcome, Observation};
 use crfty_network::wire::{
-    HistoryCursor, HistoryEntry, HistoryFilter, HistoryOrder, HistoryPage, PAGE_SIZE, Request,
+    HistoryCursor, HistoryEntry, HistoryFilter, HistoryOrder, HistoryPage, Request,
 };
 use eframe::egui;
 use fastframe_ui::TableState;
@@ -88,7 +89,7 @@ impl History {
             ui.heading("History");
             if let Some(page) = &self.page {
                 if !self.starts.is_empty() || page.next.is_some() {
-                    let offset = self.starts.len() as u64 * PAGE_SIZE;
+                    let offset = self.starts.len() as u64 * DISPLAY_PAGE_SIZE;
                     if secondary(
                         ui,
                         ready && !self.starts.is_empty(),

@@ -1,16 +1,17 @@
 use crate::ui::keys;
-use std::{collections::BTreeSet, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use crfty_core::{
     AnalysisIntent, ItemActions, ItemOutcome, Operation, OutputTarget, OverwriteDecision,
     QueueActions, QueueCommand, QueueItem, QueueItemEdit, QueueItemId, QueueItemState,
     SessionCommand, SessionState,
+    queue_projection::{ActiveRow, Activity, active_row},
 };
 use crfty_engine::os_actions::{open_path, reveal_path};
-use crfty_network::{
-    projection::active_row,
-    wire::{ActiveRow, Activity},
-};
 use eframe::egui;
 use fastframe_ui::{Column, Table, TableRows, TableState};
 
@@ -87,6 +88,7 @@ impl QueueView {
             selected: Vec::new(),
             actions: crfty_core::queue_actions(durable, &model.session, &model.tools),
         };
+        let now = Instant::now();
         for (index, item) in durable.queue.iter().enumerate() {
             match &item.state {
                 QueueItemState::Queued => {
@@ -96,9 +98,13 @@ impl QueueView {
                 QueueItemState::Finished(ItemOutcome::Failed(_)) => summary.failed += 1,
                 _ => {}
             }
-            summary
-                .active
-                .extend(active_row(durable, &model.session, &model.telemetry, item));
+            summary.active.extend(active_row(
+                durable,
+                &model.session,
+                &model.telemetry,
+                item,
+                now,
+            ));
             if !selection.is_empty() && selection.contains(item.id.0) {
                 summary.selected.push(index);
             }

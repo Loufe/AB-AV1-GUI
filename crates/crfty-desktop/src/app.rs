@@ -4,7 +4,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crfty_core::{AnalysisGenerationId, SessionState, ToolsCommand};
+use crfty_core::{
+    AnalysisGenerationId, SessionState, ToolsCommand,
+    queue_projection::{AddSummary, queue_add_summary},
+};
 use crfty_engine::{coordinator::UserCommandSender, os_actions::OsActionError};
 use eframe::egui;
 
@@ -43,7 +46,7 @@ pub(crate) enum Completion {
     Done,
     Message(String),
     Path(PathField, Option<PathBuf>),
-    Queued(crfty_network::wire::AddSummary),
+    Queued(AddSummary),
     HistoryImport(Result<ImportSummary, &'static str>),
     Statistics(Statistics),
 }
@@ -52,7 +55,7 @@ impl Completion {
     /// The engine scan logs entries it cannot read without counting them, so
     /// a direct path add reports no unavailable entries.
     pub(crate) fn queued(summary: crfty_core::QueueAddSummary) -> Self {
-        Self::Queued(crfty_network::projection::queue_add_summary(&summary, 0))
+        Self::Queued(queue_add_summary(&summary, 0))
     }
 }
 

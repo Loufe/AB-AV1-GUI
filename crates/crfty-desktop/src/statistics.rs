@@ -1,5 +1,5 @@
 use crfty_core::StatisticsPayload;
-use crfty_network::wire::Status;
+use crfty_core::queue_projection::Status;
 use eframe::egui;
 use egui_plot::{Bar, BarChart, HoverPosition, Line, Plot};
 

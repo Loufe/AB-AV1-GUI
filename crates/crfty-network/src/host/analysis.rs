@@ -4,15 +4,13 @@
 use crfty_core::{
     AnalysisActivity, AnalysisDirectoryFailure, AnalysisFileScan, AnalysisGeneration,
     AnalysisGenerationId, AnalysisQueueRequest, AnalysisRow, AnalysisRowEntry, AnalysisRowId,
-    AnalysisScanFailure, AnalysisSelection, Operation,
+    AnalysisScanFailure, AnalysisSelection, DISPLAY_PAGE_SIZE, Operation,
+    queue_projection::analysis_add_summary,
 };
 use crfty_engine::{analysis::AnalysisError, driver::CommandError, libraries::LibraryRole};
 
 use super::{Control, Host, files::file_error};
-use crate::{
-    projection::analysis_add_summary,
-    wire::{AnalysisPage, FileRef, PAGE_SIZE, Response, Selection},
-};
+use crate::wire::{AnalysisPage, FileRef, Response, Selection};
 
 impl Host {
     pub(super) fn discover(&self, source: &FileRef) -> Response {
@@ -108,7 +106,7 @@ impl Host {
 fn selected(selection: Selection) -> Option<AnalysisSelection> {
     match selection {
         Selection::All => Some(AnalysisSelection::AllFiles),
-        Selection::Rows(ids) if (1..=PAGE_SIZE as usize).contains(&ids.len()) => {
+        Selection::Rows(ids) if (1..=DISPLAY_PAGE_SIZE as usize).contains(&ids.len()) => {
             Some(AnalysisSelection::Selected {
                 row_ids: ids.into_iter().map(AnalysisRowId).collect(),
             })
@@ -133,13 +131,13 @@ pub(super) fn page(current: &AnalysisGeneration, namespace: &str, offset: u64) -
             AnalysisRowEntry::Folder { failure: Some(_) } => unreadable_folders += 1,
         }
     }
-    let offset = offset.min(total.saturating_sub(1) / PAGE_SIZE * PAGE_SIZE);
+    let offset = offset.min(total.saturating_sub(1) / DISPLAY_PAGE_SIZE * DISPLAY_PAGE_SIZE);
     let rows = current
         .rows
         .values()
         .filter(|row| matches!(row.entry, AnalysisRowEntry::File { .. }))
         .skip(offset as usize)
-        .take(PAGE_SIZE as usize)
+        .take(DISPLAY_PAGE_SIZE as usize)
         .map(|row| public_row(row, current))
         .collect();
     let activity = match &current.activity {

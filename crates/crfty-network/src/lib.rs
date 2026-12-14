@@ -7,7 +7,6 @@ mod contribution;
 pub mod host;
 mod http;
 mod profile;
-pub mod projection;
 pub mod wire;
 
 pub use contribution::{run_contribution, worker_cache};
