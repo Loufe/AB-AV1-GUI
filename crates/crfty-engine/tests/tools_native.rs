@@ -164,7 +164,8 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
         },
         "prepared claim",
     );
-    let Some(DriverEvent::Durable(DurableDelta::ItemPrepared { spec })) = prepared.last() else {
+    let Some(DriverEvent::Durable(DurableDelta::ItemPrepared { spec, .. })) = prepared.last()
+    else {
         unreachable!();
     };
     assert_eq!(spec.execution.profile.ab_av1_revision, revisions.ab_av1);

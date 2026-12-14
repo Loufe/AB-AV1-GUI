@@ -12,7 +12,7 @@ use crate::{
     ProbeFailure, QueueAddRequest, QueueCommand, QueueItemId, Replacement, ReservedJob, RunId,
     SessionAggregates, SessionCommand, SessionFinish, SessionState, SuccessReply, SystemCommand,
     Telemetry, ToolCapability, ToolRevisions, ToolVerification, UnixMillis, VideoCodec,
-    WorkerCommand, apply_durable_batch, encode_snapshot, replay,
+    WorkerCommand, apply_durable_transition, encode_snapshot, replay,
 };
 
 fn reserve(state: &mut AppState) -> Box<ReservedJob> {
@@ -71,7 +71,7 @@ fn refresh_cannot_reassign_a_busy_slot_or_an_active_video() {
             result.reply,
             SuccessReply::Prepared(Preparation::ContentBusy)
         );
-        assert!(result.durable.is_empty());
+        assert!(result.durable.is_none());
         assert_eq!(state, before);
     }
     apply_ok(&mut state, prepare(&job, 1, Some(distinct)));
@@ -167,7 +167,7 @@ fn targeted_stop_follows_one_assignment_through_settlement() {
     );
     let request = apply_ok(&mut state, cancel(job.run_id));
     assert_eq!(request.effects, [Effect::CancelRun { run_id: job.run_id }]);
-    assert!(request.durable.is_empty());
+    assert!(request.durable.is_none());
     assert!(apply_ok(&mut state, cancel(job.run_id)).effects.is_empty());
     apply_rejected(&mut state, stopped(QueueItemId(1), ClaimId(1), RunId(2)));
     apply_ok(&mut state, stopped(job.item_id, job.claim_id, job.run_id));
@@ -337,12 +337,12 @@ fn replay_checks_assignment_exclusivity_and_retains_older_active_ids()
             spec.source = Some(crate::PreparedSource::from(&prepared_video()))
         },
     ] {
-        let mut deltas = prepared.durable.clone();
-        let Some(DurableDelta::ItemPrepared { spec }) = deltas.last_mut() else {
+        let mut delta = prepared.durable.clone().ok_or("missing prepared delta")?;
+        let DurableDelta::ItemPrepared { spec, .. } = &mut delta else {
             return Err("missing prepared delta".into());
         };
         corrupt(spec);
-        assert!(apply_durable_batch(&mut before.clone(), &deltas, true).is_err());
+        assert!(apply_durable_transition(&mut before.clone(), &delta, true).is_err());
         let mut tampered = state.durable.clone();
         corrupt(
             &mut tampered
@@ -370,9 +370,9 @@ fn replay_cannot_skip_the_pending_head_or_reuse_a_released_pair() {
     bypass.item_id = QueueItemId(3);
     bypass.input = PathBuf::from("third.mkv");
     assert!(
-        apply_durable_batch(
+        apply_durable_transition(
             &mut before.clone(),
-            &[DurableDelta::ItemReserved { job: bypass }],
+            &DurableDelta::ItemReserved { job: bypass },
             true
         )
         .is_err()
@@ -386,9 +386,9 @@ fn replay_cannot_skip_the_pending_head_or_reuse_a_released_pair() {
         }),
     );
     assert!(
-        apply_durable_batch(
+        apply_durable_transition(
             &mut state.durable.clone(),
-            &[DurableDelta::ItemReserved { job }],
+            &DurableDelta::ItemReserved { job },
             true
         )
         .is_err()
@@ -463,7 +463,10 @@ fn remote_preparation_binds_the_worker_profile_and_holds_the_source_until_settle
     );
     assert_eq!(state.durable.remote_holds, [job.run_id].into());
     let mut replayed = before.clone();
-    assert!(apply_durable_batch(&mut replayed, &result.durable, true).is_ok());
+    let Some(delta) = &result.durable else {
+        panic!("missing prepared delta");
+    };
+    assert!(apply_durable_transition(&mut replayed, delta, true).is_ok());
     assert_eq!(replayed, state.durable);
     apply_rejected(
         &mut state,
@@ -607,17 +610,21 @@ fn remote_ownership_survives_removal_readd_and_aliases_until_operator_confirmati
             blocked.reply,
             SuccessReply::Prepared(Preparation::SourceHeld { run_id: job.run_id })
         );
-        assert!(blocked.durable.is_empty());
+        assert!(blocked.durable.is_none());
         assert_eq!(state.durable, before);
     }
     let confirm = Command::Session(SessionCommand::ConfirmWorkerStopped { run_id: job.run_id });
     let release = apply_ok(&mut state, confirm.clone());
     apply_rejected(&mut state, confirm);
     let admitted = apply_ok(&mut state, prepare(&alias, 0, Some(same_content)));
-    assert!(apply_durable_batch(&mut before.clone(), &admitted.durable, true).is_err());
-    let mut events = release.durable;
-    events.extend(admitted.durable);
-    assert!(apply_durable_batch(&mut before.clone(), &events, true).is_ok());
+    let admitted = admitted.durable.ok_or("missing prepared delta")?;
+    let release = release.durable.ok_or("missing settlement delta")?;
+    let mut folded = before.clone();
+    assert!(apply_durable_transition(&mut folded, &admitted, true).is_err());
+    assert_eq!(folded, before);
+    apply_durable_transition(&mut folded, &release, true)?;
+    apply_durable_transition(&mut folded, &admitted, true)?;
+    assert_eq!(folded, state.durable);
     state.durable.remote_holds.insert(job.run_id);
     assert!(snapshot(&state.durable)?.corruption.is_some());
     Ok(())

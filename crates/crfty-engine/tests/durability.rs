@@ -1212,7 +1212,7 @@ fn startup_releases_reserved_ids_and_keeps_the_next_pair_after_compaction()
     assert_eq!((job.claim_id, job.run_id), (ClaimId(3), RunId(4)));
     restarted.shutdown()?;
     let mut store = HistoryStore::open(directory.path())?;
-    store.append_operations(&reserved.durable, true)?;
+    store.append_operations(reserved.durable.as_slice(), true)?;
     assert!(
         matches!(store.operations()?, OperationalState::Ready(replay) if replay.state.runtime_id_high_water == 4)
     );
@@ -2134,7 +2134,7 @@ fn startup_abandons_partial_remote_candidate_and_waits_for_explicit_retry()
             .events
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
         match event {
-            DriverEvent::Durable(DurableDelta::ItemPrepared { spec }) => {
+            DriverEvent::Durable(DurableDelta::ItemPrepared { spec, .. }) => {
                 assert_eq!(
                     (spec.item_id, spec.claim_id, spec.run_id),
                     (item.id, ClaimId(3), RunId(4))

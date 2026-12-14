@@ -1,3 +1,5 @@
+use std::borrow::Borrow;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -7,12 +9,12 @@ use crate::{
     observation::checked_terminal_observation,
     state::runtime_pair_matches,
     transition::{
-        fold_durable_batch, validate_remote_outcome, validate_reservation,
+        fold_durable_transition, validate_remote_outcome, validate_reservation,
         validate_terminal_evidence,
     },
 };
 
-pub const JOURNAL_SCHEMA_VERSION: u32 = 31;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 32;
 
 /// Compaction fires at an idle writer barrier when the journal is both large
 /// in absolute terms and dominated by dead upserts. The floor keeps
@@ -48,9 +50,9 @@ pub fn compaction_quiescent(state: &AppState) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JournalEnvelope<Deltas = Vec<DurableDelta>> {
+pub struct JournalEnvelope<Delta = DurableDelta> {
     pub sequence: JournalSequence,
-    pub deltas: Deltas,
+    pub delta: Delta,
 }
 
 /// The folded state a compaction wrote as the new journal's head line,
@@ -86,7 +88,7 @@ struct JournalLineVersion {
 #[derive(Debug, Deserialize)]
 enum JournalRecord {
     Snapshot(Box<JournalSnapshot>),
-    Deltas(JournalEnvelope),
+    Delta(JournalEnvelope),
 }
 
 /// Borrowing mirror of [`JournalLine`]/[`JournalRecord`] so encoding never
@@ -100,7 +102,7 @@ struct JournalLineRef<'a> {
 #[derive(Serialize)]
 enum JournalRecordRef<'a> {
     Snapshot(JournalSnapshotRef<'a>),
-    Deltas(JournalEnvelope<&'a [DurableDelta]>),
+    Delta(JournalEnvelope<&'a DurableDelta>),
 }
 
 /// Field-borrowing mirror of [`JournalSnapshot`] so compaction serializes the
@@ -131,13 +133,13 @@ pub struct JournalReplay {
 }
 
 pub fn encode_record(
-    envelope: &JournalEnvelope<impl AsRef<[DurableDelta]>>,
+    envelope: &JournalEnvelope<impl Borrow<DurableDelta>>,
 ) -> Result<Vec<u8>, serde_json::Error> {
     encode_line(&JournalLineRef {
         schema_version: JOURNAL_SCHEMA_VERSION,
-        record: JournalRecordRef::Deltas(JournalEnvelope {
+        record: JournalRecordRef::Delta(JournalEnvelope {
             sequence: envelope.sequence,
-            deltas: envelope.deltas.as_ref(),
+            delta: envelope.delta.borrow(),
         }),
     })
 }
@@ -226,7 +228,7 @@ pub fn replay(bytes: &[u8]) -> JournalReplay {
                 expected = snapshot.base_sequence.0;
                 snapshot_bytes = segment.len();
             }
-            JournalRecord::Deltas(envelope) => {
+            JournalRecord::Delta(envelope) => {
                 if envelope.sequence != JournalSequence(expected) {
                     corruption = Some(format!(
                         "expected journal sequence {expected}, found {}",
@@ -234,15 +236,11 @@ pub fn replay(bytes: &[u8]) -> JournalReplay {
                     ));
                     break;
                 }
-                if envelope.deltas.is_empty() {
-                    corruption = Some("empty journal batch".to_owned());
-                    break;
-                }
                 let Some(next) = expected.checked_add(1) else {
                     corruption = Some("journal sequence overflow".to_owned());
                     break;
                 };
-                if let Err(reason) = fold_durable_batch(&mut state, &envelope.deltas) {
+                if let Err(reason) = fold_durable_transition(&mut state, &envelope.delta) {
                     corruption = Some(format!("invalid durable transition: {reason}"));
                     break;
                 }

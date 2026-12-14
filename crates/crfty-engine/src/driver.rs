@@ -442,7 +442,8 @@ pub(crate) enum SupervisorEffect {
 /// writes settings before publication and stops itself; the supervisor
 /// receives everything else.
 struct Routed {
-    durable: Vec<DurableDelta>,
+    durable: Option<DurableDelta>,
+    recording: Option<Box<crfty_core::NativeRecording>>,
     config: Vec<ConfigDelta>,
     ephemeral: Vec<EphemeralDelta>,
     reply: SuccessReply,
@@ -455,6 +456,7 @@ impl From<Applied> for Routed {
     fn from(applied: Applied) -> Self {
         let Applied {
             durable,
+            recording,
             config,
             ephemeral,
             effects,
@@ -462,6 +464,7 @@ impl From<Applied> for Routed {
         } = applied;
         let mut routed = Self {
             durable,
+            recording,
             config,
             ephemeral,
             reply,
@@ -1241,6 +1244,7 @@ fn process_batch(
             _ => apply_with_resources(state, command, &envelope.resources).map(Routed::from),
         };
         if let Ok(applied) = &applied {
+            debug_assert!(applied.recording.is_none() || applied.durable.is_some());
             durable.extend(applied.durable.iter().cloned());
         }
         applied_batch.push((envelope.reply, applied));
@@ -1398,7 +1402,7 @@ fn emit_batch(
         for delta in ephemerals {
             let _result = events.send(DriverEvent::Ephemeral(delta));
         }
-        for delta in applied.durable {
+        if let Some(delta) = applied.durable {
             let _result = events.send(DriverEvent::Durable(delta));
         }
         for delta in post_durable {
@@ -2824,7 +2828,7 @@ mod tests {
                 skipped: Vec::new()
             })
         );
-        applied.durable
+        applied.durable.into_iter().collect()
     }
 
     #[test]

@@ -540,7 +540,7 @@ fn add_many_skips_a_queued_path_until_it_finishes() {
     assert_eq!(first.reply, added_without_skips(1));
     // The path is pending: a re-add counts into the summary and adds nothing.
     let readd = apply_ok(&mut state, add_command("video.mkv"));
-    assert!(readd.durable.is_empty());
+    assert!(readd.durable.is_none());
     assert_eq!(
         readd.reply,
         SuccessReply::QueueAdded(crate::QueueAddSummary {
@@ -552,7 +552,7 @@ fn add_many_skips_a_queued_path_until_it_finishes() {
     state.durable.queue.first_mut().expect("queued item").state =
         QueueItemState::Finished(ItemOutcome::Stopped);
     let after_finish = apply_ok(&mut state, add_command("video.mkv"));
-    assert_eq!(after_finish.durable.len(), 1);
+    assert!(after_finish.durable.is_some());
     assert_eq!(state.durable.queue.len(), 2);
 }
 
@@ -596,5 +596,5 @@ fn add_many_is_allowed_while_a_session_runs() {
     assert_eq!(state.session, SessionState::Running);
     let applied = apply_ok(&mut state, add_command("late.mkv"));
     assert_eq!(applied.reply, added_without_skips(1));
-    assert_eq!(applied.durable.len(), 1);
+    assert!(applied.durable.is_some());
 }

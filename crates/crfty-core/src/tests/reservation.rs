@@ -35,11 +35,9 @@ fn reserved_item_can_be_durably_stopped_before_preparation() {
         QueueItemState::Finished(ItemOutcome::Stopped)
     ));
 
-    let envelope = JournalEnvelope {
-        sequence: JournalSequence(0),
-        deltas: durable,
-    };
-    let replayed = replay(&encode_record(&envelope).expect("reservation journal"));
+    let bytes = crate::test_support::encode_transitions(JournalSequence(0), &durable)
+        .expect("reservation journal");
+    let replayed = replay(&bytes);
     assert!(replayed.corruption.is_none());
     assert_eq!(replayed.state, state.durable);
 }
@@ -183,7 +181,7 @@ fn runtime_identity_exhaustion_is_atomic_and_does_not_consume_empty_reservations
         start_session(&mut state);
         let empty = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
         assert_eq!(empty.reply, SuccessReply::Reserved(None));
-        assert!(empty.durable.is_empty());
+        assert!(empty.durable.is_none());
         apply_ok(&mut state, add_command("video.mkv"));
         let before = state.durable.clone();
         let _exhausted = apply_rejected(&mut state, Command::Worker(WorkerCommand::ReserveNext));
@@ -224,7 +222,7 @@ fn replay_rejects_nonsequential_runtime_pairs_atomically() {
         bytes.extend(
             encode_record(&JournalEnvelope {
                 sequence: JournalSequence(0),
-                deltas: vec![DurableDelta::ItemReserved { job: invalid }],
+                delta: DurableDelta::ItemReserved { job: invalid },
             })
             .expect("record"),
         );

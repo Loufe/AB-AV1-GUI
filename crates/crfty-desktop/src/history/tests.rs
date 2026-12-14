@@ -254,6 +254,7 @@ fn desktop_pages_tied_rows_and_hides_actions_for_pathless_details()
 
     let (sender, events) = mpsc::channel();
     sender.send(DriverEvent::Durable(DurableDelta::ItemFinished {
+        stage: crfty_core::TerminalStage::Prepared,
         item_id: QueueItemId(newest),
         claim_id: ClaimId(newest),
         run_id: RunId(newest),

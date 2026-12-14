@@ -41,7 +41,7 @@ fn basic_scan_cache_hit_has_no_durable_write_and_stale_work_is_rejected() {
         applied.reply,
         SuccessReply::BasicScan(BasicScanDisposition::Complete)
     );
-    assert!(applied.durable.is_empty());
+    assert!(applied.durable.is_none());
     assert!(matches!(
         state
             .analysis
@@ -143,7 +143,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
         applied.reply,
         SuccessReply::BasicScan(BasicScanDisposition::Complete)
     );
-    assert!(applied.durable.is_empty());
+    assert!(applied.durable.is_none());
     assert!(matches!(
         state
             .analysis
@@ -310,15 +310,17 @@ fn basic_scan_and_claim_record_the_same_observation_changes() {
             SuccessReply::Prepared(Preparation::Claimed(Some(_)))
         ));
 
-        let expected = emits_observation.then(|| DurableDelta::MediaObserved {
-            observation: Box::new(initial.clone()),
-        });
-        assert_eq!(scanned.durable, expected.into_iter().collect::<Vec<_>>());
-        let Some((DurableDelta::ItemPrepared { .. }, observations)) = prepared.durable.split_last()
-        else {
-            panic!("prepare must follow any media observation");
+        let expected = emits_observation.then(|| Box::new(initial.clone()));
+        assert_eq!(
+            scanned.durable,
+            expected
+                .clone()
+                .map(|observation| DurableDelta::MediaObserved { observation })
+        );
+        let Some(DurableDelta::ItemPrepared { observation, .. }) = prepared.durable else {
+            panic!("expected preparation");
         };
-        assert_eq!(observations, scanned.durable);
+        assert_eq!(observation, expected);
         assert_eq!(worker_state.durable.paths, scan_state.durable.paths);
         assert_eq!(worker_state.durable.records, scan_state.durable.records);
     }

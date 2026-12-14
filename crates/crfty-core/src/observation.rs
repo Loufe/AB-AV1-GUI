@@ -1261,6 +1261,7 @@ mod tests {
         fold(
             &mut durable,
             &DurableDelta::ItemFinished {
+                stage: crate::TerminalStage::Prepared,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(1),
                 run_id: RunId(1),

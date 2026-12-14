@@ -13,13 +13,11 @@ impl Trace<'_> {
     fn commit(&mut self, command: Command) -> Result<SuccessReply> {
         let applied = apply_with_resources(&mut self.live, command, &ResourceFacts::new())
             .map_err(|rejection| rejection.reason)?;
-        if !applied.durable.is_empty() {
-            for delta in &applied.durable {
-                if let DurableDelta::ItemFinished { run_id, .. } = delta {
-                    self.recorded.push(ObservationId::Native(*run_id));
-                }
+        if let Some(delta) = &applied.durable {
+            if let DurableDelta::ItemFinished { run_id, .. } = delta {
+                self.recorded.push(ObservationId::Native(*run_id));
             }
-            HistoryStore::open(self.path)?.append_operations(&applied.durable, true)?;
+            HistoryStore::open(self.path)?.append_operations(std::slice::from_ref(delta), true)?;
             self.verify_restart()?;
         }
         Ok(applied.reply)

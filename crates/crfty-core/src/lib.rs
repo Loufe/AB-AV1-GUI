@@ -120,11 +120,11 @@ pub use state::{
     EncodeCompletion, ExecutionSlotId, FinishedRun, ItemOutcome, JobProgress, JournalSequence,
     LocatedTool, LocatedTools, MediaTool, PhaseSpan, ProbeFailure, QueueItem, QueueItemId,
     QueueItemState, RemuxCompletion, RunId, RunStage, SearchTrial, SessionAggregates, SessionState,
-    Telemetry, ToolAvailability, ToolCapability, ToolLocationFailure, ToolSource, ToolVerification,
-    fold, fold_config,
+    Telemetry, TerminalStage, ToolAvailability, ToolCapability, ToolLocationFailure, ToolSource,
+    ToolVerification, fold, fold_config,
 };
 pub use time::{DurationMs, FileTimeNs, UnixMillis};
-pub use transition::apply_durable_batch;
+pub use transition::apply_durable_transition;
 pub use translated::{
     ImportCandidate, ImportOrigin, ImportPlan, ImportRejection, ImportReport, RecordKey,
     TranslatedId, TranslatedObservation, TranslatedOutcome, TranslatedQuality, TranslatedSource,

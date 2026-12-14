@@ -3,22 +3,20 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::transition::{
-    validate_analysis_recorded, validate_prepared_terminal, validate_reservation,
-};
 use crate::{
     AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisFileScan, AnalysisGeneration,
     AnalysisGenerationId, AnalysisIntent, AnalysisResult, AnalysisRow, AnalysisRowEntry, AppState,
     BasicScanDisposition, ClaimId, ClaimedJob, ConfigDelta, ContentKey, CurrentFileIdentity,
     DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome, JobSpec, LocatedTools,
-    MediaObservation, MediaTool, Operation, OutputDelta, OutputTarget, OverwriteDecision, PathHash,
-    PhaseSpan, QueueItem, QueueItemId, QueueItemState, ReservedJob, RunId, ScanFacts,
-    SessionAggregates, SessionState, Settings, SkipReason, StartRejection, StatisticsPayload,
-    Telemetry, ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis, VideoMeta,
-    begin_analysis_generation, clears_as_completed, compose_execution, decide_freshness,
-    evaluate_enqueue, fold_analysis, fold_config, force_stops, is_pending, is_removable,
-    is_retryable, project_row_status, refresh_analysis_rows, refresh_scope, rewrites_pending_work,
-    select_job_action, start_rejection, statistics, stops_after_current,
+    MediaObservation, MediaTool, NativeRecording, Operation, OutputDelta, OutputTarget,
+    OverwriteDecision, PathHash, PhaseSpan, QueueItem, QueueItemId, QueueItemState, ReservedJob,
+    RunId, ScanFacts, SessionAggregates, SessionState, Settings, SkipReason, StartRejection,
+    StatisticsPayload, Telemetry, TerminalStage, ToolAvailability, ToolPathSettings,
+    ToolVerification, UnixMillis, VideoMeta, apply_durable_transition, begin_analysis_generation,
+    clears_as_completed, compose_execution, decide_freshness, evaluate_enqueue, fold_analysis,
+    fold_config, force_stops, is_pending, is_removable, is_retryable, project_row_status,
+    refresh_analysis_rows, refresh_scope, rewrites_pending_work, select_job_action,
+    start_rejection, statistics, stops_after_current,
 };
 
 /// Sanity bound for a requester-supplied UTC offset: one day in minutes.
@@ -431,7 +429,8 @@ impl From<String> for Rejection {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Applied {
-    pub durable: Vec<DurableDelta>,
+    pub durable: Option<DurableDelta>,
+    pub recording: Option<Box<NativeRecording>>,
     pub config: Vec<ConfigDelta>,
     pub ephemeral: Vec<EphemeralDelta>,
     pub effects: Vec<Effect>,
@@ -442,7 +441,8 @@ impl Applied {
     #[must_use]
     pub fn accepted() -> Self {
         Self {
-            durable: Vec::new(),
+            durable: None,
+            recording: None,
             config: Vec::new(),
             ephemeral: Vec::new(),
             effects: Vec::new(),
@@ -452,7 +452,7 @@ impl Applied {
 
     fn with_durable(delta: DurableDelta) -> Self {
         Self {
-            durable: vec![delta],
+            durable: Some(delta),
             ..Self::accepted()
         }
     }
@@ -563,23 +563,24 @@ pub fn apply_with_resources(
             Ok(Applied::accepted())
         }
     }?;
-    if !applied.durable.is_empty() {
-        for delta in &applied.durable {
-            crate::resources::admit(&state.durable, delta, resources)?;
-        }
-        crate::transition::fold_durable_batch(&mut state.durable, &applied.durable)?;
-        for delta in &applied.durable {
-            match delta {
-                DurableDelta::ItemFinished { run_id, .. } => {
-                    state.cancelled_runs.remove(run_id);
-                }
-                DurableDelta::QueueAdded { .. } | DurableDelta::QueueRetried { .. }
-                    if state.session == SessionState::Running =>
-                {
-                    applied.effects.push(Effect::QueueChanged);
-                }
-                _ => {}
+    if let Some(delta) = &applied.durable {
+        crate::resources::admit(&state.durable, delta, resources)?;
+        applied.recording = apply_durable_transition(
+            &mut state.durable,
+            delta,
+            !state.settings.privacy.anonymize_history,
+        )?
+        .map(Box::new);
+        match delta {
+            DurableDelta::ItemFinished { run_id, .. } => {
+                state.cancelled_runs.remove(run_id);
             }
+            DurableDelta::QueueAdded { .. } | DurableDelta::QueueRetried { .. }
+                if state.session == SessionState::Running =>
+            {
+                applied.effects.push(Effect::QueueChanged);
+            }
+            _ => {}
         }
     }
     for delta in &applied.config {
@@ -623,7 +624,7 @@ fn apply_analysis_command(
                 plan.summary
                     .exclude_many(crate::AnalysisQueueExclusion::Policy { reason }, count);
             }
-            applied.durable.extend(queue_added(adds.accepted));
+            applied.durable = queue_added(adds.accepted);
             applied.reply = SuccessReply::AnalysisQueued(plan.summary);
             return Ok(applied);
         }
@@ -830,16 +831,15 @@ fn observe_analysis_file(
         },
     );
     let mut applied = scan_published(generation, row, scan);
-    applied
-        .durable
-        .extend(media_observation_delta(state, observation));
+    applied.durable = changed_observation(state, observation)
+        .map(|observation| DurableDelta::MediaObserved { observation });
     Ok(applied)
 }
 
-fn media_observation_delta(
+fn changed_observation(
     state: &AppState,
     observation: Box<MediaObservation>,
-) -> Option<DurableDelta> {
+) -> Option<Box<MediaObservation>> {
     let path_changed =
         state.durable.paths.get(&observation.path_hash) != Some(&observation.binding);
     let metadata_changed = state
@@ -847,7 +847,7 @@ fn media_observation_delta(
         .records
         .get(&observation.binding.content_key)
         .is_none_or(|record| record.metadata != observation.metadata);
-    (path_changed || metadata_changed).then_some(DurableDelta::MediaObserved { observation })
+    (path_changed || metadata_changed).then_some(observation)
 }
 
 /// The status projected here reads the state before this command's durable
@@ -1030,7 +1030,7 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
                 added: adds.added(),
                 skipped: adds.skipped,
             }));
-            applied.durable.extend(queue_added(adds.accepted));
+            applied.durable = queue_added(adds.accepted);
             Ok(applied)
         }
         QueueCommand::RemoveMany { item_ids } => {
@@ -1154,9 +1154,7 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
 fn remove_items(item_ids: Vec<QueueItemId>) -> Applied {
     let mut applied = Applied::accepted();
     if !item_ids.is_empty() {
-        applied
-            .durable
-            .push(DurableDelta::QueueItemsRemoved { item_ids });
+        applied.durable = Some(DurableDelta::QueueItemsRemoved { item_ids });
     }
     applied
 }
@@ -1413,16 +1411,16 @@ fn prepare_reserved(
             Preparation::RequiresLocal,
         )));
     }
-    let mut applied = Applied::accepted();
-    applied
-        .durable
-        .extend(observation.and_then(|observation| media_observation_delta(state, observation)));
-    applied.durable.push(DurableDelta::ItemPrepared {
-        spec: Box::new(spec.clone()),
-    });
-    applied.reply =
-        SuccessReply::Prepared(Preparation::Claimed(Some(Box::new(ClaimedJob { spec }))));
-    Ok(applied)
+    let observation = observation.and_then(|observation| changed_observation(state, observation));
+    Ok(Applied {
+        reply: SuccessReply::Prepared(Preparation::Claimed(Some(Box::new(ClaimedJob {
+            spec: spec.clone(),
+        })))),
+        ..Applied::with_durable(DurableDelta::ItemPrepared {
+            spec: Box::new(spec),
+            observation,
+        })
+    })
 }
 
 fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rejection> {
@@ -1487,9 +1485,6 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             at,
             disposition,
         } => {
-            // Abandoning applies only to an unprepared reservation; the fold
-            // alone would also accept this delta as a prepared run's terminal.
-            validate_reservation(&state.durable, item_id, claim_id, run_id)?;
             if state.closing || state.session == SessionState::StopAfterCurrent {
                 return Ok(Applied::with_durable(DurableDelta::ReservationReleased {
                     item_id,
@@ -1506,6 +1501,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             let mut aggregates = state.aggregates;
             aggregates.absorb(&outcome, &[]);
             let mut applied = Applied::with_durable(DurableDelta::ItemFinished {
+                stage: TerminalStage::Reservation,
                 item_id,
                 claim_id,
                 run_id,
@@ -1538,16 +1534,13 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             claim_id,
             run_id,
             result,
-        } => {
-            // The durable record names only the run; this is the one check
-            // that the worker's item and claim are that run's.
-            validate_analysis_recorded(&state.durable, item_id, claim_id, run_id, &result)?;
-            Ok(Applied::with_durable(DurableDelta::AnalysisRecorded {
-                at,
-                run_id,
-                result,
-            }))
-        }
+        } => Ok(Applied::with_durable(DurableDelta::AnalysisRecorded {
+            at,
+            item_id,
+            claim_id,
+            run_id,
+            result,
+        })),
         WorkerCommand::Terminal {
             item_id,
             claim_id,
@@ -1563,10 +1556,6 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             {
                 return rejected("stopped outcome requires cancellation of this run");
             }
-            // The fold also accepts a reservation-only terminal; a worker
-            // terminal must name a prepared run, and that rejection outranks
-            // the telemetry check below.
-            validate_prepared_terminal(&state.durable, item_id, claim_id, run_id, &outcome)?;
             let mut applied = Applied::accepted();
             if let Some(telemetry) = final_telemetry {
                 if telemetry.run_id != run_id {
@@ -1582,7 +1571,8 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             applied
                 .ephemeral
                 .push(EphemeralDelta::SessionAggregates(aggregates));
-            applied.durable.push(DurableDelta::ItemFinished {
+            applied.durable = Some(DurableDelta::ItemFinished {
+                stage: TerminalStage::Prepared,
                 item_id,
                 claim_id,
                 run_id,

@@ -10,7 +10,7 @@ fn statistics_request_replies_without_publishing_or_touching_state() {
             utc_offset_minutes: 60,
         }),
     );
-    assert!(applied.durable.is_empty());
+    assert!(applied.durable.is_none());
     assert!(applied.config.is_empty());
     assert!(applied.effects.is_empty());
     assert!(applied.ephemeral.is_empty());

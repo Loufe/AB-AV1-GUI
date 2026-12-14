@@ -4,8 +4,8 @@ use crate::test_support::{
 };
 use crate::{
     AppState, ClaimId, Command, DurableDelta, FailureFacts, FailureKind, ItemOutcome,
-    JournalEnvelope, JournalSequence, Preparation, QueueItemId, RunId, SuccessReply, UnixMillis,
-    WorkerCommand, encode_record, replay,
+    JournalSequence, Preparation, QueueItemId, RunId, SuccessReply, UnixMillis, WorkerCommand,
+    replay,
 };
 
 #[test]
@@ -68,15 +68,15 @@ fn whole_pending_order_reorders_atomically_around_the_frozen_prefix() {
     assert_eq!(applied.reply, SuccessReply::Accepted);
     assert_eq!(
         applied.durable,
-        vec![DurableDelta::QueueReordered {
+        Some(DurableDelta::QueueReordered {
             pending_order: vec![QueueItemId(5), QueueItemId(3), QueueItemId(4)],
-        }],
+        }),
     );
     assert_queue_shape(&state, &[1, 2, 5, 3, 4]);
 
     let identity = apply_ok(&mut state, reorder_pending_command(&[5, 3, 4]));
     assert_eq!(identity.reply, SuccessReply::Accepted);
-    assert!(identity.durable.is_empty());
+    assert!(identity.durable.is_none());
     assert_queue_shape(&state, &[1, 2, 5, 3, 4]);
 }
 
@@ -213,16 +213,16 @@ fn reorder_of_the_only_pending_item_above_active_is_a_no_op() {
 
     let applied = apply_ok(&mut state, reorder_pending_command(&[3]));
     assert_eq!(applied.reply, SuccessReply::Accepted);
-    assert!(applied.durable.is_empty());
+    assert!(applied.durable.is_none());
     assert_queue_shape(&state, &[1, 2, 3]);
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn replay_applies_one_atomic_pending_order() {
-    let envelope = JournalEnvelope {
-        sequence: JournalSequence(0),
-        deltas: vec![
+    let bytes = crate::test_support::encode_transitions(
+        JournalSequence(0),
+        &[
             queue_added_delta(1, "one.mkv"),
             queue_added_delta(2, "two.mkv"),
             queue_added_delta(3, "three.mkv"),
@@ -230,8 +230,9 @@ fn replay_applies_one_atomic_pending_order() {
                 pending_order: vec![QueueItemId(3), QueueItemId(1), QueueItemId(2)],
             },
         ],
-    };
-    let replayed = replay(&encode_record(&envelope).expect("journal record"));
+    )
+    .expect("journal records");
+    let replayed = replay(&bytes);
     assert!(replayed.corruption.is_none());
     assert_eq!(
         replayed
@@ -246,18 +247,27 @@ fn replay_applies_one_atomic_pending_order() {
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn replay_rejects_an_incomplete_pending_order_with_its_entire_batch() {
-    let envelope = JournalEnvelope {
-        sequence: JournalSequence(0),
-        deltas: vec![
+fn replay_rejects_an_incomplete_pending_order_without_changing_the_queue() {
+    let bytes = crate::test_support::encode_transitions(
+        JournalSequence(0),
+        &[
             queue_added_delta(1, "one.mkv"),
             queue_added_delta(2, "two.mkv"),
             DurableDelta::QueueReordered {
                 pending_order: vec![QueueItemId(2)],
             },
         ],
-    };
-    let replayed = replay(&encode_record(&envelope).expect("journal record"));
+    )
+    .expect("journal records");
+    let replayed = replay(&bytes);
     assert!(replayed.corruption.is_some());
-    assert!(replayed.state.queue.is_empty());
+    assert_eq!(
+        replayed
+            .state
+            .queue
+            .iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        [QueueItemId(1), QueueItemId(2)]
+    );
 }

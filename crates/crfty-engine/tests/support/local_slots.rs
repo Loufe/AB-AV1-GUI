@@ -407,7 +407,9 @@ impl Trace {
 
     fn prepared(&mut self, input: &Path) -> TestResult<Box<JobSpec>> {
         self.until("assignment", |event| match event {
-            DriverEvent::Durable(DurableDelta::ItemPrepared { spec }) if spec.input == input => {
+            DriverEvent::Durable(DurableDelta::ItemPrepared { spec, .. })
+                if spec.input == input =>
+            {
                 Some(spec)
             }
             _ => None,
