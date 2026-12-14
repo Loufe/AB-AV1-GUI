@@ -1,6 +1,7 @@
 //! SQLite storage for immutable History and the operational record log.
 
 mod database;
+mod estimation;
 mod mapping;
 mod number;
 mod operational;
@@ -12,6 +13,7 @@ mod tests;
 #[cfg(feature = "contract-test-fixture")]
 pub mod workload;
 
+pub use estimation::read_estimation_snapshot;
 pub use operational::OperationalState;
 pub use query::{Cursor, Direction, Order, OutcomeClass, Page, PageRequest};
 pub use store::{
