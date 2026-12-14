@@ -525,8 +525,8 @@ pub(super) fn settled_outcome(
                 output_size,
                 encode_decode: decode_mode,
             })),
-            // The remux adapter reports only the output path; sizes come from
-            // the identities the settlement itself verified.
+            // The remux adapter reports no sizes; they come from the
+            // identities the settlement itself verified.
             Reporter::Live(SuccessfulJob::Remux) => {
                 Ok(ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
                     input_size,

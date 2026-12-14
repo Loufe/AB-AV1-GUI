@@ -90,12 +90,16 @@ pub enum Operation {
     Encode { crf: Crf },
 }
 
+/// A settled attempt. `InvalidMeasurement` is a search whose result no
+/// measurement can hold; as on a local slot it ends the search. After
+/// `Failed` the coordinator may retry a hardware-decode attempt in software.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
     Searched(SearchMeasurement),
     Encoded { bytes: u64 },
     NoMatch { last: Option<SearchMeasurement> },
+    InvalidMeasurement,
     Failed,
     Cancelled,
 }
@@ -203,6 +207,7 @@ impl Attempt {
                 (Operation::Search { .. }, Outcome::NoMatch { last }) => {
                     last.is_none_or(|measurement| self.valid_measurement(measurement))
                 }
+                (Operation::Search { .. }, Outcome::InvalidMeasurement) => true,
                 (_, Outcome::Failed | Outcome::Cancelled) => true,
                 _ => false,
             }

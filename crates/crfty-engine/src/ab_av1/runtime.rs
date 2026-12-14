@@ -9,8 +9,8 @@ use std::{
 use super::{
     operation,
     types::{
-        EncodeRequest, JobTerminal, RuntimeStartError, SearchOutcome, SearchRequest, ShutdownError,
-        StartJobError, Telemetry,
+        EncodeRequest, EncodeTelemetry, JobTerminal, RuntimeStartError, SearchOutcome,
+        SearchRequest, SearchTelemetry, ShutdownError, StartJobError,
     },
 };
 use crate::{
@@ -71,7 +71,7 @@ impl AbAv1Runtime {
         &self,
         tools: MediaTools,
         request: SearchRequest,
-    ) -> Result<JobHandle<JobTerminal<SearchOutcome>, Telemetry>, StartJobError> {
+    ) -> Result<JobHandle<JobTerminal<SearchOutcome>, SearchTelemetry>, StartJobError> {
         validate_search_request(&request)?;
         self.start_job(tools, move |tools, token, progress| {
             operation::run_search(tools, request, token, progress)
@@ -82,7 +82,7 @@ impl AbAv1Runtime {
         &self,
         tools: MediaTools,
         request: EncodeRequest,
-    ) -> Result<JobHandle<JobTerminal<()>, Telemetry>, StartJobError> {
+    ) -> Result<JobHandle<JobTerminal<()>, EncodeTelemetry>, StartJobError> {
         self.start_encode_inner(
             tools,
             request,
@@ -97,7 +97,7 @@ impl AbAv1Runtime {
         tools: MediaTools,
         request: EncodeRequest,
         fault: FaultInjection,
-    ) -> Result<JobHandle<JobTerminal<()>, Telemetry>, StartJobError> {
+    ) -> Result<JobHandle<JobTerminal<()>, EncodeTelemetry>, StartJobError> {
         self.start_encode_inner(tools, request, fault)
     }
 
@@ -106,7 +106,7 @@ impl AbAv1Runtime {
         tools: MediaTools,
         request: EncodeRequest,
         #[cfg(feature = "contract-test-fixture")] fault: FaultInjection,
-    ) -> Result<JobHandle<JobTerminal<()>, Telemetry>, StartJobError> {
+    ) -> Result<JobHandle<JobTerminal<()>, EncodeTelemetry>, StartJobError> {
         validate_encode_request(&request)?;
         self.start_job(tools, move |tools, token, progress| {
             operation::run_encode(
@@ -120,13 +120,11 @@ impl AbAv1Runtime {
         })
     }
 
-    fn start_job<T: Send + 'static>(
+    fn start_job<T: Send + 'static, P: Clone + Send + 'static>(
         &self,
         tools: MediaTools,
-        operation: impl FnOnce(MediaTools, Cancellation, Progress<Telemetry>) -> JobTerminal<T>
-        + Send
-        + 'static,
-    ) -> Result<JobHandle<JobTerminal<T>, Telemetry>, StartJobError> {
+        operation: impl FnOnce(MediaTools, Cancellation, Progress<P>) -> JobTerminal<T> + Send + 'static,
+    ) -> Result<JobHandle<JobTerminal<T>, P>, StartJobError> {
         let sender = self.sender.as_ref().ok_or(StartJobError::ShuttingDown)?;
         validate_tool("ab-av1", &tools.ab_av1)?;
         validate_tool("ffmpeg", &tools.ffmpeg)?;
@@ -236,7 +234,10 @@ mod tests {
     use crfty_core::DecodeMode;
 
     use super::{validate_encode_request, validate_search_request};
-    use crate::ab_av1::{EncodeRequest, SearchRequest};
+    use crate::{
+        ab_av1::{EncodeRequest, SearchRequest},
+        job::Progress,
+    };
 
     #[test]
     fn closing_runtime_rejects_new_jobs() -> Result<(), Box<dyn std::error::Error>> {
@@ -249,7 +250,10 @@ mod tests {
             ffprobe: executable,
         };
         assert!(matches!(
-            runtime.start_job(tools, |_, _, _| super::JobTerminal::Completed(())),
+            runtime.start_job(
+                tools,
+                |_, _, _: Progress<()>| super::JobTerminal::Completed(())
+            ),
             Err(super::StartJobError::ShuttingDown)
         ));
         Ok(())

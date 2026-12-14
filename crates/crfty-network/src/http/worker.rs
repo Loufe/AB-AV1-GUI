@@ -452,7 +452,7 @@ impl Worker {
             cancel,
             |progress| self.lifecycle.media(progress),
         )?;
-        if outcome == Outcome::Failed {
+        if matches!(outcome, Outcome::Failed | Outcome::InvalidMeasurement) {
             self.lifecycle
                 .failure("Worker media attempt failed. Check the tools and retry.");
         }

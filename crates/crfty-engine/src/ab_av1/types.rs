@@ -25,12 +25,14 @@ pub struct EncodeRequest {
     pub decode_mode: DecodeMode,
 }
 
+/// The progress a search handle publishes: its completed trials.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchTelemetry {
     pub completed_trials: usize,
     pub last: SearchOutcome,
 }
 
+/// The progress an encode handle publishes, from FFmpeg's machine protocol.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EncodeTelemetry {
     pub frame: u64,
@@ -38,12 +40,9 @@ pub struct EncodeTelemetry {
     pub position: Duration,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Telemetry {
-    Search(SearchTelemetry),
-    Encode(EncodeTelemetry),
-}
-
+/// One ab-av1 result. The NDJSON protocol is its only production source and
+/// admits only finite values: CRF within the encoder range, a VMAF score
+/// within its scale, a non-negative percentage and a persistable duration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchOutcome {
     pub crf: f32,

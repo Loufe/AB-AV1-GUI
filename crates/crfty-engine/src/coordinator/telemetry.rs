@@ -1,13 +1,12 @@
-//! Pure conversions from adapter facts to domain values: progress,
-//! throughput samples, and the measurement a completed search reports.
+//! Pure conversions from adapter progress to domain values: progress and
+//! throughput samples.
 
 use crfty_core::{
-    CRF_FIXED_SCALE, Crf, JobProgress, MAX_VMAF_SCORE, PERCENT_BASIS_POINTS_SCALE, QualityMetric,
-    QualityScore, SearchMeasurement, SearchTrial, VMAF_SCORE_FIXED_SCALE,
+    CRF_FIXED_SCALE, Crf, JobProgress, QualityScore, SearchTrial, VMAF_SCORE_FIXED_SCALE,
 };
 
 use crate::{
-    ab_av1::{EncodeTelemetry, SearchOutcome, SearchTelemetry, Telemetry as AdapterTelemetry},
+    ab_av1::{EncodeTelemetry, SearchTelemetry},
     rate::RateSample,
     remux::RemuxTelemetry,
 };
@@ -24,13 +23,6 @@ pub(super) fn output_position(encode: &EncodeTelemetry) -> JobProgress {
     JobProgress::OutputPositionMs(encode.position.as_millis().try_into().unwrap_or(u64::MAX))
 }
 
-pub(super) fn encode_progress(telemetry: &AdapterTelemetry) -> Option<JobProgress> {
-    match telemetry {
-        AdapterTelemetry::Encode(encode) => Some(output_position(encode)),
-        AdapterTelemetry::Search(_) => None,
-    }
-}
-
 pub(super) fn search_trial(telemetry: &SearchTelemetry) -> SearchTrial {
     // The adapter validates CRF and VMAF ranges before publishing a trial.
     SearchTrial {
@@ -42,45 +34,6 @@ pub(super) fn search_trial(telemetry: &SearchTelemetry) -> SearchTrial {
     }
 }
 
-pub(super) fn remux_progress(telemetry: RemuxTelemetry) -> JobProgress {
+pub(super) fn remux_progress(telemetry: &RemuxTelemetry) -> JobProgress {
     JobProgress::OutputPositionMs(telemetry.position_ms)
-}
-
-/// The search ran under `metric`, which selects the score the adapter
-/// reported and its fixed-point scale.
-pub(crate) fn measurement(
-    outcome: SearchOutcome,
-    metric: QualityMetric,
-    background_cores: Option<std::num::NonZeroU16>,
-) -> Result<SearchMeasurement, String> {
-    let (score, maximum, scale) = match metric {
-        QualityMetric::Vmaf => (outcome.vmaf, MAX_VMAF_SCORE, VMAF_SCORE_FIXED_SCALE),
-    };
-    if !outcome.crf.is_finite()
-        || outcome.crf < 0.0
-        || !score.is_finite()
-        || !(0.0..=f32::from(maximum)).contains(&score)
-        || !outcome.predicted_percent.is_finite()
-        || outcome.predicted_percent < 0.0
-    {
-        return Err("ab-av1 returned a non-finite or out-of-range analysis value".to_owned());
-    }
-    let scaled_crf = outcome.crf * CRF_FIXED_SCALE as f32;
-    let scaled_percent = outcome.predicted_percent * f64::from(PERCENT_BASIS_POINTS_SCALE);
-    if scaled_crf > u32::MAX as f32 || scaled_percent > f64::from(u32::MAX) {
-        return Err("ab-av1 returned an analysis value too large to persist".to_owned());
-    }
-    Ok(SearchMeasurement {
-        crf: Crf((outcome.crf * CRF_FIXED_SCALE as f32).round().max(0.0) as u32),
-        score: QualityScore(
-            (score * f32::from(scale))
-                .round()
-                .clamp(0.0, f32::from(scale) * f32::from(maximum)) as u16,
-        ),
-        predicted_size: outcome.predicted_size,
-        predicted_percent_basis_points: scaled_percent.round() as u32,
-        predicted_duration_ms: outcome.predicted_duration.as_millis() as u64,
-        background_cores,
-        from_cache: outcome.from_cache,
-    })
 }

@@ -34,7 +34,7 @@ impl ResultFields {
         if !self.crf.is_finite()
             || !(0.0..=super::MAX_CRF as f32).contains(&self.crf)
             || !self.vmaf.is_finite()
-            || !(0.0..=100.0).contains(&self.vmaf)
+            || !(0.0..=f32::from(crfty_core::MAX_VMAF_SCORE)).contains(&self.vmaf)
             || !self.predicted_encode_percent.is_finite()
             || self.predicted_encode_percent < 0.0
         {

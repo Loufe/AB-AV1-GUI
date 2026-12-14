@@ -14,7 +14,7 @@ mod remote;
 mod session;
 mod source;
 mod supervision;
-pub(crate) mod telemetry;
+mod telemetry;
 
 #[cfg(test)]
 mod active_run_tests;

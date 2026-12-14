@@ -4,7 +4,7 @@ use std::{
 };
 
 use crfty_core::RunId;
-use crfty_engine::{ab_av1::Telemetry, job::CancellationSource};
+use crfty_engine::{job::CancellationSource, worker::executor::AttemptProgress};
 
 use super::{Settlement, media::TransferProgress};
 
@@ -156,12 +156,12 @@ impl WorkerLifecycle {
         transfer
     }
 
-    pub(super) fn media(&self, telemetry: &Telemetry) {
-        self.lock().snapshot.progress = Some(match telemetry {
-            Telemetry::Search(search) => WorkerProgress::Search {
+    pub(super) fn media(&self, progress: AttemptProgress<'_>) {
+        self.lock().snapshot.progress = Some(match progress {
+            AttemptProgress::Search(search) => WorkerProgress::Search {
                 completed_trials: search.completed_trials,
             },
-            Telemetry::Encode(encode) => WorkerProgress::Encode {
+            AttemptProgress::Encode(encode) => WorkerProgress::Encode {
                 frame: encode.frame,
                 position: encode.position,
             },

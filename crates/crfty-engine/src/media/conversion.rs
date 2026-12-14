@@ -1,14 +1,7 @@
 //! Source evidence for an encode that maps every stream except data and
 //! transcodes only the first video stream.
 
-use std::{
-    collections::BTreeMap,
-    io,
-    path::Path,
-    process::Command,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::BTreeMap, io, path::Path, process::Command, time::Duration};
 
 use crfty_core::{ArtifactIdentity, DestructiveIdentity};
 
@@ -140,8 +133,7 @@ impl MediaInspector {
                 indexes.push(index);
             }
         }
-        let scan = Arc::new(Mutex::new(PacketScan::new(&indexes)));
-        let observer = scan.clone();
+        let mut scan = PacketScan::new(&indexes);
         let mut command = Command::new(&self.ffprobe);
         command
             .args([
@@ -160,24 +152,15 @@ impl MediaInspector {
             cancellation,
             ProcessLimits::new(Some(self.packet_probe_timeout), 0, DIAGNOSTIC_STDERR_BYTES),
             KnownPaths::default().source(path),
-            move |bytes| {
-                observer
-                    .lock()
-                    .map_err(|_| "packet inspection was interrupted")?
-                    .push(bytes)
-            },
+            &mut |bytes| scan.push(bytes),
         );
         match report.terminal {
-            ProcessTerminal::Success(_) if report.stderr_tail.total_bytes() == 0 => {
-                let scan = scan
-                    .lock()
-                    .map_err(|_| io::Error::other("packet inspection was interrupted"))?;
-                scan.finish(&indexes)
-                    .map_err(|detail| MediaError::InvalidOutput {
-                        detail,
-                        diagnostic: report.stderr_tail,
-                    })
-            }
+            ProcessTerminal::Success(_) if report.stderr_tail.total_bytes() == 0 => scan
+                .finish(&indexes)
+                .map_err(|detail| MediaError::InvalidOutput {
+                    detail,
+                    diagnostic: report.stderr_tail,
+                }),
             ProcessTerminal::Success(_) | ProcessTerminal::ToolFailed(_) => {
                 Err(MediaError::Rejected {
                     diagnostic: report.stderr_tail,

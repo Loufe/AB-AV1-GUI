@@ -2,7 +2,7 @@
 use super::FaultInjection;
 use super::{
     EncodeRequest, EncodeTelemetry, JobFailure, JobTerminal, SearchOutcome, SearchRequest,
-    SearchTelemetry, Telemetry, protocol::SearchProtocol, tool_path,
+    SearchTelemetry, protocol::SearchProtocol, tool_path,
 };
 use super::{JobFailureKind, ProcessFailureKind};
 use crate::{
@@ -13,11 +13,7 @@ use crate::{
     tools::MediaTools,
 };
 use crfty_core::DecodeMode;
-use std::{
-    process::Command,
-    sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
-};
+use std::{process::Command, time::Duration};
 
 const STDERR_BYTES: usize = 64 * 1024;
 const KEYFRAME_INTERVAL: &str = "240";
@@ -27,7 +23,7 @@ pub(crate) fn run_search(
     tools: MediaTools,
     request: SearchRequest,
     cancellation: Cancellation,
-    telemetry: Progress<Telemetry>,
+    telemetry: Progress<SearchTelemetry>,
 ) -> JobTerminal<SearchOutcome> {
     run_search_limited(tools, request, cancellation, telemetry, None, None)
 }
@@ -36,7 +32,7 @@ pub(crate) fn run_search_limited(
     tools: MediaTools,
     request: SearchRequest,
     cancellation: Cancellation,
-    telemetry: Progress<Telemetry>,
+    telemetry: Progress<SearchTelemetry>,
     timeout: Option<Duration>,
     fixed_crf: Option<f32>,
 ) -> JobTerminal<SearchOutcome> {
@@ -68,26 +64,23 @@ pub(crate) fn run_search_limited(
     let redactions = KnownPaths::default()
         .source(&request.input)
         .path(temporary.path(), Placeholder::Temporary);
-    let protocol = Arc::new(Mutex::new(SearchProtocol::default()));
-    let reader_protocol = Arc::clone(&protocol);
+    let mut protocol = SearchProtocol::default();
     let report = process_supervisor::run_streaming(
         &mut command,
         &cancellation,
         ProcessLimits::new(timeout, 0, STDERR_BYTES).with_core_limit(request.background_cores),
         redactions,
-        move |bytes| {
-            let mut protocol = lock(&reader_protocol);
+        &mut |bytes| {
             protocol.push(bytes)?;
             if let Some(last) = &protocol.last {
-                telemetry.publish(Telemetry::Search(SearchTelemetry {
+                telemetry.publish(SearchTelemetry {
                     completed_trials: protocol.trials,
                     last: last.clone(),
-                }));
+                });
             }
             Ok(())
         },
     );
-    let mut protocol = lock(&protocol);
     let terminal = match &report.terminal {
         ProcessTerminal::Cancelled => JobTerminal::Cancelled,
         ProcessTerminal::Success(_) | ProcessTerminal::ToolFailed(_) => match protocol.finish() {
@@ -179,7 +172,7 @@ pub(crate) fn run_encode(
     tools: MediaTools,
     request: EncodeRequest,
     cancellation: Cancellation,
-    telemetry: Progress<Telemetry>,
+    telemetry: Progress<EncodeTelemetry>,
     #[cfg(feature = "contract-test-fixture")] fault: FaultInjection,
 ) -> JobTerminal<()> {
     // The coordinator pre-creates and owns its staging file; only an output
@@ -189,17 +182,15 @@ pub(crate) fn run_encode(
     let redactions = KnownPaths::default()
         .source(&request.input)
         .path(&request.output, Placeholder::Staging);
-    let state = Arc::new(Mutex::new(EncodeProgress::default()));
-    let reader_state = Arc::clone(&state);
+    let mut state = EncodeProgress::default();
     let report = process_supervisor::run_streaming(
         &mut command,
         &cancellation,
         ProcessLimits::new(None, 0, STDERR_BYTES),
         redactions,
-        move |bytes| {
-            let mut state = lock(&reader_state);
+        &mut |bytes| {
             state.push(bytes)?;
-            telemetry.publish(Telemetry::Encode(state.update.clone()));
+            telemetry.publish(state.update.clone());
             #[cfg(feature = "contract-test-fixture")]
             if fault == FaultInjection::PanicAfterFirstProgress && state.update.frame > 0 {
                 panic!("injected encode telemetry panic");
@@ -208,7 +199,7 @@ pub(crate) fn run_encode(
         },
     );
     let mut terminal = match &report.terminal {
-        ProcessTerminal::Success(_) if lock(&state).finish().is_ok() => JobTerminal::Completed(()),
+        ProcessTerminal::Success(_) if state.finish().is_ok() => JobTerminal::Completed(()),
         ProcessTerminal::Success(_) => JobTerminal::Failed(JobFailure::new(
             "FFmpeg exited without a complete progress report",
         )),
@@ -216,7 +207,7 @@ pub(crate) fn run_encode(
         _ => process_failure(&report),
     };
     #[cfg(feature = "contract-test-fixture")]
-    if fault == FaultInjection::PanicAfterFirstProgress && lock(&state).update.frame > 0 {
+    if fault == FaultInjection::PanicAfterFirstProgress && state.update.frame > 0 {
         terminal = JobTerminal::Panicked {
             cleanup_failure: match &report.terminal {
                 ProcessTerminal::CleanupFailed(failure) => Some(failure.message.clone()),
@@ -361,11 +352,6 @@ fn diagnostic<T>(terminal: JobTerminal<T>, report: &ProcessReport) -> JobTermina
         }
         terminal => terminal,
     }
-}
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Any cleanup failure becomes the terminal kind so no caller retries over

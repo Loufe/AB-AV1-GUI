@@ -180,6 +180,36 @@ impl<T: Send + 'static, P: Clone + Send + 'static> JobHandle<T, P> {
     }
 }
 
+impl<T: Send + 'static, P: Clone + PartialEq + Send + 'static> JobHandle<T, P> {
+    /// Polls the job to its terminal report every `interval`. Each distinct
+    /// progress snapshot seen while it runs reaches `observe` once; the
+    /// report's final snapshot is left to the caller. A request latched on
+    /// `upstream` cancels the job at the next poll.
+    pub fn follow(
+        mut self,
+        interval: Duration,
+        upstream: Option<&Cancellation>,
+        mut observe: impl FnMut(&P),
+    ) -> Result<JobReport<T, P>, WaitError> {
+        let mut observed = None;
+        loop {
+            if upstream.is_some_and(Cancellation::is_cancelled) {
+                self.cancel();
+            }
+            if let Some(report) = self.recv_report(interval)? {
+                return Ok(report);
+            }
+            let Some(update) = self.latest_telemetry() else {
+                continue;
+            };
+            if observed.as_ref() != Some(&update) {
+                observe(&update);
+                observed = Some(update);
+            }
+        }
+    }
+}
+
 impl<T, P> JobHandle<T, P> {
     fn join_worker(&mut self) -> Result<(), WaitError> {
         if let Some(worker) = self.worker.take() {
@@ -290,6 +320,49 @@ mod tests {
         let (cancelled, ticks) = report.terminal?;
         assert!(cancelled);
         assert_eq!(report.final_telemetry, Some(ticks));
+        Ok(())
+    }
+
+    #[test]
+    fn following_observes_each_distinct_snapshot_and_forwards_upstream_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (step, steps) = mpsc::sync_channel::<u64>(0);
+        let (seen, observed) = mpsc::channel();
+        let handle = JobHandle::spawn("follow-fixture", move |cancellation, telemetry| {
+            while let Ok(value) = steps.recv() {
+                telemetry.publish(value);
+            }
+            let deadline = std::time::Instant::now() + DEADLINE;
+            while !cancellation.is_cancelled() && std::time::Instant::now() < deadline {
+                thread::park_timeout(Duration::from_millis(1));
+            }
+            cancellation.is_cancelled()
+        })?;
+        let upstream = CancellationSource::new();
+        let driver = thread::spawn({
+            let upstream = upstream.clone();
+            move || -> Result<Vec<u64>, Box<dyn std::error::Error + Send + Sync>> {
+                let mut seen = Vec::new();
+                step.send(1)?;
+                seen.push(observed.recv_timeout(DEADLINE)?);
+                step.send(1)?;
+                step.send(2)?;
+                seen.push(observed.recv_timeout(DEADLINE)?);
+                drop(step);
+                upstream.cancel();
+                Ok(seen)
+            }
+        });
+        let report = handle.follow(Duration::from_millis(1), Some(&upstream.token()), |value| {
+            let _sent = seen.send(*value);
+        })?;
+        let seen = driver
+            .join()
+            .map_err(|_| "driver panicked")?
+            .map_err(|error| error.to_string())?;
+        assert!(report.terminal);
+        assert_eq!(report.final_telemetry, Some(2));
+        assert_eq!(seen, [1, 2]);
         Ok(())
     }
 
