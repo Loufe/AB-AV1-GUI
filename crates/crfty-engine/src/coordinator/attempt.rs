@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use super::{
+    output_flow::OutputRun,
     session::{JobServices, PhaseTracker, publish_phase},
     telemetry::{encode_rate_sample, output_position, search_trial},
 };
@@ -22,19 +23,19 @@ const ADAPTER_REPORT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 impl JobServices<'_> {
     pub(super) fn encode_attempt(
         self,
-        transaction: &crfty_core::OutputTransaction,
+        output: &mut OutputRun<'_>,
         attempt: EncodeAttempt,
-        tracker: &mut PhaseTracker,
     ) -> Result<JobReport<JobTerminal<()>, AdapterTelemetry>, FailureFacts> {
         let staging = self
             .commands
             .libraries
-            .tool_output(transaction)
+            .tool_output(output.transaction())
             .map_err(|error| FailureFacts::new(FailureKind::EncodeStart, error.to_string()))?;
         let handle = self
             .media
             .encode(&staging.path, attempt)
             .map_err(|error| FailureFacts::new(FailureKind::EncodeStart, error.to_string()))?;
+        let tracker = output.tracker();
         publish_phase(self.commands, self.run.id(), tracker, JobPhase::Encoding);
         self.monitor(
             handle,
