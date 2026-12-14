@@ -159,9 +159,11 @@ impl Browser {
             ui.label("Waiting for the server…");
             return request;
         };
-        if listing.entries.is_empty()
-            || (matches!(self.purpose, Purpose::Discover)
-                && listing.entries.iter().all(|entry| !entry.directory))
+        super::unavailable_warning(ui, u64::from(listing.unavailable));
+        if listing.unavailable == 0
+            && (listing.entries.is_empty()
+                || (matches!(self.purpose, Purpose::Discover)
+                    && listing.entries.iter().all(|entry| !entry.directory)))
         {
             ui.label(match (self.folders.is_empty(), self.role()) {
                 (true, Role::Input) => {
@@ -251,6 +253,7 @@ mod tests {
 
     fn listing(entry: Entry) -> Listing {
         Listing {
+            unavailable: 0,
             entries: vec![entry],
             total: 1,
             offset: 0,
@@ -347,11 +350,13 @@ mod tests {
                         })
                     );
                     harness.state_mut().0.receive(Listing {
+                        unavailable: 2,
                         entries: vec![],
                         total: 0,
                         offset: 0,
                     });
                     harness.run();
+                    harness.get_by_label("Unavailable entries skipped · 2");
                     harness.get_by_label("Add to queue").click();
                     harness.run();
                     assert_eq!(

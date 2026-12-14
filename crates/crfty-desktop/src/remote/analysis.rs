@@ -149,6 +149,7 @@ impl Analysis {
         if let AnalysisActivity::Failed { detail } = &page.activity {
             ui.colored_label(palette(ui).danger, detail);
         }
+        super::unavailable_warning(ui, page.unavailable_entries);
         if page.unreadable_folders > 0 {
             ui.colored_label(
                 palette(ui).warning,

@@ -58,6 +58,8 @@ Run `./crfty --connect home` on Linux or `.\crfty.exe --connect home` on Windows
 
 Select **Add from server…** and open an input library. Select a video or open a folder and select **Choose this folder** to include its subfolders. Open a writable output folder and select **Add to queue**. A single video goes directly into the chosen folder. A folder selection keeps its subfolder layout. Existing outputs are skipped.
 
+The browser and add summary report [unavailable entries](LIBRARIES.md#choose-what-to-queue). Analysis counts these separately from folders it could not open. You can still work with the files that the server found.
+
 The desktop needs no mounted share. If the server restarts or a selection expires, open the library again. Check the queue before repeating an action after a lost connection.
 
 Select **Start queue** to begin. **Stop after assigned jobs** finishes all assigned conversions and leaves the rest queued. Select an active row and choose **Cancel this file…** to stop just that run. An upload that the server has already accepted proceeds through verification and publication. Closing the window leaves the service running. Reopen the same connection to see the latest progress.

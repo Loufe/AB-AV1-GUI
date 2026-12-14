@@ -58,10 +58,11 @@ impl Browser {
         {
             self.entries.push_back(folder);
         }
-        let total = files.len() as u64;
+        let total = files.entries.len() as u64;
         let offset = offset.min(total.saturating_sub(1) / PAGE_SIZE * PAGE_SIZE);
         let mut entries = Vec::new();
         for file in files
+            .entries
             .into_iter()
             .skip(offset as usize)
             .take(PAGE_SIZE as usize)
@@ -78,6 +79,7 @@ impl Browser {
             self.entries.push_back((id, file));
         }
         Ok(Response::Listing(Listing {
+            unavailable: files.skipped,
             entries,
             total,
             offset,
@@ -92,12 +94,12 @@ impl Browser {
     ) -> Result<Response, FileError> {
         let source = self.resolve(source, LibraryRole::Input)?;
         let destination = self.resolve(destination, LibraryRole::Output)?;
-        let result = commands
+        let (result, unavailable) = commands
             .queue_add_selection(source, destination)
             .map_err(file_error)?;
         match result {
             Reply::QueueAdded(summary) => {
-                let mut skipped = 0u32;
+                let mut skipped = unavailable;
                 let mut unpersistable = 0;
                 for (reason, count) in summary.skipped {
                     skipped = skipped.saturating_add(count);
@@ -109,6 +111,7 @@ impl Browser {
                     added: summary.added,
                     skipped,
                     unpersistable,
+                    unavailable,
                 })
             }
             Reply::Rejected { .. } => Ok(Response::Rejected),

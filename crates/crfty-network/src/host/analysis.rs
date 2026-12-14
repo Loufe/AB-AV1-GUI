@@ -2,9 +2,10 @@
 //! Only visible rows cross the connection. Native spellings stay in the registry.
 
 use crfty_core::{
-    AnalysisActivity, AnalysisFileScan, AnalysisGeneration, AnalysisGenerationId,
-    AnalysisQueueExclusion, AnalysisQueueRequest, AnalysisRow, AnalysisRowEntry, AnalysisRowId,
-    AnalysisScanFailure, AnalysisSelection, Operation, Reply, SkipReason,
+    AnalysisActivity, AnalysisDirectoryFailure, AnalysisFileScan, AnalysisGeneration,
+    AnalysisGenerationId, AnalysisQueueExclusion, AnalysisQueueRequest, AnalysisRow,
+    AnalysisRowEntry, AnalysisRowId, AnalysisScanFailure, AnalysisSelection, Operation, Reply,
+    SkipReason,
 };
 use crfty_engine::{analysis::AnalysisError, libraries::LibraryRole};
 
@@ -110,6 +111,7 @@ impl Host {
                     added: summary.added,
                     skipped,
                     unpersistable,
+                    unavailable: 0,
                 })
             }
             Ok(Reply::Rejected { .. }) => Response::Rejected,
@@ -132,13 +134,26 @@ fn selected(selection: Selection) -> Option<AnalysisSelection> {
 }
 
 pub(super) fn page(current: &AnalysisGeneration, namespace: &str, offset: u64) -> AnalysisPage {
-    let files = current
+    let mut total = 0u64;
+    let mut unreadable_folders = 0u64;
+    let mut unavailable_entries = 0u64;
+    for row in current.rows.values() {
+        match &row.entry {
+            AnalysisRowEntry::File { .. } => total += 1,
+            AnalysisRowEntry::Folder { failure: None } => {}
+            AnalysisRowEntry::Folder {
+                failure: Some(AnalysisDirectoryFailure::EntriesUnavailable { count, .. }),
+            } => {
+                unavailable_entries = unavailable_entries.saturating_add(u64::from(*count));
+            }
+            AnalysisRowEntry::Folder { failure: Some(_) } => unreadable_folders += 1,
+        }
+    }
+    let offset = offset.min(total.saturating_sub(1) / PAGE_SIZE * PAGE_SIZE);
+    let rows = current
         .rows
         .values()
-        .filter(|row| matches!(row.entry, AnalysisRowEntry::File { .. }));
-    let total = files.clone().count() as u64;
-    let offset = offset.min(total.saturating_sub(1) / PAGE_SIZE * PAGE_SIZE);
-    let rows = files
+        .filter(|row| matches!(row.entry, AnalysisRowEntry::File { .. }))
         .skip(offset as usize)
         .take(PAGE_SIZE as usize)
         .map(|row| public_row(row, current))
@@ -149,12 +164,8 @@ pub(super) fn page(current: &AnalysisGeneration, namespace: &str, offset: u64) -
         },
         other => other.clone(),
     };
-    let unreadable_folders = current
-        .rows
-        .values()
-        .filter(|row| matches!(row.entry, AnalysisRowEntry::Folder { failure: Some(_) }))
-        .count() as u64;
     AnalysisPage {
+        unavailable_entries,
         unreadable_folders,
         generation: format!("{}-{}", namespace, current.id.0),
         offset,
@@ -212,5 +223,59 @@ fn redact(failure: &mut AnalysisScanFailure) {
             detail.clear();
         }
         Unavailable { detail } => detail.clear(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crfty_core::AnalysisDisplayText;
+
+    #[test]
+    fn partial_folders_contribute_only_their_unavailable_entry_count() {
+        let display = AnalysisDisplayText {
+            text: "private".into(),
+            lossy: false,
+        };
+        let failures = [
+            AnalysisDirectoryFailure::PermissionDenied,
+            AnalysisDirectoryFailure::EntriesUnavailable {
+                count: 3,
+                detail: "private".into(),
+            },
+            AnalysisDirectoryFailure::EntriesUnavailable {
+                count: 2,
+                detail: "private".into(),
+            },
+        ];
+        let rows = (1..)
+            .zip(failures)
+            .map(|(index, failure)| {
+                let id = AnalysisRowId(index);
+                (
+                    id,
+                    AnalysisRow {
+                        id,
+                        parent: None,
+                        entry: AnalysisRowEntry::Folder {
+                            failure: Some(failure),
+                        },
+                        display_name: display.clone(),
+                        display_path: display.clone(),
+                    },
+                )
+            })
+            .collect();
+        let generation = AnalysisGeneration {
+            id: AnalysisGenerationId(1),
+            roots: vec![],
+            activity: AnalysisActivity::Discovered,
+            rows,
+        };
+        let report = page(&generation, "server", 0);
+        assert_eq!(report.unreadable_folders, 1);
+        assert_eq!(report.unavailable_entries, 5);
+        assert_eq!(report.total, 0);
+        assert!(report.rows.is_empty());
     }
 }

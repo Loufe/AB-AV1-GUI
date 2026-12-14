@@ -97,6 +97,7 @@ fn linux_names_and_folder_layout_survive_restart_but_references_do_not() -> Test
         Response::Added {
             added: 1,
             skipped: 0,
+            unavailable: 0,
             unpersistable: 0
         }
     );
@@ -109,6 +110,7 @@ fn linux_names_and_folder_layout_survive_restart_but_references_do_not() -> Test
         Response::Added {
             added: 1,
             skipped: 1,
+            unavailable: 0,
             unpersistable: 1
         }
     );
@@ -145,6 +147,56 @@ fn linux_names_and_folder_layout_survive_restart_but_references_do_not() -> Test
         fresh.list(&connection.commands, Role::Input, Some(films), 0),
         Err(FileError::Expired)
     );
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn expansion_reports_unavailable_children_separately_from_policy_skips() -> TestResult {
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path();
+    let input = base.join("input");
+    fs::create_dir_all(input.join("season"))?;
+    fs::create_dir(base.join("output"))?;
+    fs::write(input.join("episode.mkv"), b"clip")?;
+    let locked = input.join("season/locked.mkv");
+    fs::write(&locked, b"clip")?;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    // A privileged test process may still read a mode-zero file.
+    let unavailable = match fs::File::open(&locked) {
+        Ok(_) => 0,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => 1,
+        Err(error) => return Err(error.into()),
+    };
+    let (owner, connection) = start(base)?.into_parts();
+    let host = Host::start(connection)?;
+    let source = select(&host, Role::Input, None, "Films")?;
+    let destination = select(&host, Role::Output, None, "Converted")?;
+    let add = Request::Add {
+        source,
+        destination,
+    };
+    let first = host.handle(add.clone());
+    assert_eq!(
+        first,
+        Response::Added {
+            added: 2 - unavailable,
+            skipped: unavailable,
+            unavailable,
+            unpersistable: 0
+        }
+    );
+    assert!(!serde_json::to_string(&first)?.contains("locked"));
+    assert_eq!(
+        host.handle(add),
+        Response::Added {
+            added: 0,
+            skipped: 2,
+            unavailable,
+            unpersistable: 0
+        }
+    );
+    host.shutdown()?;
     owner.shutdown()?;
     Ok(())
 }

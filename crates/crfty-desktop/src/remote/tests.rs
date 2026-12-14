@@ -210,7 +210,12 @@ fn disconnect_discards_server_selections() -> Result<(), String> {
 #[test]
 fn only_complete_adds_report_success() {
     use crfty_network::wire::FileRef;
-    for (added, skipped, success) in [(1, 0, true), (0, 0, false), (1, 1, false)] {
+    for (added, skipped, unavailable, success) in [
+        (1, 0, 0, true),
+        (0, 0, 0, false),
+        (1, 1, 0, false),
+        (3, 2, 1, false),
+    ] {
         let update = exchange(
             Request::Add {
                 source: FileRef("input".into()),
@@ -221,12 +226,18 @@ fn only_complete_adds_report_success() {
                 Request::Add { .. } => Ok(Response::Added {
                     added,
                     skipped,
-                    unpersistable: skipped,
+                    unpersistable: if unavailable == 0 { skipped } else { 0 },
+                    unavailable,
                 }),
                 _ => Ok(Response::View(page())),
             },
         );
         assert!(update.notice.is_some());
+        if unavailable > 0 {
+            assert!(
+                matches!(&update.notice, Some(Notice::Warning(text)) if text == "Added 3 · Skipped 2 (1 unavailable)")
+            );
+        }
         assert_eq!(matches!(update.notice, Some(Notice::Success(_))), success);
     }
 }
@@ -257,6 +268,7 @@ fn analysis_page(generation: &str) -> crfty_network::wire::AnalysisPage {
         total: 1,
         offset: 0,
         unreadable_folders: 0,
+        unavailable_entries: 0,
         rows: vec![AnalysisRow {
             id: AnalysisRowId(12),
             parent: None,

@@ -23,6 +23,10 @@ Keys are labels the controller sees. Values must name existing absolute Linux di
 
 Browse one directory at a time. Input listings use the server's scan extensions. Output listings show directories. Selecting an individual file writes directly under the chosen destination. Selecting a folder preserves the tree below it. For example, adding `Films/Shows` puts `Shows/One/Episode.mp4` at `Converted/One/Episode.mkv`. Existing outputs are skipped even when the server settings allow overwrite.
 
+If an entry disappears or the server cannot inspect it, the browser lists the other entries and shows a skipped count for the whole directory. Changing pages lists the directory again. The count can change as files move. A file may be visible by name even when the service cannot read its contents.
+
+Adding a folder checks its contents again, including subfolders. The add summary includes unavailable entries in the skipped total. An inaccessible subfolder counts once because the server cannot count the files inside. Check permissions and retry after restoring access. The server still rejects an unavailable selection or an invalid destination.
+
 Each selection refers to a server object. The server retains up to 4096 references. If a reference expires or the server restarts, choose the item again. The queue stores native paths. A name such as `episode:1?.mp4` works even from Windows. A name containing invalid UTF-8 can appear in a listing but the journal cannot store it. The add result counts these skips separately.
 
 ## Storage and trust requirements

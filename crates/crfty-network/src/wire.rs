@@ -76,6 +76,8 @@ pub enum Response {
         added: u32,
         skipped: u32,
         unpersistable: u32,
+        /// Unavailable entries included in the skipped total.
+        unavailable: u32,
     },
     FileError(FileError),
     Accepted,
@@ -241,6 +243,8 @@ pub struct Listing {
     pub offset: u64,
     pub total: u64,
     pub entries: Vec<Entry>,
+    /// Directory-wide count independent of pagination.
+    pub unavailable: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +275,7 @@ pub enum Selection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisPage {
     pub unreadable_folders: u64,
+    pub unavailable_entries: u64,
     pub generation: String,
     pub offset: u64,
     pub total: u64,

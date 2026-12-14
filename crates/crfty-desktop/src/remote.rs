@@ -100,14 +100,27 @@ fn exchange(
     }
 }
 
+fn unavailable_warning(ui: &mut eframe::egui::Ui, count: u64) {
+    if count > 0 {
+        ui.colored_label(
+            crate::ui::palette(ui).warning,
+            format!("Unavailable entries skipped · {count}"),
+        );
+    }
+}
+
 fn command_notice(request: &Request, response: &Response) -> Option<Notice> {
     match response {
         Response::Added {
             added,
             skipped,
             unpersistable,
+            unavailable,
         } => {
             let mut summary = format!("Added {added} · Skipped {skipped}");
+            if *unavailable > 0 {
+                summary.push_str(&format!(" ({unavailable} unavailable)"));
+            }
             if *unpersistable > 0 {
                 summary.push_str(&format!(" · {unpersistable} paths could not be saved"));
             }
