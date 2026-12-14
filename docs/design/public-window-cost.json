@@ -1,0 +1,864 @@
+{
+  "study": "public-window-cost",
+  "timing_units": "milliseconds",
+  "collector_round_zero": "warm-up",
+  "search_arguments": [
+    "--stdout-format",
+    "json",
+    "--encoder",
+    "libsvtav1",
+    "--pix-format",
+    "yuv420p10le",
+    "--keyint",
+    "240",
+    "--scd",
+    "false",
+    "--cache",
+    "false",
+    "--preset",
+    "6",
+    "--samples",
+    "3",
+    "--sample-duration",
+    "2000ms",
+    "--min-vmaf",
+    "95",
+    "--max-encoded-percent",
+    "80"
+  ],
+  "tools": {
+    "ab_av1": "sha256-c4b48724eb67d758c0de47123caca28750ff977a30de1567ab179c1638b6bb4c",
+    "ffmpeg": "sha256-2e590909abcb2059cc3d1f839b53c8ffd82fe9122a5560f042e09e21ffbf50c7",
+    "ffprobe": "sha256-8873050ba193b5dc82529dddb437f7423dcb4842a1a3fd21ef4eaa1856fbf33f"
+  },
+  "works": {
+    "elephantsdream": {
+      "download_sha256": "09fab6518f8fe8afd67e3129559ff13b9f38f31ab83925b81ae7058ac7091872",
+      "source_sha256": "5fe4e42a4c6893f40c90d841ac3e638d7b68d31b04d4a91f22b2bb5071d8c2d6",
+      "duration_seconds": 75.25,
+      "copy_check": [
+        {
+          "requested_s": 17,
+          "requested_frames": 48,
+          "ab_av1_decoded_frames": 48,
+          "ab_av1_frames_sha256": "2213a8203a8c9850d4e1296c5a07c692b29b933c7221f6183ed1525d7b70708f",
+          "reproduced_frames_sha256": "2213a8203a8c9850d4e1296c5a07c692b29b933c7221f6183ed1525d7b70708f",
+          "direct_frames_sha256": "1f552b6a0398289cfabe77f2c132bdb8e2619892bf2dc2936a6167278a38011b",
+          "direct_matches": false,
+          "frames": 48,
+          "si_mean": 39.634792,
+          "mafd_mean": 0.432298
+        },
+        {
+          "requested_s": 36,
+          "requested_frames": 48,
+          "ab_av1_decoded_frames": 48,
+          "ab_av1_frames_sha256": "ccd8fc2737b24f90e94c7c0b0b699719303d247a080daa4cd007bca93456bf60",
+          "reproduced_frames_sha256": "ccd8fc2737b24f90e94c7c0b0b699719303d247a080daa4cd007bca93456bf60",
+          "direct_frames_sha256": "cfc8818eb6900a629978856581e83671d34d323994ea17554169a85393896d45",
+          "direct_matches": false,
+          "frames": 48,
+          "si_mean": 22.129375,
+          "mafd_mean": 0.322511
+        },
+        {
+          "requested_s": 55,
+          "requested_frames": 48,
+          "ab_av1_decoded_frames": 48,
+          "ab_av1_frames_sha256": "8c078b55caa9a6eb43a9cbce4caf8f83a7be84a1ecb7aaebfa370e9df6a80b88",
+          "reproduced_frames_sha256": "8c078b55caa9a6eb43a9cbce4caf8f83a7be84a1ecb7aaebfa370e9df6a80b88",
+          "direct_frames_sha256": "3e97104a9f0ef0730dad9047fc789f1534bc4084eef23e8cd788c5f78fb92e07",
+          "direct_matches": false,
+          "frames": 48,
+          "si_mean": 26.568125,
+          "mafd_mean": 0.264489
+        }
+      ],
+      "collector_rounds_0_to_5": {
+        "direct_combined": {
+          "wall_ms": [
+            967.859,
+            992.55,
+            895.473,
+            889.348,
+            896.241,
+            903.409
+          ],
+          "cpu_ms": [
+            1062.553,
+            1081.373,
+            1016.192,
+            1005.571,
+            994.752,
+            1005.766
+          ]
+        },
+        "copy_decode": {
+          "wall_ms": [
+            140.393,
+            135.513,
+            136.12,
+            133.735,
+            131.495,
+            128.478
+          ],
+          "cpu_ms": [
+            178.934,
+            175.672,
+            176.399,
+            173.713,
+            172.461,
+            168.666
+          ]
+        },
+        "copy_resize": {
+          "wall_ms": [
+            178.866,
+            173.735,
+            165.034,
+            154.951,
+            146.75,
+            162.386
+          ],
+          "cpu_ms": [
+            212.703,
+            215.126,
+            212.592,
+            206.534,
+            196.945,
+            203.222
+          ]
+        },
+        "copy_combined": {
+          "wall_ms": [
+            974.18,
+            965.704,
+            933.534,
+            938.946,
+            918.328,
+            921.064
+          ],
+          "cpu_ms": [
+            1049.201,
+            1051.29,
+            1028.906,
+            1040.127,
+            994.809,
+            1013.598
+          ]
+        }
+      },
+      "search_rounds_1_to_3": [
+        {
+          "round": 1,
+          "wall_ms": 44638.081,
+          "cpu_ms": 74133.226,
+          "host_cpu_some_ms": 32454.33,
+          "exit_code": 1,
+          "events": [
+            {
+              "crf": 37.5,
+              "from_cache": false,
+              "predicted_encode_percent": 5.148494038658431,
+              "predicted_encode_seconds": 50.0,
+              "predicted_encode_size": 1577458,
+              "type": "sample-encode-done",
+              "vmaf": 80.76891326904297
+            },
+            {
+              "crf": 18.0,
+              "from_cache": false,
+              "predicted_encode_percent": 20.750850621888553,
+              "predicted_encode_seconds": 57.0,
+              "predicted_encode_size": 6357898,
+              "type": "sample-encode-done",
+              "vmaf": 89.8111801147461
+            },
+            {
+              "crf": 5.0,
+              "from_cache": false,
+              "predicted_encode_percent": 190.74243105853554,
+              "predicted_encode_seconds": 74.0,
+              "predicted_encode_size": 58441989,
+              "type": "sample-encode-done",
+              "vmaf": 96.45258331298828
+            },
+            {
+              "crf": 7.75,
+              "from_cache": false,
+              "predicted_encode_percent": 91.69720730649634,
+              "predicted_encode_seconds": 72.0,
+              "predicted_encode_size": 28095307,
+              "type": "sample-encode-done",
+              "vmaf": 94.81283569335938
+            },
+            {
+              "message": "Failed to find a suitable crf",
+              "type": "crf-search-error"
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "wall_ms": 31588.482,
+          "cpu_ms": 75230.491,
+          "host_cpu_some_ms": 13849.213,
+          "exit_code": 1,
+          "events": [
+            {
+              "crf": 37.5,
+              "from_cache": false,
+              "predicted_encode_percent": 5.148494038658431,
+              "predicted_encode_seconds": 38.0,
+              "predicted_encode_size": 1577458,
+              "type": "sample-encode-done",
+              "vmaf": 80.76891326904297
+            },
+            {
+              "crf": 18.0,
+              "from_cache": false,
+              "predicted_encode_percent": 20.750850621888553,
+              "predicted_encode_seconds": 46.0,
+              "predicted_encode_size": 6357898,
+              "type": "sample-encode-done",
+              "vmaf": 89.8111801147461
+            },
+            {
+              "crf": 5.0,
+              "from_cache": false,
+              "predicted_encode_percent": 190.74243105853554,
+              "predicted_encode_seconds": 49.0,
+              "predicted_encode_size": 58441989,
+              "type": "sample-encode-done",
+              "vmaf": 96.45258331298828
+            },
+            {
+              "crf": 7.75,
+              "from_cache": false,
+              "predicted_encode_percent": 91.69720730649634,
+              "predicted_encode_seconds": 49.0,
+              "predicted_encode_size": 28095307,
+              "type": "sample-encode-done",
+              "vmaf": 94.81283569335938
+            },
+            {
+              "message": "Failed to find a suitable crf",
+              "type": "crf-search-error"
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "wall_ms": 28566.758,
+          "cpu_ms": 68638.708,
+          "host_cpu_some_ms": 11905.673,
+          "exit_code": 1,
+          "events": [
+            {
+              "crf": 37.5,
+              "from_cache": false,
+              "predicted_encode_percent": 5.148494038658431,
+              "predicted_encode_seconds": 36.0,
+              "predicted_encode_size": 1577458,
+              "type": "sample-encode-done",
+              "vmaf": 80.76891326904297
+            },
+            {
+              "crf": 18.0,
+              "from_cache": false,
+              "predicted_encode_percent": 20.750850621888553,
+              "predicted_encode_seconds": 39.0,
+              "predicted_encode_size": 6357898,
+              "type": "sample-encode-done",
+              "vmaf": 89.8111801147461
+            },
+            {
+              "crf": 5.0,
+              "from_cache": false,
+              "predicted_encode_percent": 190.74243105853554,
+              "predicted_encode_seconds": 46.0,
+              "predicted_encode_size": 58441989,
+              "type": "sample-encode-done",
+              "vmaf": 96.45258331298828
+            },
+            {
+              "crf": 7.75,
+              "from_cache": false,
+              "predicted_encode_percent": 91.69720730649634,
+              "predicted_encode_seconds": 43.0,
+              "predicted_encode_size": 28095307,
+              "type": "sample-encode-done",
+              "vmaf": 94.81283569335938
+            },
+            {
+              "message": "Failed to find a suitable crf",
+              "type": "crf-search-error"
+            }
+          ]
+        }
+      ]
+    },
+    "caminandes": {
+      "download_sha256": "2e54abfb18dcb0a25d41e7b5d97fd51b226cec58d2fbcad101cf6deecea8c48b",
+      "source_sha256": "468e6743c674689a728726bbe4bb4b2a65bd8702a89f021af26a8bb4d450eebd",
+      "duration_seconds": 146.041667,
+      "copy_check": [
+        {
+          "requested_s": 35,
+          "requested_frames": 48,
+          "ab_av1_decoded_frames": 48,
+          "ab_av1_frames_sha256": "cb50a611cfb9c73e8d443b4a5a8b5e2767ed50a0f525548022d4a0f1c4d9a4a3",
+          "reproduced_frames_sha256": "cb50a611cfb9c73e8d443b4a5a8b5e2767ed50a0f525548022d4a0f1c4d9a4a3",
+          "direct_frames_sha256": "30319df727a2cca4c49750afda55d6b16bb7786e19322457366e7e93555bf0c6",
+          "direct_matches": false,
+          "frames": 48,
+          "si_mean": 84.8825,
+          "mafd_mean": 0.914106
+        },
+        {
+          "requested_s": 72,
+          "requested_frames": 48,
+          "ab_av1_decoded_frames": 48,
+          "ab_av1_frames_sha256": "100f30efd43562e957700199316de54cd08326be6c23517f426c2c15f3b01c0b",
+          "reproduced_frames_sha256": "100f30efd43562e957700199316de54cd08326be6c23517f426c2c15f3b01c0b",
+          "direct_frames_sha256": "13cdd3eed457172fdf8c3260ebbca5a4884778c8b18d1d201df27f59cc9507ce",
+          "direct_matches": false,
+          "frames": 48,
+          "si_mean": 87.34125,
+          "mafd_mean": 0.079064
+        },
+        {
+          "requested_s": 109,
+          "requested_frames": 48,
+          "ab_av1_decoded_frames": 48,
+          "ab_av1_frames_sha256": "12f7584b70748aa5c744ebb7ac7ddfcaa2c9aa7861809ede61edfb00946bca58",
+          "reproduced_frames_sha256": "12f7584b70748aa5c744ebb7ac7ddfcaa2c9aa7861809ede61edfb00946bca58",
+          "direct_frames_sha256": "13ea65d3904b41a176c5f29691e42222e77070b0dd7545b9a9a3c74143323353",
+          "direct_matches": false,
+          "frames": 48,
+          "si_mean": 97.736458,
+          "mafd_mean": 2.032787
+        }
+      ],
+      "collector_rounds_0_to_5": {
+        "direct_combined": {
+          "wall_ms": [
+            1303.104,
+            1290.445,
+            1321.245,
+            1210.059,
+            1236.839,
+            1238.811
+          ],
+          "cpu_ms": [
+            2192.27,
+            2201.924,
+            2182.053,
+            2078.567,
+            2091.547,
+            2100.939
+          ]
+        },
+        "copy_decode": {
+          "wall_ms": [
+            742.543,
+            732.18,
+            767.562,
+            668.138,
+            667.791,
+            669.804
+          ],
+          "cpu_ms": [
+            1016.647,
+            1049.042,
+            1029.3,
+            962.019,
+            980.835,
+            967.86
+          ]
+        },
+        "copy_resize": {
+          "wall_ms": [
+            782.173,
+            793.613,
+            766.952,
+            705.646,
+            702.462,
+            681.391
+          ],
+          "cpu_ms": [
+            1094.332,
+            1110.038,
+            1135.735,
+            1019.078,
+            1041.831,
+            1016.413
+          ]
+        },
+        "copy_combined": {
+          "wall_ms": [
+            1200.387,
+            1288.094,
+            1231.25,
+            1193.935,
+            1186.658,
+            1180.604
+          ],
+          "cpu_ms": [
+            1923.476,
+            1947.968,
+            1936.363,
+            1900.912,
+            1894.654,
+            1863.764
+          ]
+        }
+      },
+      "search_rounds_1_to_3": [
+        {
+          "round": 1,
+          "wall_ms": 68063.467,
+          "cpu_ms": 137534.12,
+          "host_cpu_some_ms": 39185.057,
+          "exit_code": 0,
+          "events": [
+            {
+              "crf": 37.5,
+              "from_cache": false,
+              "predicted_encode_percent": 20.926635624567407,
+              "predicted_encode_seconds": 230.0,
+              "predicted_encode_size": 26362318,
+              "type": "sample-encode-done",
+              "vmaf": 92.7343978881836
+            },
+            {
+              "crf": 18.0,
+              "from_cache": false,
+              "predicted_encode_percent": 131.5543351173483,
+              "predicted_encode_seconds": 306.0,
+              "predicted_encode_size": 165725503,
+              "type": "sample-encode-done",
+              "vmaf": 97.2957534790039
+            },
+            {
+              "crf": 27.75,
+              "from_cache": false,
+              "predicted_encode_percent": 51.88344992289372,
+              "predicted_encode_seconds": 284.0,
+              "predicted_encode_size": 65360148,
+              "type": "sample-encode-done",
+              "vmaf": 95.65032958984375
+            },
+            {
+              "crf": 30.0,
+              "from_cache": false,
+              "predicted_encode_percent": 42.353412640484265,
+              "predicted_encode_seconds": 252.0,
+              "predicted_encode_size": 53354689,
+              "type": "sample-encode-done",
+              "vmaf": 95.1384048461914
+            },
+            {
+              "crf": 30.0,
+              "from_cache": false,
+              "predicted_encode_percent": 42.353412640484265,
+              "predicted_encode_seconds": 252.0,
+              "predicted_encode_size": 53354689,
+              "type": "crf-search-done",
+              "vmaf": 95.1384048461914
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "wall_ms": 62757.11,
+          "cpu_ms": 130209.393,
+          "host_cpu_some_ms": 37374.181,
+          "exit_code": 0,
+          "events": [
+            {
+              "crf": 37.5,
+              "from_cache": false,
+              "predicted_encode_percent": 20.926635624567407,
+              "predicted_encode_seconds": 295.0,
+              "predicted_encode_size": 26362318,
+              "type": "sample-encode-done",
+              "vmaf": 92.7343978881836
+            },
+            {
+              "crf": 18.0,
+              "from_cache": false,
+              "predicted_encode_percent": 131.5543351173483,
+              "predicted_encode_seconds": 266.0,
+              "predicted_encode_size": 165725503,
+              "type": "sample-encode-done",
+              "vmaf": 97.2957534790039
+            },
+            {
+              "crf": 27.75,
+              "from_cache": false,
+              "predicted_encode_percent": 51.88344992289372,
+              "predicted_encode_seconds": 212.0,
+              "predicted_encode_size": 65360148,
+              "type": "sample-encode-done",
+              "vmaf": 95.65032958984375
+            },
+            {
+              "crf": 30.0,
+              "from_cache": false,
+              "predicted_encode_percent": 42.353412640484265,
+              "predicted_encode_seconds": 210.0,
+              "predicted_encode_size": 53354689,
+              "type": "sample-encode-done",
+              "vmaf": 95.1384048461914
+            },
+            {
+              "crf": 30.0,
+              "from_cache": false,
+              "predicted_encode_percent": 42.353412640484265,
+              "predicted_encode_seconds": 210.0,
+              "predicted_encode_size": 53354689,
+              "type": "crf-search-done",
+              "vmaf": 95.1384048461914
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "wall_ms": 53152.926,
+          "cpu_ms": 126041.87,
+          "host_cpu_some_ms": 24133.138,
+          "exit_code": 0,
+          "events": [
+            {
+              "crf": 37.5,
+              "from_cache": false,
+              "predicted_encode_percent": 20.926635624567407,
+              "predicted_encode_seconds": 198.0,
+              "predicted_encode_size": 26362318,
+              "type": "sample-encode-done",
+              "vmaf": 92.7343978881836
+            },
+            {
+              "crf": 18.0,
+              "from_cache": false,
+              "predicted_encode_percent": 131.5543351173483,
+              "predicted_encode_seconds": 210.0,
+              "predicted_encode_size": 165725503,
+              "type": "sample-encode-done",
+              "vmaf": 97.2957534790039
+            },
+            {
+              "crf": 27.75,
+              "from_cache": false,
+              "predicted_encode_percent": 51.88344992289372,
+              "predicted_encode_seconds": 212.0,
+              "predicted_encode_size": 65360148,
+              "type": "sample-encode-done",
+              "vmaf": 95.65032958984375
+            },
+            {
+              "crf": 30.0,
+              "from_cache": false,
+              "predicted_encode_percent": 42.353412640484265,
+              "predicted_encode_seconds": 215.0,
+              "predicted_encode_size": 53354689,
+              "type": "sample-encode-done",
+              "vmaf": 95.1384048461914
+            },
+            {
+              "crf": 30.0,
+              "from_cache": false,
+              "predicted_encode_percent": 42.353412640484265,
+              "predicted_encode_seconds": 215.0,
+              "predicted_encode_size": 53354689,
+              "type": "crf-search-done",
+              "vmaf": 95.1384048461914
+            }
+          ]
+        }
+      ]
+    },
+    "fourpeople": {
+      "download_sha256": "1e4a5df7e67ae985370321cc2c91b8595f7e3433ad8ee1e84da7a26ff5254deb",
+      "source_sha256": "1e4a5df7e67ae985370321cc2c91b8595f7e3433ad8ee1e84da7a26ff5254deb",
+      "duration_seconds": 10.017,
+      "copy_check": [
+        {
+          "requested_s": 1,
+          "requested_frames": 120,
+          "ab_av1_decoded_frames": 120,
+          "ab_av1_frames_sha256": "c5a626f35d69291b693e52708632c9a60d5423c0ff09ebe21055863675fce967",
+          "reproduced_frames_sha256": "c5a626f35d69291b693e52708632c9a60d5423c0ff09ebe21055863675fce967",
+          "direct_frames_sha256": "7364bfabc1b71327b039767556d9631594c20b6a7b7410d6d987f36741b72fa7",
+          "direct_matches": false,
+          "frames": 120,
+          "si_mean": 101.597417,
+          "mafd_mean": 0.310613
+        },
+        {
+          "requested_s": 4,
+          "requested_frames": 120,
+          "ab_av1_decoded_frames": 120,
+          "ab_av1_frames_sha256": "c5a626f35d69291b693e52708632c9a60d5423c0ff09ebe21055863675fce967",
+          "reproduced_frames_sha256": "c5a626f35d69291b693e52708632c9a60d5423c0ff09ebe21055863675fce967",
+          "direct_frames_sha256": "f686b71064d03d550cbf38231ad9ab58c1e69c7ad5d89b7cf2e5b22e6182716b",
+          "direct_matches": false,
+          "frames": 120,
+          "si_mean": 101.597417,
+          "mafd_mean": 0.310613
+        },
+        {
+          "requested_s": 7,
+          "requested_frames": 120,
+          "ab_av1_decoded_frames": 120,
+          "ab_av1_frames_sha256": "c5a626f35d69291b693e52708632c9a60d5423c0ff09ebe21055863675fce967",
+          "reproduced_frames_sha256": "c5a626f35d69291b693e52708632c9a60d5423c0ff09ebe21055863675fce967",
+          "direct_frames_sha256": "200998b94d640ea3ee2ac53da939df7cecb54b52628b930a733a5811887177cf",
+          "direct_matches": false,
+          "frames": 120,
+          "si_mean": 101.597417,
+          "mafd_mean": 0.310613
+        }
+      ],
+      "collector_rounds_0_to_5": {
+        "direct_combined": {
+          "wall_ms": [
+            3912.023,
+            4448.594,
+            5040.185,
+            3522.408,
+            3591.085,
+            3542.085
+          ],
+          "cpu_ms": [
+            5479.192,
+            5710.806,
+            5440.584,
+            4926.338,
+            5099.959,
+            5067.506
+          ]
+        },
+        "copy_decode": {
+          "wall_ms": [
+            1008.932,
+            968.002,
+            1304.322,
+            910.37,
+            871.365,
+            873.669
+          ],
+          "cpu_ms": [
+            1251.683,
+            1241.721,
+            1250.217,
+            1132.445,
+            1150.395,
+            1114.504
+          ]
+        },
+        "copy_resize": {
+          "wall_ms": [
+            1004.013,
+            1083.556,
+            1340.099,
+            952.092,
+            905.988,
+            937.553
+          ],
+          "cpu_ms": [
+            1337.995,
+            1387.132,
+            1371.498,
+            1218.801,
+            1203.659,
+            1205.789
+          ]
+        },
+        "copy_combined": {
+          "wall_ms": [
+            2564.03,
+            2503.614,
+            3133.267,
+            2381.793,
+            2434.558,
+            2427.022
+          ],
+          "cpu_ms": [
+            3502.029,
+            3498.005,
+            3467.559,
+            3290.337,
+            3387.414,
+            3373.722
+          ]
+        }
+      },
+      "search_rounds_1_to_3": [
+        {
+          "round": 1,
+          "wall_ms": 105943.685,
+          "cpu_ms": 198358.742,
+          "host_cpu_some_ms": 74819.837,
+          "exit_code": 0,
+          "events": [
+            {
+              "crf": 37.5,
+              "from_cache": false,
+              "predicted_encode_percent": 13.643890780184577,
+              "predicted_encode_seconds": 21.0,
+              "predicted_encode_size": 1175624,
+              "type": "sample-encode-done",
+              "vmaf": 93.44515228271484
+            },
+            {
+              "crf": 18.0,
+              "from_cache": false,
+              "predicted_encode_percent": 50.615089526908285,
+              "predicted_encode_seconds": 20.0,
+              "predicted_encode_size": 4361244,
+              "type": "sample-encode-done",
+              "vmaf": 96.43941497802734
+            },
+            {
+              "crf": 27.25,
+              "from_cache": false,
+              "predicted_encode_percent": 26.17163257313289,
+              "predicted_encode_seconds": 22.0,
+              "predicted_encode_size": 2255076,
+              "type": "sample-encode-done",
+              "vmaf": 95.28311920166016
+            },
+            {
+              "crf": 28.75,
+              "from_cache": false,
+              "predicted_encode_percent": 23.909509033029053,
+              "predicted_encode_seconds": 19.0,
+              "predicted_encode_size": 2060160,
+              "type": "sample-encode-done",
+              "vmaf": 95.08011627197266
+            },
+            {
+              "crf": 28.75,
+              "from_cache": false,
+              "predicted_encode_percent": 23.909509033029053,
+              "predicted_encode_seconds": 19.0,
+              "predicted_encode_size": 2060160,
+              "type": "crf-search-done",
+              "vmaf": 95.08011627197266
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "wall_ms": 87679.863,
+          "cpu_ms": 198430.366,
+          "host_cpu_some_ms": 45808.606,
+          "exit_code": 0,
+          "events": [
+            {
+              "crf": 37.5,
+              "from_cache": false,
+              "predicted_encode_percent": 13.643890780184577,
+              "predicted_encode_seconds": 18.0,
+              "predicted_encode_size": 1175624,
+              "type": "sample-encode-done",
+              "vmaf": 93.44515228271484
+            },
+            {
+              "crf": 18.0,
+              "from_cache": false,
+              "predicted_encode_percent": 50.615089526908285,
+              "predicted_encode_seconds": 16.0,
+              "predicted_encode_size": 4361244,
+              "type": "sample-encode-done",
+              "vmaf": 96.43941497802734
+            },
+            {
+              "crf": 27.25,
+              "from_cache": false,
+              "predicted_encode_percent": 26.17163257313289,
+              "predicted_encode_seconds": 18.0,
+              "predicted_encode_size": 2255076,
+              "type": "sample-encode-done",
+              "vmaf": 95.28311920166016
+            },
+            {
+              "crf": 28.75,
+              "from_cache": false,
+              "predicted_encode_percent": 23.909509033029053,
+              "predicted_encode_seconds": 15.0,
+              "predicted_encode_size": 2060160,
+              "type": "sample-encode-done",
+              "vmaf": 95.08011627197266
+            },
+            {
+              "crf": 28.75,
+              "from_cache": false,
+              "predicted_encode_percent": 23.909509033029053,
+              "predicted_encode_seconds": 15.0,
+              "predicted_encode_size": 2060160,
+              "type": "crf-search-done",
+              "vmaf": 95.08011627197266
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "wall_ms": 93193.679,
+          "cpu_ms": 184031.088,
+          "host_cpu_some_ms": 63457.763,
+          "exit_code": 0,
+          "events": [
+            {
+              "crf": 37.5,
+              "from_cache": false,
+              "predicted_encode_percent": 13.643890780184577,
+              "predicted_encode_seconds": 17.0,
+              "predicted_encode_size": 1175624,
+              "type": "sample-encode-done",
+              "vmaf": 93.44515228271484
+            },
+            {
+              "crf": 18.0,
+              "from_cache": false,
+              "predicted_encode_percent": 50.615089526908285,
+              "predicted_encode_seconds": 20.0,
+              "predicted_encode_size": 4361244,
+              "type": "sample-encode-done",
+              "vmaf": 96.43941497802734
+            },
+            {
+              "crf": 27.25,
+              "from_cache": false,
+              "predicted_encode_percent": 26.17163257313289,
+              "predicted_encode_seconds": 18.0,
+              "predicted_encode_size": 2255076,
+              "type": "sample-encode-done",
+              "vmaf": 95.28311920166016
+            },
+            {
+              "crf": 28.75,
+              "from_cache": false,
+              "predicted_encode_percent": 23.909509033029053,
+              "predicted_encode_seconds": 14.0,
+              "predicted_encode_size": 2060160,
+              "type": "sample-encode-done",
+              "vmaf": 95.08011627197266
+            },
+            {
+              "crf": 28.75,
+              "from_cache": false,
+              "predicted_encode_percent": 23.909509033029053,
+              "predicted_encode_seconds": 14.0,
+              "predicted_encode_size": 2060160,
+              "type": "crf-search-done",
+              "vmaf": 95.08011627197266
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
