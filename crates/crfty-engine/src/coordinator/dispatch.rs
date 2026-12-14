@@ -9,8 +9,8 @@ use std::{
 };
 
 use crfty_core::{
-    ClaimedJob, Command, ExecutionSlotId, FailureFacts, FailureKind, Reply, ReservationDisposition,
-    ReservedJob, WorkerCommand,
+    ClaimedJob, Command, ExecutionSlotId, FailureFacts, FailureKind, Preparation,
+    ReservationDisposition, ReservedJob, SessionFinish, WorkerCommand,
 };
 
 use super::{
@@ -22,7 +22,7 @@ use super::{
 use crate::{
     ab_av1::AbAv1Runtime,
     clock::now_millis,
-    driver::CommandSender,
+    driver::{CommandError, CommandSender},
     job::CancellationSource,
     libraries::PinnedPath,
     media::{MediaError, MediaInspector},
@@ -103,9 +103,10 @@ pub(super) fn run(
                     dispatcher.wait()?;
                     continue;
                 }
-                match commands.submit(Command::Worker(WorkerCommand::Finished)) {
-                    Ok(Reply::ContinueSession) => continue,
-                    reply => return require_accepted("finish worker session", reply),
+                match commands.finish_session() {
+                    Ok(SessionFinish::Continue) => continue,
+                    Ok(SessionFinish::Ended) => return Ok(()),
+                    Err(error) => return Err(format!("finish worker session: {error}")),
                 }
             };
             let Some(mut assignment) = dispatcher.prepare(&reserved)? else {
@@ -181,18 +182,14 @@ impl<'a> Dispatcher<'a> {
         if self.cancellation.stopping() {
             return Ok(None);
         }
-        match self
-            .commands
-            .submit(Command::Worker(WorkerCommand::ReserveNext))
-        {
-            Ok(Reply::Reserved(job)) => Ok(job),
-            Ok(Reply::Rejected { reason }) => {
+        match self.commands.reserve_next() {
+            Ok(job) => Ok(job),
+            Err(CommandError::Rejected { reason }) => {
                 tracing::debug!(%reason, "Worker reservation refused");
                 Ok(None)
             }
-            Ok(Reply::DurabilityUnknown { reason }) => Err(reason),
-            Err(error) => Err(format!("worker reservation failed: {error}")),
-            Ok(_) => Err("reservation command returned an invalid reply".to_owned()),
+            Err(CommandError::DurabilityUnknown { reason }) => Err(reason),
+            Err(CommandError::Submit(error)) => Err(format!("worker reservation failed: {error}")),
         }
     }
 
@@ -214,7 +211,7 @@ impl<'a> Dispatcher<'a> {
                 require_accepted(
                     "release drained reservation",
                     self.commands
-                        .submit(Command::Worker(WorkerCommand::ReleaseReservation {
+                        .accept(Command::Worker(WorkerCommand::ReleaseReservation {
                             item_id,
                             claim_id,
                             run_id,
@@ -283,13 +280,13 @@ impl<'a> Dispatcher<'a> {
                 self.wait()?;
                 continue;
             };
-            if matches!(reply, Reply::RequiresLocal) {
+            if matches!(reply, Preparation::RequiresLocal) {
                 drop(runner);
                 drop(input);
                 self.wait()?;
                 continue;
             }
-            if matches!(reply, Reply::ContentBusy) {
+            if matches!(reply, Preparation::ContentBusy) {
                 drop(input);
                 if self.busy.is_empty() {
                     return Err("content conflict without an assigned run".into());
@@ -299,7 +296,7 @@ impl<'a> Dispatcher<'a> {
                 }
                 continue;
             }
-            let Reply::Claimed(Some(job)) = reply else {
+            let Preparation::Claimed(Some(job)) = reply else {
                 return Ok(None);
             };
             return Ok(Some(Assignment {
@@ -321,7 +318,7 @@ fn abandon(
 ) -> Result<(), String> {
     require_accepted(
         "abandon reservation",
-        commands.submit(Command::Worker(WorkerCommand::AbandonReservation {
+        commands.accept(Command::Worker(WorkerCommand::AbandonReservation {
             item_id: job.item_id,
             claim_id: job.claim_id,
             run_id: job.run_id,
@@ -338,11 +335,13 @@ impl CommandSender {
         &self,
         reserved: &ReservedJob,
         preparation: WorkerCommand,
-    ) -> Result<Reply, String> {
-        let reply = self.submit(Command::Worker(preparation));
-        match reply {
-            Ok(reply @ (Reply::ContentBusy | Reply::RequiresLocal)) => return Ok(reply),
-            Ok(Reply::SourceHeld { run_id }) => {
+    ) -> Result<Preparation, String> {
+        let claimed = match self.prepare(preparation) {
+            Ok(Preparation::Claimed(job)) => Ok(job),
+            Ok(reply @ (Preparation::ContentBusy | Preparation::RequiresLocal)) => {
+                return Ok(reply);
+            }
+            Ok(Preparation::SourceHeld { run_id }) => {
                 abandon(
                     self,
                     reserved,
@@ -354,11 +353,11 @@ impl CommandSender {
                         ),
                     )),
                 )?;
-                return Ok(Reply::Claimed(None));
+                return Ok(Preparation::Claimed(None));
             }
-            _ => {}
-        }
-        let job = prepared_job(reply, |reason| {
+            Err(error) => Err(error),
+        };
+        let job = prepared_job(claimed, |reason| {
             abandon(
                 self,
                 reserved,
@@ -368,7 +367,7 @@ impl CommandSender {
         if let Some(claim) = &job {
             require_accepted(
                 "mark worker item started",
-                self.submit(Command::Worker(WorkerCommand::Started {
+                self.accept(Command::Worker(WorkerCommand::Started {
                     item_id: claim.spec.item_id,
                     claim_id: claim.spec.claim_id,
                     run_id: claim.spec.run_id,
@@ -376,6 +375,6 @@ impl CommandSender {
                 })),
             )?;
         }
-        Ok(Reply::Claimed(job))
+        Ok(Preparation::Claimed(job))
     }
 }

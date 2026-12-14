@@ -8,11 +8,11 @@ use crate::test_support::{
 use crate::{
     AnalysisIntent, AppState, ClaimId, Command, DecodeMode, DurableDelta, Effect, ExecutionSlotId,
     FailureFacts, FailureKind, ItemOutcome, JobPhase, JobProgress, JournalSequence,
-    MediaObservation, Operation, OutputDelta, OutputState, OutputTarget, PathHash, ProbeFailure,
-    QueueAddRequest, QueueCommand, QueueItemId, Replacement, ReservedJob, RunId, SessionAggregates,
-    SessionCommand, SessionState, SuccessReply, SystemCommand, Telemetry, ToolCapability,
-    ToolRevisions, ToolVerification, UnixMillis, VideoCodec, WorkerCommand, apply_durable_batch,
-    encode_snapshot, replay,
+    MediaObservation, Operation, OutputDelta, OutputState, OutputTarget, PathHash, Preparation,
+    ProbeFailure, QueueAddRequest, QueueCommand, QueueItemId, Replacement, ReservedJob, RunId,
+    SessionAggregates, SessionCommand, SessionFinish, SessionState, SuccessReply, SystemCommand,
+    Telemetry, ToolCapability, ToolRevisions, ToolVerification, UnixMillis, VideoCodec,
+    WorkerCommand, apply_durable_batch, encode_snapshot, replay,
 };
 
 fn reserve(state: &mut AppState) -> Box<ReservedJob> {
@@ -67,7 +67,10 @@ fn refresh_cannot_reassign_a_busy_slot_or_an_active_video() {
     }
     for observation in [Some(same_file), Some(same_content), None] {
         let result = apply_ok(&mut state, prepare(&job, 1, observation));
-        assert_eq!(result.reply, SuccessReply::ContentBusy);
+        assert_eq!(
+            result.reply,
+            SuccessReply::Prepared(Preparation::ContentBusy)
+        );
         assert!(result.durable.is_empty());
         assert_eq!(state, before);
     }
@@ -132,14 +135,17 @@ fn waiting_reservation_applies_its_own_reuse_policy_after_settlement() {
         duplicate.path_hash = PathHash("copy".to_owned());
         duplicate.binding.identity = destructive_identity("copy", 10);
         let waiting = apply_ok(&mut state, prepare(&job, 1, Some(duplicate.clone())));
-        assert_eq!(waiting.reply, SuccessReply::ContentBusy);
+        assert_eq!(
+            waiting.reply,
+            SuccessReply::Prepared(Preparation::ContentBusy)
+        );
         apply_ok(
             &mut state,
             Command::Session(SessionCommand::CancelRun { run_id: RunId(2) }),
         );
         apply_ok(&mut state, stopped(QueueItemId(1), ClaimId(1), RunId(2)));
         let result = apply_ok(&mut state, prepare(&job, 1, Some(duplicate)));
-        let SuccessReply::Claimed(Some(claimed)) = result.reply else {
+        let SuccessReply::Prepared(Preparation::Claimed(Some(claimed))) = result.reply else {
             panic!("settled content must be eligible for preparation")
         };
         assert_eq!(claimed.spec.run_id, job.run_id);
@@ -231,7 +237,10 @@ fn finish_observes_the_pending_queue_and_tool_verification_atomically() {
     let added = apply_ok(&mut state, add_command("late.mkv"));
     assert_eq!(added.effects, [Effect::QueueChanged]);
     let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
-    assert_eq!(finished.reply, SuccessReply::ContinueSession);
+    assert_eq!(
+        finished.reply,
+        SuccessReply::Finished(SessionFinish::Continue)
+    );
     assert!(finished.ephemeral.is_empty());
     assert_eq!(state.session, SessionState::Running);
     apply_ok(
@@ -244,7 +253,7 @@ fn finish_observes_the_pending_queue_and_tool_verification_atomically() {
         }),
     );
     let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
-    assert_eq!(finished.reply, SuccessReply::Accepted);
+    assert_eq!(finished.reply, SuccessReply::Finished(SessionFinish::Ended));
     assert_eq!(state.session, SessionState::Idle);
     let added = apply_ok(&mut state, add_command("later.mkv"));
     assert!(added.effects.is_empty());
@@ -282,7 +291,10 @@ fn release_and_drain_keep_the_reserved_head_before_the_reordered_tail() {
         &mut state,
         prepare(&next, 1, Some(media_observation("other"))),
     );
-    assert_eq!(result.reply, SuccessReply::Claimed(None));
+    assert_eq!(
+        result.reply,
+        SuccessReply::Prepared(Preparation::Claimed(None))
+    );
     assert_queue_shape(&state, &[1, 2, 4, 3]);
     assert_eq!(
         state
@@ -438,7 +450,7 @@ fn remote_preparation_binds_the_worker_profile_and_holds_the_source_until_settle
     );
     assert_eq!(state.durable, before);
     let result = apply_ok(&mut state, prepare_remote(&job, remote));
-    let SuccessReply::Claimed(Some(claimed)) = result.reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(Some(claimed))) = result.reply else {
         panic!("no remote claim")
     };
     let profile = &claimed.spec.execution.profile;
@@ -491,10 +503,16 @@ fn local_only_heads_keep_their_reservation_until_local_admission() {
         observation.metadata.codec = codec;
         let local = prepare(&job, 0, Some(*observation.clone()));
         let result = apply_ok(&mut state, command);
-        assert_eq!(result.reply, SuccessReply::RequiresLocal);
+        assert_eq!(
+            result.reply,
+            SuccessReply::Prepared(Preparation::RequiresLocal)
+        );
         assert_eq!(state.durable, before);
         let result = apply_ok(&mut state, local);
-        assert!(matches!(result.reply, SuccessReply::Claimed(Some(_))));
+        assert!(matches!(
+            result.reply,
+            SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        ));
         assert!(state.durable.remote_holds.is_empty());
     }
 }
@@ -512,7 +530,10 @@ fn closing_and_draining_release_a_remote_reservation_before_local_fallback() {
             &mut state,
             prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE),
         );
-        assert_eq!(result.reply, SuccessReply::Claimed(None));
+        assert_eq!(
+            result.reply,
+            SuccessReply::Prepared(Preparation::Claimed(None))
+        );
         assert!(matches!(
             result.durable.as_slice(),
             [DurableDelta::ReservationReleased { .. }]
@@ -584,7 +605,7 @@ fn remote_ownership_survives_removal_readd_and_aliases_until_operator_confirmati
         let blocked = apply_ok(&mut state, prepare(&alias, 0, observed));
         assert_eq!(
             blocked.reply,
-            SuccessReply::SourceHeld { run_id: job.run_id }
+            SuccessReply::Prepared(Preparation::SourceHeld { run_id: job.run_id })
         );
         assert!(blocked.durable.is_empty());
         assert_eq!(state.durable, before);
@@ -609,7 +630,7 @@ fn publication_requires_a_settled_remote_process_and_preserves_the_original() {
         &mut state,
         prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE),
     );
-    let SuccessReply::Claimed(Some(claimed)) = result.reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(Some(claimed))) = result.reply else {
         panic!("no remote claim")
     };
     let mut result = verified_analysis();

@@ -12,12 +12,11 @@ use std::{
 
 use crfty_core::{
     AnalysisCommand, AnalysisDirectoryFailure, AnalysisDisplayText, AnalysisGenerationId,
-    AnalysisRowId, Command, DiscoveredEntry, DiscoveredKind, DiscoveryOrigin, Reply,
-    VideoExtension,
+    AnalysisRowId, Command, DiscoveredEntry, DiscoveredKind, DiscoveryOrigin, VideoExtension,
 };
 
 use crate::{
-    driver::CommandSender,
+    driver::{CommandError, CommandSender},
     scan::{DirectoryReadError, read_video_directory},
 };
 
@@ -60,16 +59,8 @@ pub(super) fn run_discovery_request(request: &DiscoveryRequest, commands: &Comma
     let generation = request.generation;
     let mut publish_error = None;
     let outcome = discover(request, batch_size, |command| {
-        match commands.submit(Command::Analysis(command)) {
-            Ok(Reply::Accepted) => true,
-            Ok(Reply::Rejected { reason } | Reply::DurabilityUnknown { reason }) => {
-                publish_error = Some(reason);
-                false
-            }
-            Ok(reply) => {
-                publish_error = Some(format!("unexpected Analysis discovery reply: {reply:?}"));
-                false
-            }
+        match commands.accept(Command::Analysis(command)) {
+            Ok(()) => true,
             Err(error) => {
                 publish_error = Some(error.to_string());
                 false
@@ -98,12 +89,8 @@ pub(super) fn run_discovery_request(request: &DiscoveryRequest, commands: &Comma
             },
         }
     };
-    match commands.submit(Command::Analysis(completion)) {
-        Ok(Reply::Accepted | Reply::Rejected { .. }) => {}
-        Ok(reply) => tracing::warn!(
-            generation = generation.0,
-            "unexpected Analysis completion reply: {reply:?}"
-        ),
+    match commands.accept(Command::Analysis(completion)) {
+        Ok(()) | Err(CommandError::Rejected { .. }) => {}
         Err(error) => tracing::warn!(
             generation = generation.0,
             "failed to submit Analysis completion: {error}"

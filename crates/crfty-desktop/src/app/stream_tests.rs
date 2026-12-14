@@ -6,7 +6,7 @@ use std::{
 
 use crfty_core::{
     AnalysisIntent, ExecutionSettings, JobPhase, JobProgress, Operation, QueueCommand, QueueItemId,
-    Reply, RunId, SettingsCommand, Telemetry,
+    RunId, SettingsCommand, Telemetry,
 };
 use crfty_engine::coordinator::{
     EngineConfig, EngineRuntime, PUBLIC_EVENT_CHANNEL_CAPACITY, ToolsConfig,
@@ -181,8 +181,8 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
         assert!(matches!(
             commands.submit_queue(QueueCommand::ReorderPending {
                 pending_order: Vec::new()
-            })?,
-            Reply::Rejected { .. }
+            }),
+            Err(crfty_engine::driver::CommandError::Rejected { .. })
         ));
     }
     let hidden = file(&media, "while-stalled.mkv")?;
@@ -204,12 +204,9 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
     let fresh_generation = commands.begin_analysis_discovery(vec![media.clone()])?;
     let mut settings = desktop.model.snapshot.settings.clone();
     settings.hardware_decode = !settings.hardware_decode;
-    assert_eq!(
-        commands.submit_settings(SettingsCommand::SetPreferences {
-            settings: settings.clone(),
-        })?,
-        Reply::Accepted,
-    );
+    commands.submit_settings(SettingsCommand::SetPreferences {
+        settings: settings.clone(),
+    })?;
     let (scoped_reply, scoped_ready) = mpsc::channel();
     desktop.actions.analysis_command(
         &context,
@@ -649,12 +646,9 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
             Ok(Completion::Done)
         },
     ));
-    assert_eq!(
-        commands.submit_queue(QueueCommand::RemoveMany {
-            item_ids: vec![QueueItemId(2)],
-        })?,
-        Reply::Accepted,
-    );
+    commands.submit_queue(QueueCommand::RemoveMany {
+        item_ids: vec![QueueItemId(2)],
+    })?;
     wait_until(|| {
         harness.step();
         order(harness.state()) == [QueueItemId(1), QueueItemId(3)]

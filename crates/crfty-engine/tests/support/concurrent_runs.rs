@@ -64,7 +64,7 @@ impl Trace<'_> {
             device: 1,
             inode: expected,
         };
-        let SuccessReply::Claimed(Some(claim)) =
+        let SuccessReply::Prepared(Preparation::Claimed(Some(claim))) =
             self.commit(Command::Worker(WorkerCommand::PrepareReserved {
                 slot,
                 item_id: job.item_id,

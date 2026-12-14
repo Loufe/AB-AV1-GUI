@@ -3,8 +3,8 @@ use crfty_core::{
     AnalysisIntent, ContentKey, DestructiveIdentity, EphemeralDelta, ExecutionSlotId, FileSystemId,
     FileTimeNs, ItemOutcome, JobPhase, JobProgress, JobSpec, LocatedTool, MediaContainer,
     MediaObservation, Operation, OutputTarget, OverwriteDecision, PathBinding, PathHash,
-    QueueAddRequest, QueueItemState, RunId, Telemetry, TimestampReliability, ToolSource,
-    UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
+    Preparation, QueueAddRequest, QueueItemState, RunId, SessionFinish, Telemetry,
+    TimestampReliability, ToolSource, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
 };
 use std::time::Duration;
 
@@ -63,47 +63,34 @@ fn start_session(commands: &CommandSender) -> TestResult<()> {
         output_target: OutputTarget::Replace,
         overwrite: OverwriteDecision::FollowSettings,
     });
-    assert!(matches!(
-        commands.submit(Command::Queue(QueueCommand::AddMany {
-            requests: requests.into(),
-        }))?,
-        Reply::QueueAdded(summary) if summary.added == 2
-    ));
+    assert_eq!(commands.add_to_queue(requests.into())?.added, 2);
     let tool = |path: &str| LocatedTool {
         source: ToolSource::SearchPath,
         path: path.into(),
     };
-    assert_eq!(
-        commands.submit(Command::System(SystemCommand::ToolsDiscovered {
-            availability: ToolAvailability::Located {
-                tools: LocatedTools {
-                    ab_av1: tool("fixture-ab-av1"),
-                    ffmpeg: tool("fixture-ffmpeg"),
-                    ffprobe: tool("fixture-ffprobe"),
-                },
-                verification: ToolVerification::Verified {
-                    revisions: ToolRevisions {
-                        ab_av1: "fixture".to_owned(),
-                        ffmpeg: "fixture".to_owned(),
-                        encoder: "fixture".to_owned(),
-                    },
-                    hardware_decoders: BTreeSet::new(),
-                },
+    commands.accept(Command::System(SystemCommand::ToolsDiscovered {
+        availability: ToolAvailability::Located {
+            tools: LocatedTools {
+                ab_av1: tool("fixture-ab-av1"),
+                ffmpeg: tool("fixture-ffmpeg"),
+                ffprobe: tool("fixture-ffprobe"),
             },
-        }))?,
-        Reply::Accepted
-    );
-    assert_eq!(
-        commands.submit(Command::Session(SessionCommand::Start))?,
-        Reply::Accepted
-    );
+            verification: ToolVerification::Verified {
+                revisions: ToolRevisions {
+                    ab_av1: "fixture".to_owned(),
+                    ffmpeg: "fixture".to_owned(),
+                    encoder: "fixture".to_owned(),
+                },
+                hardware_decoders: BTreeSet::new(),
+            },
+        },
+    }))?;
+    commands.accept(Command::Session(SessionCommand::Start))?;
     Ok(())
 }
 
 fn start_run(commands: &CommandSender, slot: ExecutionSlotId) -> TestResult<JobSpec> {
-    let Reply::Reserved(Some(job)) =
-        commands.submit(Command::Worker(WorkerCommand::ReserveNext))?
-    else {
+    let Some(job) = commands.reserve_next()? else {
         return Err("expected a reservation".into());
     };
     let id = job.item_id.0;
@@ -134,26 +121,22 @@ fn start_run(commands: &CommandSender, slot: ExecutionSlotId) -> TestResult<JobS
             subtitle_count: 0,
         },
     };
-    let Reply::Claimed(Some(claim)) =
-        commands.submit(Command::Worker(WorkerCommand::PrepareReserved {
-            slot,
-            item_id: job.item_id,
-            claim_id: job.claim_id,
-            run_id: job.run_id,
-            observation: Some(Box::new(observation)),
-        }))?
+    let Preparation::Claimed(Some(claim)) = commands.prepare(WorkerCommand::PrepareReserved {
+        slot,
+        item_id: job.item_id,
+        claim_id: job.claim_id,
+        run_id: job.run_id,
+        observation: Some(Box::new(observation)),
+    })?
     else {
         return Err("expected a prepared job".into());
     };
-    assert_eq!(
-        commands.submit(Command::Worker(WorkerCommand::Started {
-            item_id: job.item_id,
-            claim_id: job.claim_id,
-            run_id: job.run_id,
-            at: UnixMillis(1000),
-        }))?,
-        Reply::Accepted
-    );
+    commands.accept(Command::Worker(WorkerCommand::Started {
+        item_id: job.item_id,
+        claim_id: job.claim_id,
+        run_id: job.run_id,
+        at: UnixMillis(1000),
+    }))?;
     Ok(claim.spec)
 }
 
@@ -169,18 +152,15 @@ fn sample(run_id: RunId, sequence: u64) -> Telemetry {
 }
 
 fn finish(commands: &CommandSender, job: &JobSpec) -> TestResult<()> {
-    assert_eq!(
-        commands.submit(Command::Worker(WorkerCommand::Terminal {
-            item_id: job.item_id,
-            claim_id: job.claim_id,
-            run_id: job.run_id,
-            outcome: ItemOutcome::Incomplete,
-            at: UnixMillis(2000),
-            phase_spans: Vec::new(),
-            final_telemetry: None,
-        }))?,
-        Reply::Accepted
-    );
+    commands.accept(Command::Worker(WorkerCommand::Terminal {
+        item_id: job.item_id,
+        claim_id: job.claim_id,
+        run_id: job.run_id,
+        outcome: ItemOutcome::Incomplete,
+        at: UnixMillis(2000),
+        phase_spans: Vec::new(),
+        final_telemetry: None,
+    }))?;
     Ok(())
 }
 
@@ -247,10 +227,7 @@ fn reconnect_restores_each_active_run_after_overflow() -> TestResult<()> {
     }));
 
     finish(&commands, &a)?;
-    assert_eq!(
-        commands.submit(Command::Worker(WorkerCommand::Finished))?,
-        Reply::Accepted
-    );
+    assert_eq!(commands.finish_session()?, SessionFinish::Ended);
     owner.shutdown()?;
     Ok(())
 }

@@ -342,17 +342,36 @@ pub enum Effect {
     StopDriver,
 }
 
+/// What an applied command answers. Each command answers with exactly one
+/// variant, so a submitter that knows its command knows the payload; every
+/// command not named here answers `Accepted`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SuccessReply {
-    Statistics(Box<StatisticsPayload>),
-    QueueAdded(QueueAddSummary),
-    AnalysisQueued(crate::AnalysisQueueSummary),
     Accepted,
+    /// [`ProjectionCommand::RequestStatistics`].
+    Statistics(Box<StatisticsPayload>),
+    /// [`QueueCommand::AddMany`].
+    QueueAdded(QueueAddSummary),
+    /// [`AnalysisCommand::Enqueue`].
+    AnalysisQueued(crate::AnalysisQueueSummary),
+    /// [`AnalysisCommand::Begin`].
     AnalysisStarted {
         generation: crate::AnalysisGenerationId,
     },
+    /// [`AnalysisCommand::InspectFile`].
     BasicScan(BasicScanDisposition),
+    /// [`WorkerCommand::ReserveNext`].
     Reserved(Option<Box<ReservedJob>>),
+    /// [`WorkerCommand::PrepareReserved`] and [`WorkerCommand::PrepareRemote`].
+    Prepared(Preparation),
+    /// [`WorkerCommand::Finished`].
+    Finished(SessionFinish),
+}
+
+/// How the writer answered a worker's request to run a reserved item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Preparation {
+    /// `None` when the session stopped and the reservation was released.
     Claimed(Option<Box<ClaimedJob>>),
     /// Keep the reservation and inspect the input again after a run settles.
     ContentBusy,
@@ -360,53 +379,15 @@ pub enum SuccessReply {
     SourceHeld {
         run_id: RunId,
     },
+}
+
+/// How the writer answered a dispatcher with no further work in hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFinish {
+    /// The session is idle.
+    Ended,
     /// An enqueue won the race with the dispatcher's idle check.
-    ContinueSession,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Reply {
-    Statistics(Box<StatisticsPayload>),
-    QueueAdded(QueueAddSummary),
-    AnalysisQueued(crate::AnalysisQueueSummary),
-    Accepted,
-    AnalysisStarted {
-        generation: crate::AnalysisGenerationId,
-    },
-    BasicScan(BasicScanDisposition),
-    Reserved(Option<Box<ReservedJob>>),
-    Claimed(Option<Box<ClaimedJob>>),
-    ContentBusy,
-    RequiresLocal,
-    SourceHeld {
-        run_id: RunId,
-    },
-    ContinueSession,
-    Rejected {
-        reason: String,
-    },
-    DurabilityUnknown {
-        reason: String,
-    },
-}
-
-impl From<SuccessReply> for Reply {
-    fn from(reply: SuccessReply) -> Self {
-        match reply {
-            SuccessReply::Statistics(payload) => Self::Statistics(payload),
-            SuccessReply::QueueAdded(summary) => Self::QueueAdded(summary),
-            SuccessReply::AnalysisQueued(summary) => Self::AnalysisQueued(summary),
-            SuccessReply::Accepted => Self::Accepted,
-            SuccessReply::AnalysisStarted { generation } => Self::AnalysisStarted { generation },
-            SuccessReply::BasicScan(disposition) => Self::BasicScan(disposition),
-            SuccessReply::Reserved(job) => Self::Reserved(job),
-            SuccessReply::Claimed(job) => Self::Claimed(job),
-            SuccessReply::ContentBusy => Self::ContentBusy,
-            SuccessReply::RequiresLocal => Self::RequiresLocal,
-            SuccessReply::SourceHeld { run_id } => Self::SourceHeld { run_id },
-            SuccessReply::ContinueSession => Self::ContinueSession,
-        }
-    }
+    Continue,
 }
 
 /// A refused command carries no state changes or work to perform.
@@ -440,20 +421,12 @@ impl From<String> for Rejection {
     }
 }
 
-impl From<Rejection> for Reply {
-    fn from(rejection: Rejection) -> Self {
-        Self::Rejected {
-            reason: rejection.reason,
-        }
-    }
-}
-
 /// Only successfully applied commands can carry changes and effects.
 ///
 /// ```compile_fail,E0308
-/// use crfty_core::{Applied, Reply};
+/// use crfty_core::{Applied, Rejection};
 /// let applied = Applied {
-///     reply: Reply::Rejected { reason: "refused".into() },
+///     reply: Rejection::new("refused"),
 ///     ..Applied::accepted()
 /// };
 /// ```
@@ -856,7 +829,7 @@ fn observe_analysis_file(
             )
         },
     );
-    let mut applied = complete_scan(generation, row, scan);
+    let mut applied = scan_published(generation, row, scan);
     applied
         .durable
         .extend(media_observation_delta(state, observation));
@@ -932,7 +905,18 @@ fn complete_scan(
     row: &AnalysisRow,
     scan: AnalysisFileScan,
 ) -> Applied {
-    let mut applied = basic_scan_reply(BasicScanDisposition::Complete);
+    Applied {
+        reply: SuccessReply::BasicScan(BasicScanDisposition::Complete),
+        ..scan_published(generation, row, scan)
+    }
+}
+
+fn scan_published(
+    generation: crate::AnalysisGenerationId,
+    row: &AnalysisRow,
+    scan: AnalysisFileScan,
+) -> Applied {
+    let mut applied = Applied::accepted();
     applied
         .ephemeral
         .push(EphemeralDelta::Analysis(scan_row_delta(
@@ -1364,7 +1348,7 @@ fn prepare_reserved(
     }
     if state.session != SessionState::Running || state.closing {
         return Ok(Applied {
-            reply: SuccessReply::Claimed(None),
+            reply: SuccessReply::Prepared(Preparation::Claimed(None)),
             ..Applied::with_durable(DurableDelta::ReservationReleased {
                 item_id,
                 claim_id,
@@ -1414,15 +1398,21 @@ fn prepare_reserved(
             .get(&id)
             .is_some_and(|run| spec.slot != run.spec.slot && spec.source_conflicts_with(&run.spec))
     }) {
-        return Ok(Applied::replying(SuccessReply::ContentBusy));
+        return Ok(Applied::replying(SuccessReply::Prepared(
+            Preparation::ContentBusy,
+        )));
     }
     if let Some(run_id) = state.durable.held_source(&spec) {
         // An interrupted worker may still be running after a restart.
         // The dispatcher fails this reservation and continues with the next input.
-        return Ok(Applied::replying(SuccessReply::SourceHeld { run_id }));
+        return Ok(Applied::replying(SuccessReply::Prepared(
+            Preparation::SourceHeld { run_id },
+        )));
     }
     if slot.is_remote() && !spec.remote_eligible() {
-        return Ok(Applied::replying(SuccessReply::RequiresLocal));
+        return Ok(Applied::replying(SuccessReply::Prepared(
+            Preparation::RequiresLocal,
+        )));
     }
     let mut applied = Applied::accepted();
     applied
@@ -1431,7 +1421,8 @@ fn prepare_reserved(
     applied.durable.push(DurableDelta::ItemPrepared {
         spec: Box::new(spec.clone()),
     });
-    applied.reply = SuccessReply::Claimed(Some(Box::new(ClaimedJob { spec })));
+    applied.reply =
+        SuccessReply::Prepared(Preparation::Claimed(Some(Box::new(ClaimedJob { spec }))));
     Ok(applied)
 }
 
@@ -1616,15 +1607,19 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 return rejected("worker cannot finish while an item is active");
             }
             if state.session == SessionState::Idle {
-                return Ok(Applied::accepted());
+                return Ok(Applied::replying(SuccessReply::Finished(
+                    SessionFinish::Ended,
+                )));
             }
             if state.session == SessionState::Running
                 && state.tools.verified_facts().is_ok()
                 && matches!(state.durable.next_reservation(), Ok(Some(_)))
             {
-                return Ok(Applied::replying(SuccessReply::ContinueSession));
+                return Ok(Applied::replying(SuccessReply::Finished(
+                    SessionFinish::Continue,
+                )));
             }
-            let mut applied = Applied::accepted();
+            let mut applied = Applied::replying(SuccessReply::Finished(SessionFinish::Ended));
             applied
                 .ephemeral
                 .push(EphemeralDelta::SessionChanged(SessionState::Idle));

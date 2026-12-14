@@ -11,8 +11,8 @@ use std::{
 
 use crfty_core::{
     AnalysisIntent, AnalysisProfile, DurableDelta, EphemeralDelta, ExecutionSettings, ItemOutcome,
-    Operation, OutputTarget, OverwriteDecision, QueueAddRequest, QueueCommand, Reply,
-    SessionCommand, SessionState, ToolRevisions, ToolSource, VideoCodec,
+    Operation, OutputTarget, OverwriteDecision, QueueAddRequest, QueueCommand, SessionCommand,
+    SessionState, SuccessReply, ToolRevisions, ToolSource, VideoCodec,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
@@ -222,28 +222,22 @@ fn force_stop_reaches_a_hung_claim_time_probe() {
     assert_eq!(
         engine
             .commands
-            .submit_queue(add_one(&input))
+            .queue_add_requests(add_one(&input))
             .expect("queue add reply"),
-        Reply::QueueAdded(crfty_core::QueueAddSummary {
+        crfty_core::QueueAddSummary {
             added: 1,
             skipped: Vec::new()
-        })
+        }
     );
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::Start)
-            .expect("session start reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::Start)
+        .expect("session start reply");
     wait_for_file(&heartbeat);
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::ForceStop)
-            .expect("force stop reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::ForceStop)
+        .expect("force stop reply");
     wait_for_event(&engine, "stopped item", |event| {
         matches!(
             event,
@@ -277,33 +271,27 @@ fn force_stop_reaches_a_hung_output_verification_probe() {
     assert_eq!(
         engine
             .commands
-            .submit_queue(add_one(&input))
+            .queue_add_requests(add_one(&input))
             .expect("queue add reply"),
-        Reply::QueueAdded(crfty_core::QueueAddSummary {
+        crfty_core::QueueAddSummary {
             added: 1,
             skipped: Vec::new()
-        })
+        }
     );
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::Start)
-            .expect("session start reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::Start)
+        .expect("session start reply");
     let heartbeat = wait_for_heartbeat_in(&media_root);
     assert!(
         heartbeat.to_string_lossy().contains(".part."),
         "the hung probe must be the staging verification: {}",
         heartbeat.display()
     );
-    assert_eq!(
-        engine
-            .commands
-            .submit_session(SessionCommand::ForceStop)
-            .expect("force stop reply"),
-        Reply::Accepted
-    );
+    engine
+        .commands
+        .submit_session(SessionCommand::ForceStop)
+        .expect("force stop reply");
     wait_for_event(&engine, "stopped item", |event| {
         matches!(
             event,
@@ -338,21 +326,19 @@ fn force_stop_reaches_a_hung_output_verification_probe() {
     engine.shutdown().expect("engine shutdown");
 }
 
-fn add_one(input: &Path) -> QueueCommand {
-    QueueCommand::AddMany {
-        requests: vec![QueueAddRequest {
-            input: input.to_path_buf(),
-            path_hash: None,
-            identity: None,
-            timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Suffix {
-                suffix: "_remuxed".to_owned(),
-            },
-            overwrite: OverwriteDecision::FollowSettings,
-        }],
-    }
+fn add_one(input: &Path) -> Vec<QueueAddRequest> {
+    vec![QueueAddRequest {
+        input: input.to_path_buf(),
+        path_hash: None,
+        identity: None,
+        timestamp_reliability: crfty_core::TimestampReliability::Unknown,
+        operation: Operation::Convert,
+        intent: AnalysisIntent::ReuseIfFresh,
+        output_target: OutputTarget::Suffix {
+            suffix: "_remuxed".to_owned(),
+        },
+        overwrite: OverwriteDecision::FollowSettings,
+    }]
 }
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
@@ -512,40 +498,32 @@ fn finalization_cancellation_preserves_the_correct_files_across_restart() {
         let DriverEvent::Snapshot(mut snapshot) = engine.events.recv().expect("snapshot") else {
             panic!("snapshot");
         };
-        let mut request = add_one(&input);
-        if let QueueCommand::AddMany { requests } = &mut request {
-            for request in requests {
-                if replace {
-                    request.output_target = OutputTarget::Replace;
-                }
+        let mut requests = add_one(&input);
+        for request in &mut requests {
+            if replace {
+                request.output_target = OutputTarget::Replace;
             }
         }
         assert_eq!(
-            engine.commands.submit_queue(request).expect("add"),
-            Reply::QueueAdded(crfty_core::QueueAddSummary {
+            engine.commands.queue_add_requests(requests).expect("add"),
+            crfty_core::QueueAddSummary {
                 added: 1,
                 skipped: Vec::new()
-            })
+            }
         );
-        assert_eq!(
-            engine
-                .commands
-                .submit_session(SessionCommand::Start)
-                .expect("start"),
-            Reply::Accepted
-        );
+        engine
+            .commands
+            .submit_session(SessionCommand::Start)
+            .expect("start");
         let heartbeat = wait_for_heartbeat_in(&media);
         assert_eq!(
             heartbeat.to_string_lossy().contains(".part."),
             should_abandon
         );
-        assert_eq!(
-            engine
-                .commands
-                .submit_session(SessionCommand::ForceStop)
-                .expect("stop"),
-            Reply::Accepted
-        );
+        engine
+            .commands
+            .submit_session(SessionCommand::ForceStop)
+            .expect("stop");
         let mut terminal = None;
         let deadline = Instant::now() + EVENT_TIMEOUT;
         loop {
@@ -649,19 +627,19 @@ fn shutdown_releases_reservations_and_records_prepared_work_as_stopped() {
         let engine = EngineRuntime::start(configuration.clone()).expect("engine");
         let _snapshot = engine.events.recv().expect("snapshot");
         assert_eq!(
-            engine.commands.submit_queue(add_one(&input)).expect("add"),
-            Reply::QueueAdded(crfty_core::QueueAddSummary {
-                added: 1,
-                skipped: Vec::new()
-            })
-        );
-        assert_eq!(
             engine
                 .commands
-                .submit_session(SessionCommand::Start)
-                .expect("start"),
-            Reply::Accepted
+                .queue_add_requests(add_one(&input))
+                .expect("add"),
+            crfty_core::QueueAddSummary {
+                added: 1,
+                skipped: Vec::new()
+            }
         );
+        engine
+            .commands
+            .submit_session(SessionCommand::Start)
+            .expect("start");
         let heartbeat = if prepared {
             wait_for_heartbeat_in(&media_root)
         } else {
@@ -702,13 +680,10 @@ fn shutdown_releases_reservations_and_records_prepared_work_as_stopped() {
         } else {
             assert_eq!(item.state, crfty_core::QueueItemState::Queued);
             assert!(snapshot.durable.conversion_runs.is_empty());
-            assert_eq!(
-                recovered
-                    .commands
-                    .submit_session(SessionCommand::Start)
-                    .expect("restart session"),
-                Reply::Accepted
-            );
+            recovered
+                .commands
+                .submit_session(SessionCommand::Start)
+                .expect("restart session");
             wait_for_event(&recovered, "fresh reservation", |event| {
                 if let DriverEvent::Durable(DurableDelta::ItemReserved { job }) = event {
                     assert!(Some(job.run_id) > previous_run);
@@ -717,13 +692,10 @@ fn shutdown_releases_reservations_and_records_prepared_work_as_stopped() {
                     false
                 }
             });
-            assert_eq!(
-                recovered
-                    .commands
-                    .submit_session(SessionCommand::ForceStop)
-                    .expect("stop"),
-                Reply::Accepted
-            );
+            recovered
+                .commands
+                .submit_session(SessionCommand::ForceStop)
+                .expect("stop");
             wait_for_event(&recovered, "idle", |event| {
                 matches!(
                     event,

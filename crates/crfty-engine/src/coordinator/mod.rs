@@ -30,13 +30,13 @@ use std::{
 
 use crfty_core::{
     AnalysisGenerationId, AnalysisSelection, Command, ExecutionSettings, HardwareDecoder,
-    LocatedTools, ProjectionCommand, QueueCommand, Reply, SessionCommand, SettingsCommand,
-    SystemCommand, ToolAvailability, ToolRevisions, ToolVerification, ToolsCommand,
+    LocatedTools, QueueCommand, SessionCommand, SettingsCommand, SystemCommand, ToolAvailability,
+    ToolRevisions, ToolVerification, ToolsCommand,
 };
 
 use crate::{
     ab_av1::AbAv1Runtime,
-    driver::{CommandSender, DriverEvent, DriverHandle},
+    driver::{CommandError, CommandSender, DriverEvent, DriverHandle, Reply},
     history_store::{BrowsePage, HistoryReader, PageRequest, ScrubReport},
     tools::discovery::{self, DiscoveryEnvironment},
 };
@@ -213,18 +213,22 @@ impl EngineRuntime {
                 )));
             }
         };
-        let configured = driver
+        match driver
             .commands
-            .submit(Command::System(SystemCommand::ConfigureExecution {
+            .accept(Command::System(SystemCommand::ConfigureExecution {
                 base: config.execution.clone(),
-            }))
-            .map_err(|error| {
-                EngineStartError::Failed(format!("failed to configure execution: {error}"))
-            })?;
-        if !matches!(configured, Reply::Accepted) {
-            return Err(EngineStartError::Failed(format!(
-                "execution configuration was not accepted: {configured:?}"
-            )));
+            })) {
+            Ok(()) => {}
+            Err(CommandError::Submit(error)) => {
+                return Err(EngineStartError::Failed(format!(
+                    "failed to configure execution: {error}"
+                )));
+            }
+            Err(refused) => {
+                return Err(EngineStartError::Failed(format!(
+                    "execution configuration was not accepted: {refused:?}"
+                )));
+            }
         }
         let (availability, recovery_probe) = match &config.tools {
             ToolsConfig::Discover(environment) => {
@@ -246,18 +250,22 @@ impl EngineRuntime {
         // default is replaced by the real discovery result ahead of any
         // recovery events, and the ToolsChanged ephemeral is already queued
         // when the startup drain below forwards non-durable events.
-        let discovered = driver
+        match driver
             .commands
-            .submit(Command::System(SystemCommand::ToolsDiscovered {
+            .accept(Command::System(SystemCommand::ToolsDiscovered {
                 availability,
-            }))
-            .map_err(|error| {
-                EngineStartError::Failed(format!("failed to report tool availability: {error}"))
-            })?;
-        if !matches!(discovered, Reply::Accepted) {
-            return Err(EngineStartError::Failed(format!(
-                "tool availability report was not accepted: {discovered:?}"
-            )));
+            })) {
+            Ok(()) => {}
+            Err(CommandError::Submit(error)) => {
+                return Err(EngineStartError::Failed(format!(
+                    "failed to report tool availability: {error}"
+                )));
+            }
+            Err(refused) => {
+                return Err(EngineStartError::Failed(format!(
+                    "tool availability report was not accepted: {refused:?}"
+                )));
+            }
         }
         // The driver reports corruption before accepting startup commands.
         let startup_events: Vec<_> = driver_events.try_iter().collect();
@@ -448,15 +456,15 @@ impl RuntimeWorkers {
         let stop_driver_first = self.driver.as_ref().is_some_and(|driver| {
             match driver
                 .commands
-                .submit(Command::System(SystemCommand::BeginShutdown))
+                .accept(Command::System(SystemCommand::BeginShutdown))
             {
-                Ok(Reply::Accepted) => false,
-                Ok(reply) => {
-                    errors.push(format!("engine did not accept shutdown: {reply:?}"));
+                Ok(()) => false,
+                Err(CommandError::Submit(error)) => {
+                    tracing::warn!(%error, "driver disconnected before engine shutdown");
                     true
                 }
-                Err(error) => {
-                    tracing::warn!(%error, "driver disconnected before engine shutdown");
+                Err(refused) => {
+                    errors.push(format!("engine did not accept shutdown: {refused:?}"));
                     true
                 }
             }
@@ -568,8 +576,18 @@ impl UserCommandSender {
         self.analysis.begin_basic_scan(generation, selection)
     }
 
-    pub fn submit_queue(&self, command: QueueCommand) -> Result<Reply, crate::driver::SubmitError> {
-        self.inner.submit(Command::Queue(command))
+    /// Queue edits. Additions go through the `queue_add_*` methods, which
+    /// answer with their summary.
+    pub fn submit_queue(&self, command: QueueCommand) -> Reply<()> {
+        self.inner.accept(Command::Queue(command))
+    }
+
+    /// Adds requests whose enqueue facts the caller already gathered.
+    pub fn queue_add_requests(
+        &self,
+        requests: Vec<crfty_core::QueueAddRequest>,
+    ) -> Reply<crfty_core::QueueAddSummary> {
+        self.inner.add_to_queue(requests)
     }
 
     /// Expand native paths using committed scan settings outside the state
@@ -586,21 +604,14 @@ impl UserCommandSender {
             .committed_settings()
             .map_err(|error| error.to_string())?;
         let files = crate::scan::expand_inputs(&inputs, &settings.scan_extensions);
-        match self
-            .inner
+        self.inner
             .enqueue_paths(files, None, operation, intent)
-            .map_err(|error| error.to_string())?
-        {
-            Reply::QueueAdded(summary) => Ok(summary),
-            Reply::Rejected { reason } => Err(reason),
-            Reply::DurabilityUnknown { reason } => {
-                Err(format!("Commit could not be verified. {reason}"))
-            }
-            other => {
-                tracing::error!(?other, "unexpected queue-add reply");
-                Err("Queue addition returned an unexpected reply".to_owned())
-            }
-        }
+            .map_err(|error| match error {
+                CommandError::DurabilityUnknown { reason } => {
+                    format!("Commit could not be verified. {reason}")
+                }
+                CommandError::Rejected { .. } | CommandError::Submit(_) => error.to_string(),
+            })
     }
 
     pub fn read_settings(&self) -> Result<crfty_core::Settings, crate::driver::SubmitError> {
@@ -625,7 +636,7 @@ impl UserCommandSender {
         &self,
         request: crfty_core::AnalysisQueueRequest,
         destination: Option<&crate::libraries::LibraryEntry>,
-    ) -> std::io::Result<Reply> {
+    ) -> std::io::Result<Reply<crfty_core::AnalysisQueueSummary>> {
         use crate::libraries::LibraryRole;
         let libraries = &self.inner.libraries;
         if request.operation == crfty_core::Operation::Convert && destination.is_none() {
@@ -656,15 +667,7 @@ impl UserCommandSender {
         if let Some(entry) = destination {
             libraries.selected_directory(entry, LibraryRole::Output)?;
         }
-        Ok(self
-            .inner
-            .submit(Command::Analysis(crfty_core::AnalysisCommand::Enqueue {
-                request,
-                files,
-            }))
-            .unwrap_or_else(|error| Reply::DurabilityUnknown {
-                reason: error.to_string(),
-            }))
+        Ok(self.inner.enqueue_analysis_files(request, files))
     }
 
     #[cfg(target_os = "linux")]
@@ -687,7 +690,7 @@ impl UserCommandSender {
         &self,
         source: &crate::libraries::LibraryEntry,
         destination: &crate::libraries::LibraryEntry,
-    ) -> std::io::Result<(Reply, u32)> {
+    ) -> std::io::Result<(Reply<crfty_core::QueueAddSummary>, u32)> {
         let settings = self
             .inner
             .committed_settings()
@@ -707,56 +710,34 @@ impl UserCommandSender {
                 .map_err(std::io::Error::other)?;
             self.inner.libraries.check_output(&output, false)?;
         }
-        let reply = self
-            .inner
-            .enqueue_paths(
-                expansion.files,
-                Some(expansion.destination),
-                crfty_core::Operation::Convert,
-                crfty_core::AnalysisIntent::ReuseIfFresh,
-            )
-            .unwrap_or_else(|error| Reply::DurabilityUnknown {
-                reason: error.to_string(),
-            });
+        let reply = self.inner.enqueue_paths(
+            expansion.files,
+            Some(expansion.destination),
+            crfty_core::Operation::Convert,
+            crfty_core::AnalysisIntent::ReuseIfFresh,
+        );
         Ok((reply, expansion.skipped))
     }
 
-    pub fn submit_session(
-        &self,
-        command: SessionCommand,
-    ) -> Result<Reply, crate::driver::SubmitError> {
-        self.inner.submit(Command::Session(command))
+    pub fn submit_session(&self, command: SessionCommand) -> Reply<()> {
+        self.inner.accept(Command::Session(command))
     }
 
-    pub fn submit_settings(
-        &self,
-        command: SettingsCommand,
-    ) -> Result<Reply, crate::driver::SubmitError> {
-        self.inner.submit(Command::Settings(command))
+    pub fn submit_settings(&self, command: SettingsCommand) -> Reply<()> {
+        self.inner.accept(Command::Settings(command))
     }
 
-    pub fn submit_tools(&self, command: ToolsCommand) -> Result<Reply, crate::driver::SubmitError> {
-        self.inner.submit(Command::Tools(command))
+    pub fn submit_tools(&self, command: ToolsCommand) -> Reply<()> {
+        self.inner.accept(Command::Tools(command))
     }
 
     pub fn read_statistics(
         &self,
         utc_offset_minutes: i32,
     ) -> Result<Box<crfty_core::StatisticsPayload>, String> {
-        match self
-            .inner
-            .submit(Command::Projection(ProjectionCommand::RequestStatistics {
-                utc_offset_minutes,
-            }))
-            .map_err(|error| error.to_string())?
-        {
-            Reply::Statistics(payload) => Ok(payload),
-            Reply::Rejected { reason } | Reply::DurabilityUnknown { reason } => Err(reason),
-            other => {
-                tracing::error!(?other, "unexpected Statistics reply");
-                Err("Statistics request returned an unexpected reply".to_owned())
-            }
-        }
+        self.inner
+            .request_statistics(utc_offset_minutes)
+            .map_err(|error| error.to_string())
     }
 
     pub fn import_history(&self, path: &Path) -> Result<crfty_core::ImportReport, ImportFailure> {
@@ -853,18 +834,8 @@ pub(super) fn located_tools(availability: &ToolAvailability) -> Option<LocatedTo
     }
 }
 
-fn require_accepted(
-    context: &str,
-    reply: Result<Reply, crate::driver::SubmitError>,
-) -> Result<(), String> {
-    match reply {
-        Ok(Reply::Accepted) => Ok(()),
-        Ok(Reply::Rejected { reason } | Reply::DurabilityUnknown { reason }) => {
-            Err(format!("{context}: {reason}"))
-        }
-        Ok(other) => Err(format!("{context}: invalid driver reply {other:?}")),
-        Err(error) => Err(format!("{context}: {error}")),
-    }
+fn require_accepted(context: &str, reply: Reply<()>) -> Result<(), String> {
+    reply.map_err(|error| format!("{context}: {error}"))
 }
 
 #[cfg(test)]

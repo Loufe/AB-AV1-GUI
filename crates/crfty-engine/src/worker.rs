@@ -16,14 +16,14 @@ use std::{
 
 use crfty_core::{
     AnalysisAttempt, AnalysisProfile, AnalysisResult, CRF_FIXED_SCALE, ClaimId, Command, Crf,
-    DecodeMode, ExecutionSettings, ExecutionSlotId, HardwareDecoder, MediaObservation,
-    QualityTarget, QueueItemId, Reply, ReservedJob, RunId, SearchMeasurement, SourceAssessment,
+    DecodeMode, ExecutionSettings, ExecutionSlotId, HardwareDecoder, MediaObservation, Preparation,
+    QualityTarget, QueueItemId, ReservedJob, RunId, SearchMeasurement, SourceAssessment,
     ToolRevisions, WorkerCommand,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    driver::{CommandSender, SubmitError},
+    driver::{CommandError, CommandSender, Reply},
     job::{Cancellation, CancellationSource},
     output::VerifiedStage,
 };
@@ -688,18 +688,18 @@ impl RemoteSlot {
         job: &ReservedJob,
         observation: Box<MediaObservation>,
         cancellation: CancellationSource,
-    ) -> Result<Reply, String> {
+    ) -> Result<Preparation, String> {
         if self.binding.is_some() || cancellation.token().is_cancelled() {
-            return Ok(Reply::RequiresLocal);
+            return Ok(Preparation::RequiresLocal);
         }
         {
             let mut registry = self.pool.0.lock().map_err(|_| "worker registry failed")?;
             registry.expire();
             let Some(worker) = registry.sessions.get_mut(&self.session) else {
-                return Ok(Reply::RequiresLocal);
+                return Ok(Preparation::RequiresLocal);
             };
             if worker.shutdown.is_some() || !matches!(worker.reservation, Reservation::Reserved) {
-                return Ok(Reply::RequiresLocal);
+                return Ok(Preparation::RequiresLocal);
             }
             worker.reservation = Reservation::Preparing;
         }
@@ -716,7 +716,7 @@ impl RemoteSlot {
                 hardware_decoders: self.capabilities.hardware_decoders.clone(),
             },
         )?;
-        if let Reply::Claimed(Some(claim)) = &reply {
+        if let Preparation::Claimed(Some(claim)) = &reply {
             // While the writer decides admission, a stop must not cancel a job
             // that needs a local slot.
             let mut registry = self.pool.0.lock().map_err(|_| "worker registry failed")?;
@@ -898,16 +898,16 @@ impl RemoteSlot {
         &mut self,
         assessment: SourceAssessment,
         failed_attempts: Vec<AnalysisAttempt>,
-    ) -> Result<Reply, SubmitError> {
+    ) -> Reply<()> {
         let Some(binding) = &mut self.binding else {
-            return Ok(Reply::Rejected {
+            return Err(CommandError::Rejected {
                 reason: "no committed remote assignment".into(),
             });
         };
         let current = std::mem::replace(&mut binding.analysis, Analysis::Rejected);
         let Analysis::Pending(mut result) = current else {
             binding.analysis = current;
-            return Ok(Reply::Rejected {
+            return Err(CommandError::Rejected {
                 reason: "no settled search to record".into(),
             });
         };
@@ -915,36 +915,36 @@ impl RemoteSlot {
         let recorded = Analysis::recorded(&result);
         let reply = binding
             .writer
-            .submit(Command::Worker(WorkerCommand::RecordAnalysis {
+            .accept(Command::Worker(WorkerCommand::RecordAnalysis {
                 at: crate::clock::now_millis(),
                 item_id: binding.item_id,
                 claim_id: binding.step.claim,
                 run_id: binding.step.run,
                 result,
                 assessment,
-            }))?;
-        if reply == Reply::Accepted {
+            }));
+        if reply.is_ok() {
             binding.analysis = recorded;
         }
-        Ok(reply)
+        reply
     }
 
-    pub fn settle(mut self) -> Result<Reply, SubmitError> {
+    pub fn settle(mut self) -> Reply<()> {
         self.release_source()
     }
 
-    pub(crate) fn release_source(&mut self) -> Result<Reply, SubmitError> {
+    pub(crate) fn release_source(&mut self) -> Reply<()> {
         if self.awaiting.is_some() {
-            return Ok(Reply::Rejected {
+            return Err(CommandError::Rejected {
                 reason: "worker termination is unconfirmed".into(),
             });
         }
         let Some(Binding { step, writer, .. }) = self.binding.take() else {
-            return Ok(Reply::Rejected {
+            return Err(CommandError::Rejected {
                 reason: "no committed remote assignment".into(),
             });
         };
-        writer.submit(Command::Worker(WorkerCommand::RemoteSettled {
+        writer.accept(Command::Worker(WorkerCommand::RemoteSettled {
             run_id: step.run,
         }))
     }

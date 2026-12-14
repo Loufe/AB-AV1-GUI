@@ -8,9 +8,9 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use crfty_core::Reply;
 use crfty_engine::{
     coordinator::UserCommandSender,
+    driver::CommandError,
     libraries::{LibraryEntry, LibraryRole},
 };
 
@@ -199,11 +199,11 @@ fn add_selection(
     destination: &LibraryEntry,
 ) -> AddOutcome {
     match commands.queue_add_selection(source, destination) {
-        Ok((Reply::QueueAdded(summary), unavailable)) => {
+        Ok((Ok(summary), unavailable)) => {
             AddOutcome::Added(queue_add_summary(&summary, unavailable))
         }
-        Ok((Reply::Rejected { .. }, _)) => AddOutcome::Rejected,
-        Ok(_) => {
+        Ok((Err(CommandError::Rejected { .. }), _)) => AddOutcome::Rejected,
+        Ok((Err(CommandError::DurabilityUnknown { .. } | CommandError::Submit(_)), _)) => {
             tracing::warn!("Could not confirm server file submission");
             AddOutcome::Unknown
         }

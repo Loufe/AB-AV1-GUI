@@ -4,8 +4,8 @@ use crate::test_support::{
 };
 use crate::{
     AppState, ClaimId, Command, DurableDelta, FailureFacts, FailureKind, ItemOutcome,
-    JournalEnvelope, JournalSequence, QueueItemId, RunId, SuccessReply, UnixMillis, WorkerCommand,
-    encode_record, replay,
+    JournalEnvelope, JournalSequence, Preparation, QueueItemId, RunId, SuccessReply, UnixMillis,
+    WorkerCommand, encode_record, replay,
 };
 
 #[test]
@@ -35,7 +35,10 @@ fn reorder_fixture() -> AppState {
     let start = start_session(&mut state);
     assert_eq!(start.reply, SuccessReply::Accepted);
     let first = reserve_and_prepare(&mut state);
-    assert!(matches!(first.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        first.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     let finished = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::Terminal {
@@ -50,7 +53,10 @@ fn reorder_fixture() -> AppState {
     );
     assert_eq!(finished.reply, SuccessReply::Accepted);
     let second = reserve_and_prepare(&mut state);
-    assert!(matches!(second.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        second.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     assert_queue_shape(&state, &[1, 2, 3, 4, 5]);
     state
 }
@@ -133,7 +139,10 @@ fn claim_during_reorder_rejects_the_stale_order_and_allows_a_fresh_move() {
     start_session(&mut state);
     let drag = reorder_pending_command(&[3, 1, 2]);
     let claim = reserve_and_prepare(&mut state);
-    assert!(matches!(claim.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        claim.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     let claimed = state.durable.queue.clone();
     apply_rejected(&mut state, drag);
     assert_eq!(state.durable.queue, claimed);
@@ -153,7 +162,10 @@ fn reorder_of_the_only_pending_item_above_active_is_a_no_op() {
     let start = start_session(&mut state);
     assert_eq!(start.reply, SuccessReply::Accepted);
     let first = reserve_and_prepare(&mut state);
-    assert!(matches!(first.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        first.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     let finished = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::Terminal {
@@ -168,7 +180,10 @@ fn reorder_of_the_only_pending_item_above_active_is_a_no_op() {
     );
     assert_eq!(finished.reply, SuccessReply::Accepted);
     let second = reserve_and_prepare(&mut state);
-    assert!(matches!(second.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        second.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
 
     let applied = apply_ok(&mut state, reorder_pending_command(&[3]));
     assert_eq!(applied.reply, SuccessReply::Accepted);

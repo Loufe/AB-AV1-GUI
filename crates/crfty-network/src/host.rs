@@ -17,9 +17,12 @@ use std::{
 
 use crfty_core::{
     AnalysisSnapshot, DurableState, EphemeralDelta, QueueCommand, QueueItemId, QueueItemState,
-    Reply, RunId, SessionCommand, SessionState, Telemetry, ToolAvailability, fold,
+    RunId, SessionCommand, SessionState, Telemetry, ToolAvailability, fold,
 };
-use crfty_engine::{coordinator::EngineConnection, driver::DriverEvent};
+use crfty_engine::{
+    coordinator::EngineConnection,
+    driver::{CommandError, DriverEvent, Reply},
+};
 
 use crate::{
     projection::queue_view,
@@ -256,7 +259,7 @@ fn serve(
                     }),
                     Control::Edit(edit) => model.mutate(&mut connection, |model, commands| {
                         let Some(command) = model.queue_edit(edit) else {
-                            return Ok(Reply::Rejected {
+                            return Err(CommandError::Rejected {
                                 reason: "Invalid queue edit".to_owned(),
                             });
                         };
@@ -442,10 +445,7 @@ impl ReadModel {
     fn mutate(
         &mut self,
         connection: &mut EngineConnection,
-        submit: impl FnOnce(
-            &Self,
-            &crfty_engine::coordinator::UserCommandSender,
-        ) -> Result<Reply, crfty_engine::driver::SubmitError>,
+        submit: impl FnOnce(&Self, &crfty_engine::coordinator::UserCommandSender) -> Reply<()>,
     ) -> Response {
         if self.health != Health::Ready {
             return Response::Rejected;
@@ -484,11 +484,11 @@ impl ReadModel {
     }
 }
 
-fn command_result(reply: Result<Reply, crfty_engine::driver::SubmitError>) -> Response {
+fn command_result(reply: Reply<()>) -> Response {
     match reply {
-        Ok(Reply::Accepted) => Response::Accepted,
-        Ok(Reply::Rejected { .. }) => Response::Rejected,
-        _ => {
+        Ok(()) => Response::Accepted,
+        Err(CommandError::Rejected { .. }) => Response::Rejected,
+        Err(CommandError::DurabilityUnknown { .. } | CommandError::Submit(_)) => {
             tracing::warn!("Could not confirm server command outcome");
             Response::Unknown
         }

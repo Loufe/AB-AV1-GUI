@@ -12,10 +12,13 @@ use std::{
 
 use crfty_core::{
     AnalysisCommand, AnalysisGenerationId, AnalysisRowId, AnalysisSelection, Command,
-    DiscoveredKind, LocatedTools, Reply,
+    DiscoveredKind, LocatedTools,
 };
 
-use crate::{driver::CommandSender, job::CancellationSource};
+use crate::{
+    driver::{CommandError, CommandSender},
+    job::CancellationSource,
+};
 
 use super::basic_scan::{BasicScanRequest, run_basic_scan_request};
 use super::discovery::{DiscoveryRequest, deduplicate_roots, display_text, run_discovery_request};
@@ -160,22 +163,9 @@ impl AnalysisRuntime {
             })?;
             Arc::clone(registry)
         };
-        match self.commands.enqueue_analysis(request, registry)? {
-            Reply::AnalysisQueued(summary) => Ok(summary),
-            Reply::Rejected { reason } => Err(AnalysisError::Rejected(reason)),
-            Reply::DurabilityUnknown { reason } => Err(AnalysisError::DurabilityUnknown(reason)),
-            Reply::Accepted
-            | Reply::QueueAdded(_)
-            | Reply::AnalysisStarted { .. }
-            | Reply::BasicScan(_)
-            | Reply::Reserved(_)
-            | Reply::Claimed(_)
-            | Reply::RequiresLocal
-            | Reply::SourceHeld { .. }
-            | Reply::ContentBusy
-            | Reply::ContinueSession
-            | Reply::Statistics(_) => Err(AnalysisError::UnexpectedReply),
-        }
+        self.commands
+            .enqueue_analysis(request, registry)
+            .map_err(AnalysisError::from)
     }
 
     pub(crate) fn start(
@@ -220,29 +210,10 @@ impl AnalysisRuntime {
             .iter()
             .map(|root| display_text(root.as_os_str()))
             .collect();
-        let generation = match self
+        let generation = self
             .commands
-            .submit(Command::Analysis(AnalysisCommand::Begin {
-                roots: display_roots,
-            }))? {
-            Reply::AnalysisStarted { generation } => generation,
-            Reply::Rejected { reason } | Reply::DurabilityUnknown { reason } => {
-                return Err(AnalysisError::Rejected(reason));
-            }
-            Reply::Accepted
-            | Reply::QueueAdded(_)
-            | Reply::AnalysisQueued(_)
-            | Reply::BasicScan(_)
-            | Reply::Reserved(_)
-            | Reply::Claimed(_)
-            | Reply::RequiresLocal
-            | Reply::SourceHeld { .. }
-            | Reply::ContentBusy
-            | Reply::ContinueSession
-            | Reply::Statistics(_) => {
-                return Err(AnalysisError::UnexpectedReply);
-            }
-        };
+            .begin_analysis(display_roots)
+            .map_err(refused)?;
 
         let registry = Arc::new(Mutex::new(AnalysisGenerationRegistry::new(generation)));
         let request = DiscoveryRequest {
@@ -311,17 +282,11 @@ impl AnalysisRuntime {
                 Some(BTreeSet::from_iter(row_ids))
             }
         };
-        match self
-            .commands
-            .submit(Command::Analysis(AnalysisCommand::BeginBasicScan {
+        self.commands
+            .accept(Command::Analysis(AnalysisCommand::BeginBasicScan {
                 generation,
-            }))? {
-            Reply::Accepted => {}
-            Reply::Rejected { reason } | Reply::DurabilityUnknown { reason } => {
-                return Err(AnalysisError::Rejected(reason));
-            }
-            _ => return Err(AnalysisError::UnexpectedReply),
-        }
+            }))
+            .map_err(refused)?;
         let request = BasicScanRequest {
             selected,
             generation,
@@ -370,29 +335,11 @@ impl AnalysisRuntime {
                 active.cancel();
             }
         }
-        match self
-            .commands
-            .submit(Command::Analysis(AnalysisCommand::Cancel { generation }))?
-        {
-            Reply::Accepted => {
-                lock(&self.control.state).cancelled_generation = Some(generation);
-                Ok(())
-            }
-            Reply::Rejected { reason } | Reply::DurabilityUnknown { reason } => {
-                Err(AnalysisError::Rejected(reason))
-            }
-            Reply::AnalysisStarted { .. }
-            | Reply::QueueAdded(_)
-            | Reply::AnalysisQueued(_)
-            | Reply::BasicScan(_)
-            | Reply::Reserved(_)
-            | Reply::Claimed(_)
-            | Reply::RequiresLocal
-            | Reply::SourceHeld { .. }
-            | Reply::ContentBusy
-            | Reply::ContinueSession
-            | Reply::Statistics(_) => Err(AnalysisError::UnexpectedReply),
-        }
+        self.commands
+            .accept(Command::Analysis(AnalysisCommand::Cancel { generation }))
+            .map_err(refused)?;
+        lock(&self.control.state).cancelled_generation = Some(generation);
+        Ok(())
     }
 
     pub(crate) fn shutdown(&self) -> thread::Result<()> {
@@ -410,6 +357,17 @@ impl AnalysisRuntime {
         }
         let worker = lock(&self.worker).take();
         worker.map_or(Ok(()), thread::JoinHandle::join)
+    }
+}
+
+/// Generation control commands write nothing durable, so a batch whose
+/// commit failed leaves none of their own effects uncertain.
+fn refused(error: CommandError) -> AnalysisError {
+    match error {
+        CommandError::Rejected { reason } | CommandError::DurabilityUnknown { reason } => {
+            AnalysisError::Rejected(reason)
+        }
+        CommandError::Submit(error) => AnalysisError::Submit(error),
     }
 }
 

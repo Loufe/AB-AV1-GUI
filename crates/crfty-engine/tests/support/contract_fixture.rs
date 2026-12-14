@@ -18,8 +18,8 @@ use std::{
 use crfty_core::{
     AnalysisIntent, AnalysisProfile, DEFAULT_VMAF_TARGET, DecodeMode, DecodePreference,
     EncodeCompletion, ExecutionSettings, HardwareDecoder, ItemOutcome, MIN_VMAF_FALLBACK_TARGET,
-    Operation, OutputTarget, OverwriteDecision, QualityMetric, QueueAddRequest, QueueCommand,
-    QueueItemId, SessionCommand, VMAF_FALLBACK_STEP,
+    Operation, OutputTarget, OverwriteDecision, QualityMetric, QueueAddRequest, QueueItemId,
+    SessionCommand, VMAF_FALLBACK_STEP,
 };
 
 const CONTRACT_PRESET: u8 = 12;
@@ -51,19 +51,17 @@ fn add_one(
     operation: Operation,
     intent: AnalysisIntent,
     output_target: OutputTarget,
-) -> QueueCommand {
-    QueueCommand::AddMany {
-        requests: vec![QueueAddRequest {
-            input: input.to_path_buf(),
-            path_hash: None,
-            identity: None,
-            timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-            operation,
-            intent,
-            output_target,
-            overwrite: OverwriteDecision::FollowSettings,
-        }],
-    }
+) -> Vec<QueueAddRequest> {
+    vec![QueueAddRequest {
+        input: input.to_path_buf(),
+        path_hash: None,
+        identity: None,
+        timestamp_reliability: crfty_core::TimestampReliability::Unknown,
+        operation,
+        intent,
+        output_target,
+        overwrite: OverwriteDecision::FollowSettings,
+    }]
 }
 
 fn fixed_tools(tools: MediaTools, hardware_decoders: &[HardwareDecoder]) -> ToolsConfig {
@@ -449,41 +447,41 @@ fn run_coordinator_contract(
     // recorded analysis is still reused across the two paths.
     let analyze_input = output_dir.join("input-analyzed.mkv");
     fs::copy(&input, &analyze_input)?;
-    accepted_reply(engine.commands.submit_queue(add_one(
+    engine.commands.queue_add_requests(add_one(
         &analyze_input,
         Operation::Analyze,
         AnalysisIntent::ReuseIfFresh,
         OutputTarget::Replace,
-    ))?)?;
+    ))?;
     let incompatible_input = output_dir.join("incompatible-av1.mp4");
     write_distinct_media(&incompatible_input, 2)?;
-    accepted_reply(engine.commands.submit_queue(add_one(
+    engine.commands.queue_add_requests(add_one(
         &incompatible_input,
         Operation::Convert,
         AnalysisIntent::ReuseIfFresh,
         OutputTarget::Suffix {
             suffix: "_must-fail".to_owned(),
         },
-    ))?)?;
-    accepted_reply(engine.commands.submit_queue(add_one(
+    ))?;
+    engine.commands.queue_add_requests(add_one(
         &input,
         Operation::Convert,
         AnalysisIntent::ReuseIfFresh,
         OutputTarget::Suffix {
             suffix: "_coordinated".to_owned(),
         },
-    ))?)?;
+    ))?;
     let remux_input = output_dir.join("already-av1.mp4");
     write_distinct_media(&remux_input, 3)?;
-    accepted_reply(engine.commands.submit_queue(add_one(
+    engine.commands.queue_add_requests(add_one(
         &remux_input,
         Operation::Convert,
         AnalysisIntent::ReuseIfFresh,
         OutputTarget::Suffix {
             suffix: "_remuxed".to_owned(),
         },
-    ))?)?;
-    accepted_reply(engine.commands.submit_session(SessionCommand::Start)?)?;
+    ))?;
+    engine.commands.submit_session(SessionCommand::Start)?;
 
     let mut finished = 0_u8;
     let mut searches = 0_u8;
@@ -588,17 +586,17 @@ fn run_coordinator_contract(
     wait_for_idle(&engine.events)?;
     // Re-converting content that already carries a Converted verdict needs
     // the Refresh escape hatch — ReuseIfFresh would skip it as a duplicate.
-    accepted_reply(engine.commands.submit_queue(add_one(
+    engine.commands.queue_add_requests(add_one(
         &input,
         Operation::Convert,
         AnalysisIntent::Refresh,
         OutputTarget::Suffix {
             suffix: "_cancelled".to_owned(),
         },
-    ))?)?;
-    accepted_reply(engine.commands.submit_session(SessionCommand::Start)?)?;
+    ))?;
+    engine.commands.submit_session(SessionCommand::Start)?;
     wait_for_encoding(&engine)?;
-    accepted_reply(engine.commands.submit_session(SessionCommand::ForceStop)?)?;
+    engine.commands.submit_session(SessionCommand::ForceStop)?;
     wait_for_stopped(&engine)?;
     if input.with_file_name("input_cancelled.mkv").exists() {
         return Err("force-stopped coordinator promoted an output".into());
@@ -624,15 +622,15 @@ fn detach_during_encode(engine: EngineRuntime, directory: &Path) -> Result<(), B
     let (owner, connection) = engine.into_parts();
     let host = connection.commands.clone();
     let converted = host.read_statistics(0)?.converted_files;
-    accepted_reply(host.submit_queue(add_one(
+    host.queue_add_requests(add_one(
         &input,
         Operation::Convert,
         AnalysisIntent::ReuseIfFresh,
         OutputTarget::Suffix {
             suffix: "_published".to_owned(),
         },
-    ))?)?;
-    accepted_reply(host.submit_session(SessionCommand::Start)?)?;
+    ))?;
+    host.submit_session(SessionCommand::Start)?;
 
     // The supervised encoder cannot finish until the only subscriber has gone.
     wait_for_file(&input.with_extension("opened"))?;
@@ -718,34 +716,34 @@ fn run_ladder_contract(
     fs::copy(&input, &analyze_input)?;
     // 1: the hardware search fails; the ladder records a software analysis
     //    and the encode runs software from the start.
-    accepted_reply(engine.commands.submit_queue(add_one(
+    engine.commands.queue_add_requests(add_one(
         &search_input,
         Operation::Convert,
         AnalysisIntent::ReuseIfFresh,
         OutputTarget::Suffix {
             suffix: "_sw".to_owned(),
         },
-    ))?)?;
+    ))?;
     // 2: the hardware search succeeds (same content, sample encodes pass) and
     //    records a hardware-profile analysis. Same content as item 3 but a
     //    distinct path — one item per path.
-    accepted_reply(engine.commands.submit_queue(add_one(
+    engine.commands.queue_add_requests(add_one(
         &analyze_input,
         Operation::Analyze,
         AnalysisIntent::ReuseIfFresh,
         OutputTarget::Replace,
-    ))?)?;
+    ))?;
     // 3: reuses that hardware analysis; the full staging encode fails under
     //    hardware and retries in place with software.
-    accepted_reply(engine.commands.submit_queue(add_one(
+    engine.commands.queue_add_requests(add_one(
         &encode_input,
         Operation::Convert,
         AnalysisIntent::ReuseIfFresh,
         OutputTarget::Suffix {
             suffix: "_hw".to_owned(),
         },
-    ))?)?;
-    accepted_reply(engine.commands.submit_session(SessionCommand::Start)?)?;
+    ))?;
+    engine.commands.submit_session(SessionCommand::Start)?;
 
     let hardware = DecodeMode::Hardware(HardwareDecoder::H264Cuvid);
     let mut finished = 0_u8;
@@ -892,17 +890,6 @@ fn wait_for_stopped(engine: &EngineRuntime) -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn accepted_reply(reply: crfty_core::Reply) -> Result<(), Box<dyn Error>> {
-    if matches!(
-        reply,
-        crfty_core::Reply::Accepted | crfty_core::Reply::QueueAdded(_)
-    ) {
-        Ok(())
-    } else {
-        Err(format!("command was rejected: {reply:?}").into())
-    }
-}
-
 fn wait_for_source_read(input: &Path) -> Result<(), Box<dyn Error>> {
     let mut source = fs::File::open(input)?;
     fs::write(input.with_extension("opened"), b"opened")?;
@@ -964,10 +951,8 @@ fn protect_input(config: EngineConfig) -> Result<(), Box<dyn Error>> {
         output_target: OutputTarget::Replace,
         overwrite: OverwriteDecision::Allow,
     });
-    accepted_reply(engine.commands.submit_queue(QueueCommand::AddMany {
-        requests: requests.into(),
-    })?)?;
-    accepted_reply(engine.commands.submit_session(SessionCommand::Start)?)?;
+    engine.commands.queue_add_requests(requests.into())?;
+    engine.commands.submit_session(SessionCommand::Start)?;
     let mut outcomes = Vec::new();
     loop {
         match engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)? {
@@ -1036,13 +1021,13 @@ fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Er
             }
         };
         write_distinct_media(&input, seed)?;
-        accepted_reply(engine.commands.submit_queue(add_one(
+        engine.commands.queue_add_requests(add_one(
             &input,
             Operation::Convert,
             AnalysisIntent::Refresh,
             output_target,
-        ))?)?;
-        accepted_reply(engine.commands.submit_session(SessionCommand::Start)?)?;
+        ))?;
+        engine.commands.submit_session(SessionCommand::Start)?;
         if search_case {
             let (started_at, _) = wait_for_search_progress(&engine, DEFAULT_VMAF_TARGET, false)?;
             if !engine.reconnect_events()? {
@@ -2049,13 +2034,13 @@ fn run_cleanup_ladder_contract(
     let _snapshot = engine.events.recv()?;
     let input = output_dir.join("cleanup-ladder.mkv");
     write_distinct_media(&input, 7)?;
-    accepted_reply(engine.commands.submit_queue(add_one(
+    engine.commands.queue_add_requests(add_one(
         &input,
         Operation::Analyze,
         AnalysisIntent::ReuseIfFresh,
         OutputTarget::Replace,
-    ))?)?;
-    accepted_reply(engine.commands.submit_session(SessionCommand::Start)?)?;
+    ))?;
+    engine.commands.submit_session(SessionCommand::Start)?;
     let outcome = loop {
         match engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)? {
             crfty_engine::driver::DriverEvent::Durable(

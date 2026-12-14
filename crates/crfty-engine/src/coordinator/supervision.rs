@@ -8,11 +8,11 @@ use std::{
     thread,
 };
 
-use crfty_core::{Command, LocatedTools, Reply, RunId, SystemCommand, WorkerCommand};
+use crfty_core::{Command, LocatedTools, RunId, SystemCommand, WorkerCommand};
 
 use crate::{
     ab_av1::AbAv1Runtime,
-    driver::{CommandSender, SupervisorEffect},
+    driver::{CommandError, CommandSender, SupervisorEffect},
     job::{Cancellation, CancellationSource},
     tools::discovery,
 };
@@ -335,12 +335,16 @@ pub(super) fn supervise(
                     };
                     *slot = located_tools(&availability);
                 }
-                match commands.submit(Command::System(SystemCommand::ToolsDiscovered {
+                match commands.accept(Command::System(SystemCommand::ToolsDiscovered {
                     availability,
                 })) {
-                    Ok(Reply::Accepted) => recovery.settle(&commands),
-                    Ok(reply) => tracing::error!("tool rediscovery was not accepted: {reply:?}"),
-                    Err(error) => tracing::error!("failed to report rediscovered tools: {error}"),
+                    Ok(()) => recovery.settle(&commands),
+                    Err(CommandError::Submit(error)) => {
+                        tracing::error!("failed to report rediscovered tools: {error}");
+                    }
+                    Err(refused) => {
+                        tracing::error!("tool rediscovery was not accepted: {refused:?}")
+                    }
                 }
             }
             SupervisorEffect::Stop => break,
@@ -356,12 +360,10 @@ pub(super) fn supervise(
 
 fn report_worker_crash(commands: &CommandSender, message: &str) {
     tracing::error!("session worker failed: {message}");
-    match commands.submit(Command::Worker(WorkerCommand::Crashed {
+    if let Err(error) = commands.accept(Command::Worker(WorkerCommand::Crashed {
         message: message.to_owned(),
     })) {
-        Ok(Reply::Accepted) => {}
-        Ok(reply) => tracing::error!("failed to report worker crash ({message}): {reply:?}"),
-        Err(error) => tracing::error!("failed to report worker crash ({message}): {error}"),
+        tracing::error!("failed to report worker crash ({message}): {error}");
     }
 }
 

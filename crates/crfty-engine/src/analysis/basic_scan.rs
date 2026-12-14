@@ -14,11 +14,11 @@ use std::{
 
 use crfty_core::{
     AnalysisCommand, AnalysisDiagnosticTail, AnalysisGenerationId, AnalysisRowId,
-    AnalysisScanFailure, BasicScanDisposition, Command, CurrentFileIdentity, DiscoveredKind, Reply,
+    AnalysisScanFailure, BasicScanDisposition, Command, CurrentFileIdentity, DiscoveredKind,
 };
 
 use crate::{
-    driver::CommandSender,
+    driver::{CommandError, CommandSender},
     media::{self, MediaError, MediaInspector},
 };
 
@@ -133,12 +133,8 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
     } else {
         return;
     };
-    match commands.submit(Command::Analysis(completion)) {
-        Ok(Reply::Accepted | Reply::Rejected { .. }) => {}
-        Ok(reply) => tracing::warn!(
-            generation = generation.0,
-            "unexpected Basic Scan completion reply: {reply:?}"
-        ),
+    match commands.accept(Command::Analysis(completion)) {
+        Ok(()) | Err(CommandError::Rejected { .. }) => {}
         Err(error) => tracing::warn!(
             generation = generation.0,
             "failed to submit Basic Scan completion: {error}"
@@ -206,19 +202,15 @@ fn scan_one_file(
         }
     };
     let reliability = media::timestamp_reliability(&current, std::time::SystemTime::now());
-    let disposition = match commands.submit(Command::Analysis(AnalysisCommand::InspectFile {
+    let disposition = match commands.inspect_analysis_file(
         generation,
-        row_id: task.row_id,
+        task.row_id,
         path_hash,
-        current: CurrentFileIdentity::Present(current),
-        timestamp_reliability: reliability,
-    })) {
-        Ok(Reply::BasicScan(disposition)) => disposition,
-        Ok(Reply::Rejected { reason: _ }) if cancellation.is_cancelled() => return Ok(()),
-        Ok(Reply::Rejected { reason } | Reply::DurabilityUnknown { reason }) => {
-            return Err(reason);
-        }
-        Ok(reply) => return Err(format!("unexpected Basic Scan inspection reply: {reply:?}")),
+        CurrentFileIdentity::Present(current),
+        reliability,
+    ) {
+        Ok(disposition) => disposition,
+        Err(CommandError::Rejected { .. }) if cancellation.is_cancelled() => return Ok(()),
         Err(error) => return Err(error.to_string()),
     };
     match disposition {
@@ -251,17 +243,13 @@ fn scan_one_file(
         }
     };
     // Canonical spelling can change along with a replaced/rebound path.
-    match commands.submit(Command::Analysis(AnalysisCommand::ObserveFile {
+    match commands.accept(Command::Analysis(AnalysisCommand::ObserveFile {
         generation,
         row_id: task.row_id,
         observation: Box::new(observation),
     })) {
-        Ok(Reply::BasicScan(BasicScanDisposition::Complete)) => Ok(()),
-        Ok(Reply::Rejected { .. }) if cancellation.is_cancelled() => Ok(()),
-        Ok(Reply::Rejected { reason } | Reply::DurabilityUnknown { reason }) => Err(reason),
-        Ok(reply) => Err(format!(
-            "unexpected Basic Scan observation reply: {reply:?}"
-        )),
+        Ok(()) => Ok(()),
+        Err(CommandError::Rejected { .. }) if cancellation.is_cancelled() => Ok(()),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -318,14 +306,11 @@ fn submit_scan_failure(
     row_id: AnalysisRowId,
     failure: AnalysisScanFailure,
 ) -> Result<(), String> {
-    match commands.submit(Command::Analysis(AnalysisCommand::FailFile {
-        generation,
-        row_id,
-        failure,
-    })) {
-        Ok(Reply::Accepted) => Ok(()),
-        Ok(Reply::Rejected { reason } | Reply::DurabilityUnknown { reason }) => Err(reason),
-        Ok(reply) => Err(format!("unexpected Basic Scan failure reply: {reply:?}")),
-        Err(error) => Err(error.to_string()),
-    }
+    commands
+        .accept(Command::Analysis(AnalysisCommand::FailFile {
+            generation,
+            row_id,
+            failure,
+        }))
+        .map_err(|error| error.to_string())
 }

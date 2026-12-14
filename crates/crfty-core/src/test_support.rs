@@ -6,17 +6,17 @@ use std::path::PathBuf;
 use crate::{
     AnalysisCommand, AnalysisDisplayText, AnalysisGenerationId, AnalysisIntent, AnalysisProfile,
     AnalysisResult, AnalysisRowId, AppState, Applied, ArtifactIdentity, AudioCodec,
-    AudioStreamMeta, BasicScanDisposition, ClaimId, Command, ContentKey, ConversionRun, Crf,
-    DecodeMode, DestructiveIdentity, DiscoveredEntry, DiscoveredKind, DiscoveryOrigin,
-    DurableDelta, DurationMs, EncodeCompletion, ExecutionSettings, FailureFacts, FailureKind,
-    FileSystemId, FileTimeNs, ItemOutcome, JobAction, JobPhase, JobSpec, JournalEnvelope,
-    JournalSequence, LocatedTool, LocatedTools, MediaContainer, MediaObservation, Operation,
-    OutputState, OutputTarget, OutputTransaction, OverwriteDecision, PathBinding, PathHash,
-    PhaseSpan, QualityMetric, QualityScore, QualityTarget, QueueAddRequest, QueueCommand,
-    QueueItemId, QueueItemState, Replacement, ResourceIdentity, RunId, SearchMeasurement,
-    SessionCommand, SuccessReply, SystemCommand, ToolAvailability, ToolRevisions, ToolSource,
-    ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand, encode_record,
-    encode_snapshot, observations, replay,
+    AudioStreamMeta, ClaimId, Command, ContentKey, ConversionRun, Crf, DecodeMode,
+    DestructiveIdentity, DiscoveredEntry, DiscoveredKind, DiscoveryOrigin, DurableDelta,
+    DurationMs, EncodeCompletion, ExecutionSettings, FailureFacts, FailureKind, FileSystemId,
+    FileTimeNs, ItemOutcome, JobAction, JobPhase, JobSpec, JournalEnvelope, JournalSequence,
+    LocatedTool, LocatedTools, MediaContainer, MediaObservation, Operation, OutputState,
+    OutputTarget, OutputTransaction, OverwriteDecision, PathBinding, PathHash, PhaseSpan,
+    QualityMetric, QualityScore, QualityTarget, QueueAddRequest, QueueCommand, QueueItemId,
+    QueueItemState, Replacement, ResourceIdentity, RunId, SearchMeasurement, SessionCommand,
+    SuccessReply, SystemCommand, ToolAvailability, ToolRevisions, ToolSource, ToolVerification,
+    UnixMillis, VideoCodec, VideoMeta, WorkerCommand, encode_record, encode_snapshot, observations,
+    replay,
 };
 
 pub(crate) fn apply_ok(state: &mut AppState, command: Command) -> Applied {
@@ -519,10 +519,7 @@ pub(crate) fn observe_row(
             observation: Box::new(observation.clone()),
         }),
     );
-    assert_eq!(
-        applied.reply,
-        SuccessReply::BasicScan(BasicScanDisposition::Complete)
-    );
+    assert_eq!(applied.reply, SuccessReply::Accepted);
     applied
 }
 

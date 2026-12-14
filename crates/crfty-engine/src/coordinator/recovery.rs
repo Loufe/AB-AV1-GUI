@@ -71,7 +71,7 @@ pub(super) fn recover_interrupted(
         }
         if reservation_only {
             accepted(
-                commands.submit(Command::Worker(WorkerCommand::ReleaseReservation {
+                commands.accept(Command::Worker(WorkerCommand::ReleaseReservation {
                     item_id,
                     claim_id,
                     run_id,
@@ -109,7 +109,7 @@ pub(super) fn recover_interrupted(
                     detail: format!("startup output recovery failed: {error}"),
                 },
             };
-            if !accepted(commands.submit(Command::Worker(WorkerCommand::Output(delta)))) {
+            if !accepted(commands.accept(Command::Worker(WorkerCommand::Output(delta)))) {
                 return;
             }
             let Some(next) = pending_recovery(commands) else {
@@ -134,7 +134,7 @@ pub(super) fn recover_interrupted(
             };
             // Honest timestamp: this is when the outcome was decided, which
             // for a crash-recovered run is recovery time, not encode time.
-            accepted(commands.submit(Command::Worker(WorkerCommand::Terminal {
+            accepted(commands.accept(Command::Worker(WorkerCommand::Terminal {
                 item_id,
                 claim_id,
                 run_id,
@@ -171,7 +171,7 @@ fn recovered_outcome(state: &DurableState, run_id: RunId) -> Result<ItemOutcome,
     settled_outcome(transaction, Reporter::Recovery(&run.spec.action))
 }
 
-fn accepted(reply: Result<crfty_core::Reply, crate::driver::SubmitError>) -> bool {
+fn accepted(reply: crate::driver::Reply<()>) -> bool {
     match require_accepted("record startup recovery", reply) {
         Ok(()) => true,
         Err(error) => {

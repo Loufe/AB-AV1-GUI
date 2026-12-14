@@ -678,24 +678,21 @@ mod tests {
     #[test]
     fn analysis_replacement_clears_feedback_and_ignores_a_late_cancellation_rejection()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crfty_core::{AnalysisCommand, AnalysisDisplayText, Command, Reply};
-        use crfty_engine::driver::DriverHandle;
+        use crfty_core::{AnalysisCommand, AnalysisDisplayText, Command};
+        use crfty_engine::driver::{CommandError, DriverHandle};
 
         let directory = tempfile::tempdir()?;
         let driver = DriverHandle::start(directory.path(), directory.path().join("config.json"))?;
         let events = driver.events().ok_or("missing driver events")?;
-        let begin =
-            |root: &str| match driver
+        let begin = |root: &str| {
+            driver
                 .commands
-                .submit(Command::Analysis(AnalysisCommand::Begin {
-                    roots: vec![AnalysisDisplayText {
-                        text: root.to_owned(),
-                        lossy: false,
-                    }],
-                })) {
-                Ok(Reply::AnalysisStarted { generation }) => Ok(generation),
-                other => Err(format!("could not start Analysis fixture: {other:?}")),
-            };
+                .begin_analysis(vec![AnalysisDisplayText {
+                    text: root.to_owned(),
+                    lossy: false,
+                }])
+                .map_err(|error| format!("could not start Analysis fixture: {error:?}"))
+        };
         let mut actions = Actions::default();
         let context = egui::Context::default();
         let first = begin("first")?;
@@ -715,15 +712,15 @@ mod tests {
         let replacement = begin("replacement")?;
         let reply = driver
             .commands
-            .submit(Command::Analysis(AnalysisCommand::Cancel {
+            .accept(Command::Analysis(AnalysisCommand::Cancel {
                 generation: first,
-            }))?;
-        assert!(matches!(reply, Reply::Rejected { .. }));
+            }));
+        assert!(matches!(reply, Err(CommandError::Rejected { .. })));
         actions.control = Some(ActionTask {
             view: View::Analysis,
             lane: Lane::Analysis(first),
             task: Task::spawn(&context, "cancel scan fixture", move || {
-                accepted(Ok(reply))?;
+                accepted(reply)?;
                 Ok(Completion::Done)
             })?,
         });

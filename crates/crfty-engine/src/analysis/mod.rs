@@ -19,7 +19,7 @@ use std::{
 
 use crfty_core::DiscoveredKind;
 
-use crate::driver::SubmitError;
+use crate::driver::{CommandError, SubmitError};
 
 #[derive(Debug)]
 pub enum AnalysisError {
@@ -30,7 +30,6 @@ pub enum AnalysisError {
     Rejected(String),
     /// The driver may have persisted part of the command before stopping.
     DurabilityUnknown(String),
-    UnexpectedReply,
 }
 
 impl fmt::Display for AnalysisError {
@@ -43,9 +42,6 @@ impl fmt::Display for AnalysisError {
             Self::ShuttingDown => formatter.write_str("Analysis runtime is shutting down"),
             Self::Submit(error) => write!(formatter, "failed to submit Analysis command: {error}"),
             Self::Rejected(reason) | Self::DurabilityUnknown(reason) => formatter.write_str(reason),
-            Self::UnexpectedReply => {
-                formatter.write_str("driver returned an unexpected Analysis reply")
-            }
         }
     }
 }
@@ -55,6 +51,16 @@ impl std::error::Error for AnalysisError {}
 impl From<SubmitError> for AnalysisError {
     fn from(error: SubmitError) -> Self {
         Self::Submit(error)
+    }
+}
+
+impl From<CommandError> for AnalysisError {
+    fn from(error: CommandError) -> Self {
+        match error {
+            CommandError::Rejected { reason } => Self::Rejected(reason),
+            CommandError::DurabilityUnknown { reason } => Self::DurabilityUnknown(reason),
+            CommandError::Submit(error) => Self::Submit(error),
+        }
     }
 }
 

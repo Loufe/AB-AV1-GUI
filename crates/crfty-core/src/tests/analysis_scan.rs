@@ -11,10 +11,10 @@ use crate::{
     AnalysisResult, AnalysisRow, AnalysisRowEntry, AnalysisRowId, AnalysisScanFailure, AppState,
     BasicScanDisposition, ClaimId, Command, ContentKey, ConversionRun, Crf, CurrentFileIdentity,
     DurableDelta, EphemeralDelta, ExecutionSettings, FileTimeNs, ItemOutcome, JobAction,
-    MediaObservation, Operation, OutputState, OutputTarget, PathBinding, PathHash, QualityMetric,
-    QualityScore, QueueAddRequest, QueueCommand, QueueItemId, Replacement, RunId, SettingsCommand,
-    SkipReason, SuccessReply, SystemCommand, ToolAvailability, ToolVerification, UnixMillis,
-    VideoCodec, WorkerCommand,
+    MediaObservation, Operation, OutputState, OutputTarget, PathBinding, PathHash, Preparation,
+    QualityMetric, QualityScore, QueueAddRequest, QueueCommand, QueueItemId, Replacement, RunId,
+    SettingsCommand, SkipReason, SuccessReply, SystemCommand, ToolAvailability, ToolVerification,
+    UnixMillis, VideoCodec, WorkerCommand,
 };
 
 #[test]
@@ -188,10 +188,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
             observation: Box::new(observed_output),
         }),
     );
-    assert_eq!(
-        applied.reply,
-        SuccessReply::BasicScan(BasicScanDisposition::Complete)
-    );
+    assert_eq!(applied.reply, SuccessReply::Accepted);
     assert!(matches!(
         applied.durable.as_slice(),
         [DurableDelta::MediaObserved { .. }]
@@ -231,7 +228,7 @@ fn basic_scan_refresh_failure_keeps_the_previous_success() {
             }),
         )
         .reply,
-        SuccessReply::BasicScan(BasicScanDisposition::Complete)
+        SuccessReply::Accepted
     );
     let failed = apply_ok(
         &mut state,
@@ -313,7 +310,10 @@ fn basic_scan_and_claim_record_the_same_observation_changes() {
         let _ = apply_ok(&mut worker_state, add_command("movie.mkv"));
         let _ = start_session(&mut worker_state);
         let prepared = reserve_and_prepare_observed(&mut worker_state, Some(initial.clone()));
-        assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
+        assert!(matches!(
+            prepared.reply,
+            SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        ));
 
         let expected = emits_observation.then(|| DurableDelta::MediaObserved {
             observation: Box::new(initial.clone()),
@@ -488,7 +488,10 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
     );
     let _started = start_session(&mut state);
     let prepared = reserve_and_prepare_observed(&mut state, Some(observation));
-    assert!(matches!(prepared.reply, SuccessReply::Claimed(Some(_))));
+    assert!(matches!(
+        prepared.reply,
+        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+    ));
     assert!(analysis_rows_in(&prepared).is_empty());
     assert_eq!(
         apply_ok(
