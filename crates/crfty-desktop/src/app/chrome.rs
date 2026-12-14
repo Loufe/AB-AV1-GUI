@@ -1,4 +1,3 @@
-use crate::ui::keys;
 use eframe::egui::{self, KeyboardShortcut, RichText, Ui};
 use fastframe_ui::Icon;
 
@@ -7,7 +6,7 @@ use crfty_engine::driver::read_model::ReadHealth;
 use super::{Desktop, SessionState, View};
 use crate::{
     display, queue,
-    ui::{Density, palette},
+    ui::{Density, keys, palette, theme},
 };
 
 const NAV: [(View, KeyboardShortcut); 5] = [
@@ -63,7 +62,7 @@ impl Desktop {
                     p.text,
                     egui::Stroke::NONE,
                 ));
-                ui.label(RichText::new("CRFty").strong().size(18.));
+                ui.label(RichText::new("CRFty").strong().size(theme::WORDMARK_SIZE));
                 ui.add_space(8.);
                 if let Some(view) = navigation_buttons(ui, self.view) {
                     self.navigate(ui.ctx(), view);
@@ -117,7 +116,7 @@ impl Desktop {
                         ReadHealth::Reconnecting => (p.warning, "Reconnecting"),
                         ReadHealth::Fatal(_) | ReadHealth::Degraded(_) => (p.danger, "Unavailable"),
                     };
-                    ui.add(Icon::Circle.size(12.).color(color));
+                    ui.add(Icon::Circle.size(theme::STATUS_ICON_SIZE).color(color));
                     ui.colored_label(color, status);
                     if self.model.read.session != SessionState::Idle {
                         let active = summary.active.len();

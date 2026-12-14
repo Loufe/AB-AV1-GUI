@@ -5,7 +5,10 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+pub(crate) const WORDMARK_SIZE: f32 = 18.;
+pub(crate) const STATUS_ICON_SIZE: f32 = 12.;
 pub(super) const ICON_SIZE: f32 = 16.;
+pub(super) const EMPTY_ICON_SIZE: f32 = 44.;
 pub(super) const BRAND: Color32 = rgb(0xe57539);
 pub(super) const ON_BRAND: Color32 = rgb(0x181d24);
 
@@ -88,9 +91,10 @@ impl Density {
 
     pub(crate) fn apply(self, ctx: &egui::Context) {
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique("density"), self));
-        let (body, gap, height) = match self {
-            Self::Standard => (14., 6., 28.),
-            Self::Compact => (13., 4., 24.),
+        let height = self.row_height();
+        let (body, gap) = match self {
+            Self::Standard => (14., 6.),
+            Self::Compact => (13., 4.),
         };
         apply_look(ctx, body, height, gap + 1.);
         ctx.all_styles_mut(|style| {
