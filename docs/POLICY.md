@@ -11,6 +11,20 @@ Policy is evaluated at two moments, from different facts.
 
 The tiers differ deliberately. Execution targets are injected at claim rather than at add, so only the claim tier can compare a request's fallback floor against a recorded one. Content identity is authoritative at claim, because the record was resolved by the observation's `ContentKey`, whereas the enqueue tier reasons about a path and must first establish that its cached facts still describe the file there.
 
+### Skip reasons by stage
+
+| Stage | Type | What can cause a skip |
+|---|---|---|
+| Media eligibility | `MediaSkipReason` | Low resolution or AV1 already in Matroska |
+| Claim and Analysis preview | `PolicySkipReason` | Media eligibility, a probable duplicate or a previous search that found no worthwhile result |
+| Direct add | `QueueAddSkipReason` | A policy decision from cached facts, a settled output at the input path or a queue admission check |
+| Analysis add | `AnalysisQueueExclusion` | A folder, a duplicate file identity, a failed scan, a preview decision or a queue admission check |
+| End of a claimed run | `TerminalSkipReason` | The prepared policy decision or an existing output that prevents writing |
+
+Both add paths check for an unfinished queue item at the same path and for paths the journal cannot store. These checks produce a `QueueAdmissionSkipReason`. Only a direct add checks a cached binding for a settled output. Analysis uses the selected row's eligibility and submits its path without a cached binding.
+
+A skipped run leaves a terminal record in the operational journal. It creates no History observation or standing verdict.
+
 ## Media eligibility
 
 One function, `evaluate_eligibility`, answers both tiers and yields Process, Remux, or Skip.
@@ -46,14 +60,14 @@ A content record carries at most one standing verdict, the judgment of the lates
 
 Enqueue evaluates in this order.
 
-1. The same input path is already queued and unfinished: `AlreadyQueued`, an add-summary reason that is never a terminal outcome.
+1. A path the journal cannot store gives `PathNotPersistable`. An unfinished item at the same input path gives `AlreadyQueued`.
 2. No cached binding or no record for that content: accepted.
 3. A settled replace-mode output sitting at the input path is recognized first, by identity against the settled output rather than by the binding, which is stale by construction there: `AlreadyConverted`.
 4. Anything else requires a fresh binding, meaning reliable timestamps and a live identity equal to the one the content key was recorded under. Without it, the add is accepted.
 5. With a fresh binding, a Convert add whose record carries a decisive verdict is skipped: `ProbableDuplicate` for `Converted` or `Remuxed`, `NotWorthwhile` for `NotWorthwhile`. The enqueue tier cannot compare fallback floors, so it defers to the standing judgment.
 6. Media eligibility, as above.
 
-Claim evaluates in this order: media-fact skip, then verdict short-circuit, then remux, then the analyze or encode action. The verdict short-circuit applies to Convert only and skips `Converted` or `Remuxed` content as `ProbableDuplicate` wherever the bytes now live, catching cross-path copies and verdicts that became decisive after the add. A `NotWorthwhile` verdict skips only when the request's fallback floor is at or above the recorded floor: failure at a floor implies failure at every higher target, while a lower floor is untried ground and proceeds.
+Claim evaluates in this order: media-fact skip, then verdict short-circuit, then remux, then the analyze or encode action. The verdict short-circuit applies to Convert only and skips `Converted` or `Remuxed` content as `ProbableDuplicate` wherever the bytes now live, catching cross-path copies and verdicts that became decisive after the add. A `NotWorthwhile` verdict skips only when the metric matches and the request's fallback floor is at or above the recorded floor. Failure at a floor implies failure at every higher target, while a lower floor is untried ground and proceeds.
 
 `AnalysisIntent::Refresh` bypasses every verdict-based skip, at both tiers. It is the explicit "do it again" escape hatch and cannot make an ineligible file eligible: media-fact skips still apply. Analyze adds are never filtered on cached analyses, because claim-time reuse makes a redundant Analyze near-instant and enqueue-time profile matching would duplicate selection on weaker facts.
 

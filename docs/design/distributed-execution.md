@@ -117,12 +117,14 @@ The [desktop event contract](event-stream.md) already handles startup, backlog a
 | Existing code under `crates/` | Refactoring boundary |
 | --- | --- |
 | `crfty-desktop/src/app.rs` and `runtime.rs` | A connection owner handles startup, subscription and shutdown. Only an owned local runtime receives shutdown on close |
-| `crfty-desktop/src/history.rs` | Move the call to `engine.history_reader()` behind a page query. Preserve keyset cursors, filters, revisions and bounded results |
+| `crfty-desktop/src/history.rs` | Local and remote reads use `UserCommandSender::read_history` for bounded pages, keyset cursors, filters and revisions |
 | `crfty-desktop/src/queue.rs`, `analysis.rs` and `settings.rs` | Separate choosing media from native dialog calls. Gate reveal, open, drag-in and executable selection by host capabilities |
 | `crfty-engine/src/coordinator/mod.rs` | Keep `UserCommandSender` local. Translate public actions into its operations. One server subscriber drains engine events even with no connected window |
 | `crfty-engine/src/driver.rs` | Build a view after committed batches. Preserve ordering between a fresh baseline and later changes |
 
-**First cut.** Extract the History page query and connection lifetime in the local desktop. A screen asks for a page and receives the same result regardless of connection. Opening files, importing local History and changing executable paths remain explicit host operations. Avoid a single interface that exposes every internal engine capability.
+**History pages.** The host keeps the cursor because its sort key can contain a file name. The controller receives an opaque token. The engine checks the cursor against the order, direction, outcomes and search text before it opens the database. The host rejects an unknown token or a cursor from another query. A stopped engine or a storage failure makes History unavailable. Storage diagnostics stay on the host.
+
+**Controller data.** The protocol uses the same Analysis selection, History order and library role as the local code. The host limits a selection of individual rows to one page. Server settings expose scan extensions, hardware decoding, background Analysis capacity and privacy. Executable paths and output defaults stay on the server.
 
 **Shared presentation.** Project queue rows, available actions, Analysis facts and worker summaries once, using the existing core rules. Local mode can feed the projection from its folded model. Remote mode projects on the server and sends display values and IDs. Keep the same row renderer and interaction code. No fake local paths, synthetic durable journal or second implementation of eligibility policy.
 

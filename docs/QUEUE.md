@@ -34,7 +34,7 @@ The reducer validates every output target and rejects the whole batch on an inva
 
 For a path not already unfinished, the reducer invokes `evaluate_enqueue` over the supplied identity and cached content facts. [Policy's verdict and freshness rules](POLICY.md#verdicts-and-freshness) own the evaluation order, exclusions, and `Refresh` bypass; [media eligibility](POLICY.md#media-eligibility) owns resolution and container decisions. Missing facts or unreliable timestamps leave the request queueable. Analyze adds remain available even when an analysis is cached, because qualifying reuse is selected at preparation.
 
-Accepted requests append `Queued` rows in request order. Exclusions create no row and no terminal outcome. The command returns added and skipped counts grouped by `SkipReason` after commit. The desktop reports them as an [add summary](#add-summaries). A request accepted with weaker facts can still become a visible skip after preparation observes the source.
+Accepted requests append `Queued` rows in request order. Exclusions create no row and no terminal outcome. The command returns added and skipped counts grouped by [reason kind](POLICY.md#skip-reasons-by-stage) after commit. The desktop reports them as an [add summary](#add-summaries). A request accepted with weaker facts can still become a visible skip after preparation observes the source.
 
 Enqueue uses filesystem facts supplied by the engine and performs no media probing in core.
 
@@ -42,7 +42,7 @@ Analysis actions enqueue selected rows or all published files from one current g
 
 ## Add summaries
 
-Direct adds, Analysis actions and server file adds all produce one `AddSummary` in the network wire module. It holds the number added, skip counts by kind in the order each kind first occurred, and the library entries the server could not read. Core tallies already keep one bucket per reason kind. The summary drops the run IDs and pixel counts those reasons carry, so each kind appears once. Unavailable entries stay a separate count because they are traversal failures rather than a core skip reason. An inaccessible folder counts once.
+Direct adds, Analysis actions and server file adds all produce one `AddSummary` from the core queue projection. It holds the number added, skip counts by kind in the order each kind first occurred, and the library entries the server could not read. Core tallies already keep one bucket per reason kind. The summary drops the run IDs and pixel counts those reasons carry, so each kind appears once. Unavailable entries stay a separate count because they are traversal failures rather than a core skip reason. An inaccessible folder counts once.
 
 One desktop function words every summary, both for local Notices and for a controller's queue notice. The first line reads **Added 3 to the queue**. Each kind adds a line such as **2 skipped · Already queued**, and unreadable library entries add **1 skipped · Unavailable**. The notice is a warning when nothing was added or a skip needs action: an unavailable entry, a path the journal cannot store or a failed scan. Routine skips, such as files already converted or queued, leave it informational. The words carry the meaning without colour.
 
@@ -50,8 +50,7 @@ One desktop function words every summary, both for local Notices and for a contr
 |---|---|---|
 | `LowResolution` | Resolution below threshold | Policy |
 | `AlreadyAv1Matroska` | Already AV1 in Matroska | Policy |
-| `OutputExists` | Output already exists | Policy |
-| `AlreadyConverted` | Already converted | Policy |
+| `AlreadyConverted` | Already converted | Direct add |
 | `NotWorthwhile` | Previous search found no worthwhile result | Policy |
 | `ProbableDuplicate` | Matching content was already processed | Policy |
 | `AlreadyQueued` | Already queued | `AddMany` |
