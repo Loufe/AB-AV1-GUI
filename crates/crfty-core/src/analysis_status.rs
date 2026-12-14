@@ -1078,31 +1078,22 @@ mod tests {
             RefreshScope::Everything
         );
         applied.ephemeral.clear();
-        let metadata = hd();
+        let observation = Box::new(crate::test_support::media_observation("observed"));
         applied.durable = Some(DurableDelta::MediaObserved {
-            observation: Box::new(crate::MediaObservation {
-                observed_at: crate::UnixMillis(10),
-                changed_ns: None,
-                path_hash: crate::PathHash("movie".to_owned()),
-                binding: crate::PathBinding {
-                    content_key: key("observed"),
-                    identity: crate::DestructiveIdentity {
-                        file_id: crate::FileSystemId::Unix {
-                            device: 1,
-                            inode: 2,
-                        },
-                        size: metadata.size_bytes,
-                        modified_ns: None,
-                    },
-                },
-                metadata,
-            }),
+            observation: observation.clone(),
         });
-        assert_eq!(
-            refresh_scope(&state, &applied, false),
-            RefreshScope::Content(BTreeSet::from([key("observed")]))
-        );
+        let expected = RefreshScope::Content(BTreeSet::from([key("observed")]));
+        assert_eq!(refresh_scope(&state, &applied, false), expected);
+        let active = crate::test_support::active_state();
+        let Some(run) = active.durable.conversion_runs.get(&crate::RunId(2)) else {
+            panic!("missing prepared run");
+        };
+        applied.durable = Some(DurableDelta::ItemPrepared {
+            spec: Box::new(run.spec.clone()),
+            observation: Some(observation),
+        });
         let scope = refresh_scope(&state, &applied, false);
+        assert_eq!(scope, expected);
         assert!(scope.covers(&ScanFacts::SettledOutput {
             source_content_key: &key("observed"),
             output_content_key: &key("other"),

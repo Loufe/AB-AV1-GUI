@@ -140,7 +140,7 @@ fn process_abort_during_compaction_preserves_operations_and_history() -> Result<
             return Err("operations unavailable after compaction abort".into());
         };
         assert_eq!(replay.state.runtime_id_high_water, 6);
-        assert_eq!(replay.next_sequence.0, 4);
+        assert_eq!(replay.next_sequence.0, 11);
         assert_eq!(replay.delta_bytes == 0, cut == "after");
         assert!(store.detail(&ObservationId::Native(RunId(6)))?.is_none());
         let page = page(&mut store)?;

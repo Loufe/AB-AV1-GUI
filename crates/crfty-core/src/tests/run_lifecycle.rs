@@ -306,18 +306,23 @@ fn invalid_preparation_leaves_the_observation_and_reservation_unchanged()
         apply_ok(&mut app, Command::Worker(WorkerCommand::ReserveNext)).reply,
         SuccessReply::Reserved(Some(_))
     ));
-    let reserved = app.durable.clone();
+    let reserved = app.clone();
     let observation = media_observation("synthetic-content");
-    let prepared = apply_ok(
-        &mut app,
+    let prepare = |observation| {
         Command::Worker(WorkerCommand::PrepareReserved {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
             observation: Some(Box::new(observation)),
-        }),
-    );
+        })
+    };
+    let mut invalid_observation = observation.clone();
+    invalid_observation.metadata.width = 0;
+    apply_rejected(&mut app, prepare(invalid_observation));
+    assert_eq!(app, reserved);
+
+    let prepared = apply_ok(&mut app, prepare(observation));
     assert!(matches!(
         prepared.reply,
         SuccessReply::Prepared(Preparation::Claimed(Some(_)))
@@ -330,18 +335,23 @@ fn invalid_preparation_leaves_the_observation_and_reservation_unchanged()
         return Err("missing prepared source".into());
     };
     source.facts.width = 1;
-    let mut rejected = reserved.clone();
+    let mut rejected = reserved.durable.clone();
     assert!(crate::apply_durable_transition(&mut rejected, &malformed, true).is_err());
-    assert_eq!(rejected, reserved);
+    assert_eq!(rejected, reserved.durable);
 
-    let mut bytes = encode_snapshot("fixture", UnixMillis(0), JournalSequence(0), &reserved)?;
+    let mut bytes = encode_snapshot(
+        "fixture",
+        UnixMillis(0),
+        JournalSequence(0),
+        &reserved.durable,
+    )?;
     bytes.extend(encode_record(&JournalEnvelope {
         sequence: JournalSequence(0),
         delta: &malformed,
     })?);
     let replayed = replay(&bytes);
     assert!(replayed.corruption.is_some());
-    assert_eq!(replayed.state, reserved);
+    assert_eq!(replayed.state, reserved.durable);
     Ok(())
 }
 
