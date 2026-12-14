@@ -9,6 +9,7 @@ use hyper::header::HeaderValue;
 use serde::Deserialize;
 
 const PROFILE_LIMIT: u64 = 4096;
+
 /// Diagnostics never include profile contents or parser errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileError {

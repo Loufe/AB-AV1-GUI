@@ -96,14 +96,14 @@ pub(super) struct SqlQuery {
 }
 
 impl SqlQuery {
-    pub(super) fn build(request: &PageRequest<'_>) -> Result<Self, HistoryReadError> {
+    pub(super) fn build(request: PageRequest<'_>) -> Result<Self, HistoryReadError> {
         if !(1..=200).contains(&request.limit) {
             return Err(HistoryReadError::InvalidLimit);
         }
         let identity = QueryIdentity {
             order: request.order,
             direction: request.direction,
-            outcomes: request.outcomes.clone().unwrap_or_else(|| {
+            outcomes: request.outcomes.unwrap_or_else(|| {
                 [
                     OutcomeClass::Converted,
                     OutcomeClass::Remuxed,
@@ -113,11 +113,7 @@ impl SqlQuery {
                 .into_iter()
                 .collect()
             }),
-            search: request
-                .search
-                .as_deref()
-                .filter(|search| !search.is_empty())
-                .map(str::to_owned),
+            search: request.search.filter(|search| !search.is_empty()),
         };
         if request.after.is_some_and(|cursor| cursor.query != identity) {
             return Err(HistoryReadError::ForeignCursor);

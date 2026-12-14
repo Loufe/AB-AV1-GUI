@@ -112,7 +112,7 @@ impl HistoryReader {
         &self,
         request: PageRequest<'_>,
     ) -> std::result::Result<BrowsePage, HistoryReadError> {
-        let query = SqlQuery::build(&request)?;
+        let query = SqlQuery::build(request)?;
         let mut database = Database::open_reader(&self.database_path)?;
         let transaction = database.transaction(false)?;
         let page = select_page(transaction.database, query)?;
@@ -305,7 +305,7 @@ impl HistoryStore {
         &mut self,
         request: PageRequest<'_>,
     ) -> std::result::Result<Page, HistoryReadError> {
-        let query = SqlQuery::build(&request)?;
+        let query = SqlQuery::build(request)?;
         let transaction = self.database.transaction(false)?;
         let page = select_page(transaction.database, query)?;
         transaction.commit()?;

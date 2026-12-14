@@ -966,7 +966,7 @@ fn browse_validates_the_query_before_opening_storage()
         after: None,
         limit: 1,
     };
-    let cursor = SqlQuery::build(&request())?.cursor(Value::Null, 1);
+    let cursor = SqlQuery::build(request())?.cursor(Value::Null, 1);
     assert!(matches!(
         reader.browse(PageRequest {
             direction: Direction::Ascending,
