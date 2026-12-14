@@ -78,7 +78,6 @@ fn media_record_and_analysis_checkpoint_replay_as_one_state() {
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),

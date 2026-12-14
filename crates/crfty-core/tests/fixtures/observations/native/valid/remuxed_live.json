@@ -22,8 +22,7 @@
         "measurement": {
           "Live": { "sizes": { "input": 4000000000, "output": 3998000000 } }
         },
-        "output_content_key": "blake2b:eeeeffff00001111",
-        "assessment": "Matched"
+        "output_content_key": "blake2b:eeeeffff00001111"
       }
     }
   },

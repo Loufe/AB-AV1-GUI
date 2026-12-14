@@ -9,11 +9,11 @@ use crate::{
     AudioStreamMeta, BasicScanDisposition, ClaimId, Command, ContentKey, ConversionRun, Crf,
     DecodeMode, DestructiveIdentity, DiscoveredEntry, DiscoveredKind, DiscoveryOrigin,
     DurableDelta, DurationMs, EncodeCompletion, ExecutionSettings, FailureFacts, FailureKind,
-    FileSystemId, FileTimeNs, ItemOutcome, JobAction, JobPhase, JobSpec, JournalEnvelope,
-    JournalSequence, LocatedTool, LocatedTools, MediaContainer, MediaObservation, Operation,
-    OutputState, OutputTarget, OutputTransaction, OverwriteDecision, PathBinding, PathHash,
-    PhaseSpan, QualityMetric, QualityScore, QualityTarget, QueueAddRequest, QueueCommand,
-    QueueItemId, QueueItemState, Replacement, ResourceIdentity, RunId, SearchMeasurement,
+    FileSystemId, FileTimeNs, FinishedRun, ItemOutcome, JobAction, JobPhase, JobSpec,
+    JournalEnvelope, JournalSequence, LocatedTool, LocatedTools, MediaContainer, MediaObservation,
+    Operation, OutputState, OutputTarget, OutputTransaction, OverwriteDecision, PathBinding,
+    PathHash, PhaseSpan, QualityMetric, QualityScore, QualityTarget, QueueAddRequest, QueueCommand,
+    QueueItemId, QueueItemState, Replacement, ResourceIdentity, RunId, RunStage, SearchMeasurement,
     SessionCommand, SuccessReply, SystemCommand, ToolAvailability, ToolRevisions, ToolSource,
     ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand, encode_record,
     encode_snapshot, observations, replay,
@@ -144,23 +144,23 @@ pub(crate) fn finished_run(
     finished_at: UnixMillis,
 ) -> ConversionRun {
     ConversionRun {
-        search_assessment: None,
         spec: spec(run, content_key, Operation::Convert),
         analysis: Some(analysis(24_000, 9_512)),
-        output_content_key: None,
-        outcome: Some(outcome),
-        started_at: Some(UnixMillis(finished_at.0.saturating_sub(1_000))),
-        finished_at: Some(finished_at),
-        phase_spans: vec![
-            PhaseSpan {
-                phase: JobPhase::Analyzing,
-                duration: DurationMs(60_000),
-            },
-            PhaseSpan {
-                phase: JobPhase::Encoding,
-                duration: DurationMs(240_000),
-            },
-        ],
+        stage: RunStage::Finished(FinishedRun {
+            outcome,
+            started_at: Some(UnixMillis(finished_at.0.saturating_sub(1_000))),
+            finished_at,
+            phase_spans: vec![
+                PhaseSpan {
+                    phase: JobPhase::Analyzing,
+                    duration: DurationMs(60_000),
+                },
+                PhaseSpan {
+                    phase: JobPhase::Encoding,
+                    duration: DurationMs(240_000),
+                },
+            ],
+        }),
     }
 }
 
@@ -181,28 +181,6 @@ pub(crate) fn identity(size: u64) -> DestructiveIdentity {
         size,
         modified_ns: None,
     }
-}
-
-pub(crate) fn assessed_observations(state: &crate::DurableState) -> Vec<crate::NativeObservation> {
-    crate::observations(state)
-        .into_iter()
-        .map(|mut observation| {
-            match &mut observation.outcome {
-                crate::ObservedOutcome::Analyzed { search } => {
-                    search.assessment = Some(crate::SourceAssessment::Matched);
-                }
-                crate::ObservedOutcome::Converted { search, encode } => {
-                    search.assessment = Some(crate::SourceAssessment::Matched);
-                    encode.assessment = Some(crate::SourceAssessment::Matched);
-                }
-                crate::ObservedOutcome::Remuxed { remux } => {
-                    remux.assessment = Some(crate::SourceAssessment::Matched);
-                }
-                _ => {}
-            }
-            observation
-        })
-        .collect()
 }
 
 pub(crate) fn tool_revisions() -> ToolRevisions {
@@ -631,7 +609,6 @@ pub(crate) fn active_state() -> AppState {
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),

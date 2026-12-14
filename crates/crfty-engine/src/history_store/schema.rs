@@ -4,7 +4,7 @@ use super::{
     mapping, number,
 };
 
-const HISTORY_SCHEMA_VERSION: i64 = 8;
+const HISTORY_SCHEMA_VERSION: i64 = 9;
 
 pub(super) fn require_current(database: &Database) -> Result<()> {
     if version(database)? == HISTORY_SCHEMA_VERSION {

@@ -326,7 +326,6 @@ impl OutputRun<'_> {
             OutputDelta::OutputReady {
                 run_id,
                 staging_identity,
-                assessment,
             }
         } else {
             OutputDelta::Retained {

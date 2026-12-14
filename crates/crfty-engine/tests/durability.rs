@@ -944,7 +944,7 @@ fn restart_after_committed_terminal_folds_to_finished_snapshot() {
         .conversion_runs
         .get(&RunId(2))
         .expect("conversion run");
-    assert!(run.outcome.is_some());
+    assert!(run.finished().is_some());
     for event in driver.events().expect("event receiver").try_iter() {
         assert!(
             !matches!(event, DriverEvent::Ephemeral(EphemeralDelta::Telemetry(_))),
@@ -1261,7 +1261,6 @@ fn seed_active_output_run(
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crfty_core::UnixMillis(20),
-            assessment: crfty_core::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id,
@@ -1779,7 +1778,6 @@ fn seed_output_recovery(
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crfty_core::UnixMillis(20),
-            assessment: crfty_core::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -1801,7 +1799,6 @@ fn seed_output_recovery(
         }
         commands.push(Command::Worker(WorkerCommand::Output(
             OutputDelta::OutputReady {
-                assessment: crfty_core::SourceAssessment::Matched,
                 run_id: RunId(2),
                 staging_identity: staging_identity.clone(),
             },
@@ -1920,14 +1917,14 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
         .conversion_runs
         .get(&RunId(2))
         .expect("conversion run");
+    let Some(finished) = run.finished() else {
+        panic!("recovered run must be finished: {run:?}");
+    };
     assert!(matches!(
-        run.outcome,
-        Some(ItemOutcome::Converted(
-            crfty_core::EncodeCompletion::RecoveredAtStartup
-        ))
+        finished.outcome,
+        ItemOutcome::Converted(crfty_core::EncodeCompletion::RecoveredAtStartup)
     ));
-    assert_eq!(run.started_at, Some(UnixMillis(1_000)));
-    assert!(run.finished_at.is_some());
+    assert_eq!(finished.started_at, Some(UnixMillis(1_000)));
     assert_eq!(
         fs::read(&fixture.final_path).expect("published artifact"),
         vec![0_u8; 4096]
@@ -2243,7 +2240,6 @@ fn ready_output(
 ) -> Result<OutputDelta, OutputError> {
     let staging_identity = manager.verify_staging(transaction)?;
     Ok(OutputDelta::OutputReady {
-        assessment: crfty_core::SourceAssessment::Matched,
         run_id: transaction.run_id,
         staging_identity,
     })
@@ -3209,7 +3205,6 @@ fn resources_protect_late_adds_and_retries_until_settlement()
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crfty_core::UnixMillis(20),
-            assessment: crfty_core::SourceAssessment::Matched,
             item_id: QueueItemId(2),
             claim_id: ClaimId(3),
             run_id,

@@ -438,7 +438,7 @@ mod tests {
 
     use super::*;
     use crate::estimation::EstimationModel;
-    use crate::test_support::{assessed_observations, finished_run, key, live, meta};
+    use crate::test_support::{finished_run, key, live, meta};
     use crate::{
         DurationMs, FailureFacts, FailureKind, FileRecord, ImportOrigin, ItemOutcome, Observation,
         ObservedOutcome, Operation, QualityScore, RecordKey, RemuxCompletion, RunId, RunTotals,
@@ -447,15 +447,6 @@ mod tests {
     };
 
     const DAY_MS: u64 = 86_400_000;
-
-    fn assessed_statistics(state: &DurableState, utc_offset_minutes: i32) -> StatisticsPayload {
-        let observations = assessed_observations(state);
-        statistics_from_observations(
-            &observations,
-            crate::observation::run_totals(state),
-            utc_offset_minutes,
-        )
-    }
 
     /// A state with one converted content per (input, output) pair, finished
     /// one day apart starting at `first_day_ms`.
@@ -481,7 +472,7 @@ mod tests {
     #[test]
     fn empty_state_projects_to_zeroes() {
         let state = DurableState::default();
-        let payload = assessed_statistics(&state, 0);
+        let payload = statistics(&state, 0);
         assert_eq!(payload.converted_files, 0);
         assert_eq!(payload.total_reduction_bytes, 0);
         assert_eq!(payload.reduction_percent, None);
@@ -490,21 +481,6 @@ mod tests {
         assert_eq!(payload.reduction_bins, vec![0; 10]);
         assert!(payload.cumulative_reduction.is_empty());
         assert_eq!(payload.first_epoch_day, None);
-    }
-
-    #[test]
-    fn production_unassessed_observations_count_without_training_aggregates() {
-        let state = converted_state(&[(10_000, 4_000)], DAY_MS * 20_000);
-        let payload = statistics(&state, 0);
-        assert_eq!(payload.converted_files, 1);
-        assert_eq!(payload.runs.converted, 1);
-        assert_eq!(payload.sized_converted_files, 0);
-        assert_eq!(payload.total_input_bytes, 0);
-        assert_eq!(payload.total_output_bytes, 0);
-        assert_eq!(payload.total_time_ms, 0);
-        assert!(payload.quality.is_empty());
-        assert_eq!(payload.crf, None);
-        assert!(payload.cumulative_reduction.is_empty());
     }
 
     #[test]
@@ -530,7 +506,7 @@ mod tests {
             content_key,
             FileRecord::new(meta(VideoCodec::Av1, 1), crate::UnixMillis(10)),
         );
-        let payload = assessed_statistics(&state, 0);
+        let payload = statistics(&state, 0);
         assert_eq!(payload.converted_files, 1);
         assert_eq!(payload.total_reduction_bytes, 7_000);
         assert_eq!(
@@ -558,7 +534,7 @@ mod tests {
         changed.spec.input.clone_from(&previous.spec.input);
         state.conversion_runs.insert(RunId(7), changed);
 
-        let payload = assessed_statistics(&state, 0);
+        let payload = statistics(&state, 0);
         assert_eq!(payload.converted_files, 2);
         assert_eq!(payload.total_reduction_bytes, 11_000);
     }
@@ -566,7 +542,7 @@ mod tests {
     #[test]
     fn newer_sparse_conversion_replaces_previously_counted_measurements() {
         let state = converted_state(&[(10_000, 4_000)], DAY_MS * 20_000);
-        let mut observations = assessed_observations(&state);
+        let mut observations = crate::observations(&state);
         let Some(previous) = observations.first() else {
             panic!("missing first conversion");
         };
@@ -593,7 +569,7 @@ mod tests {
     #[test]
     fn throttled_work_keeps_measured_totals_without_filling_unthrottled_cohorts() {
         let state = converted_state(&[(10_000, 4_000); 3], DAY_MS * 20_000);
-        let mut observations = assessed_observations(&state);
+        let mut observations = crate::observations(&state);
         let expected = statistics_from_observations(&observations, RunTotals::default(), 0);
         let Some(last) = observations.last_mut() else {
             panic!("missing third conversion");
@@ -620,7 +596,7 @@ mod tests {
             (Operation::Convert, fact.encoding),
         ] {
             let Some(sample) = last.rate_sample(operation) else {
-                panic!("a matched phase has a rate sample");
+                panic!("a measured phase has a rate sample");
             };
             assert!(sample.throttled);
             assert_eq!(measured, Some(sample.elapsed));
@@ -647,7 +623,7 @@ mod tests {
     #[test]
     fn missing_finish_instant_keeps_measured_totals_without_inventing_a_day() {
         let state = converted_state(&[(10_000, 4_000)], DAY_MS * 20_000);
-        let mut observations = assessed_observations(&state);
+        let mut observations = crate::observations(&state);
         for observation in &mut observations {
             observation.finished_at = None;
         }
@@ -667,13 +643,14 @@ mod tests {
             &[(GIB, GIB / 2), (GIB, GIB / 2), (GIB, GIB / 2)],
             DAY_MS * 20_000,
         );
-        let mut observations = assessed_observations(&state);
+        let mut observations = crate::observations(&state);
         for observation in &mut observations {
             if let crate::ObservedOutcome::Converted { search, encode } = &mut observation.outcome {
                 search.duration = Some(DurationMs(HOUR_MS));
                 encode.duration = Some(DurationMs(HOUR_MS));
                 if observation.run_id == RunId(2) {
-                    encode.assessment = Some(crate::SourceAssessment::PropertiesChanged);
+                    encode.duration = None;
+                    encode.measurement = crate::EncodeMeasurement::Recovered { sizes: None };
                 }
                 if observation.run_id == RunId(3) {
                     search.duration = None;
@@ -795,7 +772,7 @@ mod tests {
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn single_conversion_aggregates_from_live_evidence() {
         let state = converted_state(&[(10_000_000_000, 4_000_000_000)], DAY_MS * 20_000);
-        let payload = assessed_statistics(&state, 0);
+        let payload = statistics(&state, 0);
         assert_eq!(payload.converted_files, 1);
         assert_eq!(payload.sized_converted_files, 1);
         assert_eq!(payload.total_input_bytes, 10_000_000_000);
@@ -869,7 +846,7 @@ mod tests {
         run.analysis = None;
         state.conversion_runs.insert(RunId(50), run);
 
-        let payload = assessed_statistics(&state, 0);
+        let payload = statistics(&state, 0);
         assert_eq!(payload.converted_files, 1);
         assert_eq!(payload.remuxed_files, 1);
         assert_eq!(payload.total_reduction_bytes, 5_000);
@@ -888,7 +865,7 @@ mod tests {
             &[(10_000, 4_000), (5_000, 8_000)], // second one grew by 3000
             DAY_MS * 20_000,
         );
-        let payload = assessed_statistics(&state, 0);
+        let payload = statistics(&state, 0);
         assert_eq!(payload.grew_count, 1);
         assert_eq!(payload.reduction_bins.iter().sum::<u32>(), 1);
         assert_eq!(payload.total_reduction_bytes, 3_000);
@@ -920,14 +897,11 @@ mod tests {
     fn reduction_bin_boundaries_belong_to_the_upper_bin() {
         // Exactly 30% reduction: bin index 3, matching Python's floor rule.
         let state = converted_state(&[(10_000, 7_000)], DAY_MS * 20_000);
-        let payload = assessed_statistics(&state, 0);
+        let payload = statistics(&state, 0);
         assert_eq!(payload.reduction_bins.get(3), Some(&1));
         // A 100% reduction clamps into the last bin instead of overflowing.
         let full = converted_state(&[(10_000, 0)], DAY_MS * 20_000);
-        assert_eq!(
-            assessed_statistics(&full, 0).reduction_bins.get(9),
-            Some(&1)
-        );
+        assert_eq!(statistics(&full, 0).reduction_bins.get(9), Some(&1));
     }
 
     #[test]
@@ -948,7 +922,6 @@ mod tests {
                     9,
                     &key("declined"),
                     ItemOutcome::NotWorthwhile {
-                        assessment: crate::SourceAssessment::Matched,
                         attempts: vec![crate::AnalysisAttempt {
                             target: crate::QualityTarget(95),
                             last_measurement: None,
@@ -977,7 +950,7 @@ mod tests {
             )
         ) {
             let state = converted_state(&sizes, DAY_MS * 20_000);
-            let payload = assessed_statistics(&state, 0);
+            let payload = statistics(&state, 0);
 
             let expected_input: u128 = sizes.iter().map(|(input, _)| u128::from(*input)).sum();
             let expected_output: u128 = sizes.iter().map(|(_, output)| u128::from(*output)).sum();
@@ -1007,7 +980,7 @@ mod tests {
                 .map(|index| ((index as u64 + 1) * 1_000, (index as u64 + 1) * 400))
                 .collect();
             let state = converted_state(&sizes, DAY_MS * 20_000);
-            prop_assert_eq!(assessed_statistics(&state, 0), assessed_statistics(&state, 0));
+            prop_assert_eq!(statistics(&state, 0), statistics(&state, 0));
         }
     }
 }

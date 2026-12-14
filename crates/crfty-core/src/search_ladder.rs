@@ -8,7 +8,7 @@
 
 use crate::{
     AnalysisAttempt, AnalysisProfile, AnalysisResult, DecodeMode, ExecutionSettings, FailureFacts,
-    ItemOutcome, QualityTarget, SearchMeasurement, SourceAssessment, UnqualifiedSearch,
+    ItemOutcome, QualityTarget, SearchMeasurement, UnqualifiedSearch,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +77,6 @@ impl SearchLadder {
         } else {
             Err(ItemOutcome::NotWorthwhile {
                 attempts: self.failed_attempts,
-                assessment: SourceAssessment::Matched,
             })
         }
     }
@@ -133,7 +132,9 @@ impl SearchLadder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FailureKind, HardwareDecoder, QualityMetric, test_support::analysis};
+    use crate::{
+        FailureKind, HardwareDecoder, QualityMetric, SourceAssessment, test_support::analysis,
+    };
 
     const HARDWARE: DecodeMode = DecodeMode::Hardware(HardwareDecoder::HevcCuvid);
 
@@ -174,7 +175,6 @@ mod tests {
     fn not_worthwhile(targets: &[u8]) -> Result<SearchLadder, ItemOutcome> {
         Err(ItemOutcome::NotWorthwhile {
             attempts: recorded(targets),
-            assessment: SourceAssessment::Matched,
         })
     }
 

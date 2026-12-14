@@ -61,7 +61,7 @@ fn process_abort_keeps_terminal_and_history_all_or_none() -> Result<()> {
             .state
             .conversion_runs
             .get(&RunId(2))
-            .and_then(|run| run.outcome.as_ref());
+            .and_then(crfty_core::ConversionRun::outcome);
         let observation = store.detail(&ObservationId::Native(RunId(2)))?;
         assert_eq!(
             terminal,

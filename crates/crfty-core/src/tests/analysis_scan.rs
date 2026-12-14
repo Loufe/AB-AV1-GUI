@@ -101,7 +101,6 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
     state.durable.conversion_runs.insert(
         run_id,
         ConversionRun {
-            search_assessment: None,
             spec: crate::JobSpec {
                 slot: crate::ExecutionSlotId::LOCAL,
                 remote_platform: None,
@@ -120,11 +119,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
                 },
             },
             analysis: None,
-            output_content_key: Some(output.content_key.clone()),
-            outcome: None,
-            started_at: None,
-            finished_at: None,
-            phase_spans: Vec::new(),
+            stage: crate::RunStage::Claimed,
         },
     );
     let mut settled = transaction(OutputState::Started, Replacement::RetireOriginal);
@@ -508,7 +503,6 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),

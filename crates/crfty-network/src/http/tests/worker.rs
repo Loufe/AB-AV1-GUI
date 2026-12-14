@@ -6,8 +6,8 @@ use crfty_core::{
     ItemOutcome, LocatedTool, LocatedTools, MediaContainer, MediaObservation,
     Operation as QueueOperation, OutputTarget, OverwriteDecision, PathBinding, PathHash,
     QualityScore, QualityTarget, QueueAddRequest, QueueCommand, Reply, SessionCommand,
-    SourceAssessment, SystemCommand, TimestampReliability, ToolAvailability, ToolRevisions,
-    ToolSource, ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
+    SystemCommand, TimestampReliability, ToolAvailability, ToolRevisions, ToolSource,
+    ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
 };
 use crfty_engine::{
     driver::DriverHandle,
@@ -622,11 +622,11 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
         last_measurement: None,
     };
     assert_eq!(
-        owner.record_analysis(SourceAssessment::Matched, vec![failed.clone()])?,
+        owner.record_analysis(vec![failed.clone()])?,
         Reply::Accepted
     );
     assert!(matches!(
-        owner.record_analysis(SourceAssessment::Matched, vec![])?,
+        owner.record_analysis(vec![])?,
         Reply::Rejected { .. }
     ));
     assert_eq!(owner.authorize(encode, software), Err("worker expired"));
@@ -684,11 +684,6 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
             };
             assert!(pool.handle(Request::Report { session, report }) == Response::Accepted);
             assert_eq!(owner.take_report()?, Some(report));
-            assert!(owner.authorize(encode, software).is_err());
-            assert!(matches!(
-                owner.record_analysis(SourceAssessment::IdentityDiffers, vec![])?,
-                Reply::Rejected { .. }
-            ));
             assert!(owner.authorize(encode, software).is_err());
         }
         assert_eq!(owner.settle()?, Reply::Accepted);

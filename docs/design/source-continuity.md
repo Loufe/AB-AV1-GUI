@@ -83,7 +83,7 @@ The alpha Queue error must explain the conflict and identify any retained artifa
 
 Pre-run source size, verified artifact size, eligible reduction statistics, and eligible prediction/actual pairs are different facts. An observed source size remains an observation even when continuity fails; it cannot stand in for a qualified input measurement. Unknown or disqualified values must not be refilled by projection fallbacks.
 
-Uncertain results do not create converted verdicts, suppress future work, enter ordinary success aggregates, or qualify as prediction/actual pairs for estimation. Valid phase evidence remains available with its assessment. The History observation contract consumes these facts without changing output ownership or requiring a storage redesign to implement the source checks.
+Uncertain results do not create converted verdicts, suppress future work, enter ordinary success aggregates, or qualify as prediction/actual pairs for estimation. Phase evidence reaches the run and History only after its assessment matched, so recorded search, encode, and remux evidence carries no assessment of its own. A disqualifying assessment stays on the source-conflict failure kind. The History observation contract consumes these facts without changing output ownership or requiring a storage redesign to implement the source checks.
 
 ## Comparable implementations
 

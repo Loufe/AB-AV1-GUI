@@ -88,9 +88,10 @@ pub enum ItemOutcome {
     Analyzed,
     Converted(EncodeCompletion),
     Remuxed(RemuxCompletion),
+    /// Reached only when the source matched across every attempt; a changed
+    /// source ends the search as a source-conflict failure instead.
     NotWorthwhile {
         attempts: Vec<AnalysisAttempt>,
-        assessment: crate::SourceAssessment,
     },
     Stopped,
     Incomplete,
@@ -227,30 +228,63 @@ impl SessionAggregates {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversionRun {
     pub spec: JobSpec,
+    /// The analysis the job selected for reuse, or the one this run's search
+    /// recorded. Either way its source matched across the search: a changed
+    /// source never publishes an analysis.
     pub analysis: Option<AnalysisResult>,
-    pub search_assessment: Option<crate::SourceAssessment>,
-    pub output_content_key: Option<ContentKey>,
+    pub stage: RunStage,
+}
+
+/// Where a prepared run stands. Each stage owns exactly the facts that
+/// exist once the run reaches it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunStage {
+    Claimed,
+    Running { started_at: UnixMillis },
+    Finished(FinishedRun),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinishedRun {
     /// Mirrors the owning queue item's `QueueItemState::Finished(outcome)`;
     /// both are written by the single `DurableDelta::ItemFinished` fold arm.
     /// The run keeps its own copy because it outlives the queue item (items
-    /// can be removed once finished) and because journal replay uses
-    /// `outcome.is_some()` as its "run already terminal" guard. Projections
-    /// must not let the two diverge.
-    pub outcome: Option<ItemOutcome>,
+    /// can be removed once finished). Projections must not let the two
+    /// diverge.
+    pub outcome: ItemOutcome,
+    /// Absent when the run ended before its process started.
     pub started_at: Option<UnixMillis>,
-    pub finished_at: Option<UnixMillis>,
+    pub finished_at: UnixMillis,
     pub phase_spans: Vec<PhaseSpan>,
 }
 
 impl ConversionRun {
-    pub(crate) fn validate_analysis(
-        &self,
-        result: &AnalysisResult,
-        assessment: crate::SourceAssessment,
-    ) -> Result<(), &'static str> {
-        if assessment != crate::SourceAssessment::Matched {
-            return Err("reusable analysis requires a matching source assessment");
+    #[must_use]
+    pub const fn finished(&self) -> Option<&FinishedRun> {
+        match &self.stage {
+            RunStage::Finished(finished) => Some(finished),
+            RunStage::Claimed | RunStage::Running { .. } => None,
         }
+    }
+
+    #[must_use]
+    pub const fn outcome(&self) -> Option<&ItemOutcome> {
+        match self.finished() {
+            Some(finished) => Some(&finished.outcome),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn started_at(&self) -> Option<UnixMillis> {
+        match &self.stage {
+            RunStage::Claimed => None,
+            RunStage::Running { started_at } => Some(*started_at),
+            RunStage::Finished(finished) => finished.started_at,
+        }
+    }
+
+    pub(crate) fn validate_analysis(&self, result: &AnalysisResult) -> Result<(), &'static str> {
         if self.spec.source.is_none() {
             return Err("reusable analysis requires a prepared source");
         }
@@ -277,52 +311,62 @@ impl ConversionRun {
     /// to a copy so the terminal observation is checked before any mutation.
     pub(crate) fn finish(
         &mut self,
-        output: Option<&crate::OutputTransaction>,
         outcome: &ItemOutcome,
         at: UnixMillis,
         phase_spans: &[PhaseSpan],
     ) {
-        if matches!(outcome, ItemOutcome::Converted(_) | ItemOutcome::Remuxed(_))
-            && let Some(transaction) = output
-        {
-            self.output_content_key = transaction
-                .settled_identity()
-                .map(|artifact| artifact.content_key.clone());
-        }
-        self.outcome = Some(outcome.clone());
-        self.finished_at = Some(at);
-        self.phase_spans = phase_spans.to_vec();
+        self.stage = RunStage::Finished(FinishedRun {
+            outcome: outcome.clone(),
+            started_at: self.started_at(),
+            finished_at: at,
+            phase_spans: phase_spans.to_vec(),
+        });
     }
 
-    pub(crate) fn verdict(&self) -> Option<Verdict> {
-        let outcome = self.outcome.as_ref()?;
-        let decided_at = self.finished_at?;
+    /// The content key of the output this run produced. Only a converted or
+    /// remuxed run produced one, and its settled output transaction is the
+    /// single record of it: a finished run's transaction never changes again.
+    #[must_use]
+    pub fn output_content_key<'a>(
+        &self,
+        output: Option<&'a crate::OutputTransaction>,
+    ) -> Option<&'a ContentKey> {
+        match self.outcome()? {
+            ItemOutcome::Converted(_) | ItemOutcome::Remuxed(_) => output?
+                .settled_identity()
+                .map(|artifact| &artifact.content_key),
+            ItemOutcome::Analyzed
+            | ItemOutcome::NotWorthwhile { .. }
+            | ItemOutcome::Stopped
+            | ItemOutcome::Incomplete
+            | ItemOutcome::Skipped { .. }
+            | ItemOutcome::Failed(_) => None,
+        }
+    }
+
+    pub(crate) fn verdict(&self, output: Option<&crate::OutputTransaction>) -> Option<Verdict> {
+        let finished = self.finished()?;
+        let outcome = &finished.outcome;
         let (input_size, output_size) = outcome.live_sizes().map_or((None, None), |sizes| {
             (Some(sizes.input), Some(sizes.output))
         });
         let kind = match outcome {
-            ItemOutcome::Converted(_) => {
-                let output_content_key = self.output_content_key.clone()?;
-                VerdictKind::Converted {
-                    output_content_key,
-                    input_size,
-                    output_size,
-                    encoding_time: phase_duration(&self.phase_spans, JobPhase::Encoding),
-                    crf: self.analysis.as_ref().map(|found| found.measurement.crf),
-                    metric: self.spec.execution.profile.metric,
-                    score: self.analysis.as_ref().map(|found| found.measurement.score),
-                    target: self.analysis.as_ref().map(|found| found.successful_target),
-                }
-            }
-            ItemOutcome::Remuxed(_) => {
-                let output_content_key = self.output_content_key.clone()?;
-                VerdictKind::Remuxed {
-                    output_content_key,
-                    input_size,
-                    output_size,
-                }
-            }
-            ItemOutcome::NotWorthwhile { attempts, .. } => VerdictKind::NotWorthwhile {
+            ItemOutcome::Converted(_) => VerdictKind::Converted {
+                output_content_key: self.output_content_key(output)?.clone(),
+                input_size,
+                output_size,
+                encoding_time: phase_duration(&finished.phase_spans, JobPhase::Encoding),
+                crf: self.analysis.as_ref().map(|found| found.measurement.crf),
+                metric: self.spec.execution.profile.metric,
+                score: self.analysis.as_ref().map(|found| found.measurement.score),
+                target: self.analysis.as_ref().map(|found| found.successful_target),
+            },
+            ItemOutcome::Remuxed(_) => VerdictKind::Remuxed {
+                output_content_key: self.output_content_key(output)?.clone(),
+                input_size,
+                output_size,
+            },
+            ItemOutcome::NotWorthwhile { attempts } => VerdictKind::NotWorthwhile {
                 best_prediction: crate::AnalysisAttempt::best_prediction(attempts),
                 metric: self.spec.execution.profile.metric,
                 requested: self.spec.execution.requested_target,
@@ -337,7 +381,7 @@ impl ConversionRun {
         Some(Verdict {
             kind,
             source_run: self.spec.run_id,
-            decided_at,
+            decided_at: finished.finished_at,
         })
     }
 }
@@ -403,7 +447,6 @@ pub enum DurableDelta {
         at: UnixMillis,
         run_id: RunId,
         result: Box<AnalysisResult>,
-        assessment: crate::SourceAssessment,
     },
     ItemFinished {
         item_id: QueueItemId,
@@ -456,7 +499,7 @@ impl DurableState {
         ) && self
             .conversion_runs
             .get(&run_id)
-            .is_some_and(|run| run.outcome.is_none())
+            .is_some_and(|run| run.finished().is_none())
     }
 
     pub(crate) fn held_source(&self, spec: &JobSpec) -> Option<RunId> {
@@ -960,15 +1003,7 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
                 ConversionRun {
                     spec: spec.as_ref().clone(),
                     analysis: spec.action.selected_analysis().cloned(),
-                    search_assessment: spec
-                        .action
-                        .selected_analysis()
-                        .map(|_| crate::SourceAssessment::Matched),
-                    output_content_key: None,
-                    outcome: None,
-                    started_at: None,
-                    finished_at: None,
-                    phase_spans: Vec::new(),
+                    stage: RunStage::Claimed,
                 },
             );
         }
@@ -987,18 +1022,12 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
                 },
             );
             if let Some(run) = state.conversion_runs.get_mut(run_id) {
-                run.started_at = Some(*at);
+                run.stage = RunStage::Running { started_at: *at };
             }
         }
-        DurableDelta::AnalysisRecorded {
-            at,
-            run_id,
-            result,
-            assessment,
-        } => {
+        DurableDelta::AnalysisRecorded { at, run_id, result } => {
             if let Some(run) = state.conversion_runs.get_mut(run_id) {
                 run.analysis = Some(result.as_ref().clone());
-                run.search_assessment = Some(*assessment);
                 if let Some(content_key) = run.spec.content_key()
                     && let Some(record) = state.records.get_mut(content_key)
                 {
@@ -1021,8 +1050,8 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
                 QueueItemState::Finished(outcome.clone()),
             );
             if let Some(run) = state.conversion_runs.get_mut(run_id) {
-                run.finish(state.outputs.get(run_id), outcome, *at, phase_spans);
-                if let Some(verdict) = run.verdict()
+                run.finish(outcome, *at, phase_spans);
+                if let Some(verdict) = run.verdict(state.outputs.get(run_id))
                     && let Some(content_key) = run.spec.content_key()
                     && let Some(record) = state.records.get_mut(content_key)
                 {

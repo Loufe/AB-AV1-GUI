@@ -107,7 +107,6 @@ fn an_unreportable_terminal_rejects_without_mutating_live_or_replayed_state()
             initial: destructive_identity("staging", 0),
         },
         OutputDelta::OutputReady {
-            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: artifact_identity("staging", 8),
         },
@@ -197,7 +196,7 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
         .get(&RunId(2))
         .expect("prepared remux run");
     assert_eq!(run.spec.action, JobAction::Remux);
-    assert_eq!(run.started_at, Some(UnixMillis(1_000)));
+    assert_eq!(run.started_at(), Some(UnixMillis(1_000)));
     let mut output = transaction(
         OutputState::Committed {
             final_identity: artifact_identity("remux-output", 20),
@@ -254,7 +253,6 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -266,7 +264,7 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
         .conversion_runs
         .get(&RunId(2))
         .expect("claimed run");
-    assert_eq!(run.started_at, None);
+    assert_eq!(run.stage, crate::RunStage::Claimed);
     let mut output = transaction(
         OutputState::Committed {
             final_identity: artifact_identity("encoded", 20),
@@ -288,7 +286,7 @@ fn successful_outcomes_require_a_started_run_and_matching_evidence() {
         .conversion_runs
         .get(&RunId(2))
         .expect("started run");
-    assert!(started_run.started_at.is_some());
+    assert!(started_run.started_at().is_some());
     let mismatched_size = ItemOutcome::Converted(EncodeCompletion::LiveEncode {
         input_size: 11,
         output_size: 20,
@@ -407,7 +405,6 @@ fn not_worthwhile_terminal_validates_attempt_consistency() {
     // Every attempt sits inside the requested/floor fallback window (90..=95)
     // with a valid measurement, so the verdict is coherent with the job.
     let coherent = ItemOutcome::NotWorthwhile {
-        assessment: crate::SourceAssessment::Matched,
         attempts: vec![
             crate::AnalysisAttempt {
                 target: QualityTarget(95),
@@ -421,14 +418,12 @@ fn not_worthwhile_terminal_validates_attempt_consistency() {
     };
     assert!(validate_terminal_evidence(run, None, &coherent).is_ok());
     let mut decided = run.clone();
-    decided.finished_at = Some(UnixMillis(30));
-    decided.outcome = Some(coherent);
-    assert!(matches!(decided.verdict().map(|verdict|verdict.kind),
+    decided.finish(&coherent, UnixMillis(30), &[]);
+    assert!(matches!(decided.verdict(None).map(|verdict|verdict.kind),
        Some(crate::VerdictKind::NotWorthwhile{best_prediction:Some(prediction),..}) if prediction==verified_analysis().measurement));
 
     // An attempt above the requested target cannot belong to this job.
     let above_requested = ItemOutcome::NotWorthwhile {
-        assessment: crate::SourceAssessment::Matched,
         attempts: vec![crate::AnalysisAttempt {
             target: QualityTarget(96),
             last_measurement: None,
@@ -438,7 +433,6 @@ fn not_worthwhile_terminal_validates_attempt_consistency() {
 
     // No attempts at all is likewise inconsistent with a not-worthwhile claim.
     let no_attempts = ItemOutcome::NotWorthwhile {
-        assessment: crate::SourceAssessment::Matched,
         attempts: Vec::new(),
     };
     assert!(validate_terminal_evidence(run, None, &no_attempts).is_err());
@@ -493,7 +487,6 @@ fn snapshot_revalidates_terminal_evidence_and_the_derived_verdict()
                     target: crate::DEFAULT_VMAF_TARGET,
                     last_measurement: None,
                 }],
-                assessment: crate::SourceAssessment::Matched,
             },
             at: UnixMillis(10),
             phase_spans: Vec::new(),
@@ -511,10 +504,14 @@ fn snapshot_revalidates_terminal_evidence_and_the_derived_verdict()
         .conversion_runs
         .get_mut(&RunId(2))
         .ok_or("missing run")?;
-    let Some(ItemOutcome::NotWorthwhile { assessment, .. }) = run.outcome.as_mut() else {
+    let crate::RunStage::Finished(crate::FinishedRun {
+        outcome: ItemOutcome::NotWorthwhile { attempts },
+        ..
+    }) = &mut run.stage
+    else {
         return Err("missing terminal outcome".into());
     };
-    *assessment = crate::SourceAssessment::PropertiesChanged;
+    attempts.clear();
     assert!(read(&altered)?.corruption.is_some());
 
     let verdict = state

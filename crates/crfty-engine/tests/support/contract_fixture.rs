@@ -1222,7 +1222,7 @@ fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Er
             .conversion_runs
             .get(&search_run)
             .ok_or("missing search run")?;
-        let Some(ItemOutcome::Failed(facts)) = &run.outcome else {
+        let Some(ItemOutcome::Failed(facts)) = run.outcome() else {
             return Err("search conflict did not survive replay".into());
         };
         if facts.unqualified_search.as_deref() != Some(evidence.as_ref())
@@ -1308,7 +1308,7 @@ fn assert_retained_source_conflict(
         .conversion_runs
         .get(&run_id)
         .ok_or("missing conversion run")?;
-    let Some(ItemOutcome::Failed(facts)) = &run.outcome else {
+    let Some(ItemOutcome::Failed(facts)) = run.outcome() else {
         return Err("source conflict did not survive replay".into());
     };
     assert_eq!(
@@ -1317,7 +1317,9 @@ fn assert_retained_source_conflict(
             assessment: SourceAssessment::PropertiesChanged,
         }
     );
-    if run.analysis.is_some() != has_analysis || run.output_content_key.is_some() {
+    if run.analysis.is_some() != has_analysis
+        || run.output_content_key(state.outputs.get(&run_id)).is_some()
+    {
         return Err(
             "the failed encode must keep its qualified search and produce no verdict".into(),
         );

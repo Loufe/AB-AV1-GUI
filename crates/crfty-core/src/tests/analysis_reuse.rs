@@ -34,7 +34,6 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -234,7 +233,6 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -365,7 +363,6 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -381,7 +378,6 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -415,7 +411,6 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(4),
             claim_id: ClaimId(4),
             run_id: RunId(5),

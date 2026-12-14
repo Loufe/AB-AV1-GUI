@@ -48,10 +48,6 @@ fn source_assessment() -> Shape {
     variants!("Matched": Shape::Unit, "IdentityDiffers": Shape::Unit, "PropertiesChanged": Shape::Unit, "Absent": Shape::Unit, "Unassessable": Shape::Unit)
 }
 
-fn assessment() -> Shape {
-    optional(source_assessment())
-}
-
 fn decode() -> Shape {
     variants!("Software": Shape::Unit, "Hardware": variants!(
         "H264Cuvid": Shape::Unit, "H264Qsv": Shape::Unit, "HevcCuvid": Shape::Unit,
@@ -78,7 +74,7 @@ fn search() -> Shape {
         "requested_target": Shape::Number, "successful_target": Shape::Number,
         "fallback_floor": Shape::Number, "fallback_step": Shape::Number,
         "failed_attempts": Shape::List("attempt", &ATTEMPT), "measurement": measurement(), "profile": profile()
-    ), "duration": optional(Shape::Number), "assessment": assessment())
+    ), "duration": optional(Shape::Number))
 }
 
 fn sizes() -> Shape {
@@ -123,10 +119,10 @@ static OBSERVATION: LazyLock<Shape> = LazyLock::new(|| {
                 "Converted": object!("search": search(), "encode": object!(
                     "measurement": variants!("Live": object!("sizes": sizes(), "decode": decode()),
                         "Recovered": object!("sizes": optional(sizes()))),
-                    "duration": optional(Shape::Number), "output_content_key": optional(Shape::Text), "assessment": assessment())),
+                    "duration": optional(Shape::Number), "output_content_key": optional(Shape::Text))),
                 "Remuxed": object!("remux": object!(
                     "measurement": variants!("Live": object!("sizes": sizes()), "Recovered": object!("sizes": optional(sizes()))),
-                    "output_content_key": optional(Shape::Text), "assessment": assessment())),
+                    "output_content_key": optional(Shape::Text))),
                 "NotWorthwhile": object!("duration": optional(Shape::Number), "metric": metric(), "requested": Shape::Number, "floor": Shape::Number, "attempts": Shape::List("attempt", &ATTEMPT)),
                 "Failed": object!("kind": variants!(
                     "SearchStart": Shape::Unit, "SearchRun": Shape::Unit, "EncodeStart": Shape::Unit,

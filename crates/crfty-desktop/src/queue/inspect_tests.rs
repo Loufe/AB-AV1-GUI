@@ -1,7 +1,7 @@
 use crfty_core::{
     AnalysisResult, ClaimId, ConversionRun, Crf, DecodeMode, DurationMs, EncodeCompletion,
-    ExecutionSettings, JobAction, JobPhase, JobSpec, PhaseSpan, QualityScore, RunId,
-    SearchMeasurement,
+    ExecutionSettings, FinishedRun, JobAction, JobPhase, JobSpec, PhaseSpan, QualityScore, RunId,
+    RunStage, SearchMeasurement, UnixMillis,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -68,15 +68,15 @@ fn converted() -> Model {
                     selected_analysis: None,
                 },
             },
-            search_assessment: None,
-            output_content_key: None,
-            outcome: Some(outcome),
-            started_at: None,
-            finished_at: None,
-            phase_spans: vec![PhaseSpan {
-                phase: JobPhase::Encoding,
-                duration: DurationMs(2_000),
-            }],
+            stage: RunStage::Finished(FinishedRun {
+                outcome,
+                started_at: None,
+                finished_at: UnixMillis(2_000),
+                phase_spans: vec![PhaseSpan {
+                    phase: JobPhase::Encoding,
+                    duration: DurationMs(2_000),
+                }],
+            }),
         },
     );
     model
@@ -168,7 +168,15 @@ fn queue_offers_cancellation_for_an_assigned_run_and_dismisses_a_stale_confirmat
                 .conversion_runs
                 .get_mut(&run_id)
                 .ok_or("missing run")?;
-            let outcome = run.outcome.take().ok_or("missing outcome")?;
+            let RunStage::Finished(finished) = std::mem::replace(
+                &mut run.stage,
+                RunStage::Running {
+                    started_at: UnixMillis(1_000),
+                },
+            ) else {
+                return Err("missing outcome");
+            };
+            let outcome = finished.outcome.clone();
             let mut view = QueueView::default();
             view.table.selection.set([1]);
             let mut actions = Actions::default();
@@ -227,7 +235,7 @@ fn queue_offers_cancellation_for_an_assigned_run_and_dismisses_a_stale_confirmat
                 .conversion_runs
                 .get_mut(&run_id)
                 .ok_or("missing run")?;
-            run.outcome = Some(outcome.clone());
+            run.stage = RunStage::Finished(finished);
             let item = model
                 .snapshot
                 .durable

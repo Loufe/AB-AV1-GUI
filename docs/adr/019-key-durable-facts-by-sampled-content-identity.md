@@ -63,7 +63,7 @@ These observations do not prove unchanged bytes throughout a run:
 | Write after the final observation or between a guard and a path operation | The preceding check cannot detect a future change |
 | Different bytes outside the sampled regions with matching probe header | The sampled content key matches; its equality is only probable |
 
-The sampled key names observed content; it does not qualify every later result recorded under that key. Reusable results require the phase assessment defined in the [source-continuity contract](../design/source-continuity.md). That assessment is an alpha requirement not yet enforced by search publication or output planning.
+The sampled key names observed content; it does not qualify every later result recorded under that key. Reusable results require the phase assessment defined in the [source-continuity contract](../design/source-continuity.md). Search publication and output settlement enforce that assessment at both the live and replay boundaries.
 
 ### Consequences
 

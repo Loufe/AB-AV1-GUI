@@ -5,8 +5,8 @@ use std::{error::Error, path::PathBuf, time::Duration};
 use crfty_core::{
     AnalysisAttempt, ContentKey, DurationMs, EncodeMeasurement, ImportCandidate, NativeObservation,
     Observation, ObservationPaths, ObservedOutcome, QualityScore, QualityTarget, RecordKey,
-    RemuxMeasurement, RunId, SearchEvidence, SourceAssessment, SourceFacts, TranslatedObservation,
-    TranslatedOutcome, UnixMillis, VideoCodec,
+    RemuxMeasurement, RunId, SearchEvidence, SourceFacts, TranslatedObservation, TranslatedOutcome,
+    UnixMillis, VideoCodec,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -141,7 +141,6 @@ impl Corpus {
             ObservedOutcome::Converted { search, encode } => {
                 vary_search(search, index, input);
                 encode.duration = Some(DurationMs(6_000 + index % 313 * 631));
-                encode.assessment = search.assessment;
                 if let EncodeMeasurement::Live { sizes, .. } = &mut encode.measurement {
                     sizes.input = input;
                     sizes.output = output;
@@ -149,7 +148,6 @@ impl Corpus {
                 true
             }
             ObservedOutcome::Remuxed { remux } => {
-                remux.assessment = None;
                 if let RemuxMeasurement::Live { sizes } = &mut remux.measurement {
                     sizes.input = input;
                     sizes.output = input - 1_000;
@@ -228,7 +226,6 @@ fn vary_search(search: &mut SearchEvidence, index: u64, input: u64) {
             last_measurement: Some(measurement),
         })
         .collect();
-    search.assessment = (index / 100 % 5 < 3).then_some(SourceAssessment::Matched);
 }
 
 fn instant(index: u64) -> UnixMillis {

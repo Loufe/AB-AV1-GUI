@@ -16,9 +16,12 @@
 //! observation's facts change.
 //!
 //! History owns eligibility: the typed accessors on [`Observation`] yield a
-//! fact only when the outcome, source assessment, and evidence qualify for
-//! that consumer. Translated evidence decides no standing and enters no
-//! assessed aggregate; its one accessor is the imported fact. Estimation
+//! fact only when the outcome and evidence qualify for that consumer. Search,
+//! encode, and remux evidence exists only for a phase whose source matched
+//! its prepared baseline, so it carries no assessment of its own; a phase
+//! that failed assessment ends the run as a source-conflict failure.
+//! Translated evidence decides no standing and enters no native aggregate;
+//! its one accessor is the imported fact. Estimation
 //! owns weighting and never re-decides eligibility. The full contract,
 //! including the facts required per outcome and the eligibility table, is
 //! `docs/HISTORY.md`.
@@ -32,8 +35,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnalysisAttempt, AnalysisResult, ContentKey, ConversionRun, Crf, DecodeMode, DurableState,
-    DurationMs, EncodeCompletion, FailureKind, ItemOutcome, JobPhase, MetricScore, Operation,
-    PhaseSpan, QualityMetric, QualityTarget, RemuxCompletion, RunId, SearchMeasurement,
+    DurationMs, EncodeCompletion, FailureKind, FinishedRun, ItemOutcome, JobPhase, MetricScore,
+    Operation, PhaseSpan, QualityMetric, QualityTarget, RemuxCompletion, RunId, SearchMeasurement,
     ToolRevisions, TranslatedId, TranslatedObservation, TranslatedOutcome, TranslatedQuality,
     TranslatedSource, UnixMillis, UnqualifiedSearch, VideoCodec, VideoMeta,
 };
@@ -178,7 +181,6 @@ pub struct SearchEvidence {
     /// Wall time of the search phase in this run; absent when the analysis
     /// was reused rather than searched here.
     pub duration: Option<DurationMs>,
-    pub assessment: Option<SourceAssessment>,
 }
 
 /// What a finished encode measured.
@@ -191,7 +193,6 @@ pub struct EncodeEvidence {
     /// The settled output's content key; absent only when the transaction
     /// could not be settled to an artifact.
     pub output_content_key: Option<ContentKey>,
-    pub assessment: Option<SourceAssessment>,
 }
 
 /// Sizes are verified by the settled output transaction or absent, never
@@ -216,7 +217,6 @@ pub enum EncodeMeasurement {
 pub struct RemuxEvidence {
     pub measurement: RemuxMeasurement,
     pub output_content_key: Option<ContentKey>,
-    pub assessment: Option<SourceAssessment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -540,9 +540,8 @@ impl NativeObservation {
         self.source.as_ref().map(|source| &source.content_key)
     }
 
-    /// Whether this observation decides its content's standing. Requires
-    /// no assessment: the decision was made, whatever its evidence is now
-    /// worth to an aggregate.
+    /// Whether this observation decides its content's standing, whatever
+    /// its evidence is worth to an aggregate.
     #[must_use]
     pub(crate) fn decisive_fact(&self) -> Option<DecisiveFact<'_>> {
         let kind = match &self.outcome {
@@ -571,30 +570,25 @@ impl NativeObservation {
     }
 
     /// Eligible for output-size reduction aggregates: a produced output with
-    /// both sizes measured whose source matched across the producing phase.
+    /// both sizes measured.
     #[must_use]
     pub(crate) fn reduction_fact(&self) -> Option<ReductionFact<'_>> {
         let source = self.source.as_ref()?;
-        let (kind, sizes, assessment, search) = match &self.outcome {
+        let (kind, sizes, search) = match &self.outcome {
             ObservedOutcome::Converted { search, encode } => (
                 OutputKind::Converted,
                 encode.measurement.sizes()?,
-                encode.assessment,
                 Some(&search.analysis),
             ),
-            ObservedOutcome::Remuxed { remux } => (
-                OutputKind::Remuxed,
-                remux.measurement.sizes()?,
-                remux.assessment,
-                None,
-            ),
+            ObservedOutcome::Remuxed { remux } => {
+                (OutputKind::Remuxed, remux.measurement.sizes()?, None)
+            }
             ObservedOutcome::Analyzed { .. }
             | ObservedOutcome::NotWorthwhile { .. }
             | ObservedOutcome::Failed { .. }
             | ObservedOutcome::Stopped
             | ObservedOutcome::Incomplete => return None,
         };
-        matched(assessment)?;
         Some(ReductionFact {
             source,
             kind,
@@ -609,10 +603,13 @@ impl NativeObservation {
         let decisive = self.decisive_fact()?;
         let source = self.source.as_ref()?;
         let search = match &self.outcome {
-            ObservedOutcome::Converted { search, .. } if matched(search.assessment).is_some() => {
-                Some(&search.analysis)
-            }
-            _ => None,
+            ObservedOutcome::Converted { search, .. } => Some(&search.analysis),
+            ObservedOutcome::Analyzed { .. }
+            | ObservedOutcome::Remuxed { .. }
+            | ObservedOutcome::NotWorthwhile { .. }
+            | ObservedOutcome::Failed { .. }
+            | ObservedOutcome::Stopped
+            | ObservedOutcome::Incomplete => None,
         };
         Some(StatisticsFact {
             source,
@@ -634,8 +631,7 @@ impl NativeObservation {
     }
 
     /// Eligible for the time cohort of `operation`: the phase ran in this
-    /// run against a source of known positive duration that matched across
-    /// the phase. Analyze samples come from analyzed and converted
+    /// run against a source of known positive duration. Analyze samples come from analyzed and converted
     /// outcomes. Encode samples come from conversions.
     #[must_use]
     pub(crate) fn rate_sample(&self, operation: Operation) -> Option<RateSample<'_>> {
@@ -643,14 +639,12 @@ impl NativeObservation {
             .source
             .as_ref()
             .filter(|source| source.duration_ms > 0)?;
-        let (elapsed, assessment) = match (operation, &self.outcome) {
+        let elapsed = match (operation, &self.outcome) {
             (
                 Operation::Analyze,
                 ObservedOutcome::Analyzed { search } | ObservedOutcome::Converted { search, .. },
-            ) => (search.duration?, search.assessment),
-            (Operation::Convert, ObservedOutcome::Converted { encode, .. }) => {
-                (encode.duration?, encode.assessment)
-            }
+            ) => search.duration?,
+            (Operation::Convert, ObservedOutcome::Converted { encode, .. }) => encode.duration?,
             (
                 Operation::Analyze,
                 ObservedOutcome::Remuxed { .. }
@@ -672,7 +666,6 @@ impl NativeObservation {
         if elapsed.0 == 0 {
             return None;
         }
-        matched(assessment)?;
         Some(RateSample {
             source,
             elapsed,
@@ -681,16 +674,13 @@ impl NativeObservation {
     }
 
     /// Eligible for prediction backtests: a conversion whose search
-    /// predicted and whose encode measured sizes and time, with both phases
-    /// assessed as matched.
+    /// predicted and whose encode measured sizes and time.
     #[must_use]
     pub(crate) fn prediction_pair(&self) -> Option<PredictionPair<'_>> {
         let source = self.source.as_ref()?;
         let ObservedOutcome::Converted { search, encode } = &self.outcome else {
             return None;
         };
-        matched(search.assessment)?;
-        matched(encode.assessment)?;
         Some(PredictionPair {
             source,
             metric: search.analysis.profile.metric,
@@ -721,10 +711,6 @@ impl RemuxMeasurement {
     }
 }
 
-fn matched(assessment: Option<SourceAssessment>) -> Option<()> {
-    (assessment == Some(SourceAssessment::Matched)).then_some(())
-}
-
 /// Terminal run outcomes counted across every conversion run, independent of
 /// the per-content current verdicts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -742,7 +728,7 @@ pub struct RunTotals {
 pub(crate) fn run_totals(state: &DurableState) -> RunTotals {
     let mut runs = RunTotals::default();
     for run in state.conversion_runs.values() {
-        match &run.outcome {
+        match run.outcome() {
             Some(ItemOutcome::Analyzed) => runs.analyzed = runs.analyzed.saturating_add(1),
             Some(ItemOutcome::Converted(_)) => runs.converted = runs.converted.saturating_add(1),
             Some(ItemOutcome::Remuxed(_)) => runs.remuxed = runs.remuxed.saturating_add(1),
@@ -803,7 +789,7 @@ pub(crate) fn checked_terminal_observation(
     state: &DurableState,
     run: &ConversionRun,
 ) -> Result<Option<NativeObservation>, &'static str> {
-    if matches!(run.outcome, None | Some(ItemOutcome::Skipped { .. })) {
+    if matches!(run.outcome(), None | Some(ItemOutcome::Skipped { .. })) {
         return Ok(None);
     }
     let observation = observe(state, run).ok_or("reportable terminal has no observation")?;
@@ -828,18 +814,17 @@ pub fn standing<'a>(
 }
 
 fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservation> {
-    let output_assessment = state
-        .outputs
-        .get(&run.spec.run_id)
-        .and_then(crate::OutputTransaction::settled_identity)
-        .map(|_| SourceAssessment::Matched);
-    let outcome = match run.outcome.as_ref()? {
+    let finished = run.finished()?;
+    let output_content_key = run
+        .output_content_key(state.outputs.get(&run.spec.run_id))
+        .cloned();
+    let outcome = match &finished.outcome {
         ItemOutcome::Skipped { .. } => return None,
         ItemOutcome::Analyzed => ObservedOutcome::Analyzed {
-            search: search_evidence(run)?,
+            search: search_evidence(run, finished)?,
         },
         ItemOutcome::Converted(evidence) => ObservedOutcome::Converted {
-            search: search_evidence(run)?,
+            search: search_evidence(run, finished)?,
             encode: EncodeEvidence {
                 measurement: match evidence {
                     EncodeCompletion::LiveEncode {
@@ -857,9 +842,8 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
                         sizes: recovered_sizes(state, run.spec.run_id),
                     },
                 },
-                duration: phase_duration(&run.phase_spans, JobPhase::Encoding),
-                output_content_key: run.output_content_key.clone(),
-                assessment: output_assessment,
+                duration: phase_duration(&finished.phase_spans, JobPhase::Encoding),
+                output_content_key,
             },
         },
         ItemOutcome::Remuxed(evidence) => ObservedOutcome::Remuxed {
@@ -878,12 +862,11 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
                         sizes: recovered_sizes(state, run.spec.run_id),
                     },
                 },
-                output_content_key: run.output_content_key.clone(),
-                assessment: output_assessment,
+                output_content_key,
             },
         },
-        ItemOutcome::NotWorthwhile { attempts, .. } => ObservedOutcome::NotWorthwhile {
-            duration: phase_duration(&run.phase_spans, JobPhase::Analyzing),
+        ItemOutcome::NotWorthwhile { attempts } => ObservedOutcome::NotWorthwhile {
+            duration: phase_duration(&finished.phase_spans, JobPhase::Analyzing),
             metric: run.spec.execution.profile.metric,
             requested: run.spec.execution.requested_target,
             floor: run.spec.execution.fallback_floor,
@@ -912,16 +895,15 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
             encoder: profile.encoder_revision.clone(),
         },
         outcome,
-        started_at: run.started_at,
-        finished_at: run.finished_at,
+        started_at: finished.started_at,
+        finished_at: Some(finished.finished_at),
     })
 }
 
-fn search_evidence(run: &ConversionRun) -> Option<SearchEvidence> {
+fn search_evidence(run: &ConversionRun, finished: &FinishedRun) -> Option<SearchEvidence> {
     Some(SearchEvidence {
         analysis: run.analysis.clone()?,
-        duration: phase_duration(&run.phase_spans, JobPhase::Analyzing),
-        assessment: run.search_assessment,
+        duration: phase_duration(&finished.phase_spans, JobPhase::Analyzing),
     })
 }
 
@@ -958,7 +940,7 @@ mod tests {
     use crate::test_support::{analysis, finished_run, identity, key, live, meta};
     use crate::{
         ArtifactIdentity, ConversionRun, Crf, DurableState, FailureFacts, FileRecord, ImportOrigin,
-        JobAction, OutputState, OutputTransaction, QualityScore, RecordKey, Replacement,
+        JobAction, OutputState, OutputTransaction, QualityScore, RecordKey, Replacement, RunStage,
         SkipReason, VideoCodec,
     };
 
@@ -982,31 +964,37 @@ mod tests {
 
     fn run(id: u64, content: &str, outcome: ItemOutcome) -> ConversionRun {
         let mut run = finished_run(id, &key(content), outcome, UnixMillis(FINISHED.0 + id));
-        match &run.outcome {
-            Some(ItemOutcome::Remuxed(_)) => {
+        let RunStage::Finished(finished) = &mut run.stage else {
+            panic!("finished_run builds a finished run");
+        };
+        match &finished.outcome {
+            ItemOutcome::Remuxed(_) => {
                 run.analysis = None;
                 run.spec.action = JobAction::Remux;
-                run.phase_spans.clear();
+                finished.phase_spans.clear();
             }
-            Some(ItemOutcome::NotWorthwhile { .. }) => {
+            ItemOutcome::NotWorthwhile { .. } => {
                 run.analysis = None;
-                run.phase_spans.truncate(1);
+                finished.phase_spans.truncate(1);
             }
-            Some(ItemOutcome::Analyzed) => {
+            ItemOutcome::Analyzed => {
                 run.spec.operation = Operation::Analyze;
                 run.spec.action = JobAction::Analyze {
                     selected_analysis: None,
                 };
-                run.phase_spans.truncate(1);
+                finished.phase_spans.truncate(1);
             }
-            _ => {}
+            ItemOutcome::Converted(_)
+            | ItemOutcome::Stopped
+            | ItemOutcome::Incomplete
+            | ItemOutcome::Skipped { .. }
+            | ItemOutcome::Failed(_) => {}
         }
         run
     }
 
     fn not_worthwhile() -> ItemOutcome {
         ItemOutcome::NotWorthwhile {
-            assessment: crate::SourceAssessment::Matched,
             attempts: vec![AnalysisAttempt {
                 target: QualityTarget(95),
                 last_measurement: None,
@@ -1030,25 +1018,6 @@ mod tests {
                 },
             },
         }
-    }
-
-    fn assessed(
-        mut observation: NativeObservation,
-        assessment: Option<SourceAssessment>,
-    ) -> NativeObservation {
-        match &mut observation.outcome {
-            ObservedOutcome::Analyzed { search } => search.assessment = assessment,
-            ObservedOutcome::Converted { search, encode } => {
-                search.assessment = assessment;
-                encode.assessment = assessment;
-            }
-            ObservedOutcome::Remuxed { remux } => remux.assessment = assessment,
-            ObservedOutcome::NotWorthwhile { .. }
-            | ObservedOutcome::Failed { .. }
-            | ObservedOutcome::Stopped
-            | ObservedOutcome::Incomplete => {}
-        }
-        observation
     }
 
     #[expect(clippy::expect_used, reason = "test assertion")]
@@ -1087,7 +1056,9 @@ mod tests {
                 },
             ),
             ConversionRun {
-                outcome: None,
+                stage: RunStage::Running {
+                    started_at: FINISHED,
+                },
                 ..run(9, "f", ItemOutcome::Stopped)
             },
         ]);
@@ -1175,7 +1146,7 @@ mod tests {
                 state
                     .conversion_runs
                     .get(&RunId(1))
-                    .and_then(|run| run.outcome.as_ref()),
+                    .and_then(ConversionRun::outcome),
                 Some(&outcome)
             );
         }
@@ -1226,8 +1197,6 @@ mod tests {
             }
         );
         assert_eq!(encode.duration, Some(DurationMs(240_000)));
-        assert_eq!(search.assessment, None);
-        assert_eq!(encode.assessment, None);
         let Some(source) = &observation.source else {
             panic!("identified source");
         };
@@ -1365,7 +1334,7 @@ mod tests {
         for run in state.conversion_runs.values_mut() {
             run.spec.source = None;
         }
-        let observation = assessed(only(&state), Some(SourceAssessment::Matched));
+        let observation = only(&state);
         assert_eq!(observation.source, None);
         assert!(observation.decisive_fact().is_none());
         assert!(observation.reduction_fact().is_none());
@@ -1460,7 +1429,7 @@ mod tests {
             "a",
             ItemOutcome::Converted(live(8_000, 3_000)),
         )]);
-        let native = assessed(only(&state), Some(SourceAssessment::Matched));
+        let native = only(&state);
         let wrapped = Observation::Native(Box::new(native.clone()));
         assert_eq!(wrapped.id(), ObservationId::Native(RunId(1)));
         assert_eq!(wrapped.dated_at(), native.finished_at);
@@ -1585,31 +1554,16 @@ mod tests {
     }
 
     #[test]
-    fn decisive_facts_need_no_assessment_but_aggregates_need_a_matched_source() {
+    fn a_measured_conversion_feeds_every_aggregate() {
         let state = state_with(vec![run(
             1,
             "a",
             ItemOutcome::Converted(live(8_000, 3_000)),
         )]);
-        let unassessed = only(&state);
-        assert!(unassessed.decisive_fact().is_some());
-        assert!(unassessed.reduction_fact().is_none());
-        assert!(unassessed.rate_sample(Operation::Analyze).is_none());
-        assert!(unassessed.rate_sample(Operation::Convert).is_none());
-        assert!(unassessed.prediction_pair().is_none());
-        let Some(fact) = unassessed.statistics_fact() else {
-            panic!("unassessed conversion still counts");
-        };
-        assert_eq!(fact.kind, DecisiveKind::Converted);
-        assert_eq!(fact.sizes, None);
-        assert_eq!(fact.analyzing, None);
-        assert_eq!(fact.encoding, None);
-        assert_eq!(fact.quality, None);
-        assert_eq!(fact.crf, None);
-
-        let matched = assessed(unassessed.clone(), Some(SourceAssessment::Matched));
-        let Some(reduction) = matched.reduction_fact() else {
-            panic!("matched conversion is a reduction fact");
+        let converted = only(&state);
+        assert!(converted.decisive_fact().is_some());
+        let Some(reduction) = converted.reduction_fact() else {
+            panic!("measured conversion is a reduction fact");
         };
         assert_eq!(reduction.kind, OutputKind::Converted);
         assert_eq!(reduction.sizes.reduction_bytes(), 5_000);
@@ -1618,78 +1572,28 @@ mod tests {
             Some(QualityScore(9_512))
         );
         assert_eq!(
-            matched
+            converted
                 .rate_sample(Operation::Analyze)
                 .map(|sample| sample.elapsed),
             Some(DurationMs(60_000))
         );
         assert_eq!(
-            matched
+            converted
                 .rate_sample(Operation::Convert)
                 .map(|sample| sample.elapsed),
             Some(DurationMs(240_000))
         );
-        let Some(pair) = matched.prediction_pair() else {
-            panic!("matched conversion is a prediction pair");
+        let Some(pair) = converted.prediction_pair() else {
+            panic!("measured conversion is a prediction pair");
         };
         assert_eq!(pair.metric, QualityMetric::Vmaf);
         assert_eq!(pair.predicted.predicted_size, 1_000);
         assert_eq!(pair.measured.output, 3_000);
         assert_eq!(pair.encoding, DurationMs(240_000));
-
-        for assessment in [
-            SourceAssessment::IdentityDiffers,
-            SourceAssessment::PropertiesChanged,
-            SourceAssessment::Absent,
-            SourceAssessment::Unassessable,
-        ] {
-            let changed = assessed(unassessed.clone(), Some(assessment));
-            assert!(changed.decisive_fact().is_some());
-            assert!(changed.reduction_fact().is_none());
-            assert!(changed.rate_sample(Operation::Convert).is_none());
-            assert!(changed.prediction_pair().is_none());
-            let Some(fact) = changed.statistics_fact() else {
-                panic!("changed conversion still counts");
-            };
-            assert_eq!(fact.sizes, None);
-            assert_eq!(fact.analyzing, None);
-            assert_eq!(fact.encoding, None);
-            assert_eq!(fact.quality, None);
-            assert_eq!(fact.crf, None);
-        }
-    }
-
-    #[test]
-    fn statistics_qualifies_search_and_output_evidence_independently() {
-        let state = state_with(vec![run(
-            1,
-            "a",
-            ItemOutcome::Converted(live(8_000, 3_000)),
-        )]);
-        let mut observation = assessed(only(&state), Some(SourceAssessment::Matched));
-        if let ObservedOutcome::Converted { encode, .. } = &mut observation.outcome {
-            encode.assessment = Some(SourceAssessment::PropertiesChanged);
-        }
-        let Some(fact) = observation.statistics_fact() else {
-            panic!("conversion still counts");
+        let Some(fact) = converted.statistics_fact() else {
+            panic!("conversion counts");
         };
-        assert_eq!(fact.analyzing, Some(DurationMs(60_000)));
-        assert_eq!(fact.crf, Some(Crf(24_000)));
-        assert!(fact.quality.is_some());
-        assert_eq!(fact.encoding, None);
-        assert_eq!(fact.sizes, None);
-
-        if let ObservedOutcome::Converted { search, encode } = &mut observation.outcome {
-            search.assessment = Some(SourceAssessment::Absent);
-            encode.assessment = Some(SourceAssessment::Matched);
-        }
-        let Some(fact) = observation.statistics_fact() else {
-            panic!("conversion still counts");
-        };
-        assert_eq!(fact.analyzing, None);
-        assert_eq!(fact.quality, None);
-        assert_eq!(fact.crf, None);
-        assert_eq!(fact.encoding, Some(DurationMs(240_000)));
+        assert_eq!(fact.kind, DecisiveKind::Converted);
         assert_eq!(
             fact.sizes,
             Some(MeasuredSizes {
@@ -1697,6 +1601,10 @@ mod tests {
                 output: 3_000
             })
         );
+        assert_eq!(fact.analyzing, Some(DurationMs(60_000)));
+        assert_eq!(fact.encoding, Some(DurationMs(240_000)));
+        assert!(fact.quality.is_some());
+        assert_eq!(fact.crf, Some(Crf(24_000)));
     }
 
     #[test]
@@ -1706,7 +1614,7 @@ mod tests {
             "a",
             ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
         )]);
-        let observation = assessed(only(&state), Some(SourceAssessment::Matched));
+        let observation = only(&state);
         assert!(observation.decisive_fact().is_some());
         assert!(observation.reduction_fact().is_none());
         assert!(observation.prediction_pair().is_none());
@@ -1732,10 +1640,7 @@ mod tests {
             run(2, "b", not_worthwhile()),
             run(3, "c", ItemOutcome::Analyzed),
         ]);
-        let found: Vec<NativeObservation> = observations(&state)
-            .into_iter()
-            .map(|observation| assessed(observation, Some(SourceAssessment::Matched)))
-            .collect();
+        let found = observations(&state);
         let [remuxed, declined, analyzed] = found.as_slice() else {
             panic!("three observations");
         };
@@ -1778,7 +1683,6 @@ mod tests {
             run(3, "a", ItemOutcome::Incomplete),
         ]);
         for observation in observations(&state) {
-            let observation = assessed(observation, Some(SourceAssessment::Matched));
             assert!(observation.source.is_some());
             assert!(observation.decisive_fact().is_none());
             assert!(observation.statistics_fact().is_none());
@@ -1796,19 +1700,23 @@ mod tests {
             "a",
             ItemOutcome::Converted(live(8_000, 3_000)),
         )]);
-        let mut zero_length = assessed(only(&state), Some(SourceAssessment::Matched));
+        let mut zero_length = only(&state);
         if let Some(source) = &mut zero_length.source {
             source.duration_ms = 0;
         }
         assert!(zero_length.rate_sample(Operation::Convert).is_none());
 
-        if let Some(run) = state.conversion_runs.get_mut(&RunId(1)) {
-            run.phase_spans = vec![PhaseSpan {
+        if let Some(RunStage::Finished(finished)) = state
+            .conversion_runs
+            .get_mut(&RunId(1))
+            .map(|run| &mut run.stage)
+        {
+            finished.phase_spans = vec![PhaseSpan {
                 phase: JobPhase::Encoding,
                 duration: DurationMs(0),
             }];
         }
-        let unmeasured = assessed(only(&state), Some(SourceAssessment::Matched));
+        let unmeasured = only(&state);
         assert!(unmeasured.rate_sample(Operation::Analyze).is_none());
         assert!(unmeasured.rate_sample(Operation::Convert).is_none());
     }

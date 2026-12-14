@@ -8,8 +8,7 @@ use std::{
 
 use crfty_core::{
     ClaimedJob, Command, DurationMs, ItemOutcome, JobAction, JobPhase, JobProgress, LocatedTools,
-    PhaseSpan, Reply, RunId, SourceAssessment, SystemCommand, Telemetry, ToolVerification,
-    WorkerCommand,
+    PhaseSpan, Reply, RunId, SystemCommand, Telemetry, ToolVerification, WorkerCommand,
 };
 
 use crate::{
@@ -254,7 +253,6 @@ pub(super) fn process_job(
                 claim_id: job.spec.claim_id,
                 run_id: job.spec.run_id,
                 result: Box::new(searched.clone()),
-                assessment: SourceAssessment::Matched,
             })),
         )?;
         searched

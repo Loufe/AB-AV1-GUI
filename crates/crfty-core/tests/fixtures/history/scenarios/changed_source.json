@@ -51,8 +51,7 @@
                     "encoder_revision": "SVT-AV1 3.0.0"
                   }
                 },
-                "duration": 60000,
-                "assessment": null
+                "duration": 60000
               },
               "encode": {
                 "measurement": {
@@ -65,8 +64,7 @@
                   }
                 },
                 "duration": 100000,
-                "output_content_key": "blake2b:out-dddd000000000001",
-                "assessment": null
+                "output_content_key": "blake2b:out-dddd000000000001"
               }
             }
           },
@@ -129,8 +127,7 @@
                     "encoder_revision": "SVT-AV1 3.0.0"
                   }
                 },
-                "duration": 60000,
-                "assessment": null
+                "duration": 60000
               },
               "encode": {
                 "measurement": {
@@ -143,8 +140,7 @@
                   }
                 },
                 "duration": 150000,
-                "output_content_key": "blake2b:out-dddd000000000002",
-                "assessment": null
+                "output_content_key": "blake2b:out-dddd000000000002"
               }
             }
           },
