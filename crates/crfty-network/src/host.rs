@@ -584,7 +584,7 @@ mod tests {
             ));
             assert_eq!(
                 host.handle(Request::Browse {
-                    role: crate::wire::Role::Input,
+                    role: crfty_engine::libraries::LibraryRole::Input,
                     directory: None,
                     offset: 0,
                 }),

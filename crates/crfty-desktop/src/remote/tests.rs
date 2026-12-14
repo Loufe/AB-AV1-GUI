@@ -2,10 +2,11 @@ use super::*;
 use crate::ui::Density;
 use crfty_core::queue_projection::{SkipKind, Status, queue_page};
 use crfty_core::{
-    AnalysisIntent, DurableState, ItemActions, ItemOutcome, LocatedTool, LocatedTools, Operation,
-    OutputTarget, OverwriteDecision, QueueItem, QueueItemId, QueueItemState, SessionState,
-    ToolAvailability, ToolSource, ToolVerification,
+    AnalysisIntent, AnalysisRowId, AnalysisSelection, DurableState, ItemActions, ItemOutcome,
+    LocatedTool, LocatedTools, Operation, OutputTarget, OverwriteDecision, QueueItem, QueueItemId,
+    QueueItemState, SessionState, ToolAvailability, ToolSource, ToolVerification,
 };
+use crfty_engine::libraries::LibraryRole;
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -414,7 +415,6 @@ fn a_failed_server_read_is_not_reported_as_a_declined_action() {
 fn analysis_page(generation: &str) -> crfty_network::wire::AnalysisPage {
     use crfty_core::{
         AnalysisActivity, AnalysisDisplayText, AnalysisFileScan, AnalysisRow, AnalysisRowEntry,
-        AnalysisRowId,
     };
     let display = |text: &str| AnalysisDisplayText {
         text: text.into(),
@@ -441,8 +441,6 @@ fn analysis_page(generation: &str) -> crfty_network::wire::AnalysisPage {
 
 #[test]
 fn remote_analysis_preserves_selection_only_within_its_generation() -> Result<(), String> {
-    use crfty_network::wire::Selection;
-
     let mut analysis = analysis::Analysis::default();
     analysis.receive(Some(analysis_page("server-1")));
     let mut harness = Harness::builder()
@@ -471,7 +469,9 @@ fn remote_analysis_preserves_selection_only_within_its_generation() -> Result<()
         harness.state_mut().1.take(),
         Some(Request::BasicScan {
             generation: "server-1".into(),
-            selection: Selection::Rows(vec![12])
+            selection: AnalysisSelection::Selected {
+                row_ids: vec![AnalysisRowId(12)]
+            }
         })
     );
     let mut failed = analysis_page("server-1");
@@ -498,7 +498,9 @@ fn remote_analysis_preserves_selection_only_within_its_generation() -> Result<()
         harness.state_mut().1.take(),
         Some(Request::BasicScan {
             generation: "server-1".into(),
-            selection: Selection::Rows(vec![12])
+            selection: AnalysisSelection::Selected {
+                row_ids: vec![AnalysisRowId(12)]
+            }
         })
     );
     harness
@@ -512,7 +514,9 @@ fn remote_analysis_preserves_selection_only_within_its_generation() -> Result<()
         harness.state_mut().1.take(),
         Some(Request::Enqueue {
             generation: "server-1".into(),
-            selection: Selection::Rows(vec![12]),
+            selection: AnalysisSelection::Selected {
+                row_ids: vec![AnalysisRowId(12)]
+            },
             destination: None,
             operation: Operation::Analyze
         })
@@ -527,7 +531,7 @@ fn remote_analysis_preserves_selection_only_within_its_generation() -> Result<()
             .ok_or("missing destination browser")?
             .browse(0),
         Request::Browse {
-            role: crfty_network::wire::Role::Output,
+            role: LibraryRole::Output,
             directory: None,
             offset: 0
         }
@@ -569,7 +573,6 @@ fn reconnect_resumes_the_page_but_discovering_another_folder_starts_at_the_top()
 
 #[test]
 fn disconnect_requires_fresh_server_state_and_drops_expired_actions() -> Result<(), String> {
-    use crfty_network::wire::Selection;
     let mut client = controller()?;
     client.workspace.view = View::Analysis;
     client
@@ -578,7 +581,9 @@ fn disconnect_requires_fresh_server_state_and_drops_expired_actions() -> Result<
         .receive(Some(analysis_page("server-1")));
     let old = Request::BasicScan {
         generation: "server-1".into(),
-        selection: Selection::Rows(vec![12]),
+        selection: AnalysisSelection::Selected {
+            row_ids: vec![AnalysisRowId(12)],
+        },
     };
     assert!(client.allows(&old));
     client.workspace.queue.selection.set([12]);
@@ -640,7 +645,9 @@ fn reconnect_keeps_analysis_focus_and_selection_when_the_server_confirms_the_pag
 
     let request = Request::BasicScan {
         generation: "host-1".into(),
-        selection: crfty_network::wire::Selection::Rows(vec![12]),
+        selection: AnalysisSelection::Selected {
+            row_ids: vec![AnalysisRowId(12)],
+        },
     };
     harness
         .state_mut()
@@ -858,7 +865,9 @@ fn filtered_remote_action_targets_only_matches_on_the_current_page() {
         harness.state_mut().take(),
         Some(Request::BasicScan {
             generation: "server-2".into(),
-            selection: crfty_network::wire::Selection::Rows(vec![12]),
+            selection: AnalysisSelection::Selected {
+                row_ids: vec![AnalysisRowId(12)]
+            },
         })
     );
     harness.get_by_label("Scan all (200)");

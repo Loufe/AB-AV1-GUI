@@ -130,7 +130,7 @@ wait_for() {
     return 1
 }
 analysis='{"analysis":{"offset":0}}'
-history='{"history":{"cursor":null,"filter":{"search":"","outcome":null,"order":"recorded","descending":true}}}'
+history='{"history":{"cursor":null,"filter":{"search":"","outcome":null,"order":"Recorded","direction":"Descending"}}}'
 settings=$(request '"settings"' | jq -ce '.settings | .hardware_decode = false')
 request "{\"save_settings\":$settings}" | jq -e '. == "accepted"' >/dev/null
 request '"settings"' | jq -e '.settings.hardware_decode == false' >/dev/null
@@ -142,17 +142,17 @@ request "{\"edit\":{\"remove\":{\"id\":$id}}}" | jq -e '. == "accepted"' >/dev/n
 request "$(jq -nc --arg src "$input_ref" '{discover:{source:$src}}')" | jq -e '. == "accepted"' >/dev/null
 wait_for "$analysis" '.analysis.activity == "Discovered" and .analysis.total == 1'
 generation=$(request "$analysis" | jq -er '.analysis.generation')
-scan=$(jq -nc --arg g "$generation" '{basic_scan:{generation:$g,selection:"all"}}')
+scan=$(jq -nc --arg g "$generation" '{basic_scan:{generation:$g,selection:"all_files"}}')
 request "$scan" | jq -e '. == "accepted"' >/dev/null
 wait_for "$analysis" '.analysis.activity == "Ready"'
 request "$analysis" | jq -e --arg name "$name" '.analysis.rows[0] | .display_name.text == $name and .entry.File.scan.Scanned.metadata.width > 0' >/dev/null
-enqueue=$(jq -nc --arg g "$generation" '{enqueue:{generation:$g,selection:"all",operation:"Analyze",destination:null}}')
+enqueue=$(jq -nc --arg g "$generation" '{enqueue:{generation:$g,selection:"all_files",operation:"Analyze",destination:null}}')
 request "$enqueue" | jq -e '.added.added == 1' >/dev/null
 request '"start"' | jq -e '. == "accepted"' >/dev/null
 wait_for "$view" '.view.pending == 0 and .view.session == "idle"'
 request "$view" | jq -e '.view.rows[0].status == "analyzed"' >/dev/null
 request "$history" | jq -e '.history.matched == 1' >/dev/null
-convert=$(jq -nc --arg g "$generation" --arg dst "$output_ref" '{enqueue:{generation:$g,selection:"all",operation:"Convert",destination:$dst}}')
+convert=$(jq -nc --arg g "$generation" --arg dst "$output_ref" '{enqueue:{generation:$g,selection:"all_files",operation:"Convert",destination:$dst}}')
 request "$convert" | jq -e '.added.added == 1' >/dev/null
 stop_library
 launch_library "$4" "$5" "$6"

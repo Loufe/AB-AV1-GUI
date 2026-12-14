@@ -1,8 +1,6 @@
 use crfty_core::DISPLAY_PAGE_SIZE;
 use crfty_core::{HistoryOutcome, Observation};
-use crfty_network::wire::{
-    HistoryCursor, HistoryEntry, HistoryFilter, HistoryOrder, HistoryPage, Request,
-};
+use crfty_network::wire::{HistoryCursor, HistoryEntry, HistoryFilter, HistoryPage, Request};
 use eframe::egui;
 use fastframe_ui::TableState;
 
@@ -44,18 +42,14 @@ impl History {
     }
 
     pub(super) fn query(&self) -> Request {
-        let (order, descending) = match self.sort {
-            Sort::Recent => (HistoryOrder::Date, true),
-            Sort::Name => (HistoryOrder::File, false),
-            Sort::Input => (HistoryOrder::Before, true),
-        };
+        let (order, direction) = self.sort.order();
         Request::History {
             cursor: self.starts.last().cloned(),
             filter: HistoryFilter {
                 search: self.search.clone(),
                 outcome: self.outcome,
                 order,
-                descending,
+                direction,
             },
         }
     }

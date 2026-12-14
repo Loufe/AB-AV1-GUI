@@ -1,14 +1,17 @@
 use std::time::{Duration, Instant};
 
 use crfty_core::{
-    AnalysisActivity, AnalysisFileScan, AnalysisRowEntry, HistoryOutcome, LocatedTool,
-    LocatedTools, Operation, SessionState, ToolRevisions, ToolSource,
+    AnalysisActivity, AnalysisFileScan, AnalysisRowEntry, AnalysisSelection, HistoryOutcome,
+    LocatedTool, LocatedTools, Operation, SessionState, ToolRevisions, ToolSource,
     queue_projection::{AddSummary, Status},
 };
-use crfty_engine::coordinator::FixedTools;
+use crfty_engine::{
+    coordinator::FixedTools,
+    history_store::{Direction, Order},
+};
 
 use super::*;
-use crate::wire::{AnalysisPage, HistoryFilter, HistoryOrder, QueueEdit, Selection};
+use crate::wire::{AnalysisPage, HistoryFilter, QueueEdit};
 
 fn wait_for_analysis(host: &Host, expected: AnalysisActivity) -> TestResult<AnalysisPage> {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -24,7 +27,7 @@ fn wait_for_analysis(host: &Host, expected: AnalysisActivity) -> TestResult<Anal
 }
 
 fn discover(host: &Host) -> TestResult<AnalysisPage> {
-    let source = select(host, Role::Input, None, "Films")?;
+    let source = select(host, LibraryRole::Input, None, "Films")?;
     assert_eq!(
         host.handle(Request::Discover { source }),
         Response::Accepted
@@ -88,7 +91,9 @@ fn discovery_is_bounded_relative_and_generation_scoped_through_restart() -> Test
     assert_eq!(
         host.handle(Request::Enqueue {
             generation: page.generation.clone(),
-            selection: Selection::Rows(vec![first.id.0]),
+            selection: AnalysisSelection::Selected {
+                row_ids: vec![first.id],
+            },
             operation: Operation::Analyze,
             destination: None
         }),
@@ -99,19 +104,29 @@ fn discovery_is_bounded_relative_and_generation_scoped_through_restart() -> Test
     assert_eq!(
         host.handle(Request::BasicScan {
             generation: page.generation,
-            selection: Selection::All
+            selection: AnalysisSelection::AllFiles,
         }),
         Response::Rejected
     );
-    assert_eq!(
-        host.handle(Request::Enqueue {
-            generation: second.generation.clone(),
-            selection: Selection::Rows(vec![first.id.0; DISPLAY_PAGE_SIZE as usize + 1]),
-            operation: Operation::Analyze,
-            destination: None
-        }),
-        Response::Rejected
-    );
+    for row_ids in [vec![], vec![first.id; DISPLAY_PAGE_SIZE as usize + 1]] {
+        let selection = AnalysisSelection::Selected { row_ids };
+        assert_eq!(
+            host.handle(Request::BasicScan {
+                generation: second.generation.clone(),
+                selection: selection.clone(),
+            }),
+            Response::Rejected
+        );
+        assert_eq!(
+            host.handle(Request::Enqueue {
+                generation: second.generation.clone(),
+                selection,
+                operation: Operation::Analyze,
+                destination: None,
+            }),
+            Response::Rejected
+        );
+    }
     host.shutdown()?;
     owner.shutdown()?;
 
@@ -143,25 +158,25 @@ fn selected_analysis_enforces_roles_and_edits_cannot_authorize_replacement() -> 
     let [a, b] = page.rows.as_slice() else {
         return Err("wrong discovery count".into());
     };
-    let destination = select(&host, Role::Output, None, "Converted")?;
+    let destination = select(&host, LibraryRole::Output, None, "Converted")?;
     let enqueue = |id, operation, destination| {
         host.handle(Request::Enqueue {
             generation: page.generation.clone(),
-            selection: Selection::Rows(vec![id]),
+            selection: AnalysisSelection::Selected { row_ids: vec![id] },
             operation,
             destination,
         })
     };
     assert_eq!(
-        enqueue(a.id.0, Operation::Convert, None),
+        enqueue(a.id, Operation::Convert, None),
         Response::FileError(FileError::Denied)
     );
     assert!(matches!(
-        enqueue(a.id.0, Operation::Analyze, None),
+        enqueue(a.id, Operation::Analyze, None),
         Response::Added(AddSummary { added: 1, .. })
     ));
     assert!(matches!(
-        enqueue(b.id.0, Operation::Convert, Some(destination)),
+        enqueue(b.id, Operation::Convert, Some(destination)),
         Response::Added(AddSummary { added: 1, .. })
     ));
     let view = queue(&host)?;
@@ -213,7 +228,7 @@ fn selected_analysis_enforces_roles_and_edits_cannot_authorize_replacement() -> 
     fs::rename(&input, tmp.path().join("moved"))?;
     symlink(tmp.path().join("outside"), &input)?;
     assert!(matches!(
-        enqueue(a.id.0, Operation::Analyze, None),
+        enqueue(a.id, Operation::Analyze, None),
         Response::FileError(_)
     ));
     host.shutdown()?;
@@ -242,17 +257,42 @@ fn selected_analysis_enforces_roles_and_edits_cannot_authorize_replacement() -> 
 #[test]
 fn server_settings_expose_only_remote_preferences() -> TestResult {
     let tmp = fixture()?;
+    let config = config(tmp.path());
+    let mut local_settings = crfty_core::Settings {
+        last_input_folder: Some(tmp.path().join("private-input")),
+        log_folder: Some(tmp.path().join("private-logs")),
+        tools: crfty_core::ToolPathSettings {
+            ffprobe: Some(tmp.path().join("private-ffprobe")),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    local_settings.output.separate_folder = Some(tmp.path().join("private-output"));
+    fs::create_dir_all(config.data_dir)?;
+    fs::write(config.config_path, serde_json::to_vec(&local_settings)?)?;
     let (owner, connection) = start(tmp.path())?.into_parts();
+    let commands = connection.commands.clone();
     let host = Host::start(connection)?;
-    let Response::Settings(mut settings) = host.handle(Request::Settings) else {
+    let response = host.handle(Request::Settings);
+    let json = serde_json::to_value(&response)?;
+    let Response::Settings(mut settings) = response else {
         return Err("missing settings".into());
     };
-    let mut bad = serde_json::to_value(Request::SaveSettings(settings.clone()))?;
-    bad.pointer_mut("/save_settings")
-        .and_then(serde_json::Value::as_object_mut)
-        .ok_or("missing settings body")?
-        .insert("tools".into(), serde_json::json!({"ffprobe":"/private"}));
-    assert!(serde_json::from_value::<Request>(bad).is_err());
+    let body = json
+        .get("settings")
+        .and_then(serde_json::Value::as_object)
+        .ok_or("missing settings body")?;
+    assert_eq!(body.len(), 4);
+    for field in ["last_input_folder", "log_folder", "output", "tools"] {
+        assert!(!body.contains_key(field));
+        let mut request = serde_json::to_value(Request::SaveSettings(settings.clone()))?;
+        request
+            .get_mut("save_settings")
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("missing settings update body")?
+            .insert(field.into(), serde_json::Value::Null);
+        assert!(serde_json::from_value::<Request>(request).is_err());
+    }
     settings.hardware_decode = !settings.hardware_decode;
     settings.background_analysis_cores = std::num::NonZeroU16::new(2);
     settings.privacy.anonymize_history = true;
@@ -261,6 +301,11 @@ fn server_settings_expose_only_remote_preferences() -> TestResult {
         host.handle(Request::SaveSettings(settings.clone())),
         Response::Accepted
     );
+    local_settings.scan_extensions = settings.scan_extensions.clone();
+    local_settings.hardware_decode = settings.hardware_decode;
+    local_settings.background_analysis_cores = settings.background_analysis_cores;
+    local_settings.privacy = settings.privacy.clone();
+    assert_eq!(commands.read_settings()?, local_settings);
     assert_eq!(host.handle(Request::Settings), Response::Settings(settings));
     fs::write(tmp.path().join("input/ignored.mp4"), b"clip")?;
     assert_eq!(discover(&host)?.total, 0);
@@ -320,7 +365,7 @@ fn failed_scans_hide_diagnostics_and_history_pages_remain_bound_to_the_query() -
     assert_eq!(
         host.handle(Request::BasicScan {
             generation,
-            selection: Selection::All
+            selection: AnalysisSelection::AllFiles,
         }),
         Response::Accepted
     );
@@ -338,7 +383,7 @@ fn failed_scans_hide_diagnostics_and_history_pages_remain_bound_to_the_query() -
     assert!(matches!(
         host.handle(Request::Enqueue {
             generation,
-            selection: Selection::All,
+            selection: AnalysisSelection::AllFiles,
             operation: Operation::Analyze,
             destination: None
         }),
@@ -365,8 +410,8 @@ fn failed_scans_hide_diagnostics_and_history_pages_remain_bound_to_the_query() -
     let filter = HistoryFilter {
         search: "episode".into(),
         outcome: Some(HistoryOutcome::Failed),
-        order: HistoryOrder::Recorded,
-        descending: true,
+        order: Order::Recorded,
+        direction: Direction::Descending,
     };
     let Response::History(first) = host.handle(Request::History {
         cursor: None,

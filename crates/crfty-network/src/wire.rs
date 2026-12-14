@@ -1,11 +1,17 @@
 //! Display values and the controller commands exposed by the HTTP service.
 
 use crfty_core::{
-    Operation,
+    AnalysisSelection, Operation,
     queue_projection::{AddSummary, QueuePage},
 };
-
+use crfty_engine::{
+    history_store::{Direction, Order},
+    libraries::LibraryRole,
+};
 use serde::{Deserialize, Serialize};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -14,7 +20,7 @@ pub enum Request {
         offset: u64,
     },
     Browse {
-        role: Role,
+        role: LibraryRole,
         directory: Option<FileRef>,
         offset: u64,
     },
@@ -30,14 +36,14 @@ pub enum Request {
     },
     BasicScan {
         generation: String,
-        selection: Selection,
+        selection: AnalysisSelection,
     },
     CancelScan {
         generation: String,
     },
     Enqueue {
         generation: String,
-        selection: Selection,
+        selection: AnalysisSelection,
         operation: Operation,
         destination: Option<FileRef>,
     },
@@ -97,6 +103,7 @@ pub enum AddStatus {
     Finished(AddOutcome),
 }
 
+/// The possible terminal results of a server file add.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AddOutcome {
@@ -106,6 +113,7 @@ pub enum AddOutcome {
     Unknown,
 }
 
+/// Connection state with engine diagnostics removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Health {
@@ -116,16 +124,11 @@ pub enum Health {
     Unavailable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    Input,
-    Output,
-}
-
+/// An opaque reference to a native path retained by the host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileRef(pub String);
 
+/// A library entry with a display name and opaque reference in place of its native path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub name: String,
@@ -133,6 +136,7 @@ pub struct Entry {
     pub directory: bool,
 }
 
+/// A page of path-free library entries.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listing {
     pub offset: u64,
@@ -142,6 +146,7 @@ pub struct Listing {
     pub unavailable: u32,
 }
 
+/// A file-access failure with filesystem diagnostics removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileError {
@@ -160,13 +165,7 @@ impl std::fmt::Display for FileError {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Selection {
-    All,
-    Rows(Vec<u64>),
-}
-
+/// Display rows with relative paths, redacted diagnostics and a host-scoped generation token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisPage {
     pub unreadable_folders: u64,
@@ -178,6 +177,7 @@ pub struct AnalysisPage {
     pub rows: Vec<crfty_core::AnalysisRow>,
 }
 
+/// Queue changes a controller can request without accessing paths or changing output policy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum QueueEdit {
@@ -188,6 +188,7 @@ pub enum QueueEdit {
     ClearCompleted,
 }
 
+/// The settings a controller may read or edit. Paths and output defaults are host-local.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerSettings {
@@ -197,30 +198,20 @@ pub struct ServerSettings {
     pub privacy: crfty_core::PrivacySettings,
 }
 
+/// An opaque token for a host cursor, whose sort key can contain a filename.
 pub type HistoryCursor = String;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HistoryOrder {
-    Date,
-    File,
-    Before,
-    After,
-    Change,
-    Quality,
-    Took,
-    Recorded,
-}
-
+/// A controller may filter by one outcome. The host controls the page limit and cursor state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryFilter {
     pub search: String,
     pub outcome: Option<crfty_core::HistoryOutcome>,
-    pub order: HistoryOrder,
-    pub descending: bool,
+    pub order: Order,
+    pub direction: Direction,
 }
 
+/// A page of path-free History entries with an opaque continuation token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryPage {
     pub entries: Vec<HistoryEntry>,
@@ -229,6 +220,7 @@ pub struct HistoryPage {
     pub next: Option<HistoryCursor>,
 }
 
+/// A History entry that replaces recorded paths with an optional source display name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub seq: u64,

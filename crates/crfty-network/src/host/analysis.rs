@@ -3,13 +3,13 @@
 
 use crfty_core::{
     AnalysisActivity, AnalysisFileScan, AnalysisGeneration, AnalysisGenerationId,
-    AnalysisQueueRequest, AnalysisRow, AnalysisRowEntry, AnalysisRowId, AnalysisScanFailure,
-    AnalysisSelection, DISPLAY_PAGE_SIZE, Operation, queue_projection::analysis_add_summary,
+    AnalysisQueueRequest, AnalysisRow, AnalysisRowEntry, AnalysisScanFailure, AnalysisSelection,
+    DISPLAY_PAGE_SIZE, Operation, queue_projection::analysis_add_summary,
 };
 use crfty_engine::{analysis::AnalysisError, driver::CommandError, libraries::LibraryRole};
 
 use super::{Control, Host, files::file_error};
-use crate::wire::{AnalysisPage, FileRef, Response, Selection};
+use crate::wire::{AnalysisPage, FileRef, Response};
 
 impl Host {
     pub(super) fn discover(&self, source: &FileRef) -> Response {
@@ -37,18 +37,15 @@ impl Host {
             .then_some(generation)
     }
 
-    pub(super) fn scan(&self, token: &str, selection: Option<Selection>) -> Response {
+    pub(super) fn scan(&self, token: &str, selection: Option<AnalysisSelection>) -> Response {
         let Some(generation) = self.generation(token) else {
             return Response::Rejected;
         };
         let result = match selection {
-            Some(selection) => {
-                let Some(selection) = selected(selection) else {
-                    return Response::Rejected;
-                };
-                self.commands
-                    .begin_analysis_basic_scan(generation, selection)
-            }
+            Some(selection) if valid_selection(&selection) => self
+                .commands
+                .begin_analysis_basic_scan(generation, selection),
+            Some(_) => return Response::Rejected,
             None => self.commands.cancel_analysis(generation),
         };
         match result {
@@ -64,14 +61,16 @@ impl Host {
     pub(super) fn enqueue(
         &self,
         token: &str,
-        selection: Selection,
+        selection: AnalysisSelection,
         operation: Operation,
         destination: Option<&FileRef>,
     ) -> Response {
-        let (Some(generation), Some(selection)) = (self.generation(token), selected(selection))
-        else {
+        let Some(generation) = self.generation(token) else {
             return Response::Rejected;
         };
+        if !valid_selection(&selection) {
+            return Response::Rejected;
+        }
         let Some(browser) = crfty_engine::sync::try_lock(&self.browser) else {
             return Response::Rejected;
         };
@@ -102,15 +101,12 @@ impl Host {
     }
 }
 
-fn selected(selection: Selection) -> Option<AnalysisSelection> {
+fn valid_selection(selection: &AnalysisSelection) -> bool {
     match selection {
-        Selection::All => Some(AnalysisSelection::AllFiles),
-        Selection::Rows(ids) if (1..=DISPLAY_PAGE_SIZE as usize).contains(&ids.len()) => {
-            Some(AnalysisSelection::Selected {
-                row_ids: ids.into_iter().map(AnalysisRowId).collect(),
-            })
+        AnalysisSelection::AllFiles => true,
+        AnalysisSelection::Selected { row_ids } => {
+            (1..=DISPLAY_PAGE_SIZE as usize).contains(&row_ids.len())
         }
-        Selection::Rows(_) => None,
     }
 }
 

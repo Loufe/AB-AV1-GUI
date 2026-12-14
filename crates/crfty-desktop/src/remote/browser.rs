@@ -1,7 +1,7 @@
 //! Names are display text. Only the host can interpret a selection.
-use crfty_core::DISPLAY_PAGE_SIZE;
-use crfty_core::Operation;
-use crfty_network::wire::{Entry, Listing, Request, Role, Selection};
+use crfty_core::{AnalysisSelection, DISPLAY_PAGE_SIZE, Operation};
+use crfty_engine::libraries::LibraryRole;
+use crfty_network::wire::{Entry, Listing, Request};
 use eframe::egui;
 
 use crate::ui::{primary, secondary, section};
@@ -13,7 +13,7 @@ enum Purpose {
     Discover,
     Convert {
         generation: String,
-        selection: Selection,
+        selection: AnalysisSelection,
     },
 }
 
@@ -33,7 +33,7 @@ impl Browser {
         }
     }
 
-    pub(super) fn convert(generation: String, selection: Selection) -> Self {
+    pub(super) fn convert(generation: String, selection: AnalysisSelection) -> Self {
         Self {
             purpose: Purpose::Convert {
                 generation,
@@ -43,11 +43,11 @@ impl Browser {
         }
     }
 
-    fn role(&self) -> Role {
+    fn role(&self) -> LibraryRole {
         if self.source.is_some() || matches!(self.purpose, Purpose::Convert { .. }) {
-            Role::Output
+            LibraryRole::Output
         } else {
-            Role::Input
+            LibraryRole::Input
         }
     }
 
@@ -93,7 +93,7 @@ impl Browser {
     pub(super) fn show(&mut self, ui: &mut egui::Ui) -> Option<Request> {
         let mut request = None;
         ui.horizontal_wrapped(|ui| {
-            if self.role() == Role::Output {
+            if self.role() == LibraryRole::Output {
                 section(
                     ui,
                     "Choose output folder",
@@ -136,7 +136,7 @@ impl Browser {
                     self.folders.pop();
                     request = Some(self.browse(0));
                 }
-                let (label, tip) = if self.role() == Role::Output {
+                let (label, tip) = if self.role() == LibraryRole::Output {
                     ("Add to queue", "Convert into this server folder")
                 } else {
                     (
@@ -167,17 +167,17 @@ impl Browser {
                     && listing.entries.iter().all(|entry| !entry.directory)))
         {
             ui.label(match (self.folders.is_empty(), self.role()) {
-                (true, Role::Input) => {
+                (true, LibraryRole::Input) => {
                     "No input libraries available. Check libraries.json on the server."
                 }
-                (true, Role::Output) => {
+                (true, LibraryRole::Output) => {
                     "No output libraries available. Check libraries.json on the server."
                 }
-                (false, Role::Input) if matches!(self.purpose, Purpose::Discover) => {
+                (false, LibraryRole::Input) if matches!(self.purpose, Purpose::Discover) => {
                     "No subfolders here. Choose this folder to discover videos."
                 }
-                (false, Role::Input) => "No files or folders here.",
-                (false, Role::Output) => "No subfolders here. You can use this folder.",
+                (false, LibraryRole::Input) => "No files or folders here.",
+                (false, LibraryRole::Output) => "No subfolders here. You can use this folder.",
             });
         }
         if listing.total > DISPLAY_PAGE_SIZE || listing.offset > 0 {
@@ -244,6 +244,7 @@ impl Browser {
 mod tests {
     use super::*;
     use crate::ui::Density;
+    use crfty_core::AnalysisRowId;
     use crfty_network::wire::FileRef;
     use egui_kittest::{Harness, kittest::Queryable};
 
@@ -272,7 +273,9 @@ mod tests {
             discover.choose(source.clone()),
             Request::Discover { source: source.id }
         );
-        let selection = Selection::Rows(vec![7]);
+        let selection = AnalysisSelection::Selected {
+            row_ids: vec![AnalysisRowId(7)],
+        };
         let mut output = Browser::convert("host-2".into(), selection.clone());
         let folder = entry("Results", "output", true);
         assert_eq!(
@@ -323,7 +326,7 @@ mod tests {
                     assert_eq!(
                         harness.state_mut().1.take(),
                         Some(Request::Browse {
-                            role: Role::Input,
+                            role: LibraryRole::Input,
                             directory: Some(FileRef("root".into())),
                             offset: 0
                         })
@@ -336,7 +339,7 @@ mod tests {
                     assert_eq!(
                         harness.state_mut().1.take(),
                         Some(Request::Browse {
-                            role: Role::Output,
+                            role: LibraryRole::Output,
                             directory: None,
                             offset: 0
                         })
@@ -348,7 +351,7 @@ mod tests {
                     assert_eq!(
                         harness.state_mut().1.take(),
                         Some(Request::Browse {
-                            role: Role::Output,
+                            role: LibraryRole::Output,
                             directory: Some(destination.id.clone()),
                             offset: 0
                         })

@@ -28,7 +28,7 @@ request() {
             --data "$1" "http://127.0.0.1:$port/controller/v1"
 }
 view='{"view":{"offset":0}}'
-history='{"history":{"cursor":null,"filter":{"search":"","outcome":null,"order":"recorded","descending":true}}}'
+history='{"history":{"cursor":null,"filter":{"search":"","outcome":null,"order":"Recorded","direction":"Descending"}}}'
 await_view() {
     for _ in {1..1500}; do
         if request "$view" | jq -e "$1" >/dev/null; then return; fi

@@ -586,7 +586,7 @@ impl Sort {
         }
     }
 
-    fn order(self) -> (Order, Direction) {
+    pub(crate) fn order(self) -> (Order, Direction) {
         match self {
             Self::Recent => (Order::Date, Direction::Descending),
             Self::Name => (Order::File, Direction::Ascending),

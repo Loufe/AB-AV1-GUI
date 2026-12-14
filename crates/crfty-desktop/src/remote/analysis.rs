@@ -1,5 +1,5 @@
-use crfty_core::{AnalysisActivity, AnalysisSelection, Operation};
-use crfty_network::wire::{AnalysisPage, Request, Selection};
+use crfty_core::{AnalysisActivity, Operation};
+use crfty_network::wire::{AnalysisPage, Request};
 use eframe::egui;
 use fastframe_ui::TableState;
 
@@ -17,15 +17,6 @@ pub(super) struct Analysis {
     table_id: Option<egui::Id>,
     page_changed: bool,
     filter: String,
-}
-
-fn selection(value: AnalysisSelection) -> Selection {
-    match value {
-        AnalysisSelection::AllFiles => Selection::All,
-        AnalysisSelection::Selected { row_ids } => {
-            Selection::Rows(row_ids.into_iter().map(|id| id.0).collect())
-        }
-    }
 }
 
 impl Analysis {
@@ -234,7 +225,7 @@ impl Analysis {
             {
                 request = Some(Request::BasicScan {
                     generation: generation.clone(),
-                    selection: selection(target),
+                    selection: target,
                 });
             }
             ui.separator();
@@ -249,7 +240,7 @@ impl Analysis {
             ) {
                 request = Some(Request::Enqueue {
                     generation: generation.clone(),
-                    selection: selection(target),
+                    selection: target,
                     operation: Operation::Analyze,
                     destination: None,
                 });
@@ -261,7 +252,7 @@ impl Analysis {
                 enabled,
                 "Choose an output folder and add conversions to the server queue",
             ) {
-                *browser = Some(Browser::convert(generation.clone(), selection(target)));
+                *browser = Some(Browser::convert(generation.clone(), target));
             }
             if let Some(ids) = &filtered_files {
                 ui.end_row();
