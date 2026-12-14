@@ -68,7 +68,7 @@ impl Browser {
             self.entries.push_back(folder);
         }
         let total = files.entries.len() as u64;
-        let offset = offset.min(total.saturating_sub(1) / DISPLAY_PAGE_SIZE * DISPLAY_PAGE_SIZE);
+        let offset = crfty_core::display_page_offset(offset, total);
         let mut entries = Vec::new();
         for file in files
             .entries

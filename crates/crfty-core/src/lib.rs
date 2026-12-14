@@ -10,6 +10,7 @@ mod analysis_enqueue;
 mod analysis_status;
 mod constants;
 mod display_name;
+mod display_page;
 #[cfg(test)]
 mod estimation;
 mod execution;
@@ -54,6 +55,7 @@ pub(crate) use analysis_status::{
     ScanFacts, project_row_status, refresh_analysis_rows, refresh_scope,
 };
 pub use display_name::display_file_name;
+pub use display_page::{AnalysisFilePage, display_page_offset};
 pub use execution::{
     ExecutionUnavailable, VerifiedToolFacts, compose_execution, decoder_candidates,
 };

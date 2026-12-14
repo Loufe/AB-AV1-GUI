@@ -200,8 +200,7 @@ pub fn queue_page(
 ) -> QueuePage {
     let queue = &durable.queue;
     let total = queue.len() as u64;
-    let last_offset = total.saturating_sub(1) / DISPLAY_PAGE_SIZE * DISPLAY_PAGE_SIZE;
-    let offset = offset.min(last_offset);
+    let offset = crate::display_page_offset(offset, total);
     let rows = queue
         .iter()
         .skip(offset as usize)
