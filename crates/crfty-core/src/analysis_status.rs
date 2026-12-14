@@ -12,7 +12,7 @@ use crate::{
     AppState, Applied, ContentKey, Crf, DurableDelta, DurationMs, EphemeralDelta,
     ExecutionUnavailable, FileRecord, JobAction, Operation, OverwriteDecision, QualityMetric,
     QualityScore, QualityTarget, RunId, SkipReason, UnixMillis, Verdict, VerdictKind, VideoMeta,
-    apply_analysis_mutation, compose_execution, observation::recovered_sizes, select_job_action,
+    compose_execution, fold_analysis, observation::recovered_sizes, select_job_action,
 };
 
 /// Rows refreshed by one command are published in batches of this size, the
@@ -417,6 +417,8 @@ pub(crate) fn refresh_scope(state: &AppState, applied: &Applied, everything: boo
 /// status changed. A row this command already published is patched in place,
 /// so one `Applied` never carries two versions of a row; the rest go out in
 /// bounded batches after it. Terminal generations are left as they ended.
+/// Every refreshed row already exists in the live current generation, so
+/// these upserts pass the mutation gate by construction and fold directly.
 pub(crate) fn refresh_analysis_rows(
     state: &mut AppState,
     applied: &mut Applied,
@@ -474,8 +476,7 @@ pub(crate) fn refresh_analysis_rows(
             }
         }
         if patched {
-            let refreshed = apply_analysis_mutation(&mut state.analysis, delta);
-            debug_assert!(refreshed.is_ok());
+            fold_analysis(&mut state.analysis, delta);
         }
     }
     let mut pending = updates.into_iter();
@@ -485,8 +486,7 @@ pub(crate) fn refresh_analysis_rows(
             break;
         }
         let delta = AnalysisDelta::RowsUpserted { generation, rows };
-        let refreshed = apply_analysis_mutation(&mut state.analysis, &delta);
-        debug_assert!(refreshed.is_ok());
+        fold_analysis(&mut state.analysis, &delta);
         applied.ephemeral.push(EphemeralDelta::Analysis(delta));
     }
 }
@@ -494,35 +494,14 @@ pub(crate) fn refresh_analysis_rows(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::PathBuf;
 
     use super::*;
+    use crate::test_support::located;
     use crate::{
         AnalysisProfile, AudioCodec, AudioStreamMeta, DecodeMode, DurationMs, ExecutionSettings,
-        HardwareDecoder, LocatedTool, LocatedTools, MediaContainer, Settings, ToolAvailability,
-        ToolRevisions, ToolSource, ToolVerification, VideoCodec,
+        HardwareDecoder, MediaContainer, Settings, ToolAvailability, ToolRevisions,
+        ToolVerification, VideoCodec,
     };
-
-    fn located(verification: ToolVerification) -> ToolAvailability {
-        ToolAvailability::Located {
-            tools: LocatedTools {
-                ab_av1: (LocatedTool {
-                    source: ToolSource::SearchPath,
-                    path: PathBuf::from("/usr/bin/ffmpeg"),
-                })
-                .clone(),
-                ffmpeg: LocatedTool {
-                    source: ToolSource::SearchPath,
-                    path: PathBuf::from("/usr/bin/ffmpeg"),
-                },
-                ffprobe: LocatedTool {
-                    source: ToolSource::SearchPath,
-                    path: PathBuf::from("/usr/bin/ffprobe"),
-                },
-            },
-            verification,
-        }
-    }
 
     fn verified(decoders: &[HardwareDecoder]) -> ToolAvailability {
         located(ToolVerification::Verified {

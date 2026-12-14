@@ -96,7 +96,7 @@ impl HistoryStore {
             .0
             .checked_add(1)
             .ok_or_else(|| StoreError("operational sequence exhausted".to_owned()))?;
-        let after = apply_durable_batch(&previous.state, deltas, record_paths)
+        let recordings = apply_durable_batch(&mut previous.state, deltas, record_paths)
             .map_err(|reason| StoreError::context("invalid operational batch", reason))?;
         let record_len = record.len();
         transaction.database.execute(
@@ -106,8 +106,8 @@ impl HistoryStore {
                 Value::Blob(record),
             ],
         )?;
-        let inserted = !after.recordings.is_empty();
-        for recording in after.recordings {
+        let inserted = !recordings.is_empty();
+        for recording in recordings {
             let observation = Observation::Native(Box::new(recording.observation));
             let packed = mapping::pack(&observation)?;
             store::insert(
@@ -123,14 +123,13 @@ impl HistoryStore {
         transaction.database.execute(
             "UPDATE history_meta SET runtime_high_water=?, operation_next_sequence=? WHERE singleton=1",
             &[
-                Value::Blob(number::unsigned(after.state.runtime_id_high_water)),
+                Value::Blob(number::unsigned(previous.state.runtime_id_high_water)),
                 Value::Blob(number::unsigned(next_sequence)),
             ],
         )?;
         before_commit(transaction.database)?;
         transaction.commit()?;
         previous.next_sequence = crfty_core::JournalSequence(next_sequence);
-        previous.state = after.state;
         previous.valid_prefix_len = previous.valid_prefix_len.saturating_add(record_len);
         previous.delta_bytes = previous.delta_bytes.saturating_add(record_len);
         self.operations = Some(previous);

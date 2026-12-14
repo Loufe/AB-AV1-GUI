@@ -10,7 +10,8 @@ use crate::journal::{
     COMPACTION_HARD_LIMIT_BYTES, COMPACTION_IDLE_MIN_RATIO, JOURNAL_SCHEMA_VERSION,
 };
 use crate::policy::{Eligibility, evaluate_eligibility};
-use crate::reducer::validate_terminal_evidence;
+use crate::test_support::{apply_ok, located_tools};
+use crate::transition::validate_terminal_evidence;
 
 use crate::{
     AnalysisActivity, AnalysisCommand, AnalysisDisplayText, AnalysisFileScan, AnalysisGenerationId,
@@ -33,13 +34,6 @@ use crate::{
     permitted_profiles, recover_output, replay, select_job_action,
 };
 
-fn apply_ok(state: &mut AppState, command: Command) -> crate::Applied {
-    match crate::apply(state, command) {
-        Ok(applied) => applied,
-        Err(rejection) => panic!("command unexpectedly rejected: {}", rejection.reason),
-    }
-}
-
 fn apply_rejected(state: &mut AppState, command: Command) -> crate::Rejection {
     match crate::apply(state, command) {
         Err(rejection) => rejection,
@@ -55,24 +49,6 @@ fn revisions() -> ToolRevisions {
     }
 }
 
-fn located_tools() -> LocatedTools {
-    LocatedTools {
-        ab_av1: (LocatedTool {
-            source: ToolSource::SearchPath,
-            path: PathBuf::from("/usr/bin/ffmpeg"),
-        })
-        .clone(),
-        ffmpeg: LocatedTool {
-            source: ToolSource::SearchPath,
-            path: PathBuf::from("/usr/bin/ffmpeg"),
-        },
-        ffprobe: LocatedTool {
-            source: ToolSource::SearchPath,
-            path: PathBuf::from("/usr/bin/ffprobe"),
-        },
-    }
-}
-
 /// Verified tools with no hardware decoder, so a composed claim decodes in
 /// software and matches [`execution`] exactly.
 fn located() -> ToolAvailability {
@@ -80,13 +56,10 @@ fn located() -> ToolAvailability {
 }
 
 fn located_with_decoders(decoders: &[crate::HardwareDecoder]) -> ToolAvailability {
-    ToolAvailability::Located {
-        tools: located_tools(),
-        verification: ToolVerification::Verified {
-            revisions: revisions(),
-            hardware_decoders: decoders.iter().copied().collect(),
-        },
-    }
+    crate::test_support::located(ToolVerification::Verified {
+        revisions: revisions(),
+        hardware_decoders: decoders.iter().copied().collect(),
+    })
 }
 
 fn execution() -> ExecutionSettings {
@@ -2416,6 +2389,74 @@ fn converted_requires_a_successfully_committed_output() {
 }
 
 #[test]
+fn an_unreportable_terminal_rejects_without_mutating_live_or_replayed_state()
+-> Result<(), serde_json::Error> {
+    let mut state = active_state();
+    let mut started = transaction(OutputState::Started, Replacement::KeepOriginal);
+    started.run_id = RunId(2);
+    for output in [
+        OutputDelta::OutputStarted {
+            transaction: Box::new(started),
+        },
+        OutputDelta::StagingCreated {
+            run_id: RunId(2),
+            initial: destructive("staging", 0),
+        },
+        OutputDelta::OutputReady {
+            assessment: crate::SourceAssessment::Matched,
+            run_id: RunId(2),
+            staging_identity: identity("staging", 8),
+        },
+        OutputDelta::OutputCommitted {
+            run_id: RunId(2),
+            final_identity: identity("staging", 8),
+        },
+    ] {
+        let applied = apply_ok(&mut state, Command::Worker(WorkerCommand::Output(output)));
+        assert_eq!(applied.reply, SuccessReply::Accepted);
+    }
+    let outcome = ItemOutcome::Converted(EncodeCompletion::LiveEncode {
+        input_size: 10,
+        output_size: 8,
+        encode_decode: DecodeMode::Software,
+    });
+    // The terminal evidence is complete; only the observation it would record
+    // lacks the encode duration, which the check after the evidence catches.
+    let terminal = |phase_spans: Vec<PhaseSpan>| {
+        (
+            Command::Worker(WorkerCommand::Terminal {
+                item_id: QueueItemId(1),
+                claim_id: ClaimId(1),
+                run_id: RunId(2),
+                outcome: outcome.clone(),
+                at: UnixMillis(2_000),
+                phase_spans: phase_spans.clone(),
+                final_telemetry: None,
+            }),
+            DurableDelta::ItemFinished {
+                item_id: QueueItemId(1),
+                claim_id: ClaimId(1),
+                run_id: RunId(2),
+                outcome: outcome.clone(),
+                at: UnixMillis(2_000),
+                phase_spans,
+            },
+        )
+    };
+    let (command, delta) = terminal(Vec::new());
+    assert_eq!(
+        apply_rejected(&mut state.clone(), command.clone()).reason,
+        "live encode measurement requires an encode duration"
+    );
+    assert_live_and_replay_agree(&mut state, command, delta, false)?;
+    let (command, delta) = terminal(vec![PhaseSpan {
+        phase: JobPhase::Encoding,
+        duration: DurationMs(1_000),
+    }]);
+    assert_live_and_replay_agree(&mut state, command, delta, true)
+}
+
+#[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn remuxed_requires_a_remux_action_and_committed_output() {
     let mut state = AppState::default();
@@ -2670,8 +2711,9 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
             observation: Box::new(later),
         },
     ];
-    let batch = crate::apply_durable_batch(&before, &deltas, true)?;
-    let [recording] = batch.recordings.as_slice() else {
+    let mut batch = before.clone();
+    let recordings = crate::apply_durable_batch(&mut batch, &deltas, true)?;
+    let [recording] = recordings.as_slice() else {
         return Err("expected one recording".into());
     };
     assert_eq!(
@@ -2688,30 +2730,32 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
         Some(std::path::Path::new("synthetic.mkv"))
     );
     assert_eq!(recording.observation.validate(), Ok(()));
-    let anonymized = crate::apply_durable_batch(&before, &deltas, false)?;
-    assert_eq!(anonymized.state, batch.state);
-    let [anonymized_recording] = anonymized.recordings.as_slice() else {
+    let mut anonymized = before.clone();
+    let anonymized_recordings = crate::apply_durable_batch(&mut anonymized, &deltas, false)?;
+    assert_eq!(anonymized, batch);
+    let [anonymized_recording] = anonymized_recordings.as_slice() else {
         return Err("expected one anonymized recording".into());
     };
     assert_eq!(anonymized_recording.observation, recording.observation);
     assert_eq!(anonymized_recording.paths, None);
     assert_eq!(
         batch
-            .state
             .conversion_runs
             .get(&RunId(2))
             .map(|run| &run.phase_spans),
         Some(&spans)
     );
     let mut partitioned = before.clone();
-    let mut recordings = Vec::new();
+    let mut partitioned_recordings = Vec::new();
     for delta in &deltas {
-        let next = crate::apply_durable_batch(&partitioned, std::slice::from_ref(delta), true)?;
-        partitioned = next.state;
-        recordings.extend(next.recordings);
+        partitioned_recordings.extend(crate::apply_durable_batch(
+            &mut partitioned,
+            std::slice::from_ref(delta),
+            true,
+        )?);
     }
-    assert_eq!(partitioned, batch.state);
-    assert_eq!(recordings, batch.recordings);
+    assert_eq!(partitioned, batch);
+    assert_eq!(partitioned_recordings, recordings);
     let mut bytes = encode_snapshot("fixture", UnixMillis(0), JournalSequence(0), &before)?;
     bytes.extend(encode_record(&JournalEnvelope {
         sequence: JournalSequence(0),
@@ -2719,8 +2763,7 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
     })?);
     let restored = replay(&bytes);
     assert_eq!(restored.corruption, None);
-    assert_eq!(restored.state, batch.state);
-    assert_eq!(app.durable, before);
+    assert_eq!(restored.state, batch);
     Ok(())
 }
 
@@ -2758,7 +2801,9 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
         return Err("missing prepared source".into());
     };
     source.facts.width = 1;
-    assert!(crate::apply_durable_batch(&reserved, &malformed, true).is_err());
+    let mut rejected = reserved.clone();
+    assert!(crate::apply_durable_batch(&mut rejected, &malformed, true).is_err());
+    assert_eq!(rejected, reserved);
     let before = app.durable.clone();
     let terminal = DurableDelta::ItemFinished {
         item_id: QueueItemId(1),
@@ -2768,8 +2813,11 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
         at: UnixMillis(100),
         phase_spans: Vec::new(),
     };
-    assert!(crate::apply_durable_batch(&before, &[terminal.clone(), terminal], true).is_err());
-    assert_eq!(app.durable, before);
+    let mut rejected = before.clone();
+    assert!(
+        crate::apply_durable_batch(&mut rejected, &[terminal.clone(), terminal], true).is_err()
+    );
+    assert_eq!(rejected, before);
     Ok(())
 }
 
@@ -2797,9 +2845,9 @@ fn checked_batch_excludes_skips_and_reservation_only_terminals()
         at: UnixMillis(100),
         phase_spans: Vec::new(),
     };
-    let reservation = crate::apply_durable_batch(&app.durable, &[terminal], true)?;
-    assert!(reservation.recordings.is_empty());
-    assert!(reservation.state.conversion_runs.is_empty());
+    let mut reservation = app.durable.clone();
+    assert!(crate::apply_durable_batch(&mut reservation, &[terminal], true)?.is_empty());
+    assert!(reservation.conversion_runs.is_empty());
     let mut app = active_state();
     let terminal = DurableDelta::ItemFinished {
         item_id: QueueItemId(1),
@@ -2811,9 +2859,7 @@ fn checked_batch_excludes_skips_and_reservation_only_terminals()
         at: UnixMillis(100),
         phase_spans: Vec::new(),
     };
-    let skipped = crate::apply_durable_batch(&app.durable, &[terminal], true)?;
-    assert!(skipped.recordings.is_empty());
-    app.durable = skipped.state;
+    assert!(crate::apply_durable_batch(&mut app.durable, &[terminal], true)?.is_empty());
     assert!(observations(&app.durable).is_empty());
     Ok(())
 }
@@ -5126,6 +5172,55 @@ fn add_many_judges_each_request_and_reports_one_summary() {
     );
 }
 
+#[test]
+fn add_summary_buckets_skips_by_kind_in_first_seen_order() {
+    let mut state = AppState::default();
+    let mut requests = Vec::new();
+    for (content, codec, width) in [
+        ("narrow", VideoCodec::H264, 640),
+        ("av1", VideoCodec::Av1, 1_280),
+        ("narrower", VideoCodec::H264, 320),
+    ] {
+        let mut observation = media_observation(content);
+        observation.metadata.codec = codec;
+        observation.metadata.width = width;
+        requests.push(QueueAddRequest {
+            path_hash: Some(observation.path_hash.clone()),
+            identity: Some(observation.binding.identity.clone()),
+            timestamp_reliability: crate::TimestampReliability::Reliable,
+            ..add_request(format!("{content}.mkv"))
+        });
+        crate::fold(
+            &mut state.durable,
+            &DurableDelta::MediaObserved {
+                observation: Box::new(observation),
+            },
+        );
+    }
+    requests.extend([add_request("fresh.mkv"), add_request("fresh.mkv")]);
+    let applied = apply_ok(
+        &mut state,
+        Command::Queue(QueueCommand::AddMany { requests }),
+    );
+    assert_eq!(
+        applied.reply,
+        SuccessReply::QueueAdded(crate::QueueAddSummary {
+            added: 1,
+            skipped: vec![
+                (
+                    SkipReason::LowResolution {
+                        pixels: 640 * 720,
+                        minimum: 921_600,
+                    },
+                    2
+                ),
+                (SkipReason::AlreadyAv1Matroska, 1),
+                (SkipReason::AlreadyQueued, 1),
+            ],
+        })
+    );
+}
+
 #[cfg(any(unix, windows))]
 #[test]
 fn add_many_skips_paths_the_journal_cannot_store() {
@@ -5437,7 +5532,7 @@ fn clear_completed_keeps_failed_items_and_runs_in_any_session_state() {
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn clear_completed_removes_every_terminal_outcome_except_failed() {
+fn clear_completed_removes_every_terminal_outcome_except_failed_and_incomplete() {
     let outcomes = [
         ItemOutcome::Analyzed,
         ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
@@ -5450,6 +5545,7 @@ fn clear_completed_removes_every_terminal_outcome_except_failed() {
         ItemOutcome::Skipped {
             reason: SkipReason::AlreadyAv1Matroska,
         },
+        ItemOutcome::Incomplete,
         ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
     ];
     let mut state = AppState::default();
@@ -5473,7 +5569,7 @@ fn clear_completed_removes_every_terminal_outcome_except_failed() {
             item_ids: (1..=6).map(QueueItemId).collect()
         }]
     );
-    assert_eq!(queue_order(&state), vec![7]);
+    assert_eq!(queue_order(&state), vec![7, 8]);
 }
 
 #[test]

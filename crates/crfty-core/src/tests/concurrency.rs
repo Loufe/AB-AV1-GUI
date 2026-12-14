@@ -316,7 +316,7 @@ fn replay_checks_assignment_exclusivity_and_retains_older_active_ids()
             return Err("missing prepared delta".into());
         };
         corrupt(spec);
-        assert!(apply_durable_batch(&before, &deltas, true).is_err());
+        assert!(apply_durable_batch(&mut before.clone(), &deltas, true).is_err());
         let mut tampered = state.durable.clone();
         corrupt(
             &mut tampered
@@ -344,7 +344,12 @@ fn replay_cannot_skip_the_pending_head_or_reuse_a_released_pair() {
     bypass.item_id = QueueItemId(3);
     bypass.input = PathBuf::from("third.mkv");
     assert!(
-        apply_durable_batch(&before, &[DurableDelta::ItemReserved { job: bypass }], true).is_err()
+        apply_durable_batch(
+            &mut before.clone(),
+            &[DurableDelta::ItemReserved { job: bypass }],
+            true
+        )
+        .is_err()
     );
     apply_ok(
         &mut state,
@@ -355,7 +360,12 @@ fn replay_cannot_skip_the_pending_head_or_reuse_a_released_pair() {
         }),
     );
     assert!(
-        apply_durable_batch(&state.durable, &[DurableDelta::ItemReserved { job }], true).is_err()
+        apply_durable_batch(
+            &mut state.durable.clone(),
+            &[DurableDelta::ItemReserved { job }],
+            true
+        )
+        .is_err()
     );
 }
 
@@ -426,10 +436,9 @@ fn remote_preparation_binds_the_worker_profile_and_holds_the_source_until_settle
         DecodeMode::Hardware(crate::HardwareDecoder::H264Qsv)
     );
     assert_eq!(state.durable.remote_holds, [job.run_id].into());
-    let Ok(batch) = apply_durable_batch(&before, &result.durable, true) else {
-        panic!("could not replay remote preparation")
-    };
-    assert_eq!(batch.state, state.durable);
+    let mut replayed = before.clone();
+    assert!(apply_durable_batch(&mut replayed, &result.durable, true).is_ok());
+    assert_eq!(replayed, state.durable);
     apply_rejected(
         &mut state,
         Command::Session(SessionCommand::ConfirmWorkerStopped { run_id: job.run_id }),
@@ -570,10 +579,10 @@ fn remote_ownership_survives_removal_readd_and_aliases_until_operator_confirmati
     let release = apply_ok(&mut state, confirm.clone());
     apply_rejected(&mut state, confirm);
     let admitted = apply_ok(&mut state, prepare(&alias, 0, Some(same_content)));
-    assert!(apply_durable_batch(&before, &admitted.durable, true).is_err());
+    assert!(apply_durable_batch(&mut before.clone(), &admitted.durable, true).is_err());
     let mut events = release.durable;
     events.extend(admitted.durable);
-    assert!(apply_durable_batch(&before, &events, true).is_ok());
+    assert!(apply_durable_batch(&mut before.clone(), &events, true).is_ok());
     state.durable.remote_holds.insert(job.run_id);
     assert!(snapshot(&state.durable)?.corruption.is_some());
     Ok(())

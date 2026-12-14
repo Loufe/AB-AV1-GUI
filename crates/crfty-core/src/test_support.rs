@@ -1,15 +1,43 @@
-//! Builders for durable-state fixtures shared by the projection and
-//! observation tests, so both derive from the same run shapes.
+//! Fixtures shared across the crate's test modules, so every test derives
+//! from the same run shapes and tool picture.
 
 use std::path::PathBuf;
 
 use crate::{
-    AnalysisIntent, AnalysisProfile, AnalysisResult, AudioCodec, AudioStreamMeta, ClaimId,
-    ContentKey, ConversionRun, Crf, DecodeMode, DestructiveIdentity, DurationMs, EncodeCompletion,
-    ExecutionSettings, FileSystemId, ItemOutcome, JobAction, JobPhase, JobSpec, MediaContainer,
+    AnalysisIntent, AnalysisProfile, AnalysisResult, AppState, Applied, AudioCodec,
+    AudioStreamMeta, ClaimId, Command, ContentKey, ConversionRun, Crf, DecodeMode,
+    DestructiveIdentity, DurationMs, EncodeCompletion, ExecutionSettings, FileSystemId,
+    ItemOutcome, JobAction, JobPhase, JobSpec, LocatedTool, LocatedTools, MediaContainer,
     Operation, OutputTarget, PhaseSpan, QualityScore, QualityTarget, QueueItemId, RunId,
-    SearchMeasurement, UnixMillis, VideoCodec, VideoMeta,
+    SearchMeasurement, ToolAvailability, ToolSource, ToolVerification, UnixMillis, VideoCodec,
+    VideoMeta,
 };
+
+pub(crate) fn apply_ok(state: &mut AppState, command: Command) -> Applied {
+    match crate::apply(state, command) {
+        Ok(applied) => applied,
+        Err(rejection) => panic!("command unexpectedly rejected: {}", rejection.reason),
+    }
+}
+
+pub(crate) fn located_tools() -> LocatedTools {
+    let tool = |name: &str| LocatedTool {
+        source: ToolSource::SearchPath,
+        path: PathBuf::from(format!("/usr/bin/{name}")),
+    };
+    LocatedTools {
+        ab_av1: tool("ab-av1"),
+        ffmpeg: tool("ffmpeg"),
+        ffprobe: tool("ffprobe"),
+    }
+}
+
+pub(crate) fn located(verification: ToolVerification) -> ToolAvailability {
+    ToolAvailability::Located {
+        tools: located_tools(),
+        verification,
+    }
+}
 
 pub(crate) fn key(name: &str) -> ContentKey {
     ContentKey(name.to_owned())

@@ -3,19 +3,20 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::state::ConversionRun;
+use crate::transition::{
+    validate_analysis_recorded, validate_prepared_terminal, validate_reservation,
+};
 use crate::{
     AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisFileScan, AnalysisIntent,
-    AnalysisMutationError, AnalysisResult, AnalysisRow, AnalysisRowEntry, AppState,
-    BasicScanDisposition, ClaimId, ClaimedJob, ConfigDelta, ContentKey, CurrentFileIdentity,
-    DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome, JobAction, JobSpec,
-    LocatedTools, MeasuredSizes, MediaObservation, MediaTool, Operation, OutputDelta, OutputTarget,
-    OverwriteDecision, PathHash, PhaseSpan, QueueItem, QueueItemId, QueueItemState, ReservedJob,
-    RunId, ScanFacts, SessionAggregates, SessionState, Settings, SkipReason, StatisticsPayload,
-    Telemetry, ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis, VideoMeta,
-    begin_analysis_generation, compose_execution, decide_freshness, evaluate_enqueue,
-    fold_analysis, fold_config, project_row_status, refresh_analysis_rows, refresh_scope,
-    select_job_action, statistics, validate_analysis_mutation,
+    AnalysisResult, AnalysisRow, AnalysisRowEntry, AppState, BasicScanDisposition, ClaimId,
+    ClaimedJob, ConfigDelta, ContentKey, CurrentFileIdentity, DurableDelta, ExecutionSettings,
+    FreshnessDecision, ItemOutcome, JobSpec, LocatedTools, MediaObservation, MediaTool, Operation,
+    OutputDelta, OutputTarget, OverwriteDecision, PathHash, PhaseSpan, QueueItem, QueueItemId,
+    QueueItemState, ReservedJob, RunId, ScanFacts, SessionAggregates, SessionState, Settings,
+    SkipReason, StatisticsPayload, Telemetry, ToolAvailability, ToolPathSettings, ToolVerification,
+    UnixMillis, VideoMeta, begin_analysis_generation, compose_execution, decide_freshness,
+    evaluate_enqueue, fold_analysis, fold_config, project_row_status, refresh_analysis_rows,
+    refresh_scope, select_job_action, statistics, validate_analysis_mutation,
 };
 
 /// Sanity bound for a requester-supplied UTC offset: one day in minutes.
@@ -68,8 +69,9 @@ pub enum QueueCommand {
     /// session runs, the queue's pending tail is the worker's feed. An empty
     /// result is an accepted no-op.
     Clear,
-    /// Removes `Finished` items except `Failed(_)` — failures stay visible
-    /// until addressed (V2/HandBrake parity). Allowed while running.
+    /// Removes `Finished` items except `Failed(_)` and `Incomplete` — work
+    /// that did not finish stays visible until addressed (V2/HandBrake
+    /// parity). Allowed while running.
     ClearCompleted,
     /// Sends a finished item around again: state resets to `Queued` in place
     /// (no re-add) and the item moves to the end of the queue. A plain retry
@@ -424,6 +426,18 @@ impl Rejection {
     }
 }
 
+impl From<&'static str> for Rejection {
+    fn from(reason: &'static str) -> Self {
+        Self::new(reason)
+    }
+}
+
+impl From<String> for Rejection {
+    fn from(reason: String) -> Self {
+        Self::new(reason)
+    }
+}
+
 impl From<Rejection> for Reply {
     fn from(rejection: Rejection) -> Self {
         Self::Rejected {
@@ -459,6 +473,20 @@ impl Applied {
             ephemeral: Vec::new(),
             effects: Vec::new(),
             reply: SuccessReply::Accepted,
+        }
+    }
+
+    fn with_durable(delta: DurableDelta) -> Self {
+        Self {
+            durable: vec![delta],
+            ..Self::accepted()
+        }
+    }
+
+    fn replying(reply: SuccessReply) -> Self {
+        Self {
+            reply,
+            ..Self::accepted()
         }
     }
 }
@@ -509,13 +537,9 @@ pub fn apply_with_resources(
             if !(-MAX_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(&utc_offset_minutes) {
                 return rejected("UTC offset is outside a plausible range");
             }
-            Ok(Applied {
-                reply: SuccessReply::Statistics(Box::new(statistics(
-                    &state.durable,
-                    utc_offset_minutes,
-                ))),
-                ..Applied::accepted()
-            })
+            Ok(Applied::replying(SuccessReply::Statistics(Box::new(
+                statistics(&state.durable, utc_offset_minutes),
+            ))))
         }
         Command::System(SystemCommand::BeginShutdown) => {
             state.closing = true;
@@ -556,9 +580,8 @@ pub fn apply_with_resources(
             }
         },
         Command::System(SystemCommand::ConfigureExecution { base }) => {
-            if let Err(reason) = base.validate_base() {
-                return rejected(format!("invalid base execution settings: {reason}"));
-            }
+            base.validate_base()
+                .map_err(|reason| format!("invalid base execution settings: {reason}"))?;
             // Process-local configuration rather than stream state, so it is
             // the one field written outside the delta fold below.
             state.execution = base;
@@ -567,12 +590,9 @@ pub fn apply_with_resources(
     }?;
     if !applied.durable.is_empty() {
         for delta in &applied.durable {
-            crate::resources::admit(&state.durable, delta, resources).map_err(Rejection::new)?;
+            crate::resources::admit(&state.durable, delta, resources)?;
         }
-        match crate::journal::fold_durable_batch(&state.durable, &applied.durable) {
-            Ok(advanced) => state.durable = advanced,
-            Err(reason) => return rejected(reason),
-        }
+        crate::transition::fold_durable_batch(&mut state.durable, &applied.durable)?;
         for delta in &applied.durable {
             match delta {
                 DurableDelta::ItemFinished { run_id, .. } => {
@@ -618,29 +638,19 @@ fn apply_analysis_command(
     state: &AppState,
     command: AnalysisCommand,
 ) -> Result<Applied, Rejection> {
-    match command {
+    let mut applied = Applied::accepted();
+    let delta = match command {
         AnalysisCommand::Enqueue { request, files } => {
-            let mut plan = match crate::plan_analysis_enqueue(state, request, files) {
-                Ok(plan) => plan,
-                Err(reason) => return rejected(reason),
-            };
-            let adds = match plan_queue_adds(state, plan.requests) {
-                Ok(adds) => adds,
-                Err(reason) => return rejected(reason),
-            };
+            let mut plan = crate::plan_analysis_enqueue(state, request, files)?;
+            let adds = plan_queue_adds(state, plan.requests)?;
             plan.summary.added = adds.added();
             for (reason, count) in adds.skipped {
                 plan.summary
                     .exclude_many(crate::AnalysisQueueExclusion::Policy { reason }, count);
             }
-            let mut applied = Applied::accepted();
-            if !adds.accepted.is_empty() {
-                applied.durable.push(DurableDelta::QueueAdded {
-                    items: adds.accepted,
-                });
-            }
+            applied.durable.extend(queue_added(adds.accepted));
             applied.reply = SuccessReply::AnalysisQueued(plan.summary);
-            Ok(applied)
+            return Ok(applied);
         }
         AnalysisCommand::InspectFile {
             generation,
@@ -648,46 +658,23 @@ fn apply_analysis_command(
             path_hash,
             current,
             timestamp_reliability,
-        } => inspect_analysis_file(
-            state,
-            generation,
-            row_id,
-            path_hash,
-            current,
-            timestamp_reliability,
-        ),
+        } => {
+            return inspect_analysis_file(
+                state,
+                generation,
+                row_id,
+                path_hash,
+                current,
+                timestamp_reliability,
+            );
+        }
         AnalysisCommand::ObserveFile {
             generation,
             row_id,
             observation,
-        } => observe_analysis_file(state, generation, row_id, observation),
-        other => apply_analysis_state_command(state, other),
-    }
-}
-
-fn apply_analysis_state_command(
-    state: &AppState,
-    command: AnalysisCommand,
-) -> Result<Applied, Rejection> {
-    let mut applied = Applied::accepted();
-    let delta = match command {
+        } => return observe_analysis_file(state, generation, row_id, observation),
         AnalysisCommand::Begin { roots } => {
-            let delta = match begin_analysis_generation(&state.analysis, roots) {
-                Ok(delta) => delta,
-                Err(AnalysisMutationError::EmptyRoots) => {
-                    return rejected("Analysis discovery requires at least one root");
-                }
-                Err(_) => return rejected("Analysis generation id space is exhausted"),
-            };
-            let generation = match &delta {
-                AnalysisDelta::Reset { snapshot } => match &snapshot.current {
-                    Some(generation) => generation.id,
-                    None => return rejected("Analysis generation Reset is empty"),
-                },
-                AnalysisDelta::RowsUpserted { .. } | AnalysisDelta::ActivityChanged { .. } => {
-                    return rejected("Analysis generation allocator returned a live delta");
-                }
-            };
+            let (generation, delta) = begin_analysis_generation(&state.analysis, roots)?;
             applied.reply = SuccessReply::AnalysisStarted { generation };
             delta
         }
@@ -736,15 +723,9 @@ fn apply_analysis_state_command(
             }
             scan_row_delta(generation, row, scan)
         }
-        AnalysisCommand::Enqueue { .. }
-        | AnalysisCommand::InspectFile { .. }
-        | AnalysisCommand::ObserveFile { .. } => {
-            return rejected("Analysis scan command reached the state-only path");
-        }
     };
-    if let Err(error) = validate_analysis_mutation(&state.analysis, &delta) {
-        return rejected(format!("Analysis mutation rejected: {error:?}"));
-    }
+    validate_analysis_mutation(&state.analysis, &delta)
+        .map_err(|error| format!("Analysis mutation rejected: {error:?}"))?;
     applied.ephemeral.push(EphemeralDelta::Analysis(delta));
     Ok(applied)
 }
@@ -904,9 +885,7 @@ fn settled_output_scan(
 }
 
 fn basic_scan_reply(disposition: BasicScanDisposition) -> Applied {
-    let mut applied = Applied::accepted();
-    applied.reply = SuccessReply::BasicScan(disposition);
-    applied
+    Applied::replying(SuccessReply::BasicScan(disposition))
 }
 
 fn complete_scan(
@@ -943,21 +922,19 @@ fn basic_scan_file(
         .analysis
         .current
         .as_ref()
-        .ok_or_else(|| Rejection::new("no Analysis generation exists"))?;
+        .ok_or("no Analysis generation exists")?;
     if current.id != generation {
-        return Err(Rejection::new(
-            "Basic Scan names a stale Analysis generation",
-        ));
+        return Err("Basic Scan names a stale Analysis generation".into());
     }
     if current.activity != AnalysisActivity::BasicScanning {
-        return Err(Rejection::new("Analysis generation is not Basic Scanning"));
+        return Err("Analysis generation is not Basic Scanning".into());
     }
     let row = current
         .rows
         .get(&row_id)
-        .ok_or_else(|| Rejection::new("Basic Scan row does not exist"))?;
+        .ok_or("Basic Scan row does not exist")?;
     let AnalysisRowEntry::File { scan } = &row.entry else {
-        return Err(Rejection::new("Basic Scan row is not a file"));
+        return Err("Basic Scan row is not a file".into());
     };
     Ok((row, scan))
 }
@@ -1005,9 +982,7 @@ fn apply_settings(state: &AppState, command: SettingsCommand) -> Result<Applied,
             settings
         }
     };
-    if let Err(reason) = settings.validate() {
-        return rejected(reason);
-    }
+    settings.validate()?;
     let mut applied = Applied::accepted();
     if settings != state.settings {
         applied.config.push(ConfigDelta::SettingsChanged {
@@ -1026,21 +1001,12 @@ fn apply_settings(state: &AppState, command: SettingsCommand) -> Result<Applied,
 fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejection> {
     match command {
         QueueCommand::AddMany { requests } => {
-            let adds = match plan_queue_adds(state, requests) {
-                Ok(adds) => adds,
-                Err(reason) => return rejected(reason),
-            };
-            let mut applied = Applied::accepted();
-            let added = adds.added();
-            if !adds.accepted.is_empty() {
-                applied.durable.push(DurableDelta::QueueAdded {
-                    items: adds.accepted,
-                });
-            }
-            applied.reply = SuccessReply::QueueAdded(QueueAddSummary {
-                added,
+            let adds = plan_queue_adds(state, requests)?;
+            let mut applied = Applied::replying(SuccessReply::QueueAdded(QueueAddSummary {
+                added: adds.added(),
                 skipped: adds.skipped,
-            });
+            }));
+            applied.durable.extend(queue_added(adds.accepted));
             Ok(applied)
         }
         QueueCommand::RemoveMany { item_ids } => {
@@ -1071,18 +1037,11 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
                 .filter(|item| requested.contains(&item.id))
                 .map(|item| item.id)
                 .collect();
-            let mut applied = Applied::accepted();
-            applied
-                .durable
-                .push(DurableDelta::QueueItemsRemoved { item_ids });
-            Ok(applied)
+            Ok(Applied::with_durable(DurableDelta::QueueItemsRemoved {
+                item_ids,
+            }))
         }
         QueueCommand::ReorderPending { pending_order } => {
-            if let Err(reason) =
-                crate::state::validate_pending_order(&state.durable.queue, &pending_order)
-            {
-                return rejected(reason);
-            }
             let current_order = state
                 .durable
                 .queue
@@ -1090,14 +1049,14 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
                 .filter(|item| matches!(item.state, QueueItemState::Queued))
                 .map(|item| item.id)
                 .collect::<Vec<_>>();
+            // Only a valid order can equal the current one, so the fold still
+            // rejects every invalid submission.
             if current_order == pending_order {
                 return Ok(Applied::accepted());
             }
-            let mut applied = Applied::accepted();
-            applied
-                .durable
-                .push(DurableDelta::QueueReordered { pending_order });
-            Ok(applied)
+            Ok(Applied::with_durable(DurableDelta::QueueReordered {
+                pending_order,
+            }))
         }
         QueueCommand::Clear => {
             if state.session != SessionState::Idle {
@@ -1114,14 +1073,8 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
                     )
                 })
                 .map(|item| item.id)
-                .collect::<Vec<_>>();
-            let mut applied = Applied::accepted();
-            if !item_ids.is_empty() {
-                applied
-                    .durable
-                    .push(DurableDelta::QueueItemsRemoved { item_ids });
-            }
-            Ok(applied)
+                .collect();
+            Ok(remove_items(item_ids))
         }
         QueueCommand::ClearCompleted => {
             let item_ids = state
@@ -1133,14 +1086,8 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
                         if !matches!(outcome, ItemOutcome::Failed(_) | ItemOutcome::Incomplete))
                 })
                 .map(|item| item.id)
-                .collect::<Vec<_>>();
-            let mut applied = Applied::accepted();
-            if !item_ids.is_empty() {
-                applied
-                    .durable
-                    .push(DurableDelta::QueueItemsRemoved { item_ids });
-            }
-            Ok(applied)
+                .collect();
+            Ok(remove_items(item_ids))
         }
         QueueCommand::Retry { item_id, patch } => {
             if patch.is_some() && state.session != SessionState::Idle {
@@ -1152,19 +1099,15 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             if !matches!(item.state, QueueItemState::Finished(_)) {
                 return rejected("only finished items can be retried");
             }
-            let (operation, intent, output_target, overwrite) = patch
-                .unwrap_or_default()
-                .resolve(item)
-                .map_err(Rejection::new)?;
-            let mut applied = Applied::accepted();
-            applied.durable.push(DurableDelta::QueueRetried {
+            let (operation, intent, output_target, overwrite) =
+                patch.unwrap_or_default().resolve(item)?;
+            Ok(Applied::with_durable(DurableDelta::QueueRetried {
                 item_id,
                 operation,
                 intent,
                 output_target,
                 overwrite,
-            });
-            Ok(applied)
+            }))
         }
         QueueCommand::Edit { item_id, patch } => {
             if state.session != SessionState::Idle {
@@ -1176,8 +1119,7 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             if !matches!(item.state, QueueItemState::Queued) {
                 return rejected("only queued items can be edited");
             }
-            let (operation, intent, output_target, overwrite) =
-                patch.resolve(item).map_err(Rejection::new)?;
+            let (operation, intent, output_target, overwrite) = patch.resolve(item)?;
             if operation == item.operation
                 && intent == item.intent
                 && output_target == item.output_target
@@ -1185,17 +1127,30 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             {
                 return Ok(Applied::accepted());
             }
-            let mut applied = Applied::accepted();
-            applied.durable.push(DurableDelta::QueueEdited {
+            Ok(Applied::with_durable(DurableDelta::QueueEdited {
                 item_id,
                 operation,
                 intent,
                 output_target,
                 overwrite,
-            });
-            Ok(applied)
+            }))
         }
     }
+}
+
+/// Removing nothing is an accepted no-op, never an empty durable batch.
+fn remove_items(item_ids: Vec<QueueItemId>) -> Applied {
+    let mut applied = Applied::accepted();
+    if !item_ids.is_empty() {
+        applied
+            .durable
+            .push(DurableDelta::QueueItemsRemoved { item_ids });
+    }
+    applied
+}
+
+fn queue_added(items: Vec<QueueItem>) -> Option<DurableDelta> {
+    (!items.is_empty()).then_some(DurableDelta::QueueAdded { items })
 }
 
 struct QueueAdds {
@@ -1249,7 +1204,7 @@ fn plan_queue_adds(
             })
         };
         if let Some(reason) = skip {
-            count_skip(&mut adds.skipped, reason);
+            crate::analysis_enqueue::tally(&mut adds.skipped, reason, 1, std::mem::discriminant);
             continue;
         }
         let id = QueueItemId::next_after(next_id)?;
@@ -1266,14 +1221,6 @@ fn plan_queue_adds(
         });
     }
     Ok(adds)
-}
-
-fn count_skip(skipped: &mut Vec<(SkipReason, u32)>, reason: SkipReason) {
-    if let Some((_, count)) = skipped.iter_mut().find(|(existing, _)| *existing == reason) {
-        *count = count.saturating_add(1);
-    } else {
-        skipped.push((reason, 1));
-    }
 }
 
 fn tools_transition(state: &AppState, next: ToolAvailability) -> Result<Applied, Rejection> {
@@ -1354,9 +1301,7 @@ fn apply_session(state: &mut AppState, command: SessionCommand) -> Result<Applie
 }
 
 fn remote_settled(run_id: RunId) -> Applied {
-    let mut applied = Applied::accepted();
-    applied.durable.push(DurableDelta::RemoteSettled { run_id });
-    applied
+    Applied::with_durable(DurableDelta::RemoteSettled { run_id })
 }
 
 fn prepare_reserved(
@@ -1387,14 +1332,14 @@ fn prepare_reserved(
         return rejected("cannot prepare a reservation outside a session");
     }
     if state.session != SessionState::Running || state.closing {
-        let mut applied = Applied::accepted();
-        applied.durable.push(DurableDelta::ReservationReleased {
-            item_id,
-            claim_id,
-            run_id,
+        return Ok(Applied {
+            reply: SuccessReply::Claimed(None),
+            ..Applied::with_durable(DurableDelta::ReservationReleased {
+                item_id,
+                claim_id,
+                run_id,
+            })
         });
-        applied.reply = SuccessReply::Claimed(None);
-        return Ok(applied);
     }
     let record = observation
         .as_ref()
@@ -1402,15 +1347,9 @@ fn prepare_reserved(
     let metadata = observation.as_ref().map(|observed| &observed.metadata);
     // The claim's decode mode follows the observed codec; without an
     // observation there is no codec to pick a decoder for.
-    let local_tools = match state.tools.verified_facts() {
-        Ok(tools) => tools,
-        Err(unavailable) => {
-            return rejected(format!(
-                "cannot compose claim execution: {}",
-                unavailable.summary()
-            ));
-        }
-    };
+    let local_tools = state.tools.verified_facts().map_err(|unavailable| {
+        format!("cannot compose claim execution: {}", unavailable.summary())
+    })?;
     let execution = compose_execution(
         &state.execution,
         remote.map_or(local_tools, |(_, facts)| facts),
@@ -1444,24 +1383,15 @@ fn prepare_reserved(
             .get(&id)
             .is_some_and(|run| spec.slot != run.spec.slot && spec.source_conflicts_with(&run.spec))
     }) {
-        return Ok(Applied {
-            reply: SuccessReply::ContentBusy,
-            ..Applied::accepted()
-        });
+        return Ok(Applied::replying(SuccessReply::ContentBusy));
     }
     if let Some(run_id) = state.durable.held_source(&spec) {
         // An interrupted worker may still be running after a restart.
         // The dispatcher fails this reservation and continues with the next input.
-        return Ok(Applied {
-            reply: SuccessReply::SourceHeld { run_id },
-            ..Applied::accepted()
-        });
+        return Ok(Applied::replying(SuccessReply::SourceHeld { run_id }));
     }
     if slot.is_remote() && !spec.remote_eligible() {
-        return Ok(Applied {
-            reply: SuccessReply::RequiresLocal,
-            ..Applied::accepted()
-        });
+        return Ok(Applied::replying(SuccessReply::RequiresLocal));
     }
     let mut applied = Applied::accepted();
     applied
@@ -1480,34 +1410,13 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             if state.closing || state.session != SessionState::Running {
                 return rejected("session is not accepting another claim");
             }
-            let item = match state.durable.next_reservable() {
-                Ok(Some(item)) => item,
-                Ok(None) => {
-                    let mut applied = Applied::accepted();
-                    applied.reply = SuccessReply::Reserved(None);
-                    return Ok(applied);
-                }
-                Err(reason) => return rejected(reason),
+            let Some(job) = state.durable.next_reservation()? else {
+                return Ok(Applied::replying(SuccessReply::Reserved(None)));
             };
-            let (claim_id, run_id) = match state.durable.next_runtime_ids() {
-                Ok(ids) => ids,
-                Err(reason) => return rejected(reason),
-            };
-            let job = ReservedJob {
-                item_id: item.id,
-                claim_id,
-                run_id,
-                input: item.input.clone(),
-                operation: item.operation,
-                intent: item.intent,
-                output_target: item.output_target.clone(),
-            };
-            let mut applied = Applied::accepted();
-            applied.durable.push(DurableDelta::ItemReserved {
-                job: Box::new(job.clone()),
-            });
-            applied.reply = SuccessReply::Reserved(Some(Box::new(job)));
-            Ok(applied)
+            Ok(Applied {
+                reply: SuccessReply::Reserved(Some(Box::new(job.clone()))),
+                ..Applied::with_durable(DurableDelta::ItemReserved { job: Box::new(job) })
+            })
         }
         WorkerCommand::PrepareReserved {
             slot,
@@ -1545,18 +1454,11 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             item_id,
             claim_id,
             run_id,
-        } => {
-            if let Err(reason) = validate_reservation(&state.durable, item_id, claim_id, run_id) {
-                return rejected(reason);
-            }
-            let mut applied = Applied::accepted();
-            applied.durable.push(DurableDelta::ReservationReleased {
-                item_id,
-                claim_id,
-                run_id,
-            });
-            Ok(applied)
-        }
+        } => Ok(Applied::with_durable(DurableDelta::ReservationReleased {
+            item_id,
+            claim_id,
+            run_id,
+        })),
         WorkerCommand::AbandonReservation {
             item_id,
             claim_id,
@@ -1564,34 +1466,25 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             at,
             disposition,
         } => {
-            if let Err(reason) = validate_reservation(&state.durable, item_id, claim_id, run_id) {
-                return rejected(reason);
-            }
-            let outcome = disposition.into_outcome();
+            // Abandoning applies only to an unprepared reservation; the fold
+            // alone would also accept this delta as a prepared run's terminal.
+            validate_reservation(&state.durable, item_id, claim_id, run_id)?;
             if state.closing || state.session == SessionState::StopAfterCurrent {
-                let mut applied = Applied::accepted();
-                applied.durable.push(DurableDelta::ReservationReleased {
+                return Ok(Applied::with_durable(DurableDelta::ReservationReleased {
                     item_id,
                     claim_id,
                     run_id,
-                });
-                return Ok(applied);
+                }));
             }
+            let outcome = disposition.into_outcome();
             if matches!(outcome, ItemOutcome::Stopped)
                 && state.session != SessionState::ForceStopping
             {
                 return rejected("stopped outcome requires a user force stop");
             }
-            if let Err(reason) = validate_reservation_outcome(&outcome) {
-                return rejected(reason);
-            }
-            let mut applied = Applied::accepted();
             let mut aggregates = state.aggregates;
             aggregates.absorb(&outcome, &[]);
-            applied
-                .ephemeral
-                .push(EphemeralDelta::SessionAggregates(aggregates));
-            applied.durable.push(DurableDelta::ItemFinished {
+            let mut applied = Applied::with_durable(DurableDelta::ItemFinished {
                 item_id,
                 claim_id,
                 run_id,
@@ -1599,6 +1492,9 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 at,
                 phase_spans: Vec::new(),
             });
+            applied
+                .ephemeral
+                .push(EphemeralDelta::SessionAggregates(aggregates));
             Ok(applied)
         }
         WorkerCommand::Started {
@@ -1606,20 +1502,14 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             claim_id,
             run_id,
             at,
-        } => {
-            let mut applied = Applied::accepted();
-            applied.durable.push(DurableDelta::ItemRunning {
-                item_id,
-                claim_id,
-                run_id,
-                at,
-            });
-            Ok(applied)
-        }
+        } => Ok(Applied::with_durable(DurableDelta::ItemRunning {
+            item_id,
+            claim_id,
+            run_id,
+            at,
+        })),
         WorkerCommand::Output(output_delta) => {
-            let mut applied = Applied::accepted();
-            applied.durable.push(DurableDelta::Output(output_delta));
-            Ok(applied)
+            Ok(Applied::with_durable(DurableDelta::Output(output_delta)))
         }
         WorkerCommand::RecordAnalysis {
             at,
@@ -1629,24 +1519,22 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             result,
             assessment,
         } => {
-            if let Err(reason) = validate_analysis_recorded(
+            // The durable record names only the run; this is the one check
+            // that the worker's item and claim are that run's.
+            validate_analysis_recorded(
                 &state.durable,
                 item_id,
                 claim_id,
                 run_id,
                 &result,
                 assessment,
-            ) {
-                return rejected(reason);
-            }
-            let mut applied = Applied::accepted();
-            applied.durable.push(DurableDelta::AnalysisRecorded {
+            )?;
+            Ok(Applied::with_durable(DurableDelta::AnalysisRecorded {
                 at,
                 run_id,
                 result,
                 assessment,
-            });
-            Ok(applied)
+            }))
         }
         WorkerCommand::Terminal {
             item_id,
@@ -1663,11 +1551,10 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             {
                 return rejected("stopped outcome requires cancellation of this run");
             }
-            if let Err(reason) =
-                validate_prepared_terminal(&state.durable, item_id, claim_id, run_id, &outcome)
-            {
-                return rejected(reason);
-            }
+            // The fold also accepts a reservation-only terminal; a worker
+            // terminal must name a prepared run, and that rejection outranks
+            // the telemetry check below.
+            validate_prepared_terminal(&state.durable, item_id, claim_id, run_id, &outcome)?;
             let mut applied = Applied::accepted();
             if let Some(telemetry) = final_telemetry {
                 if telemetry.run_id != run_id {
@@ -1702,13 +1589,9 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             }
             if state.session == SessionState::Running
                 && state.tools.verified_facts().is_ok()
-                && matches!(state.durable.next_reservable(), Ok(Some(_)))
-                && state.durable.next_runtime_ids().is_ok()
+                && matches!(state.durable.next_reservation(), Ok(Some(_)))
             {
-                return Ok(Applied {
-                    reply: SuccessReply::ContinueSession,
-                    ..Applied::accepted()
-                });
+                return Ok(Applied::replying(SuccessReply::ContinueSession));
             }
             let mut applied = Applied::accepted();
             applied
@@ -1727,291 +1610,6 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
     }
 }
 
-pub(crate) fn validate_terminal_evidence(
-    run: &ConversionRun,
-    output: Option<&crate::OutputTransaction>,
-    outcome: &ItemOutcome,
-) -> Result<(), &'static str> {
-    if output.is_some_and(|transaction| !transaction.is_settled()) {
-        return Err("output transaction is not settled");
-    }
-    if let Some(crate::OutputState::Retained { artifact }) =
-        output.map(|transaction| &transaction.state)
-        && !matches!(outcome, ItemOutcome::Failed(facts)
-            if facts.kind == crate::FailureKind::SourceConflict { assessment: artifact.assessment })
-    {
-        return Err("retained output requires the matching source-conflict outcome");
-    }
-    match outcome {
-        ItemOutcome::Analyzed => {
-            if !matches!(run.spec.action, JobAction::Analyze { .. })
-                || run.analysis.is_none()
-                || output.is_some()
-            {
-                return Err("analyzed outcome is incompatible with the run state");
-            }
-        }
-        ItemOutcome::Converted(_) => {
-            if !matches!(run.spec.action, JobAction::Encode { .. }) || run.analysis.is_none() {
-                return Err("converted outcome requires a converted run with durable analysis");
-            }
-            validate_completion(run, output, outcome.live_sizes())?;
-        }
-        ItemOutcome::Remuxed(_) => {
-            if !matches!(run.spec.action, JobAction::Remux) || run.analysis.is_some() {
-                return Err("remuxed outcome requires a remux run without analysis");
-            }
-            validate_completion(run, output, outcome.live_sizes())?;
-        }
-        ItemOutcome::NotWorthwhile {
-            attempts,
-            assessment,
-        } => {
-            if *assessment != crate::SourceAssessment::Matched || run.spec.source.is_none() {
-                return Err("not-worthwhile outcome requires a matching source assessment");
-            }
-            if run.analysis.is_some() || output.is_some() {
-                return Err("not-worthwhile outcome cannot retain analysis or output state");
-            }
-            let execution = &run.spec.execution;
-            if attempts.is_empty()
-                || attempts.iter().any(|attempt| {
-                    attempt.target > execution.requested_target
-                        || attempt.target < execution.fallback_floor
-                        || attempt
-                            .last_measurement
-                            .as_ref()
-                            .is_some_and(|measurement| {
-                                measurement.validate(execution.profile.metric).is_err()
-                            })
-                })
-            {
-                return Err("not-worthwhile attempts are inconsistent with the claimed job");
-            }
-        }
-        ItemOutcome::Skipped { reason } => match reason {
-            crate::SkipReason::LowResolution { .. }
-            | crate::SkipReason::AlreadyAv1Matroska
-            | crate::SkipReason::NotWorthwhile { .. }
-            | crate::SkipReason::ProbableDuplicate { .. } => {
-                if !matches!(&run.spec.action, JobAction::Skip { reason: expected } if expected == reason)
-                    || run.analysis.is_some()
-                    || output.is_some()
-                {
-                    return Err("policy skip does not match the prepared job");
-                }
-            }
-            crate::SkipReason::OutputExists => {
-                if !run.spec.action.produces_output() || output.is_some() {
-                    return Err("output-exists skip is incompatible with the run state");
-                }
-            }
-            crate::SkipReason::AlreadyConverted { .. }
-            | crate::SkipReason::AlreadyQueued
-            | crate::SkipReason::PathNotPersistable => {
-                return Err("enqueue-time skip reasons are never terminal outcomes");
-            }
-        },
-        ItemOutcome::Failed(facts) => {
-            if matches!(facts.kind, crate::FailureKind::RemoteUnsettled { .. }) {
-                return Err("a remote hold blocks preparation before a run exists");
-            }
-            facts.validate()?;
-            if facts.unqualified_search.is_some() && (run.analysis.is_some() || output.is_some()) {
-                return Err(
-                    "unqualified search cannot follow a qualified search or started output",
-                );
-            }
-            if matches!(facts.kind, crate::FailureKind::OutputConflict)
-                && !output.is_some_and(|transaction| {
-                    matches!(transaction.state, crate::OutputState::Conflict { .. })
-                })
-            {
-                return Err("output-conflict failure requires a conflicted output transaction");
-            }
-        }
-        ItemOutcome::Stopped | ItemOutcome::Incomplete => {
-            if output.is_some_and(|transaction| {
-                !matches!(transaction.state, crate::OutputState::Abandoned)
-            }) {
-                return Err("interrupted outcome requires absent or abandoned output");
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_completion(
-    run: &ConversionRun,
-    output: Option<&crate::OutputTransaction>,
-    sizes: Option<MeasuredSizes>,
-) -> Result<(), &'static str> {
-    if run.started_at.is_none() {
-        return Err("successful outcome requires a started run");
-    }
-    let transaction = output.ok_or("successful outcome requires a settled output")?;
-    let artifact = transaction
-        .settled_identity()
-        .ok_or("successful outcome requires a settled output")?;
-    if sizes.is_some_and(|sizes| {
-        sizes.input != transaction.input_identity.size || sizes.output != artifact.destructive.size
-    }) {
-        return Err("completion measurements disagree with the settled output");
-    }
-    Ok(())
-}
-
 fn find_item(state: &AppState, item_id: QueueItemId) -> Option<&QueueItem> {
     state.durable.queue.iter().find(|item| item.id == item_id)
-}
-
-pub(crate) fn validate_started(
-    state: &crate::DurableState,
-    item_id: QueueItemId,
-    claim_id: ClaimId,
-    run_id: RunId,
-) -> Result<(), &'static str> {
-    let matches_claim = state.queue.iter().any(|item| {
-        item.id == item_id
-            && matches!(
-                item.state,
-                QueueItemState::Claimed {
-                    claim_id: current_claim,
-                    run_id: current_run,
-                } if current_claim == claim_id && current_run == run_id
-            )
-    });
-    let matches_run = state.conversion_runs.get(&run_id).is_some_and(|run| {
-        run.spec.run_id == run_id
-            && run.spec.item_id == item_id
-            && run.spec.claim_id == claim_id
-            && run.outcome.is_none()
-            && run.started_at.is_none()
-    });
-    if !matches_claim || !matches_run {
-        return Err("running transition has a stale claim");
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_analysis_recorded(
-    state: &crate::DurableState,
-    item_id: QueueItemId,
-    claim_id: ClaimId,
-    run_id: RunId,
-    result: &AnalysisResult,
-    assessment: crate::SourceAssessment,
-) -> Result<(), &'static str> {
-    let Some(run) = state.conversion_runs.get(&run_id) else {
-        return Err("analysis references a missing run");
-    };
-    if !prepared_claim_is_active(state, item_id, claim_id, run_id)
-        || run.spec.item_id != item_id
-        || run.spec.claim_id != claim_id
-        || run.spec.run_id != run_id
-        || run.outcome.is_some()
-    {
-        return Err("analysis transition has a stale claim");
-    }
-    if run.analysis.is_some() {
-        return Err("analysis is already recorded");
-    }
-    if run
-        .spec
-        .content_key()
-        .is_some_and(|key| !state.records.contains_key(key))
-    {
-        return Err("analysis content record is missing");
-    }
-    run.validate_analysis(result, assessment)
-}
-
-/// A prepared claim stays active from `ItemPrepared` through `ItemFinished`;
-/// worker events for a run outside that window are stale at both the live
-/// and replay boundaries.
-fn prepared_claim_is_active(
-    state: &crate::DurableState,
-    item_id: QueueItemId,
-    claim_id: ClaimId,
-    run_id: RunId,
-) -> bool {
-    state.queue.iter().any(|item| {
-        item.id == item_id
-            && matches!(item.state,
-        QueueItemState::Claimed { claim_id: current_claim, run_id: current_run }
-        | QueueItemState::Running { claim_id: current_claim, run_id: current_run }
-        if current_claim == claim_id && current_run == run_id)
-    })
-}
-
-pub(crate) fn validate_reservation(
-    state: &crate::DurableState,
-    item_id: QueueItemId,
-    claim_id: ClaimId,
-    run_id: RunId,
-) -> Result<(), &'static str> {
-    if !state.queue.iter().any(|item| {
-        item.id == item_id
-            && matches!(item.state,
-        QueueItemState::Reserved { claim_id: current_claim, run_id: current_run }
-        if current_claim == claim_id && current_run == run_id)
-    }) || state.conversion_runs.contains_key(&run_id)
-        || state.outputs.contains_key(&run_id)
-    {
-        return Err("reservation transition has a stale or prepared claim");
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_reservation_outcome(outcome: &ItemOutcome) -> Result<(), &'static str> {
-    match outcome {
-        ItemOutcome::Stopped => Ok(()),
-        ItemOutcome::Failed(facts) => {
-            if !matches!(
-                facts.kind,
-                crate::FailureKind::Internal | crate::FailureKind::RemoteUnsettled { .. }
-            ) {
-                return Err("reservation failure requires preparation failure facts");
-            }
-            facts.validate()
-        }
-        _ => Err("reservation terminal requires stop or preparation failure"),
-    }
-}
-
-pub(crate) fn validate_prepared_terminal(
-    state: &crate::DurableState,
-    item_id: QueueItemId,
-    claim_id: ClaimId,
-    run_id: RunId,
-    outcome: &ItemOutcome,
-) -> Result<(), &'static str> {
-    let Some(run) = state.conversion_runs.get(&run_id) else {
-        return Err("terminal transition references a missing run");
-    };
-    if !prepared_claim_is_active(state, item_id, claim_id, run_id)
-        || run.spec.item_id != item_id
-        || run.spec.claim_id != claim_id
-        || run.spec.run_id != run_id
-    {
-        return Err("terminal transition has a stale claim");
-    }
-    if run.outcome.is_some() {
-        return Err("run already has a terminal outcome");
-    }
-    validate_remote_outcome(state, run_id, outcome)?;
-    validate_terminal_evidence(run, state.outputs.get(&run_id), outcome)
-}
-
-pub(crate) fn validate_remote_outcome(
-    state: &crate::DurableState,
-    run_id: RunId,
-    outcome: &ItemOutcome,
-) -> Result<(), &'static str> {
-    if state.remote_holds.contains(&run_id)
-        && !matches!(outcome, ItemOutcome::Incomplete | ItemOutcome::Failed(_))
-    {
-        return Err("remote process settlement is unconfirmed");
-    }
-    Ok(())
 }
