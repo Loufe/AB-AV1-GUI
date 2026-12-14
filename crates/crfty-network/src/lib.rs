@@ -14,4 +14,4 @@ pub use http::{
     Client, MAX_SEARCH_CHARS, RequestError, WorkerFailure, WorkerLifecycle, WorkerPhase,
     WorkerProgress, WorkerShutdown, WorkerSnapshot, serve,
 };
-pub use profile::Profile;
+pub use profile::{Profile, ProfileError};

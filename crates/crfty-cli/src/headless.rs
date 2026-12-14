@@ -26,29 +26,33 @@ const SIGNAL_POLL: Duration = Duration::from_millis(100);
 pub(crate) fn serve() -> Result<ExitCode, String> {
     use crfty_network::{Profile, host::Host};
 
-    let profile = Profile::load_server()?;
-    let libraries = Profile::load_libraries()?;
+    let profile = Profile::load_server().map_err(|error| error.to_string())?;
+    let libraries = Profile::load_libraries().map_err(|error| error.to_string())?;
     let (stop, mut options) = service_options(libraries)?;
     options.workers = profile.worker_pool();
     let (owner, connection) = start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
-    let result = Host::start(connection).and_then(|host| {
-        let host = Arc::new(host);
-        let handler = Arc::clone(&host);
-        let serving = crfty_network::serve(
-            profile,
-            || stop.load(Ordering::Relaxed) != 0 || host.is_finished(),
-            move |request| handler.handle(request),
-        );
-        let shutdown = Arc::try_unwrap(host)
-            .map_err(|_| "Controller requests still active at shutdown".to_owned())
-            .and_then(Host::shutdown);
-        serving.and(shutdown)
-    });
+    let result = Host::start(connection)
+        .map_err(|error| error.to_string())
+        .and_then(|host| {
+            let host = Arc::new(host);
+            let handler = Arc::clone(&host);
+            let serving = crfty_network::serve(
+                profile,
+                || stop.load(Ordering::Relaxed) != 0 || host.is_finished(),
+                move |request| handler.handle(request),
+            );
+            let shutdown = Arc::try_unwrap(host)
+                .map_err(|_| "Controller requests still active at shutdown".to_owned())
+                .and_then(|host| host.shutdown().map_err(|error| error.to_string()));
+            serving.and(shutdown)
+        });
     finish(owner, result.map(|()| ExitCode::SUCCESS))
 }
 
 pub(crate) fn confirm_stopped(run_id: crfty_core::RunId) -> Result<ExitCode, String> {
-    let (_, options) = service_options(crfty_network::Profile::load_libraries()?)?;
+    let (_, options) = service_options(
+        crfty_network::Profile::load_libraries().map_err(|error| error.to_string())?,
+    )?;
     let (owner, engine) = start_engine(SleepPolicy::Allow, options, || {})?.into_parts();
     let result = match engine
         .commands

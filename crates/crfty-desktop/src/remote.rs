@@ -177,7 +177,9 @@ fn command_notice(request: &Request, response: &Response) -> Option<Notice> {
 
 impl Controller {
     pub(crate) fn connect(name: &str) -> Result<Self, String> {
-        let client = Arc::new(Client::new(Profile::load_client(name)?)?);
+        let client = Arc::new(Client::new(
+            Profile::load_client(name).map_err(|error| error.to_string())?,
+        )?);
         // Validate the endpoint before creating a viewport or starting any local engine.
         let page = read_page(client.request(Request::View { offset: 0 }))
             .map_err(|error| error.to_string())?;

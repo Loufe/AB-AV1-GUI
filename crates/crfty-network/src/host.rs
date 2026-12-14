@@ -34,11 +34,32 @@ const EVENT_BATCH: usize = 256;
 const ENGINE_EVENT_POLL: Duration = Duration::from_millis(20);
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(1);
 
-fn random_key() -> Result<String, String> {
+#[derive(Debug)]
+pub enum HostError {
+    Randomness,
+    Start(std::io::Error),
+    LostEngine,
+    Panicked,
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Randomness => f.write_str("Server randomness unavailable"),
+            Self::Start(error) => write!(f, "Could not start server queue view: {error}"),
+            Self::LostEngine => f.write_str("Server lost the engine connection"),
+            Self::Panicked => f.write_str("Server queue view panicked"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {}
+
+fn random_key() -> Result<String, HostError> {
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|error| {
         tracing::error!(%error, "Cannot issue a server reference");
-        "Server randomness unavailable".to_owned()
+        HostError::Randomness
     })?;
     Ok(format!("{:032x}", u128::from_ne_bytes(random)))
 }
@@ -66,11 +87,11 @@ pub struct Host {
     commands: crfty_engine::coordinator::UserCommandSender,
     requests: mpsc::SyncSender<Call>,
     stopping: Arc<AtomicBool>,
-    worker: Option<JoinHandle<Result<(), String>>>,
+    worker: Option<JoinHandle<Result<(), HostError>>>,
 }
 
 impl Host {
-    pub fn start(connection: EngineConnection) -> Result<Self, String> {
+    pub fn start(connection: EngineConnection) -> Result<Self, HostError> {
         let (requests, incoming) = mpsc::sync_channel(PENDING_REQUEST_CAPACITY);
         let stopping = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopping);
@@ -80,7 +101,7 @@ impl Host {
         let worker = thread::Builder::new()
             .name("crfty-server-view".to_owned())
             .spawn(move || serve(connection, incoming, &stop, &worker_namespace))
-            .map_err(|error| format!("Could not start server queue view: {error}"))?;
+            .map_err(HostError::Start)?;
         Ok(Self {
             adds: files::Adds::default(),
             browser: Mutex::default(),
@@ -197,18 +218,16 @@ impl Host {
         self.worker.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
-    pub fn shutdown(mut self) -> Result<(), String> {
+    pub fn shutdown(mut self) -> Result<(), HostError> {
         self.stop_and_join()
     }
 
-    fn stop_and_join(&mut self) -> Result<(), String> {
+    fn stop_and_join(&mut self) -> Result<(), HostError> {
         // An add refreshes through the queue view, so it settles first.
         self.adds.join();
         self.stopping.store(true, Ordering::Relaxed);
         if let Some(worker) = self.worker.take() {
-            worker
-                .join()
-                .map_err(|_| "Server queue view panicked".to_owned())??;
+            worker.join().map_err(|_| HostError::Panicked)??;
         }
         Ok(())
     }
@@ -235,12 +254,12 @@ fn serve(
     calls: mpsc::Receiver<Call>,
     stopping: &AtomicBool,
     namespace: &str,
-) -> Result<(), String> {
+) -> Result<(), HostError> {
     let mut model = HostModel::default();
     while !stopping.load(Ordering::Relaxed) {
         model.pump(&mut connection);
         if model.health() == Health::Unavailable {
-            return Err("Server lost the engine connection".to_owned());
+            return Err(HostError::LostEngine);
         }
         match calls.recv_timeout(ENGINE_EVENT_POLL) {
             Ok(call) => {
@@ -548,7 +567,7 @@ mod tests {
             thread::sleep(HOST_STATE_POLL);
         }
         assert!(host.is_finished());
-        assert!(host.shutdown().is_err());
+        assert!(matches!(host.shutdown(), Err(HostError::LostEngine)));
         Ok(())
     }
 
