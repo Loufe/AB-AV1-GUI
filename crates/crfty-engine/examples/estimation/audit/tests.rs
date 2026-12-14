@@ -2,10 +2,17 @@ use crfty_core::VideoCodec;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{Manifest, model::Input};
+use crate::{Benchmark, Manifest, model::Input};
 
-fn report(benchmarks: &[Benchmark]) -> Result<Value, String> {
-    serde_json::to_value(audit(benchmarks)?).map_err(|error| error.to_string())
+fn report(benchmarks: impl IntoIterator<Item = Benchmark>) -> Result<Value, String> {
+    let files: Vec<_> = benchmarks
+        .into_iter()
+        .map(|benchmark| ManifestFile {
+            benchmark,
+            digest: "fixture".into(),
+        })
+        .collect();
+    serde_json::to_value(audit(&files)?).map_err(|error| error.to_string())
 }
 
 fn fixture(document: &str) -> Result<Benchmark, String> {
@@ -29,13 +36,13 @@ fn reports_only_aggregate_counts_for_the_included_manifests() -> Result<(), Stri
         fixture(include_str!("../fixtures/pilot-manifest.json"))?,
     ];
     assert_eq!(
-        report(&benchmarks)?,
+        report(benchmarks)?,
         json!({
             "evidence": "manifest_only",
             "holdout_support_minimum": {"labeled_works": 40, "overlap_works": 30},
             "benchmarks": [
                 {
-                    "revision": "synthetic-v1", "profile": "copy-audio", "target": "output_bytes",
+                    "manifest_blake2b_256": "fixture", "revision": "synthetic-v1", "profile": "copy-audio", "target": "output_bytes",
                     "scopes": [{
                         "executor": "e1", "tools": "t1", "train": counts(5, 5, 5, 5, 5),
                         "validation": counts(1, 3, 3, 2, 1), "holdout": one,
@@ -43,7 +50,7 @@ fn reports_only_aggregate_counts_for_the_included_manifests() -> Result<(), Stri
                     }]
                 },
                 {
-                    "revision": "synthetic-history-v1", "profile": "copy-audio", "target": "output_bytes",
+                    "manifest_blake2b_256": "fixture", "revision": "synthetic-history-v1", "profile": "copy-audio", "target": "output_bytes",
                     "scopes": [{
                         "executor": "e1", "tools": "t1", "train": empty,
                         "validation": one, "holdout": empty,
@@ -51,7 +58,7 @@ fn reports_only_aggregate_counts_for_the_included_manifests() -> Result<(), Stri
                     }]
                 },
                 {
-                    "revision": "size-pilot-v1", "profile": "vmaf90-svt11-video", "target": "output_bytes",
+                    "manifest_blake2b_256": "fixture", "revision": "size-pilot-v1", "profile": "vmaf90-svt11-video", "target": "output_bytes",
                     "scopes": [{
                         "executor": "linux-pilot", "tools": "svt-4-2-0-151",
                         "train": counts(2, 6, 6, 6, 2), "validation": one, "holdout": empty,
@@ -119,7 +126,7 @@ fn support_minimum_uses_unique_works_within_each_cohort() -> Result<(), String> 
             observations: Vec::new(),
         },
     };
-    let result = report(&[benchmark])?;
+    let result = report([benchmark])?;
     let scopes = result
         .pointer("/benchmarks/0/scopes")
         .and_then(Value::as_array)
@@ -165,7 +172,7 @@ fn validates_each_manifest_and_checks_grouping_across_scopes() -> Result<(), Str
         capture.tools = "other-tools".into();
         Ok(second)
     };
-    assert!(report(&[load()?, other_scope()?]).is_ok());
+    assert!(report([load()?, other_scope()?]).is_ok());
 
     let mut second = other_scope()?;
     second
@@ -175,14 +182,14 @@ fn validates_each_manifest_and_checks_grouping_across_scopes() -> Result<(), Str
         .ok_or("missing capture")?
         .work = "w10".into();
     assert_eq!(
-        report(&[load()?, second]),
+        report([load()?, second]),
         Err("manifests 1 and 2 assign the same content key to different source works".into())
     );
 
     let mut invalid = load()?;
     invalid.manifest.stage_inputs.push("future_input".into());
     assert_eq!(
-        report(&[load()?, invalid]),
+        report([load()?, invalid]),
         Err("manifest 2: stage inputs do not match the target".into())
     );
     Ok(())

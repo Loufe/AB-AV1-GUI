@@ -366,7 +366,8 @@ impl Gates {
         overlap: &Overlap,
         improvement_metrics: Option<&Improvement>,
     ) -> Self {
-        let support = labeled.works >= 40 && overlap.counts.works >= 30;
+        let support = labeled.works >= super::audit::MIN_LABELED_WORKS
+            && overlap.counts.works >= super::audit::MIN_OVERLAP_WORKS;
         let coverage = candidate
             .model
             .weighted_coverage

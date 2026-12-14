@@ -1,17 +1,19 @@
 //! Offline replay over pathless, independently qualified captures.
 //! Only the selected partition and training outcomes enter a replay.
 
+mod audit;
+mod cli;
 mod history;
 mod manifest;
 mod model;
 mod score;
 mod weights;
 
-use std::{collections::BTreeMap, env, fs, path::Path};
+use std::collections::BTreeMap;
 
 use crfty_core::VideoCodec;
 use manifest::{Capture, Manifest, Split, split, valid_id};
-use model::{Sample, Tier};
+use model::{Abstention, Sample, Tier};
 use score::{Prediction, Row};
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +25,11 @@ enum Target {
     SearchMs,
     EncodeMs,
     OutputBytes,
+}
+
+struct ManifestFile {
+    benchmark: Benchmark,
+    digest: String,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +99,7 @@ struct Scope {
     rows: Vec<Row>,
     tiers: BTreeMap<Tier, usize>,
     excluded: BTreeMap<Reason, usize>,
+    abstentions: BTreeMap<Abstention, usize>,
 }
 
 #[derive(Serialize)]
@@ -99,6 +107,7 @@ struct Summary<'a> {
     executor: &'a str,
     tools: &'a str,
     excluded: BTreeMap<Reason, usize>,
+    abstentions: BTreeMap<Abstention, usize>,
     ladder_rows: BTreeMap<Tier, usize>,
     absence_only_size_coverage: Option<f64>,
     metrics: score::Report,
@@ -275,7 +284,14 @@ impl Benchmark {
                 .input
                 .as_ref()
                 .map(|input| model::predict(input, samples))
-                .unwrap_or_default();
+                .unwrap_or((Err(Abstention::MissingInput), None));
+            let candidate = match candidate {
+                Ok(interval) => Some(interval),
+                Err(reason) => {
+                    *scope.abstentions.entry(reason).or_default() += 1;
+                    None
+                }
+            };
             if let Some((tier, _)) = ladder {
                 *scope.tiers.entry(tier).or_default() += 1;
             }
@@ -298,6 +314,7 @@ impl Benchmark {
                     executor,
                     tools,
                     excluded: scope.excluded,
+                    abstentions: scope.abstentions,
                     ladder_rows: scope.tiers,
                     absence_only_size_coverage: (self.target == Target::OutputBytes
                         && !scope.rows.is_empty())
@@ -309,45 +326,11 @@ impl Benchmark {
     }
 }
 
-fn read<T: serde::de::DeserializeOwned>(path: &Path, kind: &str) -> Result<T, String> {
-    let bytes = fs::read(path).map_err(|e| format!("reading {kind}: {e}"))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| format!("invalid {kind} at line {}, column {}", e.line(), e.column()))
-}
-
 fn main() -> Result<(), String> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let [mode, manifest, sources @ ..] = args.as_slice() else {
-        return Err("usage: estimation validation|holdout MANIFEST (OUTCOMES | --history BINDINGS DIRECTORY)".into());
-    };
-    let partition = match mode.to_str() {
-        Some("validation") => Split::Validation,
-        Some("holdout") => Split::Holdout,
-        _ => return Err("choose validation or holdout explicitly".into()),
-    };
-    let benchmark: Benchmark = read(Path::new(manifest), "manifest")?;
-    let (evidence, outcomes) = match sources {
-        [file] => ("prepared", read(Path::new(file), "outcomes")?),
-        [flag, file, directory] if flag == "--history" => {
-            let bindings: history::Bindings = read(Path::new(file), "History bindings")?;
-            (
-                "history",
-                bindings.outcomes(&benchmark, partition, Path::new(directory))?,
-            )
-        }
-        _ => return Err("provide OUTCOMES or --history BINDINGS DIRECTORY".into()),
-    };
-    let scopes = benchmark.replay(partition, outcomes)?;
-    let report = serde_json::json!({
-        "revision": benchmark.manifest.revision,
-        "evidence": evidence,
-        "profile": benchmark.profile,
-        "target": benchmark.target,
-        "partition": partition,
-        "scopes": scopes,
-    });
-    serde_json::to_writer_pretty(std::io::stdout().lock(), &report)
-        .map_err(|e| format!("writing report: {e}"))
+    cli::run(
+        &std::env::args_os().skip(1).collect::<Vec<_>>(),
+        std::io::stdout().lock(),
+    )
 }
 
 #[cfg(test)]

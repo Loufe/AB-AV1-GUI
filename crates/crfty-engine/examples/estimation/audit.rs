@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::{Benchmark, Capture, Split, Target, split};
+use super::{Capture, ManifestFile, Split, Target, split};
 
 pub(super) const MIN_LABELED_WORKS: usize = 40;
 pub(super) const MIN_OVERLAP_WORKS: usize = 30;
@@ -25,6 +25,7 @@ struct SupportMinimum {
 #[derive(Serialize)]
 struct BenchmarkReport<'a> {
     revision: &'a str,
+    manifest_blake2b_256: &'a str,
     profile: &'a str,
     target: Target,
     scopes: Vec<Scope<'a>>,
@@ -80,13 +81,13 @@ impl<'a> Captures<'a> {
     }
 }
 
-pub(super) fn audit(benchmarks: &[Benchmark]) -> Result<impl Serialize + '_, String> {
+pub(super) fn audit(benchmarks: &[ManifestFile]) -> Result<impl Serialize + '_, String> {
     if benchmarks.is_empty() {
         return Err("provide at least one manifest".into());
     }
     let mut content_works = HashMap::<&str, (&str, usize)>::new();
     let mut reports = Vec::new();
-    for (index, benchmark) in benchmarks.iter().enumerate() {
+    for (index, ManifestFile { benchmark, digest }) in benchmarks.iter().enumerate() {
         let number = index + 1;
         benchmark
             .validate()
@@ -128,6 +129,7 @@ pub(super) fn audit(benchmarks: &[Benchmark]) -> Result<impl Serialize + '_, Str
             .collect();
         reports.push(BenchmarkReport {
             revision: &benchmark.manifest.revision,
+            manifest_blake2b_256: digest,
             profile: &benchmark.profile,
             target: benchmark.target,
             scopes,

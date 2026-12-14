@@ -20,50 +20,11 @@ Tune implementation choices on training or validation only. Commit the estimator
 
 ### Offline replay
 
-Run the [Rust example](../../crates/crfty-engine/examples/estimation/main.rs) from the workspace root. This synthetic size fixture exercises training, abstention and exclusion. Its single validation work cannot pass the support gate.
-
-```bash
-fixtures=crates/crfty-engine/examples/estimation/fixtures
-cargo run --locked -p crfty-engine --example estimation -- validation \
-  "$fixtures/manifest.json" "$fixtures/validation.json"
-```
-
-Freeze one [manifest](../../crates/crfty-engine/examples/estimation/fixtures/manifest.json) per target and intended profile. Keep the evaluator revision, configuration and the mapping from opaque IDs to verified cohorts with the benchmark. Use only pseudonyms made of ASCII letters, digits, underscores and hyphens, starting with a letter or digit. A syntactically valid ID cannot prove independence, anonymity or comparable execution.
-
-- Give each capture a unique `id`, a source `work`, a content `key`, an `executor` cohort and a `tools` cohort. Repeated content shares one key and one work. Different segments can have different keys within one work. Order captures by first request. Record the inclusive History sequence high-water mark in `horizon` at that request.
-- List all retained observations in increasing sequence order, including ineligible rows. Mark provenance as `native` or `imported`. All rows consume space in the horizon. Only matched native training outcomes in the same executor and tool cohorts contribute rates.
-- For `search_ms` or `encode_ms`, declare `stage_inputs` in order as `codec`, `width`, `height`, `duration_ms`. Set `basis` to source milliseconds and `carried` to zero. For `output_bytes`, replace `duration_ms` with `video_bytes`, `carried_bytes`. Set `basis` to source video bytes and `carried` to the pre-search estimate of copied bytes. Use a known codec (`H264`, `Hevc`, `Vp9` or `Av1`) and positive dimensions. Use `input: null` when evidence is incomplete. A labeled target with no input counts against coverage.
-
-Keep [outcomes](../../crates/crfty-engine/examples/estimation/fixtures/validation.json) separate. Supply exactly one label for each training capture and each capture in the requested partition. Use `validation` during development. Only supply `holdout` and its outcomes after freezing the candidate. Leave the other partition's outcomes out of each file.
-
-| Label | Meaning |
-| --- | --- |
-| `{"phase":{"sequence":6,"ms":300}}` | Qualified search or encode duration for the declared target. |
-| `{"size":{"sequence":6,"total":600,"video":500}}` | Settled file bytes for scoring and measured output video bytes for fitting. |
-| `{"excluded":"missing_streams"}` | No qualifying label. Other reasons are `missing_measurement`, `unverified_context` and `ineligible_outcome`. |
-
-Each measurement must refer to a distinct later observation of the same work. The supplier must verify the phase, stream basis, work assignment, execution context and profile against the source evidence. Prepared labels rely on the supplier for those checks.
-An optional `reference` on a prepared outcome carries either `{"size_bytes":697072}` or `{"foreground_encode_ms":240000}`. Use a positive paired prediction matching the declared target. The [video size pilot](estimation-size-pilot.md) replays public clips through this interface.
-
-The JSON report separates executor and tool cohorts. It reports row counts and work-weighted coverage by ladder tier, includes the zero-coverage size baseline and scores the native kernel and ladder with the same inputs. Each represented work has equal weight within each error or calibration comparison. Coverage includes all labeled works. The paired bootstrap uses SplitMix64 and the reported seed. The gates describe the selected partition only. Validation results never qualify a model for release.
+The [replay guide](../ESTIMATION_REPLAY.md) covers manifest preparation, split checks, evidence and report interpretation. Audit all related manifests together before opening any outcomes. A content key assigned to different works could leak evidence across partitions. Count distinct works with usable inputs per execution cohort to identify impossible overlap requirements early.
 
 ### Replay from native observations
 
-For a closed benchmark database use the [History manifest](../../crates/crfty-engine/examples/estimation/fixtures/history-manifest.json) and [bindings](../../crates/crfty-engine/examples/estimation/fixtures/history-bindings.json) as templates. The example files describe the [synthetic conversion](../../crates/crfty-core/tests/fixtures/observations/native/valid/converted_live_after_fallback_and_decode_retry.json) recorded first in an empty database. The [integration test](../../crates/crfty-engine/examples/estimation/history/tests.rs) creates that database in a temporary directory.
-
-```bash
-cargo test --locked -p crfty-engine --example estimation history::tests
-cargo run --locked -p crfty-engine --example estimation -- validation \
-  manifest.json --history bindings.json benchmark-directory
-```
-
-Freeze the claim settings, execution groups and planned tool builds before fitting. For each training and selected capture, bind its ID to the terminal run ID and recording sequence. Use the native source content key with the colon replaced by a hyphen. Keep the original output key in the stream evidence. The reader uses one SQLite read transaction on the current schema and requests only those sequences and their children, at most 500 per query within the newest 10,000 raw records. SQLite may create transient write-ahead log files. An invalid join stops the replay. No path table or operational ledger contributes data.
-
-- Record the independently verified executor group, actual tool revisions and constraint status per run. The operator must establish these from the executing environment. Use the run’s BLAKE2b executable fingerprint for ab-av1. Claimed revisions alone cannot verify FFmpeg or the loaded encoder. A missing verification, incompatible profile or conflicting execution group excludes the label. Restricted runs cannot supply foreground timing.
-- The [History accessors](../HISTORY.md#eligibility-is-decided-once) supply each phase span and the matched conversion sizes. Supply packet sums for the selected video streams, bound to the source and settled output. The input sum must agree with the captured basis when available. Missing or inconsistent stream evidence excludes the size label. The pre-search model never receives a measured output, search prediction or realized runtime as a target feature.
-- The report scores a paired search prediction in `post_search` separately from both pre-search methods. Size uses the settled file total. Encode time requires a foreground prediction. The reference has no role in training, support or acceptance gates. A null reference means no usable pair in the cohort.
-
-The reader can reconstruct translated rows. Native replay excludes them from training and rejects them as native labels. A translated size prior still requires its own verified import set and paired comparison.
+[Native replay](../ESTIMATION_REPLAY.md#replay-native-observations) joins the captured inputs to qualified terminal observations. Separate the current run’s measured spans from a prior search result reused for conversion. A missing search span rules out search timing but can preserve other labels. Keep post-search predictions out of the pre-search fit.
 
 ### Comparators
 
@@ -98,7 +59,9 @@ V2 estimated time from duration-scaled rates grouped by codec and resolution. It
 
 ## Bounded storage reads
 
-Estimation reads a fixed recent horizon in descending recording-sequence order. The first read captures the high-water mark. Each page advances over up to 500 raw observation rows even when none qualify. An indexed range for the associated audio stream and attempt rows restores each observation before the typed accessors admit evidence. Native time, size and prediction-pair facts and translated facts can all appear in the same pass. Profile compatibility and weighting happen after admission. Path rows and operational ledgers lie outside these queries. Appends beyond the high-water mark and path scrubs leave the remaining observations unchanged.
+The range probe reads a fixed recent horizon in descending recording-sequence order. The first read captures the high-water mark. Each page advances over up to 500 raw observation rows even when none qualify. An indexed range for the associated audio stream and attempt rows restores each observation before the typed accessors admit evidence. Native time, size and prediction-pair facts and translated facts can all appear in the same pass. Profile compatibility and weighting happen after admission. Path rows and operational ledgers lie outside these queries. Appends beyond the high-water mark and path scrubs leave the remaining observations unchanged.
+
+Native replay instead selects the bound sequences within the newest 10,000 raw records in a single read transaction. The timings below apply only to the range scan.
 
 The [range probe](../../crates/crfty-engine/src/history_store/estimation_tests.rs) ran against the shipped SQLite schema and writer. SQLite's query plan showed bounded indexed searches for observations and their ordered child rows. The correctness tests checked an empty page with a continuation, analyzed-only and translated evidence, throttle provenance, retention of search and encode facts, and a fixed horizon across an interleaved append and scrub.
 

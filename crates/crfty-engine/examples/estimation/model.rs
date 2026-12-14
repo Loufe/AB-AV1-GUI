@@ -4,7 +4,7 @@ use crate::weights::{Sum, quantile};
 use std::collections::BTreeMap;
 
 use crfty_core::VideoCodec;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[path = "../../../crfty-core/src/estimation/ladder.rs"]
 mod ladder;
@@ -50,12 +50,24 @@ pub(super) struct Sample<'a> {
     pub(super) measured: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Abstention {
+    MissingInput,
+    InsufficientMatchingKeys,
+    LowEffectiveSupport,
+    WideInterval,
+    UnavailableQuantile,
+}
+
+type Candidate = Result<[f64; 3], Abstention>;
+
 /// The caller supplies qualified native observations with positive evidence
 /// that were available at the target's pre-search capture.
 pub(super) fn predict<'a>(
     target: &Input,
     samples: impl Iterator<Item = Sample<'a>>,
-) -> (Option<[f64; 3]>, Option<(Tier, f64)>) {
+) -> (Candidate, Option<(Tier, f64)>) {
     let mut ladder = GroupedRates::default();
     let mut kernel = BTreeMap::<&str, KeyRates>::new();
     let target_pixels = target.pixels();
@@ -119,10 +131,10 @@ impl KeyRates {
     }
 }
 
-fn kernel_quantiles(kernel: &BTreeMap<&str, KeyRates>) -> Option<[f64; 3]> {
+fn kernel_quantiles(kernel: &BTreeMap<&str, KeyRates>) -> Candidate {
     let keys = kernel.values();
     if keys.clone().filter(|rates| rates.same_codec).count() < MIN_MATCHING_KEYS {
-        return None;
+        return Err(Abstention::InsufficientMatchingKeys);
     }
     // A key's cap is exactly its largest individual weight. Scaling every
     // cap by the same factor leaves effective sample size unchanged and
@@ -138,7 +150,7 @@ fn kernel_quantiles(kernel: &BTreeMap<&str, KeyRates>) -> Option<[f64; 3]> {
             (sum + weight, squares + weight * weight)
         });
     if weight * weight < MIN_EFFECTIVE_KEYS * squared_weight {
-        return None;
+        return Err(Abstention::LowEffectiveSupport);
     }
 
     let mut rates: Vec<_> = keys.flat_map(KeyRates::capped_rates).collect();
@@ -153,8 +165,13 @@ fn kernel_quantiles(kernel: &BTreeMap<&str, KeyRates>) -> Option<[f64; 3]> {
             total.total() * fraction,
         )
     });
-    let (lower, median, upper) = (lower?, median?, upper?);
-    (upper <= MAX_INTERVAL_RATIO * lower).then_some([lower, median, upper])
+    let (Some(lower), Some(median), Some(upper)) = (lower, median, upper) else {
+        return Err(Abstention::UnavailableQuantile);
+    };
+    if upper > MAX_INTERVAL_RATIO * lower {
+        return Err(Abstention::WideInterval);
+    }
+    Ok([lower, median, upper])
 }
 
 #[cfg(test)]
@@ -209,7 +226,7 @@ mod tests {
         assert_eq!(
             predict(&target, samples(&source, &labels)),
             (
-                Some([100.0, 140.0, 180.0]),
+                Ok([100.0, 140.0, 180.0]),
                 Some((Tier::CodecResolution, 145.0))
             )
         );
@@ -224,7 +241,7 @@ mod tests {
             &source,
             samples(&source, &repeats).chain(samples(&source, &peers)),
         );
-        assert_eq!(candidate, Some([1.0, 2.0, 2.0]));
+        assert_eq!(candidate, Ok([1.0, 2.0, 2.0]));
     }
 
     #[test]
@@ -237,7 +254,7 @@ mod tests {
                 &source,
                 samples(&source, &peers).chain(samples(&source, &repeats))
             ),
-            (Some([1.0, 1.0, 4.0]), Some((Tier::CodecResolution, 4.0)))
+            (Ok([1.0, 1.0, 4.0]), Some((Tier::CodecResolution, 4.0)))
         );
     }
 
@@ -273,7 +290,10 @@ mod tests {
                 &source,
                 samples(&source, &peers).chain(samples(&other, &cross_codec))
             ),
-            (None, Some((Tier::CodecResolution, 1.0)))
+            (
+                Err(Abstention::InsufficientMatchingKeys),
+                Some((Tier::CodecResolution, 1.0))
+            )
         );
     }
 
@@ -289,11 +309,14 @@ mod tests {
                     .take(4)
                     .chain(samples(&smaller, &[("e", 1)]))
             ),
-            (None, Some((Tier::CodecResolution, 1.0)))
+            (
+                Err(Abstention::LowEffectiveSupport),
+                Some((Tier::CodecResolution, 1.0))
+            )
         );
         assert_eq!(
             predict(&target, samples(&smaller, &peers)),
-            (Some([1.0; 3]), Some((Tier::CodecResolution, 1.0)))
+            (Ok([1.0; 3]), Some((Tier::CodecResolution, 1.0)))
         );
     }
 
@@ -312,7 +335,7 @@ mod tests {
                     .chain(samples(&other, &cross_codec))
                     .chain(samples(&larger, &far)),
             ),
-            (Some([1.0, 1.0, 2.0]), Some((Tier::CodecResolution, 4.5)))
+            (Ok([1.0, 1.0, 2.0]), Some((Tier::CodecResolution, 4.5)))
         );
     }
 
@@ -326,7 +349,10 @@ mod tests {
         let peers = [("a", 1), ("b", 1), ("c", 1), ("d", 1), ("e", 5)];
         assert_eq!(
             predict(&target, samples(&source, &peers)),
-            (None, Some((Tier::CodecResolution, 101.0)))
+            (
+                Err(Abstention::WideInterval),
+                Some((Tier::CodecResolution, 101.0))
+            )
         );
     }
 }

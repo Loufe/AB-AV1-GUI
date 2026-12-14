@@ -1,6 +1,6 @@
 # Video size validation pilot
 
-The [offline evaluator](estimation.md#offline-replay) can replay this small, video-only experiment without downloading media. It exercises the video packet basis, model support and settled file scoring. One validation work cannot establish accuracy or calibration. No held-out work enters this experiment.
+The [offline evaluator](../ESTIMATION_REPLAY.md#try-the-public-size-pilot) can replay this small, video-only experiment without downloading media. It exercises the video packet basis, model support and settled file scoring. One validation work cannot establish accuracy or calibration. No held-out work enters this experiment.
 
 ## Sources and grouping
 
@@ -50,10 +50,4 @@ Each output decoded as AV1 with 96 frames. Sum the output video packet sizes as 
 
 ## Validation result
 
-```bash
-fixtures=crates/crfty-engine/examples/estimation/fixtures
-cargo run --locked -p crfty-engine --example estimation -- validation \
-  "$fixtures/pilot-manifest.json" "$fixtures/pilot-validation.json"
-```
-
-The six training keys produced output-to-input video ratios from 0.00799 to 0.05841. With equal weights the P90/P10 ratio reached 7.31, exceeding the fourfold support limit. The kernel therefore abstained on the single validation work. The codec and resolution median gave 357,754 bytes. The separate post-search prediction gave 697,072 bytes. The settled file contained 613,255 video bytes and measured 614,633 bytes overall. Signed log errors were −0.5412 for the median and +0.1259 for the post-search prediction. The validation scope failed the release gates. This check supplies no evidence for changing the threshold or selecting a content feature.
+The six training keys produced output-to-input video ratios from 0.00799 to 0.05841. With equal weights the P90/P10 ratio reached 7.31, exceeding the fourfold support limit. The report records one `wide_interval` abstention on the single validation work. The codec and resolution median gave 357,754 bytes. The separate post-search prediction gave 697,072 bytes. The settled file contained 613,255 video bytes and measured 614,633 bytes overall. Signed log errors were −0.5412 for the median and +0.1259 for the post-search prediction. The validation scope failed the release gates. This check supplies no evidence for changing the threshold or selecting a content feature.
