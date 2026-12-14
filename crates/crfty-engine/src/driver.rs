@@ -1842,8 +1842,8 @@ mod tests {
         use crfty_core::{
             AnalysisCommand, AnalysisDisplayText, AnalysisGenerationId, AnalysisResult,
             AnalysisRowId, ContentKey, Crf, DestructiveIdentity, DiscoveredEntry, DiscoveredKind,
-            FileRecord, FileSystemId, FileTimeNs, HardwareDecoder, LocatedTool, LocatedTools,
-            MediaContainer, MediaObservation, PathBinding, PathHash, QualityScore,
+            DiscoveryOrigin, FileRecord, FileSystemId, FileTimeNs, HardwareDecoder, LocatedTool,
+            LocatedTools, MediaContainer, MediaObservation, PathBinding, PathHash, QualityScore,
             SearchMeasurement, ToolSource, ToolVerification, VideoCodec, VideoMeta,
             compose_execution,
         };
@@ -1936,8 +1936,7 @@ mod tests {
                 generation,
                 entries: vec![DiscoveredEntry {
                     id: root_id,
-                    parent: None,
-                    kind: DiscoveredKind::Folder,
+                    origin: DiscoveryOrigin::Root,
                     display_name: display("fixture"),
                     display_path: display("fixture"),
                 }],
@@ -1946,8 +1945,10 @@ mod tests {
                 generation,
                 entries: vec![DiscoveredEntry {
                     id: file_id,
-                    parent: Some(root_id),
-                    kind: DiscoveredKind::File,
+                    origin: DiscoveryOrigin::Child {
+                        parent: root_id,
+                        kind: DiscoveredKind::File,
+                    },
                     display_name: display("video.mkv"),
                     display_path: display("fixture/video.mkv"),
                 }],
@@ -2484,6 +2485,7 @@ mod tests {
         use crfty_core::{
             AnalysisCommand, AnalysisDisplayText, AnalysisGenerationId, AnalysisQueueRequest,
             AnalysisQueueSummary, AnalysisSelection, DiscoveredEntry, DiscoveredKind,
+            DiscoveryOrigin,
         };
         use std::sync::{Arc, Mutex};
 
@@ -2534,8 +2536,7 @@ mod tests {
                 generation,
                 entries: vec![DiscoveredEntry {
                     id: root_id,
-                    parent: None,
-                    kind: DiscoveredKind::Folder,
+                    origin: DiscoveryOrigin::Root,
                     display_name: root_display.clone(),
                     display_path: root_display,
                 }],
@@ -2552,8 +2553,10 @@ mod tests {
                 generation,
                 entries: vec![DiscoveredEntry {
                     id,
-                    parent: Some(root_id),
-                    kind: DiscoveredKind::File,
+                    origin: DiscoveryOrigin::Child {
+                        parent: root_id,
+                        kind: DiscoveredKind::File,
+                    },
                     display_name: display.clone(),
                     display_path: display,
                 }],

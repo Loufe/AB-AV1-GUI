@@ -4,7 +4,7 @@ use crate::test_support::{
 use crate::{
     AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisDirectoryFailure, AnalysisFileScan,
     AnalysisGenerationId, AnalysisRowEntry, AnalysisRowId, AppState, Command, DiscoveredKind,
-    EphemeralDelta, SuccessReply,
+    DiscoveryOrigin, EphemeralDelta, SuccessReply,
 };
 
 fn discover_root(state: &mut AppState, root: &str, generation: AnalysisGenerationId) {
@@ -19,13 +19,7 @@ fn discover_root(state: &mut AppState, root: &str, generation: AnalysisGeneratio
         state,
         Command::Analysis(AnalysisCommand::DiscoverEntries {
             generation,
-            entries: vec![discovered_entry(
-                1,
-                None,
-                DiscoveredKind::Folder,
-                root,
-                root,
-            )],
+            entries: vec![discovered_entry(1, DiscoveryOrigin::Root, root, root)],
         }),
     );
     assert!(matches!(
@@ -43,8 +37,10 @@ fn discovery_only_adds_new_entries_with_known_folder_parents() {
     let file = |id, parent| {
         discovered_entry(
             id,
-            parent,
-            DiscoveredKind::File,
+            DiscoveryOrigin::Child {
+                parent: AnalysisRowId(parent),
+                kind: DiscoveredKind::File,
+            },
             "movie.mkv",
             "root/movie.mkv",
         )
@@ -53,7 +49,7 @@ fn discovery_only_adds_new_entries_with_known_folder_parents() {
         &mut state,
         Command::Analysis(AnalysisCommand::DiscoverEntries {
             generation,
-            entries: vec![file(2, Some(1))],
+            entries: vec![file(2, 1)],
         }),
     );
     assert!(matches!(
@@ -64,23 +60,16 @@ fn discovery_only_adds_new_entries_with_known_folder_parents() {
 
     let before = state.clone();
     for (entries, reason) in [
+        (vec![file(2, 1)], "Analysis discovery row IDs must increase"),
         (
-            vec![file(2, Some(1))],
+            vec![file(3, 1), file(3, 1)],
             "Analysis discovery row IDs must increase",
         ),
+        (vec![file(3, 9)], "Analysis discovery parent does not exist"),
         (
-            vec![file(3, Some(1)), file(3, Some(1))],
-            "Analysis discovery row IDs must increase",
-        ),
-        (
-            vec![file(3, Some(9))],
-            "Analysis discovery parent does not exist",
-        ),
-        (
-            vec![file(3, Some(2))],
+            vec![file(3, 2)],
             "Analysis discovery parent is not a folder",
         ),
-        (vec![file(3, None)], "Analysis discovery file has no parent"),
     ] {
         let rejected = apply_rejected(
             &mut state,
@@ -105,8 +94,10 @@ fn directory_failure_updates_only_an_existing_folder_and_keeps_discovery_live() 
             generation,
             entries: vec![discovered_entry(
                 2,
-                Some(1),
-                DiscoveredKind::File,
+                DiscoveryOrigin::Child {
+                    parent: AnalysisRowId(1),
+                    kind: DiscoveredKind::File,
+                },
                 "movie.mkv",
                 "root/movie.mkv",
             )],
@@ -147,8 +138,10 @@ fn directory_failure_updates_only_an_existing_folder_and_keeps_discovery_live() 
             generation,
             entries: vec![discovered_entry(
                 3,
-                Some(1),
-                DiscoveredKind::File,
+                DiscoveryOrigin::Child {
+                    parent: AnalysisRowId(1),
+                    kind: DiscoveredKind::File,
+                },
                 "late.mkv",
                 "root/late.mkv",
             )],
@@ -185,8 +178,10 @@ fn activity_follows_stage_commands_and_rejects_stale_or_wrong_stage_work() {
         generation,
         entries: vec![discovered_entry(
             2,
-            Some(1),
-            DiscoveredKind::File,
+            DiscoveryOrigin::Child {
+                parent: AnalysisRowId(1),
+                kind: DiscoveredKind::File,
+            },
             "movie.mkv",
             "current/movie.mkv",
         )],

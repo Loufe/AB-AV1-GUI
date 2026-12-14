@@ -12,7 +12,8 @@ use std::{
 
 use crfty_core::{
     AnalysisCommand, AnalysisDirectoryFailure, AnalysisDisplayText, AnalysisGenerationId,
-    AnalysisRowId, Command, DiscoveredEntry, DiscoveredKind, Reply, VideoExtension,
+    AnalysisRowId, Command, DiscoveredEntry, DiscoveredKind, DiscoveryOrigin, Reply,
+    VideoExtension,
 };
 
 use crate::{
@@ -145,7 +146,7 @@ fn discover(
             Ok(id) => id,
             Err(()) => return DiscoveryOutcome::RowIdExhausted,
         };
-        batch.push(discovered_entry(id, None, DiscoveredKind::Folder, root));
+        batch.push(discovered_entry(id, DiscoveryOrigin::Root, root));
         pending.push_back(DirectoryTask {
             id,
             path: root.clone(),
@@ -200,7 +201,14 @@ fn discover(
                 Ok(id) => id,
                 Err(()) => return DiscoveryOutcome::RowIdExhausted,
             };
-            batch.push(discovered_entry(id, Some(directory.id), kind, &child.path));
+            batch.push(discovered_entry(
+                id,
+                DiscoveryOrigin::Child {
+                    parent: directory.id,
+                    kind,
+                },
+                &child.path,
+            ));
             if kind == DiscoveredKind::Folder {
                 pending.push_back(DirectoryTask {
                     id,
@@ -242,17 +250,11 @@ fn emit_batch(
     })
 }
 
-fn discovered_entry(
-    id: AnalysisRowId,
-    parent: Option<AnalysisRowId>,
-    kind: DiscoveredKind,
-    path: &Path,
-) -> DiscoveredEntry {
+fn discovered_entry(id: AnalysisRowId, origin: DiscoveryOrigin, path: &Path) -> DiscoveredEntry {
     let name = path.file_name().unwrap_or(path.as_os_str());
     DiscoveredEntry {
         id,
-        parent,
-        kind,
+        origin,
         display_name: display_text(name),
         display_path: display_text(path.as_os_str()),
     }
@@ -314,9 +316,10 @@ mod tests {
                 request,
                 NonZeroUsize::new(batch_size).expect("non-zero batch"),
                 |command| {
-                    if let AnalysisCommand::DiscoverEntries { entries, .. } = command {
-                        batches.push(entries);
-                    }
+                    let AnalysisCommand::DiscoverEntries { entries, .. } = command else {
+                        panic!("unexpected discovery command: {command:?}");
+                    };
+                    batches.push(entries);
                     true
                 }
             ),
@@ -386,15 +389,14 @@ mod tests {
         let mut published_folders = BTreeSet::new();
         for batch in batches {
             for entry in &batch {
-                match entry.parent {
-                    Some(parent) => assert!(published_folders.contains(&parent)),
-                    None => assert_eq!(entry.kind, DiscoveredKind::Folder),
+                if let DiscoveryOrigin::Child { parent, .. } = entry.origin {
+                    assert!(published_folders.contains(&parent));
                 }
             }
             published_folders.extend(
                 batch
                     .into_iter()
-                    .filter(|entry| entry.kind == DiscoveredKind::Folder)
+                    .filter(|entry| entry.origin.kind() == DiscoveredKind::Folder)
                     .map(|entry| entry.id),
             );
         }
@@ -489,7 +491,7 @@ mod tests {
         let rows: Vec<_> = collect(&request, 32).into_iter().flatten().collect();
         let row = rows
             .iter()
-            .find(|row| row.kind == DiscoveredKind::File)
+            .find(|row| row.origin.kind() == DiscoveredKind::File)
             .expect("file row");
         assert!(row.display_name.lossy);
         let native = lock(&request.registry)
@@ -504,19 +506,31 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_verbatim_and_unc_root_spellings_are_retained() {
+    fn windows_verbatim_and_unc_root_spellings_are_retained() -> Result<(), &'static str> {
         let roots = vec![
             PathBuf::from(r"\\?\C:\Videos\Long Folder"),
             PathBuf::from(r"\\server\share\Videos"),
         ];
         let request = request(roots.clone());
-        let _batches = collect(&request, 32);
+        // Stop after registering the roots so the fixture never contacts a share.
+        let outcome = discover(
+            &request,
+            NonZeroUsize::new(roots.len()).ok_or("no fixture roots")?,
+            |command| {
+                assert!(
+                    matches!(command, AnalysisCommand::DiscoverEntries { entries, .. } if entries.len() == roots.len())
+                );
+                false
+            },
+        );
+        assert_eq!(outcome, DiscoveryOutcome::Cancelled);
         let native: Vec<_> = lock(&request.registry)
             .rows
             .values()
             .map(|row| row.path.clone())
             .collect();
         assert_eq!(native, roots);
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -557,14 +571,33 @@ mod tests {
             return;
         }
         let request = request(vec![root.clone()]);
-        let rows: Vec<_> = collect(&request, 32).into_iter().flatten().collect();
-        assert!(rows.iter().any(|row| {
-            row.display_name.text == "secret"
-                && row.entry
-                    == AnalysisRowEntry::Folder {
-                        failure: Some(AnalysisDirectoryFailure::PermissionDenied),
+        let mut secret_id = None;
+        let mut failures = Vec::new();
+        let outcome = discover(&request, NonZeroUsize::new(32).expect("batch"), |command| {
+            match command {
+                AnalysisCommand::DiscoverEntries { entries, .. } => {
+                    if let Some(entry) = entries
+                        .iter()
+                        .find(|entry| entry.display_name.text == "secret")
+                    {
+                        secret_id = Some(entry.id);
                     }
-        }));
+                }
+                AnalysisCommand::FailDirectory {
+                    row_id, failure, ..
+                } => failures.push((row_id, failure)),
+                other => panic!("unexpected discovery command: {other:?}"),
+            }
+            true
+        });
+        assert_eq!(outcome, DiscoveryOutcome::Complete);
+        assert_eq!(
+            failures,
+            [(
+                secret_id.expect("secret folder"),
+                AnalysisDirectoryFailure::PermissionDenied
+            )]
+        );
         fs::set_permissions(&secret, fs::Permissions::from_mode(0o755)).expect("restore");
         fs::remove_dir_all(root).expect("remove fixture");
     }

@@ -47,17 +47,62 @@ fn discover(
         .commands
         .begin_analysis_discovery(vec![root.to_path_buf()])?;
     let mut snapshot = AnalysisSnapshot::default();
+    wait_for_activity(
+        engine,
+        &mut snapshot,
+        generation,
+        AnalysisActivity::Discovered,
+    )?;
+    Ok(snapshot)
+}
+
+fn wait_for_activity(
+    engine: &EngineRuntime,
+    snapshot: &mut AnalysisSnapshot,
+    generation: crfty_core::AnalysisGenerationId,
+    expected: AnalysisActivity,
+) -> Result<(), Box<dyn std::error::Error>> {
     loop {
         if let DriverEvent::Ephemeral(EphemeralDelta::Analysis(delta)) =
             engine.events.recv_timeout(Duration::from_secs(5))?
         {
-            fold_analysis(&mut snapshot, &delta);
-            if matches!(delta, AnalysisDelta::ActivityChanged { generation: id, activity: AnalysisActivity::Discovered } if id == generation)
+            fold_analysis(snapshot, &delta);
+            if matches!(delta, AnalysisDelta::ActivityChanged { generation: id, activity } if id == generation && activity == expected)
             {
-                return Ok(snapshot);
+                return Ok(());
             }
         }
     }
+}
+
+#[test]
+fn missing_root_keeps_its_identity_through_empty_basic_scan()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crfty_core::AnalysisDirectoryFailure;
+    let fixture = tempfile::tempdir()?;
+    let engine = EngineRuntime::start(config(fixture.path())?)?;
+    let mut snapshot = discover(&engine, &fixture.path().join("missing"))?;
+    let current = snapshot.current.as_ref().ok_or("missing generation")?;
+    let generation = current.id;
+    assert_eq!(current.rows.len(), 1);
+    let root = current.rows.values().next().ok_or("missing root")?.clone();
+    assert_eq!(root.display_name.text, "missing");
+    assert_eq!(root.parent, None);
+    assert_eq!(
+        root.entry,
+        AnalysisRowEntry::Folder {
+            failure: Some(AnalysisDirectoryFailure::Missing)
+        }
+    );
+    engine
+        .commands
+        .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)?;
+    wait_for_activity(&engine, &mut snapshot, generation, AnalysisActivity::Ready)?;
+    let ready = snapshot.current.ok_or("missing scan")?;
+    assert_eq!(ready.rows.len(), 1);
+    assert_eq!(ready.rows.get(&root.id), Some(&root));
+    engine.shutdown().map_err(|_| "engine shutdown failed")?;
+    Ok(())
 }
 
 #[test]

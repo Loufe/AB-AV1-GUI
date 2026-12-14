@@ -673,7 +673,7 @@ mod tests {
     #[test]
     fn analysis_replacement_clears_feedback_and_ignores_a_late_cancellation_rejection()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crfty_core::{AnalysisActivity, AnalysisCommand, AnalysisDisplayText, Command, Reply};
+        use crfty_core::{AnalysisCommand, AnalysisDisplayText, Command, Reply};
         use crfty_engine::driver::DriverHandle;
 
         let directory = tempfile::tempdir()?;
@@ -710,9 +710,8 @@ mod tests {
         let replacement = begin("replacement")?;
         let reply = driver
             .commands
-            .submit(Command::Analysis(AnalysisCommand::SetActivity {
+            .submit(Command::Analysis(AnalysisCommand::Cancel {
                 generation: first,
-                activity: AnalysisActivity::Cancelled,
             }))?;
         assert!(matches!(reply, Reply::Rejected { .. }));
         actions.control = Some(ActionTask {

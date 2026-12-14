@@ -37,22 +37,24 @@ The complete ownership split is:
 | --- | --- | --- | --- | --- |
 | Durable facts | Core `DurableState` | Journaled across restarts | Stable media observations, full path bindings, content records, native analyses, verdicts, runs, outputs | Included in `AppSnapshot` |
 | Analysis standing model | Core `AppState.analysis` | Process-local, not journaled | Current generation id, activity, public row facts, projected row statuses | A fresh engine starts without a generation |
-| Analysis execution | Engine generation registry | Current generation only | Untouched native `PathBuf`s, row allocation, cancellation source, pending work, permits, child processes | Not replayed; a process restart has no generation |
+| Analysis execution | Engine generation registry | Current generation only | Untouched native `PathBuf`s, row allocation, cancellation source, pending work, scan workers, child processes | Not replayed; a process restart has no generation |
 | Analysis presentation | Desktop read model | Window lifetime | Core fold of row updates and activity | Defaults to an empty generation |
 | Interaction state | UI components | Window lifetime | Expansion, selection, sorting, columns, scroll | Reconciled by `(generation, row_id)`; never sent to core |
 
 No projection or renderer performs filesystem access. Durable facts enter only through durable commands; a row is a projection, not another durable fact.
 
-The reducer allocates a monotonically increasing `AnalysisGenerationId` with `begin_analysis_generation` when new roots or an explicit rescan supersede the current generation. Callers never choose a generation. Every engine batch, completion, failure, and row-targeted command carries the generation. `apply_analysis_mutation` rejects a non-next Reset and every live mutation that does not name the current generation. Cancellation is an optimization; this reducer gate is the correctness boundary. Discovery commands and the driver registry connect to these primitives.
+The reducer allocates a monotonically increasing `AnalysisGenerationId` when new roots or an explicit rescan supersede the current generation. The engine reports [stage results](../ANALYSIS.md#stage-results) tagged with that ID. Core rejects stale results and checks each command against the current activity. Only core constructs public row states and chooses the next activity. This keeps late work harmless even if a worker cannot stop immediately.
 
 | Event | Core transition | Engine action | Late/stale behaviour |
 | --- | --- | --- | --- |
 | Select roots / explicit rescan | Allocate next id; Reset to `Discovering` and no rows | Create native registry and cancel the prior registry | Prior-generation work may finish but mutation is rejected |
-| Discovery batch | Upsert rows for current id | Retain native paths under the same row ids | Unknown/stale generation is rejected |
-| Discovery complete | `Discovering` to `Discovered` | Stop discovery workers | Repeated stale completion is rejected |
-| Start Basic Scan | `Discovered`/`Ready` to `BasicScanning` | Acquire bounded probe permits | A missing-tool request is rejected before transition |
-| Scan batch | Upsert facts for current id after any source durable deltas | Retain/cancel supervised processes | Unknown/stale generation is rejected |
-| Scan complete | `BasicScanning` to `Ready` | Release permits and child handles | Prior-generation completion is rejected |
+| Discovery batch | Insert new folders and discovered files during `Discovering` | Retain native paths under the same row IDs | Reject duplicate IDs and invalid parents |
+| Directory failure | Attach a failure to an existing folder | Continue with other folders | Reject a missing row or file ID |
+| Stage failure | Mark the current stage’s generation `Failed` | Stop the affected stage | Reject a failure from a different stage |
+| Discovery complete | `Discovering` to `Discovered` | Finish traversal | Repeated stale completion is rejected |
+| Start Basic Scan | `Discovered`/`Ready` to `BasicScanning` | Start a bounded probe pool for selected files | A missing-tool request is rejected before transition |
+| Scan result | Update an existing file after any durable observation | Inspect, probe or report a file failure | Reject results outside `BasicScanning` |
+| Scan complete | `BasicScanning` to `Ready` | Join workers and release child handles | Prior-generation completion is rejected |
 | Tool, execution, or content fact | Re-project affected row statuses after the fold; publish changed rows in bounded batches | None | An ended generation is left as it ended; a `Discovered` or `Ready` generation accepts only existing row ids |
 | Cancel | Current activity to `Cancelled` | Signal generation cancellation and terminate supervised children | A later batch cannot change the cancelled/new generation |
 | Process restart | `AnalysisSnapshot::default()` | Registry starts empty | Durable facts survive; the directory tree is intentionally rediscovered |
@@ -65,9 +67,9 @@ Starting a new generation cancels the prior driver-local generation and immediat
 
 | Requested work | Conversion active | Basic Scan active |
 | --- | --- | --- |
-| Discovery | Allowed | Allowed for the same current generation |
-| Basic Scan | Allowed under its independent bounded permit pool | Idempotent/rejected if already active |
-| Conversion | Existing single conversion worker continues | Allowed; it never borrows Analysis state or permits |
+| Discovery | Allowed | Starts a replacement generation |
+| Basic Scan | Allowed with its own bounded worker pool | Rejected if already active |
+| Conversion | Active conversion jobs continue | Allowed with separate workers |
 
 Every `Scanned` or `SettledOutput` row carries an `AnalysisRowStatus` projected by `project_row_status` from the same execution composition and job policy a claim runs (`compose_execution`, `select_job_action`); nothing in it is persisted. `applicable` is the tier a claim would reuse, `historical` the highest tier the content is known to have reached, and `analyze` and `convert` the action a claim for each operation would take.
 
@@ -97,7 +99,7 @@ Native analysis reuse is exact except for the documented target relation:
 | Overwrite/output settings | Do not affect a CRF-search measurement |
 | `AnalysisIntent::Refresh` | Explicitly bypasses reuse even when the applicable level is `Analyzed` |
 
-Statuses refresh inside `apply` after a command's deltas fold. A stable content observation, recorded analysis, or finished job refreshes the rows observing that content. Tool, base execution, or hardware decode changes refresh every row. Changed rows are published in batches of at most 128 rows. Historical estimates and confidence remain outside this record.
+Core refreshes statuses after folding a command’s deltas. A stable content observation, recorded analysis, or finished job refreshes the rows observing that content. Tool, base execution, or hardware decode changes refresh every row. Changed rows are published in batches of at most 128 rows. Historical estimates and confidence remain outside this record.
 
 ### Consequences
 

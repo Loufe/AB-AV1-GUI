@@ -7,15 +7,16 @@ use crate::{
     AnalysisCommand, AnalysisDisplayText, AnalysisGenerationId, AnalysisIntent, AnalysisProfile,
     AnalysisResult, AnalysisRowId, AppState, Applied, ArtifactIdentity, AudioCodec,
     AudioStreamMeta, BasicScanDisposition, ClaimId, Command, ContentKey, ConversionRun, Crf,
-    DecodeMode, DestructiveIdentity, DiscoveredEntry, DiscoveredKind, DurableDelta, DurationMs,
-    EncodeCompletion, ExecutionSettings, FailureFacts, FailureKind, FileSystemId, FileTimeNs,
-    ItemOutcome, JobAction, JobPhase, JobSpec, JournalEnvelope, JournalSequence, LocatedTool,
-    LocatedTools, MediaContainer, MediaObservation, Operation, OutputState, OutputTarget,
-    OutputTransaction, OverwriteDecision, PathBinding, PathHash, PhaseSpan, QualityMetric,
-    QualityScore, QualityTarget, QueueAddRequest, QueueCommand, QueueItemId, QueueItemState,
-    Replacement, ResourceIdentity, RunId, SearchMeasurement, SessionCommand, SuccessReply,
-    SystemCommand, ToolAvailability, ToolRevisions, ToolSource, ToolVerification, UnixMillis,
-    VideoCodec, VideoMeta, WorkerCommand, encode_record, encode_snapshot, observations, replay,
+    DecodeMode, DestructiveIdentity, DiscoveredEntry, DiscoveredKind, DiscoveryOrigin,
+    DurableDelta, DurationMs, EncodeCompletion, ExecutionSettings, FailureFacts, FailureKind,
+    FileSystemId, FileTimeNs, ItemOutcome, JobAction, JobPhase, JobSpec, JournalEnvelope,
+    JournalSequence, LocatedTool, LocatedTools, MediaContainer, MediaObservation, Operation,
+    OutputState, OutputTarget, OutputTransaction, OverwriteDecision, PathBinding, PathHash,
+    PhaseSpan, QualityMetric, QualityScore, QualityTarget, QueueAddRequest, QueueCommand,
+    QueueItemId, QueueItemState, Replacement, ResourceIdentity, RunId, SearchMeasurement,
+    SessionCommand, SuccessReply, SystemCommand, ToolAvailability, ToolRevisions, ToolSource,
+    ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand, encode_record,
+    encode_snapshot, observations, replay,
 };
 
 pub(crate) fn apply_ok(state: &mut AppState, command: Command) -> Applied {
@@ -419,15 +420,13 @@ pub(crate) fn analysis_display(text: &str) -> AnalysisDisplayText {
 
 pub(crate) fn discovered_entry(
     id: u64,
-    parent: Option<u64>,
-    kind: DiscoveredKind,
+    origin: DiscoveryOrigin,
     name: &str,
     path: &str,
 ) -> DiscoveredEntry {
     DiscoveredEntry {
         id: AnalysisRowId(id),
-        parent: parent.map(AnalysisRowId),
-        kind,
+        origin,
         display_name: analysis_display(name),
         display_path: analysis_display(path),
     }
@@ -455,13 +454,7 @@ pub(crate) fn basic_scan_state_with_files(
             &mut state,
             Command::Analysis(AnalysisCommand::DiscoverEntries {
                 generation: AnalysisGenerationId(1),
-                entries: vec![discovered_entry(
-                    1,
-                    None,
-                    DiscoveredKind::Folder,
-                    "root",
-                    "root"
-                )],
+                entries: vec![discovered_entry(1, DiscoveryOrigin::Root, "root", "root")],
             }),
         )
         .reply,
@@ -471,8 +464,10 @@ pub(crate) fn basic_scan_state_with_files(
         let name = name.as_ref();
         discovered_entry(
             id,
-            Some(1),
-            DiscoveredKind::File,
+            DiscoveryOrigin::Child {
+                parent: AnalysisRowId(1),
+                kind: DiscoveredKind::File,
+            },
             name,
             &format!("root/{name}"),
         )

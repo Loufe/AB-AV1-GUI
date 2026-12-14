@@ -1,6 +1,6 @@
 # Analysis pipeline
 
-The Analysis view is a generation-scoped, ephemeral view over durable media facts. Discovery streams names without probing. A user-requested Basic Scan then consumes the discovered file rows from the engine's native-path registry; it never traverses the roots again and no projection or renderer touches the filesystem.
+Each folder choice starts a new Analysis generation. Discovery streams names without probing. Basic Scan uses the files in the engine’s native path registry for that generation. It does not walk the folders again. The desktop displays the rows and activity published by core.
 
 ## Production view
 
@@ -16,6 +16,19 @@ The table renders a bounded window. Ctrl+F focuses the filter. The Sort menu and
 
 Discovery reads scan extensions directly from committed engine Settings through the state writer when the request starts. That filter stays fixed for the generation; a subsequent discovery reads the latest committed filter. Neither the shell's event read model nor the frontend supplies discovery settings.
 
+## Stage results
+
+The engine reports what it observed. The [core reducer](../crates/crfty-core/src/reducer.rs) checks the generation and stage, then publishes the resulting rows and activity. The [generation contract](adr/016-scope-analysis-work-to-ephemeral-generations.md#decision-outcome) also applies to late results after cancellation or a new folder choice.
+
+| Sender | Facts sent to core | Result |
+| --- | --- | --- |
+| Folder picker or server request | Root display text | Core allocates the generation and starts discovery. |
+| Discovery worker | New row IDs, parent IDs, file or folder kind, display names and display paths | Folders start without a failure. Files start in `Discovered`. |
+| Directory reader | Existing folder ID and typed failure | Only that folder’s failure changes. Its children and siblings remain available. |
+| Basic Scan worker | Existing file ID and an identity check, stable observation or typed failure | Core decides whether to reuse facts, request a probe, refresh the row or record a failure. |
+| Stage completion | Discovery or Basic Scan finished | The generation becomes `Discovered` or `Ready`, respectively. An empty all-files scan also finishes. |
+| Stage failure or cancellation | The failing stage and its diagnostic, or a cancellation request | The generation ends as `Failed` or `Cancelled`. Published rows remain visible. |
+
 ## Background analysis
 
 In **Settings → Files & output**, enable **Limit CPUs and run at low priority** under **Analyze jobs**. Choose a logical CPU limit and save. In a connected window, use **Settings** to set the limit on the server. This option starts off. Enabling it selects one logical CPU until you change the value.
@@ -29,7 +42,7 @@ A background search can still supply a quality setting and predicted size. Its t
 `begin_analysis_basic_scan(generation, selection)` changes a `Discovered` or `Ready` generation to `BasicScanning`. The engine rejects an empty selection, unknown IDs and folder IDs before starting. Selected scans probe each distinct selected file row once at most. Unselected rows retain their previous state, so `Ready` can include unscanned files. The engine snapshots the current ffprobe executable and runs a fixed native-thread pool:
 
 * worker count is `available_parallelism`, clamped to four through eight and then to the number of files;
-* the job channel holds at most twice the worker count;
+* workers take one file at a time from a shared iterator over the selected tasks;
 * each ffprobe has a 30-second deadline, a 1 MiB JSON head, and a 4 KiB diagnostic tail;
 * cancellation drops unscheduled jobs, signals every running process group or Windows job, drains both pipes, and joins every worker before the generation runtime moves on;
 * one file's failure becomes typed row state and does not fail its siblings.
@@ -52,7 +65,7 @@ The status has four fields.
 
 The status is a projection, never a stored fact. It is computed by `project_row_status` from the same two functions a claim runs: `compose_execution` builds the execution from the configured base, the verified tool facts, and Settings, and `select_job_action` decides the action and the reusable analysis. Eligibility reads only the fallback floor from that execution, which the base already carries, so unverified tools never hide a skip. A settled output row reports the source content's conversion together with the output file's own eligibility.
 
-Statuses are refreshed inside `apply`, after every delta of a command has folded, so a published row always reflects the facts it was published after. A media observation, a recorded analysis, or a finished job refreshes the rows observing that content; a tool change, a base execution change, or a hardware decode setting change refreshes every row. Only rows whose status changed are published, in batches of at most 128 rows, and a row the same command already published is patched in that delta rather than sent twice. New row ids are accepted only while the generation is discovering or scanning; a `Discovered` or `Ready` generation refreshes the rows it has, and a cancelled or failed generation is left exactly as it ended.
+Core refreshes statuses after folding the command’s deltas, so a published row always reflects the facts it was published after. A media observation, a recorded analysis, or a finished job refreshes the rows observing that content; a tool change, a base execution change, or a hardware decode setting change refreshes every row. Only rows whose status changed are published, in batches of at most 128 rows, and a row the same command already published is patched in that delta rather than sent twice. Only discovery introduces row IDs. Scans and status refreshes update existing rows. Cancelled and failed generations retain their last published state.
 
 The desktop folds Analysis updates with `crfty_core::fold_analysis`. The native table uses the generation and row identities to keep selection tied to discovered files.
 
@@ -76,7 +89,7 @@ The design deliberately follows established bounded-work patterns:
 
 * [Git's racy-stat documentation](https://git-scm.com/docs/racy-git) explains why matching size and timestamp cannot be trusted on coarse or recently written files and why ambiguous metadata falls back to content work.
 * [Syncthing's scanner block queue](https://github.com/syncthing/syncthing/blob/5fa3d9f418c8bc2413d063970d501483939d325e/lib/scanner/blockqueue.go) uses fixed hashing workers, cancellation, and file checks around hashing; CRFty applies the same shape to probe plus sampled identity.
-* Rust's [`sync_channel`](https://doc.rust-lang.org/std/sync/mpsc/fn.sync_channel.html) supplies backpressure rather than allowing an unbounded list of pending paths, and [`available_parallelism`](https://doc.rust-lang.org/std/thread/fn.available_parallelism.html) supplies the conservative host parallelism hint.
+* Rust’s [`available_parallelism`](https://doc.rust-lang.org/std/thread/fn.available_parallelism.html) supplies the host parallelism hint.
 * [The Rust Book's thread-pool chapter](https://doc.rust-lang.org/stable/book/ch21-02-multithreaded.html) demonstrates fixed workers consuming shared queued jobs and joining them at shutdown.
 * [ffprobe's JSON output documentation](https://ffmpeg.org/ffprobe.html) defines the machine-readable contract used here; human-oriented output is never parsed as media data.
 

@@ -39,10 +39,29 @@ pub struct AnalysisDisplayText {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredEntry {
     pub id: AnalysisRowId,
-    pub parent: Option<AnalysisRowId>,
-    pub kind: DiscoveredKind,
+    pub origin: DiscoveryOrigin,
     pub display_name: AnalysisDisplayText,
     pub display_path: AnalysisDisplayText,
+}
+
+/// Every selected root is a folder. Only children may be files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveryOrigin {
+    Root,
+    Child {
+        parent: AnalysisRowId,
+        kind: DiscoveredKind,
+    },
+}
+
+impl DiscoveryOrigin {
+    #[must_use]
+    pub const fn kind(self) -> DiscoveredKind {
+        match self {
+            Self::Root => DiscoveredKind::Folder,
+            Self::Child { kind, .. } => kind,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,12 +349,13 @@ impl AnalysisGeneration {
                 return Err("Analysis discovery row IDs must increase");
             }
             previous = entry.id;
-            match entry.parent {
-                Some(parent) => {
-                    let Some(parent) = self.rows.get(&parent) else {
+            let parent = match entry.origin {
+                DiscoveryOrigin::Root => None,
+                DiscoveryOrigin::Child { parent, .. } => {
+                    let Some(folder) = self.rows.get(&parent) else {
                         return Err("Analysis discovery parent does not exist");
                     };
-                    match &parent.entry {
+                    match &folder.entry {
                         AnalysisRowEntry::Folder { failure: None } => {}
                         AnalysisRowEntry::Folder { failure: Some(_) } => {
                             return Err("Analysis discovery parent has already failed");
@@ -344,16 +364,13 @@ impl AnalysisGeneration {
                             return Err("Analysis discovery parent is not a folder");
                         }
                     }
+                    Some(parent)
                 }
-                None if entry.kind == DiscoveredKind::File => {
-                    return Err("Analysis discovery file has no parent");
-                }
-                None => {}
-            }
+            };
             rows.push(AnalysisRow {
                 id: entry.id,
-                parent: entry.parent,
-                entry: match entry.kind {
+                parent,
+                entry: match entry.origin.kind() {
                     DiscoveredKind::Folder => AnalysisRowEntry::Folder { failure: None },
                     DiscoveredKind::File => AnalysisRowEntry::File {
                         scan: AnalysisFileScan::Discovered,
