@@ -10,8 +10,9 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisProfile, CRF_FIXED_SCALE, Crf, DecodeMode, PERCENT_BASIS_POINTS_SCALE, QualityMetric,
-    QualityScore, QualityTarget, SearchMeasurement, VMAF_SCORE_FIXED_SCALE, VideoExtension,
+    AnalysisProfile, AnalysisResult, CRF_FIXED_SCALE, Crf, DecodeMode, PERCENT_BASIS_POINTS_SCALE,
+    QualityMetric, QualityScore, QualityTarget, SearchMeasurement, VMAF_SCORE_FIXED_SCALE,
+    VideoExtension,
 };
 
 use super::{
@@ -87,10 +88,21 @@ pub struct SearchAttempt<'a> {
     pub profile: &'a AnalysisProfile,
 }
 
+#[derive(Clone, Copy)]
 pub struct EncodeAttempt {
     pub crf: Crf,
     pub preset: u8,
     pub decode_mode: DecodeMode,
+}
+
+impl From<&AnalysisResult> for EncodeAttempt {
+    fn from(analysis: &AnalysisResult) -> Self {
+        Self {
+            crf: analysis.measurement.crf,
+            preset: analysis.profile.preset,
+            decode_mode: analysis.profile.decode_mode,
+        }
+    }
 }
 
 impl<'a> MediaRun<'a> {

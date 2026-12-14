@@ -53,19 +53,8 @@ impl JobServices<'_> {
         tracker: &mut PhaseTracker,
     ) -> Result<JobTerminal<SearchOutcome>, FailureFacts> {
         let target = attempt.target;
-        let started_at = tracker.enter(JobPhase::Analyzing);
-        self.commands.publish_telemetry(Telemetry {
-            run_id: self.run.id(),
-            sequence: tracker.next_sequence(),
-            phase: JobPhase::Analyzing,
-            progress: JobProgress::Search {
-                target,
-                started_at,
-                last_trial: None,
-            },
-            fps_centi: None,
-            eta_ms: None,
-        });
+        let started_at =
+            super::session::publish_search_started(self.commands, self.run.id(), tracker, target);
         let handle = self
             .media
             .search(attempt)

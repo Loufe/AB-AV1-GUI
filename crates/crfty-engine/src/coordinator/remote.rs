@@ -144,19 +144,7 @@ impl RemoteRun<'_> {
             {
                 return Ok(Err(self.failure(FailureKind::SearchStart, reason)));
             }
-            let started_at = tracker.enter(JobPhase::Analyzing);
-            self.commands.publish_telemetry(Telemetry {
-                run_id: self.run.id(),
-                sequence: tracker.next_sequence(),
-                phase: JobPhase::Analyzing,
-                progress: JobProgress::Search {
-                    target,
-                    started_at,
-                    last_trial: None,
-                },
-                fps_centi: None,
-                eta_ms: None,
-            });
+            super::session::publish_search_started(self.commands, self.run.id(), tracker, target);
             let (outcome, _) = match self.wait_report(tracker) {
                 Ok(report) => report,
                 Err(reason) => return Ok(Err(self.failure(FailureKind::SearchRun, reason))),

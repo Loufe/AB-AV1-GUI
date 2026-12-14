@@ -13,7 +13,10 @@ use crfty_core::{
 };
 
 use crate::{
-    ab_av1::{AbAv1Runtime, attempt::MediaRun},
+    ab_av1::{
+        AbAv1Runtime,
+        attempt::{EncodeAttempt, MediaRun},
+    },
     driver::{CommandError, CommandSender, Reply},
     job::CancellationSource,
     output::OutputManager,
@@ -146,7 +149,7 @@ pub(super) fn run_session(
         require_accepted(
             "report tool verification",
             commands.accept(Command::System(SystemCommand::ToolsProbed {
-                tools: located.clone(),
+                tools: located,
                 verification,
             })),
         )?;
@@ -221,8 +224,8 @@ pub(super) fn process_job(
     } else {
         None
     };
-    let analysis = if let Some(selected) = job.spec.action.selected_analysis() {
-        selected.clone()
+    let attempt = if let Some(selected) = job.spec.action.selected_analysis() {
+        EncodeAttempt::from(selected)
     } else {
         let searched = match search_with_fallback(services, job, &mut tracker) {
             Ok(result) => result,
@@ -231,6 +234,7 @@ pub(super) fn process_job(
                 return Ok(());
             }
         };
+        let attempt = EncodeAttempt::from(&searched);
         require_accepted(
             "record analysis",
             commands.accept(Command::Worker(WorkerCommand::RecordAnalysis {
@@ -238,10 +242,10 @@ pub(super) fn process_job(
                 item_id: job.spec.item_id,
                 claim_id: job.spec.claim_id,
                 run_id: job.spec.run_id,
-                result: Box::new(searched.clone()),
+                result: Box::new(searched),
             })),
         )?;
-        searched
+        attempt
     };
     if matches!(job.spec.action, JobAction::Analyze { .. }) {
         publish_phase(
@@ -262,7 +266,7 @@ pub(super) fn process_job(
         Ok(output) => output,
         Err(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
     };
-    run_encode(services, job, output, analysis)
+    run_encode(services, job, output, attempt)
 }
 
 pub(super) fn terminal(
@@ -303,6 +307,28 @@ pub(super) fn map_progress(
         fps_centi: None,
         eta_ms: None,
     })
+}
+
+pub(super) fn publish_search_started(
+    commands: &CommandSender,
+    run_id: RunId,
+    tracker: &mut PhaseTracker,
+    target: crfty_core::QualityTarget,
+) -> Instant {
+    let started_at = tracker.enter(JobPhase::Analyzing);
+    commands.publish_telemetry(Telemetry {
+        run_id,
+        sequence: tracker.next_sequence(),
+        phase: JobPhase::Analyzing,
+        progress: JobProgress::Search {
+            target,
+            started_at,
+            last_trial: None,
+        },
+        fps_centi: None,
+        eta_ms: None,
+    });
+    started_at
 }
 
 pub(super) fn publish_phase(

@@ -41,9 +41,8 @@ pub(super) fn run_encode(
     services: JobServices<'_>,
     job: &ClaimedJob,
     mut output: OutputRun<'_>,
-    analysis: AnalysisResult,
+    mut attempt: EncodeAttempt,
 ) -> Result<(), String> {
-    let mut decode_mode = analysis.profile.decode_mode;
     loop {
         if let Some(failure) = source_failure(
             assess_source(&services.commands.libraries, job),
@@ -51,42 +50,28 @@ pub(super) fn run_encode(
         ) {
             return output.abandoned(ItemOutcome::Failed(failure));
         }
-        let attempt = EncodeAttempt {
-            crf: analysis.measurement.crf,
-            preset: analysis.profile.preset,
-            decode_mode,
+        let JobReport {
+            terminal,
+            final_telemetry,
+        } = match services.encode_attempt(&mut output, attempt) {
+            Ok(report) => report,
+            Err(failure) => return output.abandoned(ItemOutcome::Failed(failure)),
         };
-        match services.encode_attempt(&mut output, attempt) {
-            Ok(JobReport {
-                terminal: JobTerminal::Completed(()),
-                final_telemetry,
-            }) => {
+        let progress = final_telemetry.as_ref().map(output_position);
+        let outcome = match terminal {
+            JobTerminal::Completed(()) => {
                 return output.committed(
-                    SuccessfulJob::Encode { decode_mode },
-                    final_telemetry.as_ref().map(output_position),
+                    SuccessfulJob::Encode {
+                        decode_mode: attempt.decode_mode,
+                    },
+                    progress,
                 );
             }
-            Ok(JobReport {
-                terminal: JobTerminal::Cancelled,
-                final_telemetry,
-            }) => {
-                return output.abandoned(Abandonment::after(
-                    ItemOutcome::Stopped,
-                    JobPhase::Encoding,
-                    final_telemetry.as_ref().map(output_position),
-                ));
-            }
-            Ok(JobReport {
-                terminal: JobTerminal::Failed(failure),
-                final_telemetry,
-            }) => {
-                // Hardware→software retry: hook BEFORE any abandonment so the
-                // still-unsettled transaction is reused. A process tree that
-                // could not be settled may still write to staging, so cleanup
-                // failure never retries. The requested JobSpec is never
-                // rewritten — the divergence is recorded in the terminal
-                // evidence's `encode_decode`.
-                if matches!(decode_mode, DecodeMode::Hardware(_)) && !failure.kind.cleanup_failed()
+            JobTerminal::Cancelled => ItemOutcome::Stopped,
+            JobTerminal::Failed(failure) => {
+                // A process tree that failed to settle may still write to staging.
+                if matches!(attempt.decode_mode, DecodeMode::Hardware(_))
+                    && !failure.kind.cleanup_failed()
                 {
                     if let Some(failure) = source_failure(
                         assess_source(&services.commands.libraries, job),
@@ -100,7 +85,7 @@ pub(super) fn run_encode(
                                 "hardware-decode encode failed ({}); retrying once with software decode",
                                 failure.message
                             );
-                            decode_mode = DecodeMode::Software;
+                            attempt.decode_mode = DecodeMode::Software;
                             continue;
                         }
                         Err(restage_error) => {
@@ -110,35 +95,19 @@ pub(super) fn run_encode(
                         }
                     }
                 }
-                return output.abandoned(Abandonment::after(
-                    ItemOutcome::Failed(
-                        FailureFacts::new(FailureKind::EncodeRun, failure.message)
-                            .with_diagnostic(failure.diagnostic),
-                    ),
-                    JobPhase::Encoding,
-                    final_telemetry.as_ref().map(output_position),
-                ));
+                ItemOutcome::Failed(
+                    FailureFacts::new(FailureKind::EncodeRun, failure.message)
+                        .with_diagnostic(failure.diagnostic),
+                )
             }
-            Ok(JobReport {
-                terminal: JobTerminal::Panicked { cleanup_failure },
-                final_telemetry,
-            }) => {
-                let facts = panicked_facts(
-                    "encode adapter panicked",
-                    cleanup_failure,
-                    job,
-                    output.transaction(),
-                );
-                return output.abandoned(Abandonment::after(
-                    ItemOutcome::Failed(facts),
-                    JobPhase::Encoding,
-                    final_telemetry.as_ref().map(output_position),
-                ));
-            }
-            Err(failure) => {
-                return output.abandoned(ItemOutcome::Failed(failure));
-            }
-        }
+            JobTerminal::Panicked { cleanup_failure } => ItemOutcome::Failed(panicked_facts(
+                "encode adapter panicked",
+                cleanup_failure,
+                job,
+                output.transaction(),
+            )),
+        };
+        return output.abandoned(Abandonment::after(outcome, JobPhase::Encoding, progress));
     }
 }
 
@@ -196,7 +165,7 @@ pub(super) fn run_remux(
     let handle = match remux::start(RemuxRequest {
         ffmpeg: services.tools.ffmpeg.clone(),
         input: services.media.input().to_owned(),
-        output: staging.path.clone(),
+        output: staging.path,
     }) {
         Ok(handle) => handle,
         Err(error) => {
@@ -225,26 +194,23 @@ pub(super) fn run_remux(
             )
         },
     );
-    match report {
-        Ok(JobReport {
-            terminal: JobTerminal::Completed(()),
-            final_telemetry,
-        }) => output.committed(
-            SuccessfulJob::Remux,
-            final_telemetry.as_ref().map(remux_progress),
-        ),
-        Ok(JobReport {
-            terminal: JobTerminal::Cancelled,
-            final_telemetry,
-        }) => output.abandoned(Abandonment::after(
-            ItemOutcome::Stopped,
-            JobPhase::Remuxing,
-            final_telemetry.as_ref().map(remux_progress),
-        )),
-        Ok(JobReport {
-            terminal: JobTerminal::Failed(failure),
-            final_telemetry,
-        }) => {
+    let JobReport {
+        terminal,
+        final_telemetry,
+    } = match report {
+        Ok(report) => report,
+        Err(message) => {
+            return output.abandoned(ItemOutcome::Failed(FailureFacts::new(
+                FailureKind::Internal,
+                message,
+            )));
+        }
+    };
+    let progress = final_telemetry.as_ref().map(remux_progress);
+    let outcome = match terminal {
+        JobTerminal::Completed(()) => return output.committed(SuccessfulJob::Remux, progress),
+        JobTerminal::Cancelled => ItemOutcome::Stopped,
+        JobTerminal::Failed(failure) => {
             let transaction = output.transaction();
             let facts = FailureFacts::new(FailureKind::RemuxRun, failure.message).with_diagnostic(
                 scrub_tail(
@@ -256,33 +222,16 @@ pub(super) fn run_remux(
                     ],
                 ),
             );
-            output.abandoned(Abandonment::after(
-                ItemOutcome::Failed(facts),
-                JobPhase::Remuxing,
-                final_telemetry.as_ref().map(remux_progress),
-            ))
+            ItemOutcome::Failed(facts)
         }
-        Ok(JobReport {
-            terminal: JobTerminal::Panicked { cleanup_failure },
-            final_telemetry,
-        }) => {
-            let facts = panicked_facts(
-                "remux adapter panicked",
-                cleanup_failure,
-                job,
-                output.transaction(),
-            );
-            output.abandoned(Abandonment::after(
-                ItemOutcome::Failed(facts),
-                JobPhase::Remuxing,
-                final_telemetry.as_ref().map(remux_progress),
-            ))
-        }
-        Err(message) => output.abandoned(ItemOutcome::Failed(FailureFacts::new(
-            FailureKind::Internal,
-            message,
-        ))),
-    }
+        JobTerminal::Panicked { cleanup_failure } => ItemOutcome::Failed(panicked_facts(
+            "remux adapter panicked",
+            cleanup_failure,
+            job,
+            output.transaction(),
+        )),
+    };
+    output.abandoned(Abandonment::after(outcome, JobPhase::Remuxing, progress))
 }
 
 pub(super) fn search_with_fallback(
