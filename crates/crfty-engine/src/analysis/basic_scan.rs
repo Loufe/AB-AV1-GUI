@@ -14,7 +14,7 @@ use std::{
 
 use crfty_core::{
     AnalysisCommand, AnalysisDiagnosticTail, AnalysisGenerationId, AnalysisRowId,
-    AnalysisScanFailure, BasicScanDisposition, Command, CurrentFileIdentity, DiscoveredKind,
+    AnalysisScanFailure, BasicScanDisposition, CurrentFileIdentity, DiscoveredKind,
 };
 
 use crate::{
@@ -132,7 +132,7 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
     } else {
         return;
     };
-    match commands.accept(Command::Analysis(completion)) {
+    match commands.submit_analysis(completion) {
         Ok(()) | Err(CommandError::Rejected { .. }) => {}
         Err(error) => tracing::warn!(
             generation = generation.0,
@@ -242,11 +242,11 @@ fn scan_one_file(
         }
     };
     // Canonical spelling can change along with a replaced/rebound path.
-    match commands.accept(Command::Analysis(AnalysisCommand::ObserveFile {
+    match commands.submit_analysis(AnalysisCommand::ObserveFile {
         generation,
         row_id: task.row_id,
         observation: Box::new(observation),
-    })) {
+    }) {
         Ok(()) => Ok(()),
         Err(CommandError::Rejected { .. }) if cancellation.is_cancelled() => Ok(()),
         Err(error) => Err(error.to_string()),
@@ -306,10 +306,10 @@ fn submit_scan_failure(
     failure: AnalysisScanFailure,
 ) -> Result<(), String> {
     commands
-        .accept(Command::Analysis(AnalysisCommand::FailFile {
+        .submit_analysis(AnalysisCommand::FailFile {
             generation,
             row_id,
             failure,
-        }))
+        })
         .map_err(|error| error.to_string())
 }

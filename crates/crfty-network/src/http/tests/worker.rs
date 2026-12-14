@@ -4,13 +4,13 @@ use super::{
 };
 use crate::{Client, Profile, RequestError, WorkerError, wire};
 use crfty_core::{
-    AnalysisAttempt, AnalysisIntent, ClaimedJob, Command, ContentKey, Crf, DecodeMode,
-    DestructiveIdentity, FailureFacts, FailureKind, FileSystemId, FileTimeNs, HardwareDecoder,
-    ItemOutcome, LocatedTool, LocatedTools, MediaContainer, MediaObservation,
-    Operation as QueueOperation, OutputTarget, OverwriteDecision, PathBinding, PathHash,
-    Preparation, QualityScore, QualityTarget, QueueAddRequest, QueueCommand, SessionCommand,
-    SystemCommand, TimestampReliability, ToolAvailability, ToolRevisions, ToolSource,
-    ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
+    AnalysisAttempt, AnalysisIntent, ClaimedJob, ContentKey, Crf, DecodeMode, DestructiveIdentity,
+    FailureFacts, FailureKind, FileSystemId, FileTimeNs, HardwareDecoder, ItemOutcome, LocatedTool,
+    LocatedTools, MediaContainer, MediaObservation, Operation as QueueOperation, OutputTarget,
+    OverwriteDecision, PathBinding, PathHash, Preparation, QualityScore, QualityTarget,
+    QueueAddRequest, QueueCommand, SessionCommand, SystemCommand, TimestampReliability,
+    ToolAvailability, ToolRevisions, ToolSource, ToolVerification, UnixMillis, VideoCodec,
+    VideoMeta, WorkerCommand,
 };
 use crfty_engine::{
     driver::{CommandError, DriverHandle},
@@ -214,10 +214,10 @@ fn prepare(
 
 fn reserve_conversion(driver: &DriverHandle) -> Result<Box<crfty_core::ReservedJob>> {
     let sender = &driver.commands;
-    sender.accept(Command::System(SystemCommand::ToolsDiscovered {
+    sender.submit_system(SystemCommand::ToolsDiscovered {
         availability: local_tools(),
-    }))?;
-    sender.accept(Command::Session(SessionCommand::Start))?;
+    })?;
+    sender.submit_session(SessionCommand::Start)?;
     let Some(reserved) = sender.reserve_next()? else {
         return Err("reservation failed".into());
     };
@@ -568,20 +568,15 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
 
 fn interrupt(driver: DriverHandle, claim: &ClaimedJob) -> TestResult {
     let spec = &claim.spec;
-    driver
-        .commands
-        .accept(Command::Worker(WorkerCommand::Terminal {
-            item_id: spec.item_id,
-            claim_id: spec.claim_id,
-            run_id: spec.run_id,
-            outcome: ItemOutcome::Failed(FailureFacts::new(
-                FailureKind::EncodeStart,
-                "interrupted",
-            )),
-            at: UnixMillis(2_000_000_000_000),
-            phase_spans: Vec::new(),
-            final_telemetry: None,
-        }))?;
+    driver.commands.submit_worker(WorkerCommand::Terminal {
+        item_id: spec.item_id,
+        claim_id: spec.claim_id,
+        run_id: spec.run_id,
+        outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::EncodeStart, "interrupted")),
+        at: UnixMillis(2_000_000_000_000),
+        phase_spans: Vec::new(),
+        final_telemetry: None,
+    })?;
     driver.shutdown()?;
     Ok(())
 }
@@ -680,10 +675,10 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
 
     for same_tools in [false, true] {
         let driver = start()?;
-        driver.commands.accept(Command::Queue(QueueCommand::Retry {
+        driver.commands.submit_queue(QueueCommand::Retry {
             item_id: claim.spec.item_id,
             patch: None,
-        }))?;
+        })?;
         let pool = WorkerPool::default();
         let mut request = register(2);
         if !same_tools && let Request::Register { capabilities, .. } = &mut request {

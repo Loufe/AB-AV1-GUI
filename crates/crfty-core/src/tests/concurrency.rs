@@ -9,14 +9,15 @@ use crate::{
     AnalysisIntent, AppState, ClaimId, Command, DecodeMode, DurableDelta, Effect, ExecutionSlotId,
     FailureFacts, FailureKind, ItemOutcome, JobPhase, JobProgress, JournalSequence,
     MediaObservation, Operation, OutputDelta, OutputState, OutputTarget, OverwriteDecision,
-    PathHash, Preparation, ProbeFailure, QueueAddRequest, QueueCommand, QueueItemId, Replacement,
-    ReservedJob, RunId, SessionAggregates, SessionCommand, SessionFinish, SessionState,
-    SuccessReply, SystemCommand, Telemetry, ToolCapability, ToolRevisions, ToolVerification,
-    UnixMillis, VideoCodec, WorkerCommand, apply_durable_transition, encode_snapshot, replay,
+    PathHash, Preparation, PrepareCommand, ProbeFailure, QueueAddRequest, QueueCommand,
+    QueueItemId, Replacement, ReservedJob, RunId, SessionAggregates, SessionCommand, SessionFinish,
+    SessionState, SuccessReply, SystemCommand, Telemetry, ToolCapability, ToolRevisions,
+    ToolVerification, UnixMillis, VideoCodec, WorkerCommand, apply_durable_transition,
+    encode_snapshot, replay,
 };
 
 fn reserve(state: &mut AppState) -> Box<ReservedJob> {
-    let applied = apply_ok(state, Command::Worker(WorkerCommand::ReserveNext));
+    let applied = apply_ok(state, Command::ReserveNext);
     let SuccessReply::Reserved(Some(job)) = applied.reply else {
         panic!("expected an available queue row")
     };
@@ -24,7 +25,7 @@ fn reserve(state: &mut AppState) -> Box<ReservedJob> {
 }
 
 fn prepare(job: &ReservedJob, slot: u64, observation: Option<MediaObservation>) -> Command {
-    Command::Worker(WorkerCommand::PrepareReserved {
+    Command::Prepare(PrepareCommand::Local {
         slot: ExecutionSlotId(slot),
         item_id: job.item_id,
         claim_id: job.claim_id,
@@ -39,9 +40,9 @@ fn reserve_second() -> (AppState, Box<ReservedJob>) {
     request.parameters.intent = AnalysisIntent::Refresh;
     apply_ok(
         &mut state,
-        Command::Queue(QueueCommand::AddMany {
+        Command::AddToQueue {
             requests: vec![request],
-        }),
+        },
     );
     let job = reserve(&mut state);
     (state, job)
@@ -59,8 +60,8 @@ fn refresh_cannot_reassign_a_busy_slot_or_an_active_video() {
     let before = state.clone();
     for command in [
         prepare(&job, 0, Some(distinct.clone())),
-        Command::Worker(WorkerCommand::ReserveNext),
-        Command::Worker(WorkerCommand::Finished),
+        Command::ReserveNext,
+        Command::FinishSession,
     ] {
         apply_rejected(&mut state, command);
         assert_eq!(state, before);
@@ -126,9 +127,9 @@ fn waiting_reservation_applies_its_own_reuse_policy_after_settlement() {
         copy.parameters.intent = intent;
         apply_ok(
             &mut state,
-            Command::Queue(QueueCommand::AddMany {
+            Command::AddToQueue {
                 requests: vec![copy],
-            }),
+            },
         );
         let job = reserve(&mut state);
         let mut duplicate = prepared_video();
@@ -232,11 +233,11 @@ fn drain_releases_unassigned_work_even_if_the_probe_failed() {
 fn finish_observes_the_pending_queue_and_tool_verification_atomically() {
     let mut state = AppState::default();
     start_session(&mut state);
-    let empty = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let empty = apply_ok(&mut state, Command::ReserveNext);
     assert_eq!(empty.reply, SuccessReply::Reserved(None));
     let added = apply_ok(&mut state, add_command("late.mkv"));
     assert_eq!(added.effects, [Effect::QueueChanged]);
-    let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
+    let finished = apply_ok(&mut state, Command::FinishSession);
     assert_eq!(
         finished.reply,
         SuccessReply::Finished(SessionFinish::Continue)
@@ -252,7 +253,7 @@ fn finish_observes_the_pending_queue_and_tool_verification_atomically() {
             }),
         }),
     );
-    let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
+    let finished = apply_ok(&mut state, Command::FinishSession);
     assert_eq!(finished.reply, SuccessReply::Finished(SessionFinish::Ended));
     assert_eq!(state.session, SessionState::Idle);
     let added = apply_ok(&mut state, add_command("later.mkv"));
@@ -304,7 +305,7 @@ fn release_and_drain_keep_the_reserved_head_before_the_reordered_tail() {
         Ok(Some(job.item_id))
     );
     assert_eq!(state.durable.conversion_runs.len(), 1);
-    apply_rejected(&mut state, Command::Worker(WorkerCommand::Finished));
+    apply_rejected(&mut state, Command::FinishSession);
 }
 
 #[test]
@@ -367,9 +368,9 @@ fn durable_reservations_and_preparations_preserve_the_queue_overwrite_policy()
     request.parameters.overwrite = OverwriteDecision::Deny;
     apply_ok(
         &mut state,
-        Command::Queue(QueueCommand::AddMany {
+        Command::AddToQueue {
             requests: vec![request],
-        }),
+        },
     );
     start_session(&mut state);
 
@@ -460,7 +461,7 @@ fn replay_cannot_skip_the_pending_head_or_reuse_a_released_pair() {
 }
 
 fn prepare_remote(job: &ReservedJob, slot: ExecutionSlotId) -> Command {
-    Command::Worker(WorkerCommand::PrepareRemote {
+    Command::Prepare(PrepareCommand::Remote {
         platform: crate::WorkerPlatform {
             os: crate::WorkerOs::Windows,
             architecture: crate::WorkerArchitecture::X86_64,
@@ -493,9 +494,9 @@ fn reserve_remote(request: QueueAddRequest) -> (AppState, Box<ReservedJob>) {
     state.settings.hardware_decode = true;
     apply_ok(
         &mut state,
-        Command::Queue(QueueCommand::AddMany {
+        Command::AddToQueue {
             requests: vec![request],
-        }),
+        },
     );
     start_session(&mut state);
     let job = reserve(&mut state);
@@ -564,7 +565,7 @@ fn local_only_heads_keep_their_reservation_until_local_admission() {
         let (mut state, job) = reserve_remote(request);
         let before = state.durable.clone();
         let mut command = prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE);
-        let Command::Worker(WorkerCommand::PrepareRemote { observation, .. }) = &mut command else {
+        let Command::Prepare(PrepareCommand::Remote { observation, .. }) = &mut command else {
             panic!("missing remote preparation")
         };
         observation.metadata.codec = codec;

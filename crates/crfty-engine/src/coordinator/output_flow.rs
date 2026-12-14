@@ -24,8 +24,8 @@
 use std::path::PathBuf;
 
 use crfty_core::{
-    ClaimedJob, Command, ConflictKind, EncodeCompletion, FailureFacts, FailureKind, ItemOutcome,
-    JobAction, JobPhase, JobProgress, OutputDelta, OutputState, OutputTransaction, RemuxCompletion,
+    ClaimedJob, ConflictKind, EncodeCompletion, FailureFacts, FailureKind, ItemOutcome, JobAction,
+    JobPhase, JobProgress, OutputDelta, OutputState, OutputTransaction, RemuxCompletion,
     Replacement, RetainedArtifact, RetainedLocation, SourceAssessment, Telemetry,
     TerminalSkipReason, WorkerCommand,
 };
@@ -172,11 +172,9 @@ impl<'a> OutputRun<'a> {
         // after this submit is recovered from the journal (staging absent →
         // abandoned), whereas a file created before the journal record would
         // leak with no record to recover it from.
-        match commands.accept(Command::Worker(WorkerCommand::Output(
-            OutputDelta::OutputStarted {
-                transaction: Box::new(transaction.clone()),
-            },
-        ))) {
+        match commands.submit_worker(WorkerCommand::Output(OutputDelta::OutputStarted {
+            transaction: Box::new(transaction.clone()),
+        })) {
             Err(crate::driver::CommandError::Rejected { reason }) => {
                 return Ok(Err(output_prepare_failure(reason)));
             }
@@ -563,7 +561,7 @@ pub(super) fn settled_outcome(
 pub(super) fn submit_output(commands: &CommandSender, delta: OutputDelta) -> Result<(), String> {
     require_accepted(
         "record output transition",
-        commands.accept(Command::Worker(WorkerCommand::Output(delta))),
+        commands.submit_worker(WorkerCommand::Output(delta)),
     )
 }
 

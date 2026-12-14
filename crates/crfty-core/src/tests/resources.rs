@@ -2,8 +2,8 @@ use crate::test_support::{
     active_state, add_command, add_request, added_without_skips, apply_ok, resource, transaction,
 };
 use crate::{
-    Command, DurableDelta, OutputDelta, OutputState, OutputTransaction, QueueCommand, Replacement,
-    ResourceFacts, RunId, WorkerCommand, apply_with_resources,
+    Command, DurableDelta, OutputDelta, OutputState, OutputTransaction, Replacement, ResourceFacts,
+    RunId, WorkerCommand, apply_with_resources,
 };
 
 fn start(transaction: &OutputTransaction) -> Command {
@@ -28,9 +28,9 @@ fn later_add_cannot_claim_an_output_until_settlement() {
         (output.staging.clone(), resource(".stage", None)),
         ("other.mkv".into(), resource("other.mkv", Some(10))),
     ]);
-    let command = Command::Queue(QueueCommand::AddMany {
+    let command = Command::AddToQueue {
         requests: vec![add_request("other.mkv"), add_request("alias/output.mkv")],
-    });
+    };
     let before = state.clone();
     assert!(apply_with_resources(&mut state, command.clone(), &facts).is_err());
     facts.insert("alias/output.mkv".into(), resource("output.mkv", None));

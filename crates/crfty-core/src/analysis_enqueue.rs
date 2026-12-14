@@ -170,11 +170,11 @@ mod tests {
     use super::*;
     use crate::test_support::apply_ok;
     use crate::{
-        AnalysisActivity, AnalysisCommand, AnalysisDisplayText, AnalysisGeneration, AnalysisRow,
-        AnalysisRowStatus, AnalysisScanFailure, AnalysisSnapshot, ApplicableLevel, Command,
-        ContentKey, HistoricalLevel, JournalSequence, QueueCommand, QueueItemId, Rejection,
-        ReuseStanding, SettingsCommand, SuccessReply, UnixMillis, VideoCodec, encode_record,
-        encode_snapshot, replay,
+        AnalysisActivity, AnalysisDisplayText, AnalysisGeneration, AnalysisRow, AnalysisRowStatus,
+        AnalysisScanFailure, AnalysisSnapshot, ApplicableLevel, Command, ContentKey,
+        HistoricalLevel, JournalSequence, QueueCommand, QueueItemId, Rejection, ReuseStanding,
+        SettingsCommand, SuccessReply, UnixMillis, VideoCodec, encode_record, encode_snapshot,
+        replay,
     };
     use crate::{DefaultOutputMode, MediaSkipReason, OutputTarget, OverwriteDecision};
 
@@ -224,10 +224,10 @@ mod tests {
         let before = state.clone();
         let result = crate::apply(
             state,
-            Command::Analysis(AnalysisCommand::Enqueue {
+            Command::EnqueueAnalysis {
                 request: request(selection, Operation::Convert),
                 files,
-            }),
+            },
         );
         assert_eq!(*state, before);
         match result {
@@ -327,10 +327,10 @@ mod tests {
     ) -> crate::Applied {
         apply_ok(
             state,
-            Command::Analysis(AnalysisCommand::Enqueue {
+            Command::EnqueueAnalysis {
                 request: request(selection, Operation::Convert),
                 files,
-            }),
+            },
         )
     }
 
@@ -519,10 +519,10 @@ mod tests {
                 )]);
                 let applied = apply_ok(
                     &mut state,
-                    Command::Analysis(AnalysisCommand::Enqueue {
+                    Command::EnqueueAnalysis {
                         request: request(AnalysisSelection::AllFiles, operation),
                         files: vec![file(1)],
-                    }),
+                    },
                 );
                 assert_eq!(
                     applied.reply,
@@ -555,18 +555,18 @@ mod tests {
             vec![file(1)],
         );
         assert_eq!(unknown.reason, "queue action names an unknown Analysis row");
-        let captured = Command::Analysis(AnalysisCommand::Enqueue {
+        let captured = Command::EnqueueAnalysis {
             request: request(AnalysisSelection::AllFiles, Operation::Analyze),
             files: vec![file(1)],
-        });
+        };
         apply_ok(
             &mut state,
-            Command::Analysis(AnalysisCommand::Begin {
+            Command::BeginAnalysis {
                 roots: vec![AnalysisDisplayText {
                     text: "new root".to_owned(),
                     lossy: false,
                 }],
-            }),
+            },
         );
         let before_action = state.clone();
         let stale = crate::apply(&mut state, captured);

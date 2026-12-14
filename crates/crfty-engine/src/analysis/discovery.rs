@@ -12,7 +12,7 @@ use std::{
 
 use crfty_core::{
     AnalysisCommand, AnalysisDirectoryFailure, AnalysisDisplayText, AnalysisGenerationId,
-    AnalysisRowId, Command, DiscoveredEntry, DiscoveredKind, DiscoveryOrigin, VideoExtension,
+    AnalysisRowId, DiscoveredEntry, DiscoveredKind, DiscoveryOrigin, VideoExtension,
 };
 
 use crate::{
@@ -58,7 +58,7 @@ pub(super) fn run_discovery_request(request: &DiscoveryRequest, commands: &Comma
     let generation = request.generation;
     let mut publish_error = None;
     let outcome = discover(request, batch_size, |command| {
-        match commands.accept(Command::Analysis(command)) {
+        match commands.submit_analysis(command) {
             Ok(()) => true,
             Err(error) => {
                 publish_error = Some(error.to_string());
@@ -88,7 +88,7 @@ pub(super) fn run_discovery_request(request: &DiscoveryRequest, commands: &Comma
             },
         }
     };
-    match commands.accept(Command::Analysis(completion)) {
+    match commands.submit_analysis(completion) {
         Ok(()) | Err(CommandError::Rejected { .. }) => {}
         Err(error) => tracing::warn!(
             generation = generation.0,

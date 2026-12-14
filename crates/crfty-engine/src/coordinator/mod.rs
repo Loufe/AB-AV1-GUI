@@ -28,8 +28,8 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisGenerationId, AnalysisSelection, Command, ExecutionSettings, LocatedTools,
-    QueueCommand, SessionCommand, SettingsCommand, SystemCommand, ToolAvailability, ToolsCommand,
+    AnalysisGenerationId, AnalysisSelection, ExecutionSettings, LocatedTools, QueueCommand,
+    SessionCommand, SettingsCommand, SystemCommand, ToolAvailability, ToolsCommand,
 };
 
 use crate::{
@@ -225,9 +225,9 @@ impl EngineRuntime {
         };
         match driver
             .commands
-            .accept(Command::System(SystemCommand::ConfigureExecution {
+            .submit_system(SystemCommand::ConfigureExecution {
                 base: config.execution.clone(),
-            })) {
+            }) {
             Ok(()) => {}
             Err(CommandError::Submit(error)) => {
                 return Err(EngineStartError::Failed(format!(
@@ -263,9 +263,8 @@ impl EngineRuntime {
         // when the startup drain below forwards non-durable events.
         match driver
             .commands
-            .accept(Command::System(SystemCommand::ToolsDiscovered {
-                availability,
-            })) {
+            .submit_system(SystemCommand::ToolsDiscovered { availability })
+        {
             Ok(()) => {}
             Err(CommandError::Submit(error)) => {
                 return Err(EngineStartError::Failed(format!(
@@ -461,10 +460,7 @@ impl RuntimeWorkers {
         let mut errors = Vec::new();
         self.recovery.cancel();
         let stop_driver_first = self.driver.as_ref().is_some_and(|driver| {
-            match driver
-                .commands
-                .accept(Command::System(SystemCommand::BeginShutdown))
-            {
+            match driver.commands.submit_system(SystemCommand::BeginShutdown) {
                 Ok(()) => false,
                 Err(CommandError::Submit(error)) => {
                     tracing::warn!(%error, "driver disconnected before engine shutdown");
@@ -586,7 +582,7 @@ impl UserCommandSender {
     /// Queue edits. Additions go through the `queue_add_*` methods, which
     /// answer with their summary.
     pub fn submit_queue(&self, command: QueueCommand) -> Reply<()> {
-        self.inner.accept(Command::Queue(command))
+        self.inner.submit_queue(command)
     }
 
     /// Adds requests whose enqueue facts the caller already gathered.
@@ -727,15 +723,15 @@ impl UserCommandSender {
     }
 
     pub fn submit_session(&self, command: SessionCommand) -> Reply<()> {
-        self.inner.accept(Command::Session(command))
+        self.inner.submit_session(command)
     }
 
     pub fn submit_settings(&self, command: SettingsCommand) -> Reply<()> {
-        self.inner.accept(Command::Settings(command))
+        self.inner.submit_settings(command)
     }
 
     pub fn submit_tools(&self, command: ToolsCommand) -> Reply<()> {
-        self.inner.accept(Command::Tools(command))
+        self.inner.submit_tools(command)
     }
 
     pub fn read_statistics(

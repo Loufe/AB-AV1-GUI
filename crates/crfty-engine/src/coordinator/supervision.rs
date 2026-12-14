@@ -8,7 +8,7 @@ use std::{
     thread,
 };
 
-use crfty_core::{Command, LocatedTools, RunId, SystemCommand, WorkerCommand};
+use crfty_core::{LocatedTools, RunId, SystemCommand, WorkerCommand};
 
 use crate::{
     ab_av1::AbAv1Runtime,
@@ -337,9 +337,7 @@ pub(super) fn supervise(
                     discovery::discover_with_probe(environment, &configured);
                 recovery.ffprobe = ffprobe;
                 *crate::sync::lock(&tools_slot) = located_tools(&availability);
-                match commands.accept(Command::System(SystemCommand::ToolsDiscovered {
-                    availability,
-                })) {
+                match commands.submit_system(SystemCommand::ToolsDiscovered { availability }) {
                     Ok(()) => recovery.settle(&commands),
                     Err(CommandError::Submit(error)) => {
                         tracing::error!("failed to report rediscovered tools: {error}");
@@ -362,9 +360,9 @@ pub(super) fn supervise(
 
 fn report_worker_crash(commands: &CommandSender, message: &str) {
     tracing::error!("session worker failed: {message}");
-    if let Err(error) = commands.accept(Command::Worker(WorkerCommand::Crashed {
+    if let Err(error) = commands.submit_worker(WorkerCommand::Crashed {
         message: message.to_owned(),
-    })) {
+    }) {
         tracing::error!("failed to report worker crash ({message}): {error}");
     }
 }

@@ -101,9 +101,9 @@ fn every_committed_prefix_reopens_with_dispatch_order_and_terminal_history() -> 
             overwrite: OverwriteDecision::FollowSettings,
         },
     });
-    trace.commit(Command::Queue(QueueCommand::AddMany {
+    trace.commit(Command::AddToQueue {
         requests: requests.into(),
-    }))?;
+    })?;
     trace.commit(Command::System(SystemCommand::ToolsDiscovered {
         availability: fixture_available(),
     }))?;

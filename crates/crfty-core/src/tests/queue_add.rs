@@ -8,8 +8,8 @@ use crate::test_support::{
 use crate::{
     AnalysisIntent, AppState, Command, ContentKey, DestructiveIdentity, DurableDelta, ItemOutcome,
     MediaContainer, MediaSkipReason, Operation, OutputState, OutputTarget, PathHash,
-    PolicySkipReason, QueueAddRequest, QueueAddSkipReason, QueueAdmissionSkipReason, QueueCommand,
-    QueueItemId, QueueItemState, Replacement, RunId, SessionState, SuccessReply, VideoCodec,
+    PolicySkipReason, QueueAddRequest, QueueAddSkipReason, QueueAdmissionSkipReason, QueueItemId,
+    QueueItemState, Replacement, RunId, SessionState, SuccessReply, VideoCodec,
 };
 
 #[test]
@@ -22,9 +22,9 @@ fn rejection_after_a_valid_queue_request_preserves_all_application_state() {
     };
     let rejection = apply_rejected(
         &mut state,
-        Command::Queue(QueueCommand::AddMany {
+        Command::AddToQueue {
             requests: vec![add_request("first.mkv"), invalid],
-        }),
+        },
     );
     assert_eq!(rejection.reason, "output suffix cannot be empty");
     assert_eq!(state, before);
@@ -357,7 +357,7 @@ fn add_many_judges_each_request_and_reports_one_summary() {
     };
     let mut refresh = add_request("known-again.mkv");
     refresh.parameters.intent = AnalysisIntent::Refresh;
-    let batch = Command::Queue(QueueCommand::AddMany {
+    let batch = Command::AddToQueue {
         requests: vec![
             // Fresh binding + decisive verdict: filtered at add.
             QueueAddRequest {
@@ -378,7 +378,7 @@ fn add_many_judges_each_request_and_reports_one_summary() {
                 ..refresh
             },
         ],
-    });
+    };
     let applied = apply_ok(&mut state, batch);
     let added_ids: Vec<QueueItemId> = state.durable.queue.iter().map(|item| item.id).collect();
     assert_eq!(added_ids, vec![QueueItemId(1), QueueItemId(2)]);
@@ -428,10 +428,7 @@ fn add_summary_buckets_skips_by_kind_in_first_seen_order() {
         );
     }
     requests.extend([add_request("fresh.mkv"), add_request("fresh.mkv")]);
-    let applied = apply_ok(
-        &mut state,
-        Command::Queue(QueueCommand::AddMany { requests }),
-    );
+    let applied = apply_ok(&mut state, Command::AddToQueue { requests });
     assert_eq!(
         applied.reply,
         SuccessReply::QueueAdded(crate::QueueAddSummary {
@@ -482,13 +479,13 @@ fn add_many_skips_paths_the_journal_cannot_store() {
     let mut state = AppState::default();
     let applied = apply_ok(
         &mut state,
-        Command::Queue(QueueCommand::AddMany {
+        Command::AddToQueue {
             requests: vec![
                 add_request(unsupported),
                 unsupported_output,
                 add_request("other.mkv"),
             ],
-        }),
+        },
     );
     assert_eq!(
         applied.reply,
@@ -544,14 +541,14 @@ fn add_many_allocates_ids_only_for_accepted_requests() {
     let _first = apply_ok(&mut state, add_command("one.mkv"));
     let applied = apply_ok(
         &mut state,
-        Command::Queue(QueueCommand::AddMany {
+        Command::AddToQueue {
             requests: vec![
                 add_request("one.mkv"),
                 add_request("two.mkv"),
                 add_request("two.mkv"),
                 add_request("three.mkv"),
             ],
-        }),
+        },
     );
     assert_eq!(
         applied.reply,

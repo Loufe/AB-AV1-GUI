@@ -3,7 +3,7 @@ use crfty_core::{
     AnalysisIntent, ContentKey, DestructiveIdentity, EphemeralDelta, ExecutionSlotId, FileSystemId,
     FileTimeNs, ItemOutcome, JobPhase, JobProgress, JobSpec, LocatedTool, MediaContainer,
     MediaObservation, Operation, OutputTarget, OverwriteDecision, PathBinding, PathHash,
-    Preparation, QueueAddRequest, QueueItemState, RunId, SessionFinish, Telemetry,
+    Preparation, PrepareCommand, QueueAddRequest, QueueItemState, RunId, SessionFinish, Telemetry,
     TimestampReliability, ToolSource, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
 };
 use crfty_core::{ToolRevisions, ToolVerification};
@@ -72,7 +72,7 @@ fn start_session(commands: &CommandSender) -> TestResult<()> {
         source: ToolSource::SearchPath,
         path: path.into(),
     };
-    commands.accept(Command::System(SystemCommand::ToolsDiscovered {
+    commands.submit_system(SystemCommand::ToolsDiscovered {
         availability: ToolAvailability::Located {
             tools: LocatedTools {
                 ab_av1: tool("fixture-ab-av1"),
@@ -88,8 +88,8 @@ fn start_session(commands: &CommandSender) -> TestResult<()> {
                 hardware_decoders: BTreeSet::new(),
             },
         },
-    }))?;
-    commands.accept(Command::Session(SessionCommand::Start))?;
+    })?;
+    commands.submit_session(SessionCommand::Start)?;
     Ok(())
 }
 
@@ -125,7 +125,7 @@ fn start_run(commands: &CommandSender, slot: ExecutionSlotId) -> TestResult<JobS
             subtitle_count: 0,
         },
     };
-    let Preparation::Claimed(Some(claim)) = commands.prepare(WorkerCommand::PrepareReserved {
+    let Preparation::Claimed(Some(claim)) = commands.prepare(PrepareCommand::Local {
         slot,
         item_id: job.item_id,
         claim_id: job.claim_id,
@@ -135,12 +135,12 @@ fn start_run(commands: &CommandSender, slot: ExecutionSlotId) -> TestResult<JobS
     else {
         return Err("expected a prepared job".into());
     };
-    commands.accept(Command::Worker(WorkerCommand::Started {
+    commands.submit_worker(WorkerCommand::Started {
         item_id: job.item_id,
         claim_id: job.claim_id,
         run_id: job.run_id,
         at: UnixMillis(1000),
-    }))?;
+    })?;
     Ok(claim.spec)
 }
 
@@ -156,7 +156,7 @@ fn sample(run_id: RunId, sequence: u64) -> Telemetry {
 }
 
 fn finish(commands: &CommandSender, job: &JobSpec) -> TestResult<()> {
-    commands.accept(Command::Worker(WorkerCommand::Terminal {
+    commands.submit_worker(WorkerCommand::Terminal {
         item_id: job.item_id,
         claim_id: job.claim_id,
         run_id: job.run_id,
@@ -164,7 +164,7 @@ fn finish(commands: &CommandSender, job: &JobSpec) -> TestResult<()> {
         at: UnixMillis(2000),
         phase_spans: Vec::new(),
         final_telemetry: None,
-    }))?;
+    })?;
     Ok(())
 }
 

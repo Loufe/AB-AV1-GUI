@@ -9,7 +9,7 @@ use std::{
 };
 
 use crfty_core::{
-    ClaimedJob, Command, ExecutionSlotId, FailureFacts, FailureKind, Preparation,
+    ClaimedJob, ExecutionSlotId, FailureFacts, FailureKind, Preparation, PrepareCommand,
     ReservationDisposition, ReservedJob, SessionFinish, WorkerCommand,
 };
 
@@ -211,11 +211,11 @@ impl<'a> Dispatcher<'a> {
                 require_accepted(
                     "release drained reservation",
                     self.commands
-                        .accept(Command::Worker(WorkerCommand::ReleaseReservation {
+                        .submit_worker(WorkerCommand::ReleaseReservation {
                             item_id,
                             claim_id,
                             run_id,
-                        })),
+                        }),
                 )?;
                 return Ok(None);
             }
@@ -258,7 +258,7 @@ impl<'a> Dispatcher<'a> {
             let (slot, runner, reply) = if let Some((slot, runtime)) = self.local_slot() {
                 let reply = commands.admit(
                     reserved,
-                    WorkerCommand::PrepareReserved {
+                    PrepareCommand::Local {
                         slot,
                         item_id,
                         claim_id,
@@ -318,13 +318,13 @@ fn abandon(
 ) -> Result<(), String> {
     require_accepted(
         "abandon reservation",
-        commands.accept(Command::Worker(WorkerCommand::AbandonReservation {
+        commands.submit_worker(WorkerCommand::AbandonReservation {
             item_id: job.item_id,
             claim_id: job.claim_id,
             run_id: job.run_id,
             at: now_millis(),
             disposition,
-        })),
+        }),
     )
 }
 
@@ -334,7 +334,7 @@ impl CommandSender {
     pub(crate) fn admit(
         &self,
         reserved: &ReservedJob,
-        preparation: WorkerCommand,
+        preparation: PrepareCommand,
     ) -> Result<Preparation, String> {
         let claimed = match self.prepare(preparation) {
             Ok(Preparation::Claimed(job)) => Ok(job),
@@ -367,12 +367,12 @@ impl CommandSender {
         if let Some(claim) = &job {
             require_accepted(
                 "mark worker item started",
-                self.accept(Command::Worker(WorkerCommand::Started {
+                self.submit_worker(WorkerCommand::Started {
                     item_id: claim.spec.item_id,
                     claim_id: claim.spec.claim_id,
                     run_id: claim.spec.run_id,
                     at: now_millis(),
-                })),
+                }),
             )?;
         }
         Ok(Preparation::Claimed(job))

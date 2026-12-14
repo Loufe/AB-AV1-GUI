@@ -10,11 +10,11 @@ use crate::{
 fn discover_root(state: &mut AppState, root: &str, generation: AnalysisGenerationId) {
     let started = apply_ok(
         state,
-        Command::Analysis(AnalysisCommand::Begin {
+        Command::BeginAnalysis {
             roots: vec![analysis_display(root)],
-        }),
+        },
     );
-    assert_eq!(started.reply, SuccessReply::AnalysisStarted { generation });
+    assert_eq!(started.reply, SuccessReply::AnalysisStarted(generation));
     let discovered = apply_ok(
         state,
         Command::Analysis(AnalysisCommand::DiscoverEntries {

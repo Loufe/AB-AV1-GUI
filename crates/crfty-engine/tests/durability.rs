@@ -17,10 +17,10 @@ use crfty_core::{
     ContentKey, DestructiveIdentity, DurableDelta, DurableState, EphemeralDelta, ExecutionSettings,
     FailureFacts, FailureKind, FileSystemId, FileTimeNs, ItemOutcome, JobPhase, JobProgress,
     MediaContainer, MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision,
-    PathBinding, PathHash, Preparation, QueueAddRequest, QueueCommand, QueueItemId, Replacement,
-    ResourceFacts, RunId, SessionCommand, SessionState, Settings, SettingsCommand, SuccessReply,
-    SystemCommand, Telemetry, ToolSource, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
-    apply_with_resources, fold, replay,
+    PathBinding, PathHash, Preparation, PrepareCommand, QueueAddRequest, QueueCommand, QueueItemId,
+    Replacement, ResourceFacts, RunId, SessionCommand, SessionState, Settings, SettingsCommand,
+    SuccessReply, SystemCommand, Telemetry, ToolSource, UnixMillis, VideoCodec, VideoMeta,
+    WorkerCommand, apply_with_resources, fold, replay,
 };
 use crfty_engine::{
     coordinator::{
@@ -52,9 +52,9 @@ fn add(name: &str) -> Command {
 }
 
 fn add_input(input: PathBuf) -> Command {
-    Command::Queue(QueueCommand::AddMany {
+    Command::AddToQueue {
         requests: vec![support::fixtures::conversion(input, OutputTarget::Replace)],
-    })
+    }
 }
 
 #[test]
@@ -621,14 +621,14 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
     assert!(matches!(
         driver
             .commands
-            .submit(Command::Worker(WorkerCommand::ReserveNext))
+            .submit(Command::ReserveNext)
             .expect("reservation reply"),
         SuccessReply::Reserved(Some(_))
     ));
     assert!(matches!(
         driver
             .commands
-            .submit(Command::Worker(WorkerCommand::PrepareReserved {
+            .submit(Command::Prepare(PrepareCommand::Local {
                 slot: crfty_core::ExecutionSlotId::LOCAL,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(1),
@@ -694,8 +694,8 @@ fn terminal_publishes_final_telemetry_and_clear_before_item_finished() {
             availability: fixture_available(),
         }),
         Command::Session(SessionCommand::Start),
-        Command::Worker(WorkerCommand::ReserveNext),
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::ReserveNext,
+        Command::Prepare(PrepareCommand::Local {
             slot: crfty_core::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -1071,12 +1071,8 @@ fn startup_releases_reserved_ids_and_keeps_the_next_pair_after_compaction()
         session: SessionState::Running,
         ..AppState::default()
     };
-    let reserved = apply_with_resources(
-        &mut app,
-        Command::Worker(WorkerCommand::ReserveNext),
-        &ResourceFacts::new(),
-    )
-    .map_err(|rejection| rejection.reason)?;
+    let reserved = apply_with_resources(&mut app, Command::ReserveNext, &ResourceFacts::new())
+        .map_err(|rejection| rejection.reason)?;
     let [DurableDelta::ItemReserved { job }] = reserved.durable.as_slice() else {
         return Err("expected next reservation".into());
     };
@@ -2980,11 +2976,14 @@ fn resources_protect_late_adds_and_retries_until_settlement()
         },
     )?;
     assert_eq!(failed.item_id, QueueItemId(1));
-    sender.accept(journal::terminal(
-        &failed,
-        ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture failure")),
-        None,
-    ))?;
+    assert_eq!(
+        sender.submit(journal::terminal(
+            &failed,
+            ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture failure")),
+            None,
+        ))?,
+        SuccessReply::Accepted
+    );
     let active = journal::start_run(
         submit,
         Placement::Local {
@@ -2993,15 +2992,16 @@ fn resources_protect_late_adds_and_retries_until_settlement()
         },
     )?;
     assert_eq!(active.run_id, run_id);
-    sender.accept(journal::record_analysis(
-        &active,
-        fixture_analysis(&active.execution),
-    ))?;
-    sender.accept(Command::Worker(WorkerCommand::Output(
-        OutputDelta::OutputStarted {
-            transaction: Box::new(transaction),
-        },
-    )))?;
+    assert_eq!(
+        sender.submit(journal::record_analysis(
+            &active,
+            fixture_analysis(&active.execution),
+        ))?,
+        SuccessReply::Accepted
+    );
+    sender.submit_worker(WorkerCommand::Output(OutputDelta::OutputStarted {
+        transaction: Box::new(transaction),
+    }))?;
     let retry = Command::Queue(QueueCommand::Retry {
         item_id: QueueItemId(1),
         patch: None,
@@ -3014,10 +3014,8 @@ fn resources_protect_late_adds_and_retries_until_settlement()
     assert!(
         matches!(sender.submit(add_input(root.join("unrelated.mkv")))?, SuccessReply::QueueAdded(summary) if summary.added == 1)
     );
-    sender.accept(Command::Worker(WorkerCommand::Output(
-        OutputDelta::Abandoned { run_id },
-    )))?;
-    sender.accept(retry)?;
+    sender.submit_worker(WorkerCommand::Output(OutputDelta::Abandoned { run_id }))?;
+    assert_eq!(sender.submit(retry)?, SuccessReply::Accepted);
     driver.shutdown()?;
     Ok(())
 }

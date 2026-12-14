@@ -6,7 +6,7 @@ use crate::test_support::{
 use crate::{
     AnalysisIntent, AppState, ClaimId, Command, DecodeMode, ExecutionSettings, FailureFacts,
     FailureKind, FileRecord, ItemOutcome, JobAction, Operation, PathHash, Preparation,
-    QualityTarget, QueueCommand, QueueItemId, RunId, SuccessReply, UnixMillis, WorkerCommand,
+    PrepareCommand, QualityTarget, QueueItemId, RunId, SuccessReply, UnixMillis, WorkerCommand,
     permitted_profiles, replay, select_job_action,
 };
 
@@ -15,13 +15,13 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
     let mut state = AppState::default();
     let _added = apply_ok(&mut state, add_command("first.mkv"));
     let _started = start_session(&mut state);
-    let reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let reserved = apply_ok(&mut state, Command::ReserveNext);
     assert!(matches!(reserved.reply, SuccessReply::Reserved(Some(_))));
     let mut moved_observation = media_observation("same-content");
     moved_observation.path_hash = PathHash("moved-path".to_owned());
     let prepared = apply_ok(
         &mut state,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -61,11 +61,11 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
     );
     assert_eq!(failed.reply, SuccessReply::Accepted);
     let _second = apply_ok(&mut state, add_command("moved.mkv"));
-    let reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let reserved = apply_ok(&mut state, Command::ReserveNext);
     assert!(matches!(reserved.reply, SuccessReply::Reserved(Some(_))));
     let prepared = apply_ok(
         &mut state,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(2),
             claim_id: ClaimId(3),
@@ -211,17 +211,12 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
         add_command("video.mkv"),
     );
     let _started = start_session(&mut state);
-    let _reserved = apply_and_journal(
-        &mut state,
-        &mut bytes,
-        &mut sequence,
-        Command::Worker(WorkerCommand::ReserveNext),
-    );
+    let _reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
     let _prepared = apply_and_journal(
         &mut state,
         &mut bytes,
         &mut sequence,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -261,21 +256,16 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
         &mut state,
         &mut bytes,
         &mut sequence,
-        Command::Queue(QueueCommand::AddMany {
+        Command::AddToQueue {
             requests: vec![refresh],
-        }),
+        },
     );
-    let _reserved = apply_and_journal(
-        &mut state,
-        &mut bytes,
-        &mut sequence,
-        Command::Worker(WorkerCommand::ReserveNext),
-    );
+    let _reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
     let prepared = apply_and_journal(
         &mut state,
         &mut bytes,
         &mut sequence,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(2),
             claim_id: ClaimId(3),
@@ -331,17 +321,12 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
         &mut state,
         verified_tools_with_decoders(&[crate::HardwareDecoder::H264Cuvid]),
     );
-    let _reserved = apply_and_journal(
-        &mut state,
-        &mut bytes,
-        &mut sequence,
-        Command::Worker(WorkerCommand::ReserveNext),
-    );
+    let _reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
     let prepared = apply_and_journal(
         &mut state,
         &mut bytes,
         &mut sequence,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),

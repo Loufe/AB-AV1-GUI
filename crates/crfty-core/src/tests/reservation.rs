@@ -16,7 +16,7 @@ fn reserved_item_can_be_durably_stopped_before_preparation() {
     let mut durable = Vec::new();
     durable.extend(apply_ok(&mut state, add_command("video.mkv")).durable);
     let _started = start_session(&mut state);
-    durable.extend(apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext)).durable);
+    durable.extend(apply_ok(&mut state, Command::ReserveNext).durable);
     let _stopping = apply_ok(&mut state, Command::Session(SessionCommand::ForceStop));
     let stopped = apply_ok(
         &mut state,
@@ -67,7 +67,7 @@ fn new_reservation_cannot_reuse_a_prepared_run_identity() {
     assert_eq!(finished.reply, SuccessReply::Accepted);
     assert!(state.durable.conversion_runs.contains_key(&RunId(2)));
 
-    let reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let reserved = apply_ok(&mut state, Command::ReserveNext);
     let SuccessReply::Reserved(Some(job)) = reserved.reply else {
         panic!("expected second reservation");
     };
@@ -109,12 +109,7 @@ fn reservation_identity_survives_removal_restart_and_compaction() {
         add_command("first.mkv"),
     );
     start_session(&mut state);
-    let reserved = apply_and_journal(
-        &mut state,
-        &mut bytes,
-        &mut sequence,
-        Command::Worker(WorkerCommand::ReserveNext),
-    );
+    let reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
     let SuccessReply::Reserved(Some(job)) = reserved.reply else {
         panic!("expected reservation");
     };
@@ -161,7 +156,7 @@ fn reservation_identity_survives_removal_restart_and_compaction() {
         };
         apply_ok(&mut restarted, add_command("second.mkv"));
         start_session(&mut restarted);
-        let next = apply_ok(&mut restarted, Command::Worker(WorkerCommand::ReserveNext));
+        let next = apply_ok(&mut restarted, Command::ReserveNext);
         let SuccessReply::Reserved(Some(job)) = next.reply else {
             panic!("expected next reservation");
         };
@@ -179,12 +174,12 @@ fn runtime_identity_exhaustion_is_atomic_and_does_not_consume_empty_reservations
         let mut state = AppState::default();
         state.durable.runtime_id_high_water = mark;
         start_session(&mut state);
-        let empty = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+        let empty = apply_ok(&mut state, Command::ReserveNext);
         assert_eq!(empty.reply, SuccessReply::Reserved(None));
         assert!(empty.durable.is_none());
         apply_ok(&mut state, add_command("video.mkv"));
         let before = state.durable.clone();
-        let _exhausted = apply_rejected(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+        let _exhausted = apply_rejected(&mut state, Command::ReserveNext);
 
         assert_eq!(state.durable, before);
     }
@@ -192,7 +187,7 @@ fn runtime_identity_exhaustion_is_atomic_and_does_not_consume_empty_reservations
     state.durable.runtime_id_high_water = crate::DurableState::MAX_QUEUE_AND_RUNTIME_ID - 3;
     apply_ok(&mut state, add_command("video.mkv"));
     start_session(&mut state);
-    let last = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let last = apply_ok(&mut state, Command::ReserveNext);
     let SuccessReply::Reserved(Some(job)) = last.reply else {
         panic!("expected final safe pair");
     };
@@ -209,7 +204,7 @@ fn replay_rejects_nonsequential_runtime_pairs_atomically() {
     apply_ok(&mut state, add_command("video.mkv"));
     start_session(&mut state);
     let initial = state.durable.clone();
-    let reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let reserved = apply_ok(&mut state, Command::ReserveNext);
     let SuccessReply::Reserved(Some(job)) = reserved.reply else {
         panic!("expected reservation");
     };
@@ -275,12 +270,7 @@ fn reservation_release_preserves_order_and_replays_without_an_outcome() {
         add_command("second.mkv"),
     );
     let _started = start_session(&mut state);
-    let reserved = apply_and_journal(
-        &mut state,
-        &mut bytes,
-        &mut sequence,
-        Command::Worker(WorkerCommand::ReserveNext),
-    );
+    let reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
     let SuccessReply::Reserved(Some(job)) = reserved.reply else {
         panic!("expected reservation")
     };
@@ -326,7 +316,7 @@ fn reservation_release_preserves_order_and_replays_without_an_outcome() {
         ..AppState::default()
     };
     let _started = start_session(&mut restarted);
-    let next = apply_ok(&mut restarted, Command::Worker(WorkerCommand::ReserveNext));
+    let next = apply_ok(&mut restarted, Command::ReserveNext);
     let SuccessReply::Reserved(Some(next)) = next.reply else {
         panic!("fresh reservation expected")
     };
@@ -348,12 +338,7 @@ fn reservation_failure_records_reason_and_replays_without_a_prepared_run() {
         add_command("input.mkv"),
     );
     let _started = start_session(&mut state);
-    let reserved = apply_and_journal(
-        &mut state,
-        &mut bytes,
-        &mut sequence,
-        Command::Worker(WorkerCommand::ReserveNext),
-    );
+    let reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
     let SuccessReply::Reserved(Some(job)) = reserved.reply else {
         panic!("expected reservation")
     };

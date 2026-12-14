@@ -5,8 +5,8 @@ use crate::test_support::{
 use crate::{
     AnalysisCommand, AnalysisGenerationId, AnalysisRowId, AppState, ClaimId, Command, ContentKey,
     DestructiveIdentity, DurableDelta, FailureFacts, FailureKind, FileRecord, FileSystemId,
-    ItemOutcome, JournalSequence, MediaContainer, MediaObservation, PathHash, QueueItemId, RunId,
-    UnixMillis, VideoCodec, VideoMeta, WorkerCommand, encode_snapshot, replay,
+    ItemOutcome, JournalSequence, MediaContainer, MediaObservation, PathHash, PrepareCommand,
+    QueueItemId, RunId, UnixMillis, VideoCodec, VideoMeta, WorkerCommand, encode_snapshot, replay,
 };
 
 #[test]
@@ -54,17 +54,12 @@ fn media_record_and_analysis_checkpoint_replay_as_one_state() {
         add_command("video.mkv"),
     );
     let _started = start_session(&mut state);
-    let _reserved = apply_and_journal(
-        &mut state,
-        &mut bytes,
-        &mut sequence,
-        Command::Worker(WorkerCommand::ReserveNext),
-    );
+    let _reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
     let _prepared = apply_and_journal(
         &mut state,
         &mut bytes,
         &mut sequence,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),

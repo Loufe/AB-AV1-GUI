@@ -5,10 +5,10 @@ use crate::test_support::{
     verified_tools,
 };
 use crate::{
-    AppState, Command, Effect, EphemeralDelta, LocatedTool, LocatedTools, MediaTool, ProbeFailure,
-    SessionCommand, SessionState, Settings, SettingsCommand, SuccessReply, SystemCommand,
-    ToolAvailability, ToolCapability, ToolLocationFailure, ToolPathSettings, ToolSource,
-    ToolVerification, ToolsCommand, WorkerCommand,
+    AppState, Command, Effect, EphemeralDelta, LocatedTool, LocatedTools, MediaTool,
+    PrepareCommand, ProbeFailure, SessionCommand, SessionState, Settings, SettingsCommand,
+    SuccessReply, SystemCommand, ToolAvailability, ToolCapability, ToolLocationFailure,
+    ToolPathSettings, ToolSource, ToolVerification, ToolsCommand,
 };
 
 #[test]
@@ -22,13 +22,13 @@ fn preparation_requires_verified_tools() {
             verification: ToolVerification::Pending,
         },
     );
-    let reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let reserved = apply_ok(&mut state, Command::ReserveNext);
     let SuccessReply::Reserved(Some(job)) = reserved.reply else {
         panic!("expected a reservation");
     };
     let prepared = apply_rejected(
         &mut state,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: job.item_id,
             claim_id: job.claim_id,

@@ -114,117 +114,41 @@ impl From<SubmitError> for CommandError {
     }
 }
 
-/// A command payload, read from the one [`SuccessReply`] variant the reducer
-/// answers its commands with.
-trait Success: Sized {
-    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply>;
-}
-
-impl Success for SuccessReply {
-    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
-        Ok(reply)
+/// A mismatched success is a reducer defect. Its effects may already have
+/// committed, so the requester cannot safely retry the command.
+fn unexpected_reply(reply: SuccessReply) -> CommandError {
+    tracing::error!(
+        ?reply,
+        "The writer answered a command with another command's reply"
+    );
+    CommandError::DurabilityUnknown {
+        reason: "The engine returned an unexpected reply".to_owned(),
     }
 }
 
-impl Success for () {
-    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
-        match reply {
-            SuccessReply::Accepted => Ok(()),
-            other => Err(other),
-        }
+fn accepted(reply: SuccessReply) -> Reply<()> {
+    match reply {
+        SuccessReply::Accepted => Ok(()),
+        other => Err(unexpected_reply(other)),
     }
-}
-
-impl Success for crfty_core::QueueAddSummary {
-    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
-        match reply {
-            SuccessReply::QueueAdded(summary) => Ok(summary),
-            other => Err(other),
-        }
-    }
-}
-
-impl Success for crfty_core::AnalysisQueueSummary {
-    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
-        match reply {
-            SuccessReply::AnalysisQueued(summary) => Ok(summary),
-            other => Err(other),
-        }
-    }
-}
-
-impl Success for crfty_core::AnalysisGenerationId {
-    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
-        match reply {
-            SuccessReply::AnalysisStarted { generation } => Ok(generation),
-            other => Err(other),
-        }
-    }
-}
-
-impl Success for crfty_core::BasicScanDisposition {
-    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
-        match reply {
-            SuccessReply::BasicScan(disposition) => Ok(disposition),
-            other => Err(other),
-        }
-    }
-}
-
-impl Success for Option<Box<crfty_core::ReservedJob>> {
-    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
-        match reply {
-            SuccessReply::Reserved(job) => Ok(job),
-            other => Err(other),
-        }
-    }
-}
-
-impl Success for crfty_core::Preparation {
-    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
-        match reply {
-            SuccessReply::Prepared(preparation) => Ok(preparation),
-            other => Err(other),
-        }
-    }
-}
-
-impl Success for crfty_core::SessionFinish {
-    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
-        match reply {
-            SuccessReply::Finished(finish) => Ok(finish),
-            other => Err(other),
-        }
-    }
-}
-
-impl Success for Box<crfty_core::StatisticsPayload> {
-    fn from_reply(reply: SuccessReply) -> Result<Self, SuccessReply> {
-        match reply {
-            SuccessReply::Statistics(payload) => Ok(payload),
-            other => Err(other),
-        }
-    }
-}
-
-struct Envelope<C = DriverCommand> {
-    resources: crfty_core::ResourceFacts,
-    command: C,
-    reply: mpsc::SyncSender<Reply<SuccessReply>>,
 }
 
 /// Reads and History transactions observe only committed state, so each runs
 /// alone between operational batches.
-enum DriverCommand {
+enum DriverCommand<B = BatchCommand> {
     Read(DriverRead),
     History(HistoryWrite),
-    Batch(BatchCommand),
+    Batch(B),
 }
 
 /// A command that shares an operational batch with its neighbours.
 enum BatchCommand {
     PublishViewSnapshot,
-    Write(CoreRequest),
+    Write {
+        resources: crfty_core::ResourceFacts,
+        command: CoreRequest,
+        reply: mpsc::SyncSender<Reply<SuccessReply>>,
+    },
 }
 
 enum DriverRead {
@@ -310,14 +234,7 @@ impl HistoryWrite {
 }
 
 impl DriverRead {
-    /// Delivers the value before the command reply, so a requester that
-    /// holds the reply also holds the value.
-    fn answer(
-        self,
-        state: &AppState,
-        degraded: bool,
-        reply: mpsc::SyncSender<Reply<SuccessReply>>,
-    ) {
+    fn answer(self, state: &AppState, degraded: bool) {
         match self {
             Self::Resources { inspection, reply } => {
                 if reply.send(inspection.paths(&state.durable)).is_err() {
@@ -347,7 +264,6 @@ impl DriverRead {
                 }
             }
         }
-        let _result = reply.send(Ok(SuccessReply::Accepted));
     }
 }
 
@@ -361,7 +277,7 @@ impl BatchCommand {
     fn is_settings(&self) -> bool {
         matches!(
             self,
-            Self::Write(CoreRequest::Core(command)) if matches!(**command, Command::Settings(_))
+            Self::Write { command: CoreRequest::Core(command), .. } if matches!(**command, Command::Settings(_))
         )
     }
 }
@@ -396,9 +312,7 @@ impl CoreRequest {
                         })
                     })
                     .collect::<Result<Vec<_>, &'static str>>()?;
-                Ok(Command::Queue(crfty_core::QueueCommand::AddMany {
-                    requests,
-                }))
+                Ok(Command::AddToQueue { requests })
             }
             Self::AnalysisQueue { request, registry } => {
                 let registry = crate::sync::lock(&registry);
@@ -406,10 +320,7 @@ impl CoreRequest {
                     return Err("queue action names a stale Analysis generation");
                 }
                 let files = registry.queue_files(&request.selection);
-                Ok(Command::Analysis(crfty_core::AnalysisCommand::Enqueue {
-                    request,
-                    files,
-                }))
+                Ok(Command::EnqueueAnalysis { request, files })
             }
         }
     }
@@ -505,7 +416,7 @@ struct DriverPersistence {
 pub struct CommandSender {
     pub(crate) libraries: crate::libraries::Libraries,
     pub(crate) workers: crate::worker::WorkerPool,
-    sender: mpsc::SyncSender<Envelope>,
+    sender: mpsc::SyncSender<DriverCommand>,
     admission: Arc<Mutex<()>>,
     telemetry: Arc<Mutex<BTreeMap<RunId, Telemetry>>>,
 }
@@ -514,19 +425,52 @@ impl CommandSender {
     /// Submits any command and answers with whatever it succeeded with.
     /// A caller that knows its command uses that command's typed method.
     pub fn submit(&self, command: Command) -> Reply<SuccessReply> {
-        self.request(command.into())
+        self.submit_write(command.into())
     }
 
-    /// Submits a command that succeeds without a payload.
-    pub fn accept(&self, command: Command) -> Reply<()> {
-        self.request(command.into())
+    pub fn submit_analysis(&self, command: crfty_core::AnalysisCommand) -> Reply<()> {
+        accepted(self.submit(Command::Analysis(command))?)
+    }
+
+    pub fn submit_worker(&self, command: crfty_core::WorkerCommand) -> Reply<()> {
+        accepted(self.submit(Command::Worker(command))?)
+    }
+
+    pub fn submit_system(&self, command: crfty_core::SystemCommand) -> Reply<()> {
+        accepted(self.submit(Command::System(command))?)
+    }
+
+    pub fn submit_session(&self, command: crfty_core::SessionCommand) -> Reply<()> {
+        accepted(self.submit(Command::Session(command))?)
+    }
+
+    /// Queue edits only. [`Self::add_to_queue`] returns the admission summary.
+    ///
+    /// ```compile_fail,E0308
+    /// # fn edit(sender: &crfty_engine::driver::CommandSender) {
+    /// sender.submit_queue(crfty_core::Command::AddToQueue { requests: vec![] });
+    /// # }
+    /// ```
+    pub fn submit_queue(&self, command: crfty_core::QueueCommand) -> Reply<()> {
+        accepted(self.submit(Command::Queue(command))?)
+    }
+
+    pub(crate) fn submit_settings(&self, command: crfty_core::SettingsCommand) -> Reply<()> {
+        accepted(self.submit(Command::Settings(command))?)
+    }
+
+    pub(crate) fn submit_tools(&self, command: crfty_core::ToolsCommand) -> Reply<()> {
+        accepted(self.submit(Command::Tools(command))?)
     }
 
     pub fn begin_analysis(
         &self,
         roots: Vec<crfty_core::AnalysisDisplayText>,
     ) -> Reply<crfty_core::AnalysisGenerationId> {
-        self.request(Command::Analysis(crfty_core::AnalysisCommand::Begin { roots }).into())
+        match self.submit(Command::BeginAnalysis { roots })? {
+            SuccessReply::AnalysisStarted(value) => Ok(value),
+            other => Err(unexpected_reply(other)),
+        }
     }
 
     pub(crate) fn inspect_analysis_file(
@@ -537,53 +481,64 @@ impl CommandSender {
         current: crfty_core::CurrentFileIdentity,
         timestamp_reliability: crfty_core::TimestampReliability,
     ) -> Reply<crfty_core::BasicScanDisposition> {
-        self.request(
-            Command::Analysis(crfty_core::AnalysisCommand::InspectFile {
-                generation,
-                row_id,
-                path_hash,
-                current,
-                timestamp_reliability,
-            })
-            .into(),
-        )
+        match self.submit(Command::InspectAnalysisFile {
+            generation,
+            row_id,
+            path_hash,
+            current,
+            timestamp_reliability,
+        })? {
+            SuccessReply::BasicScan(value) => Ok(value),
+            other => Err(unexpected_reply(other)),
+        }
     }
 
     pub fn reserve_next(&self) -> Reply<Option<Box<crfty_core::ReservedJob>>> {
-        self.request(Command::Worker(crfty_core::WorkerCommand::ReserveNext).into())
+        match self.submit(Command::ReserveNext)? {
+            SuccessReply::Reserved(value) => Ok(value),
+            other => Err(unexpected_reply(other)),
+        }
     }
 
-    /// `preparation` is a `PrepareReserved` or `PrepareRemote` command.
+    /// Only local and remote preparation requests can yield a preparation.
+    ///
+    /// ```compile_fail,E0308
+    /// # fn prepare(sender: &crfty_engine::driver::CommandSender) {
+    /// sender.prepare(crfty_core::WorkerCommand::Crashed { message: String::new() });
+    /// # }
+    /// ```
     pub fn prepare(
         &self,
-        preparation: crfty_core::WorkerCommand,
+        preparation: crfty_core::PrepareCommand,
     ) -> Reply<crfty_core::Preparation> {
-        self.request(Command::Worker(preparation).into())
+        match self.submit(Command::Prepare(preparation))? {
+            SuccessReply::Prepared(value) => Ok(value),
+            other => Err(unexpected_reply(other)),
+        }
     }
 
     pub fn finish_session(&self) -> Reply<crfty_core::SessionFinish> {
-        self.request(Command::Worker(crfty_core::WorkerCommand::Finished).into())
+        match self.submit(Command::FinishSession)? {
+            SuccessReply::Finished(value) => Ok(value),
+            other => Err(unexpected_reply(other)),
+        }
     }
 
     pub(crate) fn request_statistics(
         &self,
         utc_offset_minutes: i32,
     ) -> Reply<Box<crfty_core::StatisticsPayload>> {
-        self.request(
-            Command::Projection(crfty_core::ProjectionCommand::RequestStatistics {
-                utc_offset_minutes,
-            })
-            .into(),
-        )
+        match self.submit(Command::RequestStatistics { utc_offset_minutes })? {
+            SuccessReply::Statistics(value) => Ok(value),
+            other => Err(unexpected_reply(other)),
+        }
     }
 
     pub(crate) fn request_view_snapshot(&self) -> Result<bool, SubmitError> {
-        let (reply, _receiver) = mpsc::sync_channel(1);
-        match self.sender.try_send(Envelope {
-            resources: Default::default(),
-            command: DriverCommand::Batch(BatchCommand::PublishViewSnapshot),
-            reply,
-        }) {
+        match self
+            .sender
+            .try_send(DriverCommand::Batch(BatchCommand::PublishViewSnapshot))
+        {
             Ok(()) => Ok(true),
             Err(mpsc::TrySendError::Full(_)) => Ok(false),
             Err(mpsc::TrySendError::Disconnected(_)) => Err(SubmitError::Disconnected),
@@ -594,31 +549,19 @@ impl CommandSender {
         &self,
         records: Vec<crfty_core::ImportCandidate>,
     ) -> Result<crfty_core::ImportReport, ImportFailure> {
-        let (result, receiver) = mpsc::sync_channel(1);
-        let _acknowledged = self
-            .send_driver(
-                DriverCommand::History(HistoryWrite::Import { records, result }),
-                Default::default(),
-            )
+        self.send_driver(|result| DriverCommand::History(HistoryWrite::Import { records, result }))
             .map_err(|error| match error {
                 SubmitError::Disconnected => ImportFailure::Unavailable,
                 SubmitError::ReplyDisconnected => ImportFailure::Uncertain,
-            })?;
-        receiver.recv().map_err(|_| ImportFailure::Uncertain)?
+            })?
     }
 
     pub(crate) fn scrub_history(&self) -> Result<ScrubReport, ScrubFailure> {
-        let (result, receiver) = mpsc::sync_channel(1);
-        let _acknowledged = self
-            .send_driver(
-                DriverCommand::History(HistoryWrite::Scrub { result }),
-                Default::default(),
-            )
+        self.send_driver(|result| DriverCommand::History(HistoryWrite::Scrub { result }))
             .map_err(|error| match error {
                 SubmitError::Disconnected => ScrubFailure::Unavailable,
                 SubmitError::ReplyDisconnected => ScrubFailure::Uncertain,
-            })?;
-        receiver.recv().map_err(|_| ScrubFailure::Uncertain)?
+            })?
     }
 
     pub(crate) fn recovery_snapshot(&self) -> Result<Option<DurableState>, SubmitError> {
@@ -639,7 +582,10 @@ impl CommandSender {
         &self,
         requests: Vec<crfty_core::QueueAddRequest>,
     ) -> Reply<crfty_core::QueueAddSummary> {
-        self.request(Command::Queue(crfty_core::QueueCommand::AddMany { requests }).into())
+        match self.submit(Command::AddToQueue { requests })? {
+            SuccessReply::QueueAdded(value) => Ok(value),
+            other => Err(unexpected_reply(other)),
+        }
     }
 
     pub(crate) fn enqueue_paths(
@@ -649,12 +595,15 @@ impl CommandSender {
         operation: crfty_core::Operation,
         intent: crfty_core::AnalysisIntent,
     ) -> Reply<crfty_core::QueueAddSummary> {
-        self.request(CoreRequest::QueuePaths {
+        match self.submit_write(CoreRequest::QueuePaths {
             files,
             destination,
             operation,
             intent,
-        })
+        })? {
+            SuccessReply::QueueAdded(summary) => Ok(summary),
+            other => Err(unexpected_reply(other)),
+        }
     }
 
     pub(crate) fn enqueue_analysis(
@@ -662,7 +611,10 @@ impl CommandSender {
         request: crfty_core::AnalysisQueueRequest,
         registry: Arc<Mutex<crate::analysis::AnalysisGenerationRegistry>>,
     ) -> Reply<crfty_core::AnalysisQueueSummary> {
-        self.request(CoreRequest::AnalysisQueue { request, registry })
+        match self.submit_write(CoreRequest::AnalysisQueue { request, registry })? {
+            SuccessReply::AnalysisQueued(summary) => Ok(summary),
+            other => Err(unexpected_reply(other)),
+        }
     }
 
     /// Enqueues Analysis rows whose native paths the caller already resolved.
@@ -672,68 +624,49 @@ impl CommandSender {
         request: crfty_core::AnalysisQueueRequest,
         files: Vec<crfty_core::AnalysisQueueFile>,
     ) -> Reply<crfty_core::AnalysisQueueSummary> {
-        self.request(
-            Command::Analysis(crfty_core::AnalysisCommand::Enqueue { request, files }).into(),
-        )
+        match self.submit(Command::EnqueueAnalysis { request, files })? {
+            SuccessReply::AnalysisQueued(value) => Ok(value),
+            other => Err(unexpected_reply(other)),
+        }
     }
 
-    /// The reducer answers each command with one fixed variant, so a reply
-    /// of another shape is a writer defect. Its effects may have committed,
-    /// which leaves the caller as uncertain as a lost commit.
-    fn request<S: Success>(&self, request: CoreRequest) -> Reply<S> {
-        S::from_reply(self.submit_write(request)?).map_err(|reply| {
-            tracing::error!(
-                ?reply,
-                "The writer answered a command with another command's reply"
-            );
-            CommandError::DurabilityUnknown {
-                reason: "The engine returned an unexpected reply".to_owned(),
-            }
-        })
-    }
-
-    fn submit_write(&self, request: CoreRequest) -> Reply<SuccessReply> {
-        let Some(inspection) = resources::Inspection::for_request(&request) else {
-            return self.send_driver(
-                DriverCommand::Batch(BatchCommand::Write(request)),
-                Default::default(),
-            )?;
-        };
+    fn submit_write(&self, command: CoreRequest) -> Reply<SuccessReply> {
         // Two simultaneous reservations must not inspect the same old set
         // of paths. Only resource acquisitions serialize here. Cancellation,
         // settlement and the writer itself never wait for this guard.
-        let _admission = crate::sync::lock(&self.admission);
-        let resources = self.inspect(&request, inspection)?;
-        self.send_driver(
-            DriverCommand::Batch(BatchCommand::Write(request)),
-            resources,
-        )?
+        let inspection = resources::Inspection::for_request(&command);
+        let _admission = inspection
+            .as_ref()
+            .map(|_| crate::sync::lock(&self.admission));
+        let resources = match inspection {
+            Some(inspection) => self.inspect(&command, inspection)?,
+            None => Default::default(),
+        };
+        self.send_driver(|reply| {
+            DriverCommand::Batch(BatchCommand::Write {
+                resources,
+                command,
+                reply,
+            })
+        })?
     }
 
     fn read<T>(
         &self,
         request: impl FnOnce(mpsc::SyncSender<T>) -> DriverRead,
     ) -> Result<T, SubmitError> {
-        let (reply, receiver) = mpsc::sync_channel(1);
-        let _acknowledged =
-            self.send_driver(DriverCommand::Read(request(reply)), Default::default())?;
-        receiver.recv().map_err(|_| SubmitError::ReplyDisconnected)
+        self.send_driver(|reply| DriverCommand::Read(request(reply)))
     }
 
-    fn send_driver(
+    fn send_driver<T>(
         &self,
-        command: DriverCommand,
-        resources: crfty_core::ResourceFacts,
-    ) -> Result<Reply<SuccessReply>, SubmitError> {
-        let (reply_tx, reply_rx) = mpsc::sync_channel(COMMAND_REPLY_CHANNEL_CAPACITY);
+        request: impl FnOnce(mpsc::SyncSender<T>) -> DriverCommand,
+    ) -> Result<T, SubmitError> {
+        let (reply, receiver) = mpsc::sync_channel(COMMAND_REPLY_CHANNEL_CAPACITY);
         self.sender
-            .send(Envelope {
-                resources,
-                command,
-                reply: reply_tx,
-            })
+            .send(request(reply))
             .map_err(|_| SubmitError::Disconnected)?;
-        reply_rx.recv().map_err(|_| SubmitError::ReplyDisconnected)
+        receiver.recv().map_err(|_| SubmitError::ReplyDisconnected)
     }
 
     pub fn publish_telemetry(&self, telemetry: Telemetry) {
@@ -890,9 +823,8 @@ impl DriverHandle {
 
     fn stop_and_join(&mut self) -> Result<(), EngineStartError> {
         if self.worker.is_some()
-            && let Err(CommandError::Submit(error)) = self
-                .commands
-                .accept(Command::System(SystemCommand::Shutdown))
+            && let Err(CommandError::Submit(error)) =
+                self.commands.submit_system(SystemCommand::Shutdown)
         {
             tracing::warn!(%error, "driver disconnected during shutdown");
         }
@@ -925,7 +857,7 @@ fn run_driver(
     mut state: AppState,
     mut persistence: DriverPersistence,
     degraded: Option<String>,
-    receiver: mpsc::Receiver<Envelope>,
+    receiver: mpsc::Receiver<DriverCommand>,
     events: mpsc::Sender<DriverEvent>,
     telemetry: Arc<Mutex<BTreeMap<RunId, Telemetry>>>,
     effect_sink: mpsc::Sender<SupervisorEffect>,
@@ -970,17 +902,14 @@ fn run_driver(
         pending.extend(receiver.try_iter());
         for group in split_batches(pending) {
             let batch = match group {
-                Group::Read { read, reply } => {
-                    read.answer(&state, degraded.is_some(), reply);
+                Group::Read(read) => {
+                    read.answer(&state, degraded.is_some());
                     continue;
                 }
                 // History writes own a transaction between operational batches.
                 // Preceding privacy edits have already committed or rolled back.
-                Group::History { write, reply } => {
+                Group::History(write) => {
                     write.commit(&state, &mut persistence.store, degraded.is_some(), &events);
-                    if reply.send(Ok(SuccessReply::Accepted)).is_err() {
-                        tracing::warn!("History write reply disconnected");
-                    }
                     continue;
                 }
                 Group::Batch(batch) => batch,
@@ -1135,54 +1064,26 @@ fn notify_history_changed(events: &mpsc::Sender<DriverEvent>) {
     }
 }
 
-enum Group {
-    Read {
-        read: DriverRead,
-        reply: mpsc::SyncSender<Reply<SuccessReply>>,
-    },
-    History {
-        write: HistoryWrite,
-        reply: mpsc::SyncSender<Reply<SuccessReply>>,
-    },
-    Batch(Vec<Envelope<BatchCommand>>),
-}
+type Group = DriverCommand<Vec<BatchCommand>>;
 
 /// Settings writes form their own batches so a failed write discards only
-/// provisional settings work; consecutive settings writes coalesce.
-fn split_batches(pending: Vec<Envelope>) -> Vec<Group> {
+/// provisional settings work. Consecutive settings writes coalesce.
+fn split_batches(pending: Vec<DriverCommand>) -> Vec<Group> {
     let mut groups = Vec::new();
-    for Envelope {
-        resources,
-        command,
-        reply,
-    } in pending
-    {
-        let command = match command {
-            DriverCommand::Read(read) => {
-                groups.push(Group::Read { read, reply });
-                continue;
-            }
-            DriverCommand::History(write) => {
-                groups.push(Group::History { write, reply });
-                continue;
-            }
-            DriverCommand::Batch(command) => command,
-        };
-        let settings = command.is_settings();
-        let envelope = Envelope {
-            resources,
-            command,
-            reply,
-        };
-        match groups.last_mut() {
-            Some(Group::Batch(batch))
-                if batch
-                    .first()
-                    .is_some_and(|first| first.command.is_settings() == settings) =>
-            {
-                batch.push(envelope);
-            }
-            _ => groups.push(Group::Batch(vec![envelope])),
+    for command in pending {
+        match command {
+            DriverCommand::Read(read) => groups.push(Group::Read(read)),
+            DriverCommand::History(write) => groups.push(Group::History(write)),
+            DriverCommand::Batch(command) => match groups.last_mut() {
+                Some(Group::Batch(batch))
+                    if batch
+                        .first()
+                        .is_some_and(|first| first.is_settings() == command.is_settings()) =>
+                {
+                    batch.push(command);
+                }
+                _ => groups.push(Group::Batch(vec![command])),
+            },
         }
     }
     groups
@@ -1204,39 +1105,41 @@ fn process_batch(
     writer: &mut impl BatchStore,
     config: &mut impl ConfigSink,
     degraded: Option<&str>,
-    batch: Vec<Envelope<BatchCommand>>,
+    batch: Vec<BatchCommand>,
     events: &mpsc::Sender<DriverEvent>,
     effect_sink: &mpsc::Sender<SupervisorEffect>,
 ) -> BatchOutcome {
     let settings_before = state.settings.clone();
     let analysis_before = batch
         .iter()
-        .any(|envelope| envelope.command.is_settings())
+        .any(BatchCommand::is_settings)
         .then(|| state.analysis.clone());
     let mut applied_batch: Vec<Decided> = Vec::with_capacity(batch.len());
     let mut publish_view_snapshot = false;
     let mut explicit_shutdown = false;
-    for envelope in batch {
-        let request = match envelope.command {
-            BatchCommand::PublishViewSnapshot => {
-                publish_view_snapshot = true;
-                continue;
-            }
-            BatchCommand::Write(request) => request,
+    for entry in batch {
+        let BatchCommand::Write {
+            resources,
+            command,
+            reply,
+        } = entry
+        else {
+            publish_view_snapshot = true;
+            continue;
         };
-        let command = match request.into_core(state) {
+        let command = match command.into_core(state) {
             Ok(command) => command,
             Err(reason) => {
-                applied_batch.push((envelope.reply, Err(Rejection::new(reason))));
+                applied_batch.push((reply, Err(Rejection::new(reason))));
                 continue;
             }
         };
         explicit_shutdown |= matches!(command, Command::System(SystemCommand::Shutdown));
         let applied = match degraded {
             Some(reason) if !matches!(command, Command::System(_)) => Err(Rejection::new(reason)),
-            _ => apply_with_resources(state, command, &envelope.resources).map(Routed::from),
+            _ => apply_with_resources(state, command, &resources).map(Routed::from),
         };
-        applied_batch.push((envelope.reply, applied));
+        applied_batch.push((reply, applied));
     }
 
     let transitions = applied_batch
@@ -1544,26 +1447,61 @@ mod tests {
     use crfty_core::{
         AnalysisDelta, AnalysisIntent, AnalysisSnapshot, ClaimId, Command, ConfigDelta,
         DurableDelta, Effect, EphemeralDelta, ItemOutcome, JobPhase, JobProgress, Operation,
-        OutputTarget, OverwriteDecision, QueueAddRequest, QueueCommand, QueueItemId, ResourceFacts,
-        RunId, SessionCommand, SessionFinish, SessionState, Settings, SettingsCommand,
-        SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolRevisions, UnixMillis,
-        WorkerCommand, apply_with_resources,
+        OutputTarget, OverwriteDecision, PrepareCommand, QueueAddRequest, QueueCommand,
+        QueueItemId, ResourceFacts, RunId, SessionCommand, SessionFinish, SessionState, Settings,
+        SettingsCommand, SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolRevisions,
+        UnixMillis, WorkerCommand, apply_with_resources,
     };
 
     #[test]
-    fn a_reply_yields_only_its_own_command_payload() {
-        use super::Success;
+    fn a_wrong_success_from_the_reducer_leaves_commit_uncertain() {
+        assert_eq!(super::accepted(SuccessReply::Accepted), Ok(()));
+        assert!(matches!(
+            super::accepted(SuccessReply::Finished(SessionFinish::Continue)),
+            Err(CommandError::DurabilityUnknown { .. })
+        ));
+    }
 
-        assert_eq!(<()>::from_reply(SuccessReply::Accepted), Ok(()));
-        let continued = SuccessReply::Finished(SessionFinish::Continue);
-        assert_eq!(<()>::from_reply(continued.clone()), Err(continued.clone()));
+    #[test]
+    fn lost_history_replies_are_uncertain_only_after_delivery() {
+        use super::{CommandSender, ImportFailure, ScrubFailure, SubmitError};
+
+        let (sender, receiver) = mpsc::sync_channel(0);
+        let commands = CommandSender {
+            libraries: Default::default(),
+            workers: Default::default(),
+            sender,
+            admission: Default::default(),
+            telemetry: Default::default(),
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                for _ in 0..3 {
+                    assert!(
+                        receiver
+                            .recv_timeout(std::time::Duration::from_secs(5))
+                            .is_ok()
+                    );
+                }
+            });
+            assert!(matches!(
+                commands.import(vec![]),
+                Err(ImportFailure::Uncertain)
+            ));
+            assert_eq!(commands.scrub_history(), Err(ScrubFailure::Uncertain));
+            assert_eq!(
+                commands.committed_settings(),
+                Err(SubmitError::ReplyDisconnected)
+            );
+        });
+        assert!(matches!(
+            commands.import(vec![]),
+            Err(ImportFailure::Unavailable)
+        ));
+        assert_eq!(commands.scrub_history(), Err(ScrubFailure::Unavailable));
         assert_eq!(
-            SessionFinish::from_reply(continued),
-            Ok(SessionFinish::Continue)
-        );
-        assert_eq!(
-            SessionFinish::from_reply(SuccessReply::Accepted),
-            Err(SuccessReply::Accepted)
+            commands.committed_settings(),
+            Err(SubmitError::Disconnected)
         );
     }
 
@@ -1585,7 +1523,7 @@ mod tests {
     }
 
     fn add_command(input: &str) -> Command {
-        Command::Queue(QueueCommand::AddMany {
+        Command::AddToQueue {
             requests: vec![QueueAddRequest {
                 input: PathBuf::from(input),
                 path_hash: None,
@@ -1598,33 +1536,30 @@ mod tests {
                     overwrite: OverwriteDecision::FollowSettings,
                 },
             }],
-        })
+        }
     }
 
     use super::{
         AppState, BatchCommand, BatchStore, CommandError, CompactionOutcome, ConfigSink,
-        CoreRequest, DriverCommand, DriverEvent, DriverPersistence, Envelope, Group,
-        SupervisorEffect, compaction_wanted, emit_batch, maybe_compact, process_batch,
-        reconcile_effects, split_batches,
+        CoreRequest, DriverCommand, DriverEvent, DriverPersistence, Group, SupervisorEffect,
+        compaction_wanted, emit_batch, maybe_compact, process_batch, reconcile_effects,
+        split_batches,
     };
 
-    impl From<Command> for BatchCommand {
-        fn from(command: Command) -> Self {
-            Self::Write(command.into())
-        }
-    }
-
-    impl From<Command> for DriverCommand {
-        fn from(command: Command) -> Self {
-            Self::Batch(command.into())
-        }
+    fn pending_write(command: Command) -> DriverCommand {
+        let (reply, _receiver) = mpsc::sync_channel(1);
+        DriverCommand::Batch(BatchCommand::Write {
+            resources: Default::default(),
+            command: command.into(),
+            reply,
+        })
     }
 
     fn group_sizes(groups: &[Group]) -> Vec<usize> {
         groups
             .iter()
             .map(|group| match group {
-                Group::Read { .. } | Group::History { .. } => 1,
+                Group::Read(_) | Group::History(_) => 1,
                 Group::Batch(batch) => batch.len(),
             })
             .collect()
@@ -1718,8 +1653,8 @@ mod tests {
                 availability: fixture_tools(),
             }),
             Command::Session(SessionCommand::Start),
-            Command::Worker(WorkerCommand::ReserveNext),
-            Command::Worker(WorkerCommand::PrepareReserved {
+            Command::ReserveNext,
+            Command::Prepare(PrepareCommand::Local {
                 slot: crfty_core::ExecutionSlotId::LOCAL,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(1),
@@ -1756,7 +1691,7 @@ mod tests {
             .chain([Command::Queue(QueueCommand::RemoveMany {
                 item_ids: vec![QueueItemId(1)],
             })])
-            .map(|command| Envelope {
+            .map(|command| BatchCommand::Write {
                 resources: Default::default(),
                 command: command.into(),
                 reply: reply.clone(),
@@ -1991,7 +1926,7 @@ mod tests {
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn commit_failure_emits_no_durable_delta_and_stops_driver() {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let envelope = Envelope {
+        let envelope = BatchCommand::Write {
             resources: Default::default(),
             command: add_command("video.mkv").into(),
             reply: reply_tx,
@@ -2106,8 +2041,8 @@ mod tests {
                 },
             }),
             Command::Session(SessionCommand::Start),
-            Command::Worker(WorkerCommand::ReserveNext),
-            Command::Worker(WorkerCommand::PrepareReserved {
+            Command::ReserveNext,
+            Command::Prepare(PrepareCommand::Local {
                 slot: crfty_core::ExecutionSlotId::LOCAL,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(1),
@@ -2119,7 +2054,7 @@ mod tests {
         }
 
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let envelope = Envelope {
+        let envelope = BatchCommand::Write {
             resources: Default::default(),
             command: (Command::Worker(WorkerCommand::Terminal {
                 item_id: QueueItemId(1),
@@ -2192,10 +2127,8 @@ mod tests {
             changed.scan_extensions = [VideoExtension::Mkv].into_iter().collect();
             changed.output.default_mode = DefaultOutputMode::Suffix;
             changed.output.suffix = "_committed".to_owned();
-            let (capture_tx, capture_rx) = mpsc::sync_channel(1);
             let (captured_tx, captured_rx) = mpsc::sync_channel(1);
             let (settings_tx, settings_rx) = mpsc::sync_channel(1);
-            let (read_tx, read_rx) = mpsc::sync_channel(1);
             let (snapshot_tx, snapshot_rx) = mpsc::sync_channel(1);
             let (add_tx, add_rx) = mpsc::sync_channel(1);
             let (events, _) = mpsc::channel();
@@ -2205,27 +2138,19 @@ mod tests {
                 failure: persistence_fails.then(|| "settings sync failed".to_owned()),
             };
             let batch = vec![
-                Envelope {
-                    resources: Default::default(),
-                    command: DriverCommand::Read(DriverRead::Settings { reply: captured_tx }),
-                    reply: capture_tx,
-                },
-                Envelope {
+                DriverCommand::Read(DriverRead::Settings { reply: captured_tx }),
+                DriverCommand::Batch(BatchCommand::Write {
                     resources: Default::default(),
                     command: Command::Settings(SettingsCommand::Set {
                         settings: changed.clone(),
                     })
                     .into(),
                     reply: settings_tx,
-                },
-                Envelope {
+                }),
+                DriverCommand::Read(DriverRead::Settings { reply: snapshot_tx }),
+                DriverCommand::Batch(BatchCommand::Write {
                     resources: Default::default(),
-                    command: DriverCommand::Read(DriverRead::Settings { reply: snapshot_tx }),
-                    reply: read_tx,
-                },
-                Envelope {
-                    resources: Default::default(),
-                    command: DriverCommand::Batch(BatchCommand::Write(CoreRequest::QueuePaths {
+                    command: CoreRequest::QueuePaths {
                         destination: None,
                         files: vec![crate::scan::ScannedFile {
                             path: "source/movie.mkv".into(),
@@ -2236,14 +2161,14 @@ mod tests {
                         }],
                         operation: Operation::Convert,
                         intent: AnalysisIntent::ReuseIfFresh,
-                    })),
+                    },
                     reply: add_tx,
-                },
+                }),
             ];
             for group in split_batches(batch) {
                 match group {
-                    Group::Read { read, reply } => read.answer(&state, false, reply),
-                    Group::History { .. } => panic!("no History write was submitted"),
+                    Group::Read(read) => read.answer(&state, false),
+                    Group::History(_) => panic!("no History write was submitted"),
                     Group::Batch(batch) => assert!(
                         !process_batch(
                             &mut state,
@@ -2258,11 +2183,9 @@ mod tests {
                     ),
                 }
             }
-            assert_eq!(capture_rx.recv()?, Ok(SuccessReply::Accepted));
             assert_eq!(captured_rx.recv()?, before);
             let expected = if persistence_fails { before } else { changed };
             assert_eq!(snapshot_rx.recv()?, expected);
-            assert_eq!(read_rx.recv()?, Ok(SuccessReply::Accepted));
             assert_eq!(
                 add_rx.recv()?,
                 Ok(SuccessReply::QueueAdded(crfty_core::QueueAddSummary {
@@ -2376,10 +2299,15 @@ mod tests {
         let generation = AnalysisGenerationId(1);
         let root_id = AnalysisRowId(1);
         let file_id = AnalysisRowId(2);
-        for command in [
-            AnalysisCommand::Begin {
+        apply_with_resources(
+            &mut state,
+            Command::BeginAnalysis {
                 roots: vec![display("fixture")],
             },
+            &ResourceFacts::new(),
+        )
+        .map_err(|rejection| rejection.reason)?;
+        for command in [
             AnalysisCommand::DiscoverEntries {
                 generation,
                 entries: vec![DiscoveredEntry {
@@ -2483,12 +2411,12 @@ mod tests {
             &mut config,
             None,
             vec![
-                Envelope {
+                BatchCommand::Write {
                     resources: Default::default(),
                     command: Command::Settings(SettingsCommand::Set { settings: changed }).into(),
                     reply: first_tx,
                 },
-                Envelope {
+                BatchCommand::Write {
                     resources: Default::default(),
                     command: Command::Settings(SettingsCommand::Set {
                         settings: final_settings.clone(),
@@ -2546,12 +2474,12 @@ mod tests {
             &mut AcceptingConfig,
             None,
             vec![
-                Envelope {
+                BatchCommand::Write {
                     resources: Default::default(),
                     command: add_command("first.mkv").into(),
                     reply: first_tx,
                 },
-                Envelope {
+                BatchCommand::Write {
                     resources: Default::default(),
                     command: Command::Queue(QueueCommand::RemoveMany {
                         item_ids: vec![QueueItemId(9)],
@@ -2559,14 +2487,14 @@ mod tests {
                     .into(),
                     reply: rejected_tx,
                 },
-                Envelope {
+                BatchCommand::Write {
                     resources: Default::default(),
                     command: add_command("second.mkv").into(),
                     reply: last_tx,
                 },
-                Envelope {
+                BatchCommand::Write {
                     resources: Default::default(),
-                    command: Command::Worker(WorkerCommand::Finished).into(),
+                    command: Command::FinishSession.into(),
                     reply: finish_tx,
                 },
             ],
@@ -2650,12 +2578,12 @@ mod tests {
         let (first_reply_tx, first_reply_rx) = mpsc::sync_channel(1);
         let (second_reply_tx, second_reply_rx) = mpsc::sync_channel(1);
         let batch = vec![
-            Envelope {
+            BatchCommand::Write {
                 resources: Default::default(),
                 command: (Command::Settings(SettingsCommand::Set { settings: first })).into(),
                 reply: first_reply_tx,
             },
-            Envelope {
+            BatchCommand::Write {
                 resources: Default::default(),
                 command: (Command::Settings(SettingsCommand::Set {
                     settings: second.clone(),
@@ -2708,7 +2636,7 @@ mod tests {
             ..Settings::default()
         };
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let envelope = Envelope {
+        let envelope = BatchCommand::Write {
             resources: Default::default(),
             command: (Command::Settings(SettingsCommand::Set { settings: changed })).into(),
             reply: reply_tx,
@@ -2929,52 +2857,37 @@ mod tests {
 
     #[test]
     fn settings_form_ordered_batch_barriers_but_consecutive_writes_coalesce() {
-        let envelope = |command: Command| {
-            let (reply, _receiver) = mpsc::sync_channel(1);
-            Envelope {
-                resources: Default::default(),
-                command: command.into(),
-                reply,
-            }
-        };
         let settings = Settings::default();
         let groups = split_batches(vec![
-            envelope(add_command("one.mkv")),
-            envelope(Command::Settings(SettingsCommand::Set {
+            pending_write(add_command("one.mkv")),
+            pending_write(Command::Settings(SettingsCommand::Set {
                 settings: settings.clone(),
             })),
-            envelope(Command::Settings(SettingsCommand::Set { settings })),
-            envelope(Command::Session(crfty_core::SessionCommand::Start)),
+            pending_write(Command::Settings(SettingsCommand::Set { settings })),
+            pending_write(Command::Session(crfty_core::SessionCommand::Start)),
         ]);
         assert_eq!(group_sizes(&groups), [1, 2, 1]);
     }
 
     #[test]
-    fn reads_are_separated_from_provisional_operational_batches() {
+    fn reads_and_history_writes_separate_operational_batches() {
         use super::{DriverRead, resources::Inspection};
 
-        let envelope = |command| {
-            let (reply, _receiver) = mpsc::sync_channel(1);
-            Envelope {
-                resources: Default::default(),
-                command,
-                reply,
-            }
-        };
         let (resources, _paths) = mpsc::sync_channel(1);
         let (recovery, _state) = mpsc::sync_channel(1);
+        let (result, _report) = mpsc::sync_channel(1);
         let groups = split_batches(vec![
-            envelope(add_command("first.mkv").into()),
-            envelope(DriverCommand::Read(DriverRead::Resources {
+            pending_write(add_command("first.mkv")),
+            DriverCommand::Read(DriverRead::Resources {
                 inspection: Inspection::Add,
                 reply: resources,
-            })),
-            envelope(add_command("second.mkv").into()),
-            envelope(DriverCommand::Read(DriverRead::Recovery {
-                reply: recovery,
-            })),
+            }),
+            pending_write(add_command("second.mkv")),
+            DriverCommand::History(super::HistoryWrite::Scrub { result }),
+            pending_write(add_command("third.mkv")),
+            DriverCommand::Read(DriverRead::Recovery { reply: recovery }),
         ]);
-        assert_eq!(group_sizes(&groups), [1, 1, 1, 1]);
+        assert_eq!(group_sizes(&groups), [1, 1, 1, 1, 1, 1]);
     }
 
     #[test]
@@ -3005,9 +2918,9 @@ mod tests {
         };
         apply_with_resources(
             &mut state,
-            Command::Analysis(AnalysisCommand::Begin {
+            Command::BeginAnalysis {
                 roots: vec![root_display.clone()],
-            }),
+            },
             &ResourceFacts::new(),
         )
         .map_err(|rejection| rejection.reason)?;

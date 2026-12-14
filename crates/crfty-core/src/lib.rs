@@ -109,7 +109,7 @@ pub(crate) use queue_actions::{
 #[cfg(test)]
 pub(crate) use reducer::apply;
 pub use reducer::{
-    Applied, Command, Effect, EphemeralDelta, Preparation, ProjectionCommand, QueueAddRequest,
+    Applied, Command, Effect, EphemeralDelta, Preparation, PrepareCommand, QueueAddRequest,
     QueueAddSummary, QueueCommand, QueueItemEdit, Rejection, ReservationDisposition,
     SessionCommand, SessionFinish, SettingsCommand, SuccessReply, SystemCommand, ToolsCommand,
     WorkerCommand, apply_with_resources,

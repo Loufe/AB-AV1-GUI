@@ -11,8 +11,8 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisCommand, AnalysisGenerationId, AnalysisRowId, AnalysisSelection, Command,
-    DiscoveredKind, LocatedTools,
+    AnalysisCommand, AnalysisGenerationId, AnalysisRowId, AnalysisSelection, DiscoveredKind,
+    LocatedTools,
 };
 
 use crate::{
@@ -284,9 +284,7 @@ impl AnalysisRuntime {
             }
         };
         self.commands
-            .accept(Command::Analysis(AnalysisCommand::BeginBasicScan {
-                generation,
-            }))
+            .submit_analysis(AnalysisCommand::BeginBasicScan { generation })
             .map_err(refused)?;
         let request = BasicScanRequest {
             selected,
@@ -337,7 +335,7 @@ impl AnalysisRuntime {
             }
         }
         self.commands
-            .accept(Command::Analysis(AnalysisCommand::Cancel { generation }))
+            .submit_analysis(AnalysisCommand::Cancel { generation })
             .map_err(refused)?;
         lock(&self.control.state).cancelled_generation = Some(generation);
         Ok(())

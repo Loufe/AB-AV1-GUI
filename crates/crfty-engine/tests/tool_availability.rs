@@ -18,10 +18,9 @@ use std::{
 
 use crfty_core::{
     Command, DurableDelta, EphemeralDelta, ExecutionSettings, MediaTool, OutputDelta, OutputTarget,
-    ProbeFailure, QueueCommand, QueueItemId, QueueItemState, Replacement, RunId, SessionCommand,
-    SessionState, Settings, SettingsCommand, SuccessReply, ToolAvailability, ToolCapability,
-    ToolLocationFailure, ToolPathSettings, ToolSource, ToolVerification, ToolsCommand,
-    WorkerCommand,
+    ProbeFailure, QueueItemId, QueueItemState, Replacement, RunId, SessionCommand, SessionState,
+    Settings, SettingsCommand, SuccessReply, ToolAvailability, ToolCapability, ToolLocationFailure,
+    ToolPathSettings, ToolSource, ToolVerification, ToolsCommand, WorkerCommand,
 };
 
 use support::journal::{self, Placement, RunJournal};
@@ -69,17 +68,15 @@ fn startup_without_tools_replays_and_serves_non_media_commands() {
     assert_eq!(
         seeder
             .commands
-            .submit(Command::Queue(QueueCommand::AddMany {
-                requests: vec![support::fixtures::conversion(
-                    PathBuf::from("video.mkv"),
-                    OutputTarget::Replace
-                )],
-            }))
+            .add_to_queue(vec![support::fixtures::conversion(
+                PathBuf::from("video.mkv"),
+                OutputTarget::Replace
+            )])
             .expect("seed add reply"),
-        SuccessReply::QueueAdded(crfty_core::QueueAddSummary {
+        crfty_core::QueueAddSummary {
             added: 1,
             skipped: Vec::new()
-        })
+        }
     );
     assert_eq!(
         seeder

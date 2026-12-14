@@ -149,7 +149,7 @@ fn terminal_and_abandonment_emit_the_updated_aggregates() {
     let mut state = AppState::default();
     let _added = apply_ok(&mut state, add_command("video.mkv"));
     let _started = start_session(&mut state);
-    let _reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let _reserved = apply_ok(&mut state, Command::ReserveNext);
     let _stopping = apply_ok(&mut state, Command::Session(SessionCommand::ForceStop));
     let stopped = apply_ok(
         &mut state,
@@ -190,7 +190,7 @@ fn force_stop_without_a_reserved_run_still_cancels_session_work() {
     assert_eq!(state.session, SessionState::ForceStopping);
     let _restart = apply_rejected(&mut state, Command::Session(SessionCommand::Start));
 
-    let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
+    let finished = apply_ok(&mut state, Command::FinishSession);
     assert_eq!(finished.reply, SuccessReply::Finished(SessionFinish::Ended));
     assert_eq!(state.session, SessionState::Idle);
 }
@@ -210,7 +210,7 @@ fn graceful_stop_before_a_run_waits_for_worker_completion() {
     assert_eq!(state.session, SessionState::StopAfterCurrent);
     let _restart = apply_rejected(&mut state, Command::Session(SessionCommand::Start));
 
-    let finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
+    let finished = apply_ok(&mut state, Command::FinishSession);
     assert_eq!(finished.reply, SuccessReply::Finished(SessionFinish::Ended));
     assert_eq!(state.session, SessionState::Idle);
 }

@@ -9,7 +9,7 @@ use crate::{
     AppState, ClaimId, Command, ConflictKind, DecodeMode, DurableDelta, DurationMs,
     EncodeCompletion, FailureFacts, FailureKind, ItemOutcome, JobAction, JobPhase, JournalEnvelope,
     JournalSequence, MediaContainer, OutputDelta, OutputState, PhaseSpan, Preparation,
-    QualityTarget, QueueItemId, RemuxCompletion, Replacement, RunId, SuccessReply,
+    PrepareCommand, QualityTarget, QueueItemId, RemuxCompletion, Replacement, RunId, SuccessReply,
     TerminalSkipReason, UnixMillis, VideoCodec, WorkerCommand, encode_record, encode_snapshot,
     replay,
 };
@@ -168,13 +168,13 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
     let mut state = AppState::default();
     let _added = apply_ok(&mut state, add_command("video.mp4"));
     let _started = start_session(&mut state);
-    let _reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let _reserved = apply_ok(&mut state, Command::ReserveNext);
     let mut observation = media_observation("remux-content");
     observation.metadata.codec = VideoCodec::Av1;
     observation.metadata.container = MediaContainer::Other("mov,mp4".to_owned());
     let prepared = apply_ok(
         &mut state,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -343,10 +343,10 @@ fn failed_terminal_invariants_check_conflict_state_and_diagnostic_bound() {
     let mut state = AppState::default();
     let _added = apply_ok(&mut state, add_command("video.mkv"));
     let _started = start_session(&mut state);
-    let _reserved = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
+    let _reserved = apply_ok(&mut state, Command::ReserveNext);
     let prepared = apply_ok(
         &mut state,
-        Command::Worker(WorkerCommand::PrepareReserved {
+        Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),

@@ -24,6 +24,9 @@ use crate::{
 /// Real offsets stay within ±14 hours; anything past a day is a caller bug.
 const MAX_UTC_OFFSET_MINUTES: i32 = 1_440;
 
+/// Domain command groups return [`SuccessReply::Accepted`]. Payload-bearing
+/// operations have their own variants so callers cannot submit them through
+/// a method that promises only an acknowledgement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Analysis(AnalysisCommand),
@@ -32,8 +35,35 @@ pub enum Command {
     Settings(SettingsCommand),
     Worker(WorkerCommand),
     Tools(ToolsCommand),
-    Projection(ProjectionCommand),
     System(SystemCommand),
+    /// A batch of add requests judged individually: ineligible files never
+    /// become queue items (ADR-013 filter-at-add), and every disposition is
+    /// counted into one [`QueueAddSummary`]. A single add is
+    /// a one-element batch. Adds are append-only and allowed in every
+    /// session state.
+    AddToQueue {
+        requests: Vec<QueueAddRequest>,
+    },
+    EnqueueAnalysis {
+        request: crate::AnalysisQueueRequest,
+        files: Vec<crate::AnalysisQueueFile>,
+    },
+    BeginAnalysis {
+        roots: Vec<crate::AnalysisDisplayText>,
+    },
+    InspectAnalysisFile {
+        generation: AnalysisGenerationId,
+        row_id: crate::AnalysisRowId,
+        path_hash: PathHash,
+        current: CurrentFileIdentity,
+        timestamp_reliability: crate::TimestampReliability,
+    },
+    ReserveNext,
+    Prepare(PrepareCommand),
+    FinishSession,
+    RequestStatistics {
+        utc_offset_minutes: i32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,12 +82,6 @@ pub enum SettingsCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueCommand {
-    /// A batch of add requests judged individually: ineligible files never
-    /// become queue items (ADR-013 filter-at-add), and every disposition is
-    /// counted into one [`QueueAddSummary`]. A single add is
-    /// a one-element batch. Adds are append-only and allowed in every
-    /// session state.
-    AddMany { requests: Vec<QueueAddRequest> },
     /// Atomically removes a non-empty, distinct set of pending or finished
     /// items. The whole request rejects if any id is duplicate, unknown, or
     /// active; a one-item removal uses this same surface.
@@ -129,7 +153,7 @@ impl From<JobParameters> for QueueItemEdit {
     }
 }
 
-/// One add request inside [`QueueCommand::AddMany`]. The enqueue facts
+/// One add request inside [`Command::AddToQueue`]. The enqueue facts
 /// (`path_hash`, `identity`, and timestamp reliability) are I/O results
 /// gathered by the caller — core cannot stat, hash paths, or consult a clock.
 /// Either identity fact may be absent (unreadable or vanished path), in which
@@ -169,15 +193,6 @@ pub enum ToolsCommand {
     Rediscover,
 }
 
-/// Read-model requests answered synchronously from durable state. The reply
-/// is a plain `Accepted`; the computed payload travels as a sequenced
-/// ephemeral delta on the one stream (ADR-006), never journaled and never
-/// replayed to late subscribers — a stale-aware UI simply re-requests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProjectionCommand {
-    RequestStatistics { utc_offset_minutes: i32 },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReservationDisposition {
     Stopped,
@@ -194,16 +209,15 @@ impl ReservationDisposition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkerCommand {
-    ReserveNext,
-    PrepareReserved {
+pub enum PrepareCommand {
+    Local {
         slot: crate::ExecutionSlotId,
         item_id: QueueItemId,
         claim_id: ClaimId,
         run_id: RunId,
         observation: Option<Box<MediaObservation>>,
     },
-    PrepareRemote {
+    Remote {
         slot: crate::ExecutionSlotId,
         platform: crate::WorkerPlatform,
         item_id: QueueItemId,
@@ -213,6 +227,10 @@ pub enum WorkerCommand {
         revisions: crate::ToolRevisions,
         hardware_decoders: BTreeSet<crate::HardwareDecoder>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerCommand {
     RemoteSettled {
         run_id: RunId,
     },
@@ -254,7 +272,6 @@ pub enum WorkerCommand {
     Crashed {
         message: String,
     },
-    Finished,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,23 +354,21 @@ pub enum Effect {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SuccessReply {
     Accepted,
-    /// [`ProjectionCommand::RequestStatistics`].
+    /// [`Command::RequestStatistics`].
     Statistics(Box<StatisticsPayload>),
-    /// [`QueueCommand::AddMany`].
+    /// [`Command::AddToQueue`].
     QueueAdded(QueueAddSummary),
-    /// [`AnalysisCommand::Enqueue`].
+    /// [`Command::EnqueueAnalysis`].
     AnalysisQueued(crate::AnalysisQueueSummary),
-    /// [`AnalysisCommand::Begin`].
-    AnalysisStarted {
-        generation: crate::AnalysisGenerationId,
-    },
-    /// [`AnalysisCommand::InspectFile`].
+    /// [`Command::BeginAnalysis`].
+    AnalysisStarted(AnalysisGenerationId),
+    /// [`Command::InspectAnalysisFile`].
     BasicScan(BasicScanDisposition),
-    /// [`WorkerCommand::ReserveNext`].
+    /// [`Command::ReserveNext`].
     Reserved(Option<Box<ReservedJob>>),
-    /// [`WorkerCommand::PrepareReserved`] and [`WorkerCommand::PrepareRemote`].
+    /// [`Command::Prepare`].
     Prepared(Preparation),
-    /// [`WorkerCommand::Finished`].
+    /// [`Command::FinishSession`].
     Finished(SessionFinish),
 }
 
@@ -474,7 +489,12 @@ pub fn apply_with_resources(
     if state.closing
         && !matches!(
             command,
-            Command::System(_) | Command::Worker(_) | Command::Projection(_)
+            Command::System(_)
+                | Command::Worker(_)
+                | Command::ReserveNext
+                | Command::Prepare(_)
+                | Command::FinishSession
+                | Command::RequestStatistics { .. }
         )
     {
         return rejected("the engine is shutting down");
@@ -488,6 +508,44 @@ pub fn apply_with_resources(
     );
     let hardware_decode_before = state.settings.hardware_decode;
     let mut applied = match command {
+        Command::AddToQueue { requests } => add_to_queue(state, requests),
+        Command::EnqueueAnalysis { request, files } => {
+            let mut plan = crate::plan_analysis_enqueue(state, request, files)?;
+            // The standing Analysis rows have already supplied their policy decisions.
+            let adds = plan_queue_adds(state, plan.requests, |_| None)?;
+            plan.summary.added = adds.added();
+            for (reason, count) in adds.skipped {
+                plan.summary.exclude_many(reason, count);
+            }
+            Ok(Applied {
+                durable: queue_added(adds.accepted),
+                ..Applied::replying(SuccessReply::AnalysisQueued(plan.summary))
+            })
+        }
+        Command::BeginAnalysis { roots } => {
+            let (generation, delta) = begin_analysis_generation(&state.analysis, roots)?;
+            Ok(Applied {
+                ephemeral: vec![EphemeralDelta::Analysis(delta)],
+                ..Applied::replying(SuccessReply::AnalysisStarted(generation))
+            })
+        }
+        Command::InspectAnalysisFile {
+            generation,
+            row_id,
+            path_hash,
+            current,
+            timestamp_reliability,
+        } => inspect_analysis_file(
+            state,
+            generation,
+            row_id,
+            path_hash,
+            current,
+            timestamp_reliability,
+        ),
+        Command::ReserveNext => reserve_next(state),
+        Command::Prepare(preparation) => prepare(state, preparation),
+        Command::FinishSession => finish_session(state),
         Command::Analysis(command) => apply_analysis_command(state, command),
         Command::Queue(command) => apply_queue(state, command),
         Command::Session(command) => apply_session(state, command),
@@ -500,7 +558,7 @@ pub fn apply_with_resources(
             });
             Ok(applied)
         }
-        Command::Projection(ProjectionCommand::RequestStatistics { utc_offset_minutes }) => {
+        Command::RequestStatistics { utc_offset_minutes } => {
             if !(-MAX_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(&utc_offset_minutes) {
                 return rejected("UTC offset is outside a plausible range");
             }
@@ -608,44 +666,11 @@ fn apply_analysis_command(
 ) -> Result<Applied, Rejection> {
     let mut applied = Applied::accepted();
     let delta = match command {
-        AnalysisCommand::Enqueue { request, files } => {
-            let mut plan = crate::plan_analysis_enqueue(state, request, files)?;
-            // The standing Analysis rows have already supplied their policy decisions.
-            let adds = plan_queue_adds(state, plan.requests, |_| None)?;
-            plan.summary.added = adds.added();
-            for (reason, count) in adds.skipped {
-                plan.summary.exclude_many(reason, count);
-            }
-            applied.durable = queue_added(adds.accepted);
-            applied.reply = SuccessReply::AnalysisQueued(plan.summary);
-            return Ok(applied);
-        }
-        AnalysisCommand::InspectFile {
-            generation,
-            row_id,
-            path_hash,
-            current,
-            timestamp_reliability,
-        } => {
-            return inspect_analysis_file(
-                state,
-                generation,
-                row_id,
-                path_hash,
-                current,
-                timestamp_reliability,
-            );
-        }
         AnalysisCommand::ObserveFile {
             generation,
             row_id,
             observation,
         } => return observe_analysis_file(state, generation, row_id, observation),
-        AnalysisCommand::Begin { roots } => {
-            let (generation, delta) = begin_analysis_generation(&state.analysis, roots)?;
-            applied.reply = SuccessReply::AnalysisStarted { generation };
-            delta
-        }
         AnalysisCommand::DiscoverEntries {
             generation,
             entries,
@@ -1014,26 +1039,27 @@ fn apply_settings(state: &AppState, command: SettingsCommand) -> Result<Applied,
     Ok(applied)
 }
 
+fn add_to_queue(state: &AppState, requests: Vec<QueueAddRequest>) -> Result<Applied, Rejection> {
+    let adds = plan_queue_adds(state, requests, |request| {
+        evaluate_enqueue(
+            &state.durable,
+            request.path_hash.as_ref()?,
+            request.identity.as_ref(),
+            request.timestamp_reliability,
+            request.parameters.operation,
+            request.parameters.intent,
+        )
+    })?;
+    let mut applied = Applied::replying(SuccessReply::QueueAdded(QueueAddSummary {
+        added: adds.added(),
+        skipped: adds.skipped,
+    }));
+    applied.durable = queue_added(adds.accepted);
+    Ok(applied)
+}
+
 fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejection> {
     match command {
-        QueueCommand::AddMany { requests } => {
-            let adds = plan_queue_adds(state, requests, |request| {
-                evaluate_enqueue(
-                    &state.durable,
-                    request.path_hash.as_ref()?,
-                    request.identity.as_ref(),
-                    request.timestamp_reliability,
-                    request.parameters.operation,
-                    request.parameters.intent,
-                )
-            })?;
-            let mut applied = Applied::replying(SuccessReply::QueueAdded(QueueAddSummary {
-                added: adds.added(),
-                skipped: adds.skipped,
-            }));
-            applied.durable = queue_added(adds.accepted);
-            Ok(applied)
-        }
         QueueCommand::RemoveMany { item_ids } => {
             if item_ids.is_empty() {
                 return rejected("at least one queue item must be removed");
@@ -1410,28 +1436,53 @@ fn prepare_reserved(
     })
 }
 
-fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rejection> {
+fn reserve_next(state: &AppState) -> Result<Applied, Rejection> {
+    if state.closing || state.session != SessionState::Running {
+        return rejected("session is not accepting another claim");
+    }
+    let Some(job) = state.durable.next_reservation()? else {
+        return Ok(Applied::replying(SuccessReply::Reserved(None)));
+    };
+    Ok(Applied {
+        reply: SuccessReply::Reserved(Some(Box::new(job.clone()))),
+        ..Applied::with_durable(DurableDelta::ItemReserved { job: Box::new(job) })
+    })
+}
+
+fn finish_session(state: &AppState) -> Result<Applied, Rejection> {
+    if state.durable.has_active_item() {
+        return rejected("worker cannot finish while an item is active");
+    }
+    if state.session == SessionState::Idle {
+        return Ok(Applied::replying(SuccessReply::Finished(
+            SessionFinish::Ended,
+        )));
+    }
+    if state.session == SessionState::Running
+        && state.tools.verified_facts().is_ok()
+        && matches!(state.durable.next_reservation(), Ok(Some(_)))
+    {
+        return Ok(Applied::replying(SuccessReply::Finished(
+            SessionFinish::Continue,
+        )));
+    }
+    let mut applied = Applied::replying(SuccessReply::Finished(SessionFinish::Ended));
+    applied
+        .ephemeral
+        .push(EphemeralDelta::SessionChanged(SessionState::Idle));
+    Ok(applied)
+}
+
+fn prepare(state: &AppState, command: PrepareCommand) -> Result<Applied, Rejection> {
     match command {
-        WorkerCommand::ReserveNext => {
-            if state.closing || state.session != SessionState::Running {
-                return rejected("session is not accepting another claim");
-            }
-            let Some(job) = state.durable.next_reservation()? else {
-                return Ok(Applied::replying(SuccessReply::Reserved(None)));
-            };
-            Ok(Applied {
-                reply: SuccessReply::Reserved(Some(Box::new(job.clone()))),
-                ..Applied::with_durable(DurableDelta::ItemReserved { job: Box::new(job) })
-            })
-        }
-        WorkerCommand::PrepareReserved {
+        PrepareCommand::Local {
             slot,
             item_id,
             claim_id,
             run_id,
             observation,
         } => prepare_reserved(state, slot, item_id, claim_id, run_id, observation, None),
-        WorkerCommand::PrepareRemote {
+        PrepareCommand::Remote {
             slot,
             platform,
             item_id,
@@ -1455,6 +1506,11 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 },
             )),
         ),
+    }
+}
+
+fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rejection> {
+    match command {
         WorkerCommand::RemoteSettled { run_id } => Ok(remote_settled(run_id)),
         WorkerCommand::ReleaseReservation {
             item_id,
@@ -1567,29 +1623,6 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 at,
                 phase_spans,
             });
-            Ok(applied)
-        }
-        WorkerCommand::Finished => {
-            if state.durable.has_active_item() {
-                return rejected("worker cannot finish while an item is active");
-            }
-            if state.session == SessionState::Idle {
-                return Ok(Applied::replying(SuccessReply::Finished(
-                    SessionFinish::Ended,
-                )));
-            }
-            if state.session == SessionState::Running
-                && state.tools.verified_facts().is_ok()
-                && matches!(state.durable.next_reservation(), Ok(Some(_)))
-            {
-                return Ok(Applied::replying(SuccessReply::Finished(
-                    SessionFinish::Continue,
-                )));
-            }
-            let mut applied = Applied::replying(SuccessReply::Finished(SessionFinish::Ended));
-            applied
-                .ephemeral
-                .push(EphemeralDelta::SessionChanged(SessionState::Idle));
             Ok(applied)
         }
         WorkerCommand::Crashed { message } => {
