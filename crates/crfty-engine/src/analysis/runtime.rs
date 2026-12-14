@@ -28,8 +28,8 @@ use super::{AnalysisError, AnalysisNativeRow};
 #[derive(Debug)]
 pub(crate) struct AnalysisGenerationRegistry {
     pub(crate) generation: AnalysisGenerationId,
-    pub(super) next_row_id: u64,
-    pub(crate) rows: BTreeMap<AnalysisRowId, AnalysisNativeRow>,
+    next_row_id: u64,
+    pub(super) rows: BTreeMap<AnalysisRowId, AnalysisNativeRow>,
 }
 
 impl AnalysisGenerationRegistry {
@@ -41,24 +41,30 @@ impl AnalysisGenerationRegistry {
         }
     }
 
-    pub(crate) fn queue_files(
+    pub(crate) fn files(
         &self,
         selection: &AnalysisSelection,
-    ) -> Vec<crfty_core::AnalysisQueueFile> {
+    ) -> impl Iterator<Item = (AnalysisRowId, &AnalysisNativeRow)> {
         let selected = match selection {
             AnalysisSelection::AllFiles => None,
             AnalysisSelection::Selected { row_ids } => {
                 Some(row_ids.iter().copied().collect::<BTreeSet<_>>())
             }
         };
-        self.rows
-            .iter()
-            .filter(|(id, row)| {
-                row.kind == DiscoveredKind::File
-                    && selected.as_ref().is_none_or(|ids| ids.contains(id))
-            })
-            .map(|(id, row)| crfty_core::AnalysisQueueFile {
-                row_id: *id,
+        self.rows.iter().filter_map(move |(&id, row)| {
+            (row.kind == DiscoveredKind::File
+                && selected.as_ref().is_none_or(|ids| ids.contains(&id)))
+            .then_some((id, row))
+        })
+    }
+
+    pub(crate) fn queue_files(
+        &self,
+        selection: &AnalysisSelection,
+    ) -> Vec<crfty_core::AnalysisQueueFile> {
+        self.files(selection)
+            .map(|(row_id, row)| crfty_core::AnalysisQueueFile {
+                row_id,
                 input: row.path.clone(),
                 source_root: row.source_root.clone(),
                 destination: None,
@@ -92,13 +98,6 @@ enum AnalysisRequest {
 }
 
 impl AnalysisRequest {
-    fn generation(&self) -> AnalysisGenerationId {
-        match self {
-            Self::Discovery(request) => request.generation,
-            Self::BasicScan(request) => request.generation,
-        }
-    }
-
     fn cancellation(&self) -> &CancellationSource {
         match self {
             Self::Discovery(request) => &request.cancellation,
@@ -110,22 +109,29 @@ impl AnalysisRequest {
 struct ControlState {
     shutting_down: bool,
     pending: Option<AnalysisRequest>,
-    active: Option<(AnalysisGenerationId, CancellationSource)>,
+    active: Option<CancellationSource>,
     current_registry: Option<Arc<Mutex<AnalysisGenerationRegistry>>>,
-    cancelled_generation: Option<AnalysisGenerationId>,
 }
 
-struct DiscoveryControl {
+impl ControlState {
+    fn replace_pending(&mut self, request: Option<AnalysisRequest>) {
+        self.pending = request;
+        if let Some(active) = &self.active {
+            active.cancel();
+        }
+    }
+}
+
+struct AnalysisControl {
     state: Mutex<ControlState>,
     wake: Condvar,
 }
 
-/// Owns the one discovery worker and current generation's native registry.
-/// The worker is intentionally serial: deterministic BFS row allocation is a
-/// user-visible contract, while Level 0 does no expensive media work.
+/// Owns the native registry and a serial worker that runs discovery and
+/// joins each Basic Scan pool before starting the next request.
 pub(crate) struct AnalysisRuntime {
     commands: CommandSender,
-    control: Arc<DiscoveryControl>,
+    control: Arc<AnalysisControl>,
     start_gate: Mutex<()>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
     tools: Arc<Mutex<Option<LocatedTools>>>,
@@ -173,21 +179,20 @@ impl AnalysisRuntime {
         commands: CommandSender,
         tools: Arc<Mutex<Option<LocatedTools>>>,
     ) -> io::Result<Arc<Self>> {
-        let control = Arc::new(DiscoveryControl {
+        let control = Arc::new(AnalysisControl {
             state: Mutex::new(ControlState {
                 shutting_down: false,
                 pending: None,
                 active: None,
                 current_registry: None,
-                cancelled_generation: None,
             }),
             wake: Condvar::new(),
         });
         let worker_control = Arc::clone(&control);
         let worker_commands = commands.clone();
         let worker = thread::Builder::new()
-            .name("crfty-analysis-discovery".to_owned())
-            .spawn(move || discovery_worker(worker_control, worker_commands))?;
+            .name("crfty-analysis".to_owned())
+            .spawn(move || analysis_worker(worker_control, worker_commands))?;
         Ok(Arc::new(Self {
             commands,
             control,
@@ -227,15 +232,8 @@ impl AnalysisRuntime {
             cancellation: CancellationSource::new(),
         };
         let mut state = lock(&self.control.state);
-        if let Some(pending) = state.pending.take() {
-            pending.cancellation().cancel();
-        }
-        if let Some((_, active)) = &state.active {
-            active.cancel();
-        }
         state.current_registry = Some(registry);
-        state.cancelled_generation = None;
-        state.pending = Some(AnalysisRequest::Discovery(request));
+        state.replace_pending(Some(AnalysisRequest::Discovery(request)));
         self.control.wake.notify_one();
         Ok(generation)
     }
@@ -265,81 +263,47 @@ impl AnalysisRuntime {
             }
             registry
         };
-        let selected = match selection {
-            AnalysisSelection::AllFiles => None,
-            AnalysisSelection::Selected { row_ids } => {
-                let rows = &lock(&registry).rows;
-                if row_ids.is_empty()
-                    || row_ids.iter().any(|id| {
-                        !rows
-                            .get(id)
-                            .is_some_and(|row| row.kind == DiscoveredKind::File)
-                    })
-                {
-                    return Err(AnalysisError::Rejected(
-                        "Select files from the current Analysis folder to scan".to_owned(),
-                    ));
-                }
-                Some(BTreeSet::from_iter(row_ids))
+        if let AnalysisSelection::Selected { row_ids } = &selection {
+            let registry = lock(&registry);
+            if row_ids.is_empty()
+                || row_ids.iter().any(|id| {
+                    !registry
+                        .rows
+                        .get(id)
+                        .is_some_and(|row| row.kind == DiscoveredKind::File)
+                })
+            {
+                return Err(AnalysisError::Rejected(
+                    "Select files from the current Analysis folder to scan".to_owned(),
+                ));
             }
-        };
+        }
         self.commands
             .accept(Command::Analysis(AnalysisCommand::BeginBasicScan {
                 generation,
             }))
             .map_err(refused)?;
         let request = BasicScanRequest {
-            selected,
+            selection,
             generation,
             registry,
             ffprobe,
             cancellation: CancellationSource::new(),
         };
-        let mut state = lock(&self.control.state);
-        if let Some(pending) = state.pending.take() {
-            pending.cancellation().cancel();
-        }
-        if let Some((_, active)) = &state.active {
-            active.cancel();
-        }
-        state.cancelled_generation = None;
-        state.pending = Some(AnalysisRequest::BasicScan(request));
+        lock(&self.control.state).replace_pending(Some(AnalysisRequest::BasicScan(request)));
         self.control.wake.notify_one();
         Ok(())
     }
 
     pub(crate) fn cancel(&self, generation: AnalysisGenerationId) -> Result<(), AnalysisError> {
         let _gate = lock(&self.start_gate);
-        {
-            let mut state = lock(&self.control.state);
-            if state.shutting_down {
-                return Err(AnalysisError::ShuttingDown);
-            }
-            if !state
-                .current_registry
-                .as_ref()
-                .is_some_and(|registry| lock(registry).generation == generation)
-            {
-                return Err(AnalysisError::Rejected(
-                    "Cancel scan names a stale Analysis generation".to_owned(),
-                ));
-            }
-            if state.cancelled_generation == Some(generation) {
-                return Ok(());
-            }
-            if let Some(pending) = state.pending.take() {
-                pending.cancellation().cancel();
-            }
-            if let Some((active_generation, active)) = &state.active
-                && *active_generation == generation
-            {
-                active.cancel();
-            }
+        if lock(&self.control.state).shutting_down {
+            return Err(AnalysisError::ShuttingDown);
         }
         self.commands
             .accept(Command::Analysis(AnalysisCommand::Cancel { generation }))
             .map_err(refused)?;
-        lock(&self.control.state).cancelled_generation = Some(generation);
+        lock(&self.control.state).replace_pending(None);
         Ok(())
     }
 
@@ -348,12 +312,7 @@ impl AnalysisRuntime {
         {
             let mut state = lock(&self.control.state);
             state.shutting_down = true;
-            if let Some(pending) = state.pending.take() {
-                pending.cancellation().cancel();
-            }
-            if let Some((_, active)) = &state.active {
-                active.cancel();
-            }
+            state.replace_pending(None);
             self.control.wake.notify_one();
         }
         let worker = lock(&self.worker).take();
@@ -372,7 +331,7 @@ fn refused(error: CommandError) -> AnalysisError {
     }
 }
 
-fn discovery_worker(control: Arc<DiscoveryControl>, commands: CommandSender) {
+fn analysis_worker(control: Arc<AnalysisControl>, commands: CommandSender) {
     loop {
         let request = {
             let mut state = lock(&control.state);
@@ -385,19 +344,16 @@ fn discovery_worker(control: Arc<DiscoveryControl>, commands: CommandSender) {
             let Some(request) = state.pending.take() else {
                 continue;
             };
-            state.active = Some((request.generation(), request.cancellation().clone()));
+            state.active = Some(request.cancellation().clone());
             request
         };
 
-        match &request {
-            AnalysisRequest::Discovery(request) => run_discovery_request(request, &commands),
+        match request {
+            AnalysisRequest::Discovery(request) => run_discovery_request(&request, &commands),
             AnalysisRequest::BasicScan(request) => run_basic_scan_request(request, &commands),
         }
 
-        let mut state = lock(&control.state);
-        if state.active.as_ref().map(|(generation, _)| *generation) == Some(request.generation()) {
-            state.active = None;
-        }
+        lock(&control.state).active = None;
     }
 }
 
@@ -414,6 +370,34 @@ mod tests {
 
     use super::*;
     use crate::driver::{DriverEvent, DriverHandle};
+
+    #[test]
+    fn native_file_selection_orders_known_files_and_ignores_repeated_ids() -> Result<(), ()> {
+        let mut registry = AnalysisGenerationRegistry::new(AnalysisGenerationId(1));
+        let root = PathBuf::from("videos");
+        let folder = registry.insert(root.clone(), root.clone(), DiscoveredKind::Folder)?;
+        let first = registry.insert(root.join("first.mkv"), root.clone(), DiscoveredKind::File)?;
+        let second =
+            registry.insert(root.join("second.mkv"), root.clone(), DiscoveredKind::File)?;
+        let third = registry.insert(root.join("third.mkv"), root.clone(), DiscoveredKind::File)?;
+        let selection = AnalysisSelection::Selected {
+            row_ids: vec![third, folder, first, third, AnalysisRowId(100)],
+        };
+        assert_eq!(
+            registry
+                .files(&AnalysisSelection::AllFiles)
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            [first, second, third]
+        );
+        let files = registry.queue_files(&selection);
+        assert_eq!(
+            files.iter().map(|file| file.row_id).collect::<Vec<_>>(),
+            [first, third]
+        );
+        assert!(files.iter().all(|file| file.source_root == root));
+        Ok(())
+    }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]

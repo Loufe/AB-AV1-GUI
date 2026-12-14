@@ -1,6 +1,6 @@
 //! Row status: what a claim on the file behind an Analysis row would do and
 //! reuse. The reducer projects it from the same execution composition and
-//! job policy the claim runs (`compose_execution`, `select_job_action`), so a
+//! job policy the claim runs (`compose_execution`, `decide_job`), so a
 //! row can never report a result a claim would not reproduce. Statuses are
 //! recomputed inside the reducer whenever the facts they derive from change;
 //! nothing here is persisted.
@@ -10,9 +10,11 @@ use std::collections::BTreeSet;
 use crate::{
     AnalysisDelta, AnalysisFileScan, AnalysisIntent, AnalysisResult, AnalysisRow, AnalysisRowEntry,
     AppState, Applied, ContentKey, Crf, DurableDelta, DurationMs, EphemeralDelta,
-    ExecutionUnavailable, FileRecord, JobAction, Operation, OverwriteDecision, PolicySkipReason,
+    ExecutionUnavailable, FileRecord, Operation, OverwriteDecision, PolicySkipReason,
     QualityMetric, QualityScore, QualityTarget, RunId, UnixMillis, Verdict, VerdictKind, VideoMeta,
-    compose_execution, fold_analysis, observation::recovered_sizes, select_job_action,
+    compose_execution, fold_analysis,
+    observation::recovered_sizes,
+    policy::{JobDecision, decide_job},
 };
 
 /// Rows refreshed by one command are published in batches of this size, the
@@ -177,11 +179,11 @@ pub enum RowEligibility {
     Skip { reason: PolicySkipReason },
 }
 
-fn eligibility(action: JobAction) -> RowEligibility {
-    match action {
-        JobAction::Skip { reason } => RowEligibility::Skip { reason },
-        JobAction::Remux => RowEligibility::Remux,
-        JobAction::Analyze { .. } | JobAction::Encode { .. } => RowEligibility::Eligible,
+fn eligibility(decision: JobDecision) -> RowEligibility {
+    match decision {
+        JobDecision::Skip { reason } => RowEligibility::Skip { reason },
+        JobDecision::Remux => RowEligibility::Remux,
+        JobDecision::Process => RowEligibility::Eligible,
     }
 }
 
@@ -280,14 +282,14 @@ pub(crate) fn project_row_status(state: &AppState, facts: ScanFacts<'_>) -> Anal
         )
     });
     let execution = composed.as_ref().unwrap_or(&state.execution);
-    let analyze = select_job_action(
+    let analyze = decide_job(
         metadata,
         file_record,
         Operation::Analyze,
         AnalysisIntent::ReuseIfFresh,
         execution,
     );
-    let convert = select_job_action(
+    let convert = decide_job(
         metadata,
         file_record,
         Operation::Convert,
@@ -297,27 +299,26 @@ pub(crate) fn project_row_status(state: &AppState, facts: ScanFacts<'_>) -> Anal
     let summary = content_record
         .and_then(|record| record.verdict.as_ref())
         .and_then(|verdict| ConversionSummary::from_verdict(verdict, &state.durable));
-    let applicable = match (summary, &composed, &analyze) {
-        (Some(summary), _, _) => ApplicableLevel::Converted { summary },
-        (None, Err(reason), _) => ApplicableLevel::Scanned {
-            reuse: ReuseStanding::ToolchainUnverified { reason: *reason },
-        },
-        (
-            None,
-            Ok(_),
-            JobAction::Analyze {
-                selected_analysis: Some(result),
-            },
-        ) => ApplicableLevel::Analyzed {
+    let applicable = if let Some(summary) = summary {
+        ApplicableLevel::Converted { summary }
+    } else if let Err(reason) = composed {
+        ApplicableLevel::Scanned {
+            reuse: ReuseStanding::ToolchainUnverified { reason },
+        }
+    } else if let Some(result) =
+        analyze.selected_analysis(file_record, AnalysisIntent::ReuseIfFresh, execution)
+    {
+        ApplicableLevel::Analyzed {
             prediction: SearchPrediction::from_result(result),
-        },
-        (None, Ok(_), _) => ApplicableLevel::Scanned {
+        }
+    } else {
+        ApplicableLevel::Scanned {
             reuse: if content_record.is_some_and(|record| !record.analyses.is_empty()) {
                 ReuseStanding::Inapplicable
             } else {
                 ReuseStanding::Unanalyzed
             },
-        },
+        }
     };
     AnalysisRowStatus {
         applicable,

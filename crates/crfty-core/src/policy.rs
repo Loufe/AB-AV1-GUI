@@ -35,17 +35,16 @@ pub(crate) fn evaluate_eligibility(metadata: &VideoMeta, operation: Operation) -
 }
 
 #[must_use]
-pub(crate) fn select_analysis(
-    record: &FileRecord,
+pub(crate) fn select_analysis<'a>(
+    record: &'a FileRecord,
     execution: &ExecutionSettings,
-) -> Option<AnalysisResult> {
+) -> Option<&'a AnalysisResult> {
     let analyses = record.analyses.get(&execution.profile)?;
     analyses
         .range(execution.fallback.requested()..)
         .chain(analyses.range(..execution.fallback.requested()).rev())
         .map(|(_, result)| result)
         .find(|result| result.validate_reusable_for(execution).is_ok())
-        .cloned()
 }
 
 /// Whether a decided verdict still describes the file that would be enqueued,
@@ -221,9 +220,55 @@ pub(crate) fn select_job_action(
     intent: AnalysisIntent,
     execution: &ExecutionSettings,
 ) -> JobAction {
+    let decision = decide_job(metadata, record, operation, intent, execution);
+    match decision {
+        JobDecision::Process => {}
+        JobDecision::Remux => return JobAction::Remux,
+        JobDecision::Skip { reason } => return JobAction::Skip { reason },
+    }
+    let selected_analysis = decision
+        .selected_analysis(record, intent, execution)
+        .map(|result| Box::new(result.clone()));
+    match operation {
+        Operation::Analyze => JobAction::Analyze { selected_analysis },
+        Operation::Convert => JobAction::Encode { selected_analysis },
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum JobDecision {
+    Process,
+    Remux,
+    Skip { reason: PolicySkipReason },
+}
+
+impl JobDecision {
+    pub(crate) fn selected_analysis<'a>(
+        self,
+        record: Option<&'a FileRecord>,
+        intent: AnalysisIntent,
+        execution: &ExecutionSettings,
+    ) -> Option<&'a AnalysisResult> {
+        match (self, intent) {
+            (Self::Process, AnalysisIntent::ReuseIfFresh) => {
+                record.and_then(|record| select_analysis(record, execution))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[must_use]
+pub(crate) fn decide_job(
+    metadata: Option<&VideoMeta>,
+    record: Option<&FileRecord>,
+    operation: Operation,
+    intent: AnalysisIntent,
+    execution: &ExecutionSettings,
+) -> JobDecision {
     let eligibility = metadata.map(|metadata| evaluate_eligibility(metadata, operation));
     if let Some(Eligibility::Skip(reason)) = eligibility {
-        return JobAction::Skip {
+        return JobDecision::Skip {
             reason: PolicySkipReason::Media(reason),
         };
     }
@@ -240,7 +285,7 @@ pub(crate) fn select_job_action(
     {
         match &verdict.kind {
             VerdictKind::Converted { .. } | VerdictKind::Remuxed { .. } => {
-                return JobAction::Skip {
+                return JobDecision::Skip {
                     reason: PolicySkipReason::ProbableDuplicate {
                         source_run: verdict.source_run,
                     },
@@ -256,7 +301,7 @@ pub(crate) fn select_job_action(
                 if execution.profile.metric == *metric
                     && execution.fallback.floor() >= fallback.floor()
                 {
-                    return JobAction::Skip {
+                    return JobDecision::Skip {
                         reason: PolicySkipReason::NotWorthwhile {
                             source_run: verdict.source_run,
                         },
@@ -267,17 +312,8 @@ pub(crate) fn select_job_action(
     }
 
     if matches!(eligibility, Some(Eligibility::Remux)) {
-        return JobAction::Remux;
+        return JobDecision::Remux;
     }
 
-    let selected_analysis = match intent {
-        AnalysisIntent::ReuseIfFresh => record
-            .and_then(|known| select_analysis(known, execution))
-            .map(Box::new),
-        AnalysisIntent::Refresh => None,
-    };
-    match operation {
-        Operation::Analyze => JobAction::Analyze { selected_analysis },
-        Operation::Convert => JobAction::Encode { selected_analysis },
-    }
+    JobDecision::Process
 }

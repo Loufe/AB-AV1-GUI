@@ -56,7 +56,7 @@ The reducer allocates a monotonically increasing `AnalysisGenerationId` when new
 | Scan result | Update an existing file after any durable observation | Inspect, probe or report a file failure | Reject results outside `BasicScanning` |
 | Scan complete | `BasicScanning` to `Ready` | Join workers and release child handles | Prior-generation completion is rejected |
 | Tool, execution, or content fact | Re-project affected row statuses after the fold; publish changed rows in bounded batches | None | An ended generation is left as it ended; a `Discovered` or `Ready` generation accepts only existing row ids |
-| Cancel | Current activity to `Cancelled` | Signal generation cancellation and terminate supervised children | A later batch cannot change the cancelled/new generation |
+| Cancel | Current activity to `Cancelled`. Repeated cancellation is accepted without a delta | Drop pending work and signal the active task after acceptance | A later batch cannot change the cancelled/new generation |
 | Process restart | `AnalysisSnapshot::default()` | Registry starts empty | Durable facts survive; the directory tree is intentionally rediscovered |
 
 The driver and desktop apply the shared Analysis fold to bounded deltas. Journal replay restores durable facts. A fresh desktop starts discovery when the user selects folders.
@@ -71,7 +71,7 @@ Starting a new generation cancels the prior driver-local generation and immediat
 | Basic Scan | Allowed with its own bounded worker pool | Rejected if already active |
 | Conversion | Active conversion jobs continue | Allowed with separate workers |
 
-Every `Scanned` or `SettledOutput` row carries an `AnalysisRowStatus` projected by `project_row_status` from the same execution composition and job policy a claim runs (`compose_execution`, `select_job_action`); nothing in it is persisted. `applicable` is the tier a claim would reuse, `historical` the highest tier the content is known to have reached, and `analyze` and `convert` the action a claim for each operation would take.
+Every `Scanned` or `SettledOutput` row carries an ephemeral `AnalysisRowStatus` projected by `project_row_status`. Projection and claim preparation both use `compose_execution`, `decide_job`, and the same reusable analysis selection. `applicable` is the tier a claim would reuse, `historical` the highest tier the content is known to have reached, and `analyze` and `convert` the action a claim for each operation would take.
 
 | Current facts for the freshly selected `ContentKey` | Applicable level | Historical level |
 | --- | --- | --- |

@@ -106,7 +106,7 @@ fn analysis_selection_prefers_exact_then_lowest_qualifying_target() {
     record.record_analysis(exact.clone());
     assert_eq!(
         crate::policy::select_analysis(&record, &settings),
-        Some(exact)
+        Some(&exact)
     );
 
     let mut lower_request = settings;
@@ -137,7 +137,7 @@ fn analysis_selection_chooses_the_highest_reusable_fallback() {
 
     assert_eq!(
         crate::policy::select_analysis(&record, &settings),
-        Some(fallback)
+        Some(&fallback)
     );
 }
 
@@ -443,6 +443,6 @@ fn analyses_recorded_under_hardware_decode_are_not_reused_elsewhere() {
     assert_eq!(crate::policy::select_analysis(&record, &qsv), None);
     assert_eq!(
         crate::policy::select_analysis(&record, &hardware),
-        Some(result)
+        Some(&result)
     );
 }

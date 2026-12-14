@@ -225,12 +225,13 @@ fn only_a_matched_search_publishes_analysis_or_a_not_worthwhile_verdict()
         target: result.fallback.requested(),
         last_measurement: Some(result.measurement),
     }];
-    let reusable = |state: &AppState| {
-        state
+    let assert_reusable = |state: &AppState, expected| {
+        let selected = state
             .durable
             .records
             .get(&source.binding.content_key)
-            .and_then(|record| crate::policy::select_analysis(record, &verified_execution()))
+            .and_then(|record| crate::policy::select_analysis(record, &verified_execution()));
+        assert_eq!(selected, expected);
     };
     let verdict = |state: &AppState| {
         state
@@ -254,7 +255,7 @@ fn only_a_matched_search_publishes_analysis_or_a_not_worthwhile_verdict()
 
         let mut searched = prepared.clone();
         record_search(&mut searched)?;
-        assert_eq!(reusable(&searched).as_ref(), Some(&result));
+        assert_reusable(&searched, Some(&result));
 
         for (_, assessment) in source_cases(&source.binding.identity)
             .into_iter()
@@ -268,7 +269,7 @@ fn only_a_matched_search_publishes_analysis_or_a_not_worthwhile_verdict()
                 attempts: attempts.clone(),
             }));
             terminal(&mut changed, ItemOutcome::Failed(failure.clone()), true)?;
-            assert_eq!(reusable(&changed), None);
+            assert_reusable(&changed, None);
             assert_eq!(verdict(&changed), None);
             assert!(matches!(observations(&changed.durable).as_slice(), [native]
                 if native.outcome == ObservedOutcome::Failed { kind: failure.kind, unqualified_search: failure.unqualified_search }));
@@ -425,7 +426,7 @@ fn encode_and_remux_conflicts_retain_verified_staging_and_preserve_qualified_sea
                 assert!(state.durable.records.get(source_key).is_some_and(|record| {
                     record.verdict.is_none()
                         && crate::policy::select_analysis(record, &verified_execution())
-                            == (!remux).then(verified_analysis)
+                            == (!remux).then(verified_analysis).as_ref()
                 }));
                 assert_unmeasured(&state, source.metadata.size_bytes);
             }

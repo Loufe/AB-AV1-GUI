@@ -2,14 +2,14 @@
 //! paths, then checks facts against live state at the actual commit boundary.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
 };
 
 use crfty_core::{
-    AnalysisCommand, AnalysisSelection, Command, DiscoveredKind, DurableState, OutputDelta,
-    QueueCommand, QueueItemId, ResourceFacts, ResourceIdentity, RunId, WorkerCommand,
+    AnalysisCommand, Command, DurableState, OutputDelta, QueueCommand, QueueItemId, ResourceFacts,
+    ResourceIdentity, RunId, WorkerCommand,
 };
 
 use super::{CommandSender, CoreRequest, DriverRead, SubmitError};
@@ -100,23 +100,14 @@ fn extend_paths(request: &CoreRequest, paths: &mut Vec<PathBuf>) {
             paths.extend(files.iter().map(|file| file.path.clone()))
         }
         CoreRequest::AnalysisQueue { request, registry } => {
-            let selected = match &request.selection {
-                AnalysisSelection::AllFiles => None,
-                AnalysisSelection::Selected { row_ids } => {
-                    Some(row_ids.iter().copied().collect::<BTreeSet<_>>())
-                }
-            };
             let registry = crate::sync::lock(registry);
-            paths.extend(
-                registry
-                    .rows
-                    .iter()
-                    .filter(|(id, row)| {
-                        row.kind == DiscoveredKind::File
-                            && selected.as_ref().is_none_or(|ids| ids.contains(id))
-                    })
-                    .map(|(_, row)| row.path.clone()),
-            );
+            if registry.generation == request.generation {
+                paths.extend(
+                    registry
+                        .files(&request.selection)
+                        .map(|(_, row)| row.path.clone()),
+                );
+            }
         }
         CoreRequest::Core(command) => match command.as_ref() {
             Command::Queue(QueueCommand::AddMany { requests }) => {
