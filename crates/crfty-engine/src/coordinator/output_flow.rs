@@ -26,8 +26,8 @@ use std::path::PathBuf;
 use crfty_core::{
     ClaimedJob, Command, ConflictKind, EncodeCompletion, FailureFacts, FailureKind, ItemOutcome,
     JobAction, JobPhase, JobProgress, OutputDelta, OutputState, OutputTransaction, RemuxCompletion,
-    Replacement, RetainedArtifact, RetainedLocation, SkipReason, SourceAssessment, Telemetry,
-    WorkerCommand,
+    Replacement, RetainedArtifact, RetainedLocation, SourceAssessment, Telemetry,
+    TerminalSkipReason, WorkerCommand,
 };
 
 use crate::{
@@ -72,7 +72,7 @@ pub(super) fn resolve_output_destination(
         })?;
     if exists && !job.spec.execution.overwrite_existing && final_path != job.spec.input {
         return Err(ItemOutcome::Skipped {
-            reason: SkipReason::OutputExists,
+            reason: TerminalSkipReason::OutputExists,
         });
     }
     Ok(OutputDestination {
@@ -151,7 +151,7 @@ impl<'a> OutputRun<'a> {
             Ok(transaction) => transaction,
             Err(OutputError::DestinationExists) => {
                 return Ok(Err(ItemOutcome::Skipped {
-                    reason: SkipReason::OutputExists,
+                    reason: TerminalSkipReason::OutputExists,
                 }));
             }
             Err(error) => {
@@ -595,8 +595,8 @@ mod tests {
     use crfty_core::{
         ArtifactIdentity, ConflictKind, ContentKey, DecodeMode, DestructiveIdentity,
         EncodeCompletion, FailureFacts, FailureKind, FileSystemId, ItemOutcome, JobAction,
-        OutputState, OutputTransaction, RemuxCompletion, Replacement, RetainedArtifact,
-        RetainedLocation, RunId, SkipReason, SourceAssessment,
+        MediaSkipReason, OutputState, OutputTransaction, PolicySkipReason, RemuxCompletion,
+        Replacement, RetainedArtifact, RetainedLocation, RunId, SourceAssessment,
     };
 
     #[test]
@@ -705,7 +705,7 @@ mod tests {
             settled_outcome(
                 &committed,
                 Reporter::Recovery(&JobAction::Skip {
-                    reason: SkipReason::OutputExists,
+                    reason: PolicySkipReason::Media(MediaSkipReason::AlreadyAv1Matroska),
                 }),
             )
             .is_err()

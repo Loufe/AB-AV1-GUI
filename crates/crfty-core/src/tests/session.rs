@@ -2,8 +2,8 @@ use crate::test_support::{active_state, add_command, apply_ok, apply_rejected, s
 use crate::{
     AppState, ClaimId, Command, DecodeMode, DurationMs, Effect, EncodeCompletion, EphemeralDelta,
     FailureFacts, FailureKind, ItemOutcome, JobPhase, PhaseSpan, QueueItemId, RemuxCompletion,
-    RunId, SessionAggregates, SessionCommand, SessionFinish, SessionState, SkipReason,
-    SuccessReply, UnixMillis, WorkerCommand,
+    RunId, SessionAggregates, SessionCommand, SessionFinish, SessionState, SuccessReply,
+    TerminalSkipReason, UnixMillis, WorkerCommand,
 };
 
 #[test]
@@ -62,7 +62,7 @@ fn session_aggregates_absorb_counts_every_outcome_and_live_evidence() {
     aggregates.absorb(&ItemOutcome::Incomplete, &[]);
     aggregates.absorb(
         &ItemOutcome::Skipped {
-            reason: SkipReason::OutputExists,
+            reason: TerminalSkipReason::OutputExists,
         },
         &[],
     );

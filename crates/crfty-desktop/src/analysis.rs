@@ -17,7 +17,7 @@ use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
 use crate::{
     app::Actions,
     display::{
-        MISSING, codec, duration, opt_bytes, show_prediction, signed_bytes, skip_reason, status,
+        MISSING, codec, duration, opt_bytes, show_prediction, signed_bytes, skip_kind, status,
     },
     runtime::Model,
     ui::{Palette, palette, section, table},
@@ -553,7 +553,7 @@ fn eligibility(eligibility: &RowEligibility) -> &'static str {
     match eligibility {
         RowEligibility::Eligible => "Eligible",
         RowEligibility::Remux => "Remux",
-        RowEligibility::Skip { reason } => skip_reason(reason),
+        RowEligibility::Skip { reason } => skip_kind(reason.into()),
     }
 }
 

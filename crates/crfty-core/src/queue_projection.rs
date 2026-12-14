@@ -5,11 +5,10 @@ use std::{collections::BTreeMap, time::Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnalysisQueueExclusion, AnalysisQueueSummary, DISPLAY_PAGE_SIZE, DurableState, ExecutionSlotId,
-    FailureKind, HistoryOutcome, ItemActions, ItemOutcome, JobPhase, JobProgress, Operation,
-    QueueActions, QueueAddSummary, QueueItem, QueueItemState, RunId, SearchTrial, SessionState,
-    SkipReason, Telemetry, ToolAvailability, ToolVerification, display_file_name, item_actions,
-    queue_actions,
+    AnalysisQueueSummary, DISPLAY_PAGE_SIZE, DurableState, ExecutionSlotId, FailureKind,
+    HistoryOutcome, ItemActions, ItemOutcome, JobPhase, JobProgress, Operation, QueueActions,
+    QueueAddSummary, QueueItem, QueueItemState, RunId, SearchTrial, SessionState, SkipKind,
+    Telemetry, ToolAvailability, ToolVerification, display_file_name, item_actions, queue_actions,
 };
 
 /// Queue display data containing file names and opaque IDs.
@@ -36,51 +35,6 @@ pub struct AddSummary {
     /// Library entries the server could not read. A folder it could not
     /// open counts once because its files are unknown.
     pub unavailable: u32,
-}
-
-/// Why an add skipped a file. [`SkipReason`] carries run IDs and pixel
-/// counts, and Analysis adds also exclude folders, repeated files and failed
-/// scans. These display kinds omit those payloads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SkipKind {
-    LowResolution,
-    AlreadyAv1Matroska,
-    OutputExists,
-    AlreadyConverted,
-    NotWorthwhile,
-    ProbableDuplicate,
-    AlreadyQueued,
-    PathNotPersistable,
-    Folder,
-    DuplicateIdentity,
-    ScanFailed,
-}
-
-impl From<&SkipReason> for SkipKind {
-    fn from(reason: &SkipReason) -> Self {
-        match reason {
-            SkipReason::LowResolution { .. } => Self::LowResolution,
-            SkipReason::AlreadyAv1Matroska => Self::AlreadyAv1Matroska,
-            SkipReason::OutputExists => Self::OutputExists,
-            SkipReason::AlreadyConverted { .. } => Self::AlreadyConverted,
-            SkipReason::NotWorthwhile { .. } => Self::NotWorthwhile,
-            SkipReason::ProbableDuplicate { .. } => Self::ProbableDuplicate,
-            SkipReason::AlreadyQueued => Self::AlreadyQueued,
-            SkipReason::PathNotPersistable => Self::PathNotPersistable,
-        }
-    }
-}
-
-impl From<&AnalysisQueueExclusion> for SkipKind {
-    fn from(exclusion: &AnalysisQueueExclusion) -> Self {
-        match exclusion {
-            AnalysisQueueExclusion::Folder => Self::Folder,
-            AnalysisQueueExclusion::DuplicateIdentity => Self::DuplicateIdentity,
-            AnalysisQueueExclusion::ScanFailed => Self::ScanFailed,
-            AnalysisQueueExclusion::Policy { reason } => reason.into(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,10 +215,7 @@ fn add_summary(
 ) -> AddSummary {
     let mut skipped: Vec<(SkipKind, u32)> = Vec::new();
     for (kind, count) in tallies {
-        match skipped.iter_mut().find(|(seen, _)| *seen == kind) {
-            Some((_, total)) => *total = total.saturating_add(count),
-            None => skipped.push((kind, count)),
-        }
+        crate::skip::tally(&mut skipped, kind, count);
     }
     AddSummary {
         added,
@@ -358,8 +309,9 @@ mod tests {
     use std::time::Duration;
 
     use crate::{
-        ClaimId, DurableDelta, ExecutionSettings, JobAction, JobSpec, QualityTarget, QueueItemId,
-        TerminalStage, UnixMillis, fold, test_support::queue_added_delta,
+        AnalysisQueueExclusion, ClaimId, DurableDelta, ExecutionSettings, JobAction, JobSpec,
+        QualityTarget, QueueAddSkipReason, QueueAdmissionSkipReason, QueueItemId, TerminalStage,
+        UnixMillis, fold, test_support::queue_added_delta,
     };
 
     use super::*;
@@ -496,12 +448,21 @@ mod tests {
                 added: 2,
                 skipped: vec![
                     (
-                        SkipReason::AlreadyConverted {
+                        QueueAddSkipReason::AlreadyConverted {
                             source_run: RunId(424_242),
                         },
                         3,
                     ),
-                    (SkipReason::PathNotPersistable, 1),
+                    (
+                        QueueAddSkipReason::Admission(QueueAdmissionSkipReason::PathNotPersistable),
+                        1,
+                    ),
+                    (
+                        QueueAddSkipReason::AlreadyConverted {
+                            source_run: RunId(7),
+                        },
+                        2,
+                    ),
                 ],
             },
             4,
@@ -509,7 +470,7 @@ mod tests {
         assert_eq!(
             queued.skipped,
             [
-                (SkipKind::AlreadyConverted, 3),
+                (SkipKind::AlreadyConverted, 5),
                 (SkipKind::PathNotPersistable, 1)
             ]
         );
@@ -521,8 +482,8 @@ mod tests {
             excluded: vec![
                 (AnalysisQueueExclusion::Folder, 2),
                 (
-                    AnalysisQueueExclusion::Policy {
-                        reason: SkipReason::AlreadyQueued,
+                    AnalysisQueueExclusion::Admission {
+                        reason: QueueAdmissionSkipReason::AlreadyQueued,
                     },
                     1,
                 ),

@@ -13,6 +13,51 @@ use crate::{
 use proptest::prelude::*;
 
 #[test]
+fn journal_skip_fields_only_accept_reasons_their_stage_produces() -> Result<(), serde_json::Error> {
+    use crate::{JobAction, TerminalSkipReason};
+    use serde_json::{Value, from_value, json, to_value};
+
+    #[derive(serde::Deserialize)]
+    struct SkipFixtures {
+        policy: [Value; 4],
+        terminal_only: Value,
+        queue_add_only: [Value; 3],
+    }
+
+    let fixtures: SkipFixtures = serde_json::from_str(include_str!(
+        "../../tests/fixtures/journal/skip_reasons.json"
+    ))?;
+    for encoded in fixtures.policy {
+        let action = json!({"Skip": {"reason": encoded}});
+        let JobAction::Skip { reason } = from_value(action.clone())? else {
+            panic!("policy reason must decode as a skip action");
+        };
+        assert_eq!(to_value(JobAction::Skip { reason })?, action);
+
+        let outcome = json!({"Skipped": {"reason": encoded}});
+        let expected = ItemOutcome::Skipped {
+            reason: TerminalSkipReason::Policy(reason),
+        };
+        assert_eq!(from_value::<ItemOutcome>(outcome.clone())?, expected);
+        assert_eq!(to_value(expected)?, outcome);
+    }
+
+    assert!(from_value::<JobAction>(json!({"Skip": {"reason": fixtures.terminal_only}})).is_err());
+    let collision = json!({"Skipped": {"reason": fixtures.terminal_only}});
+    let expected = ItemOutcome::Skipped {
+        reason: TerminalSkipReason::OutputExists,
+    };
+    assert_eq!(from_value::<ItemOutcome>(collision.clone())?, expected);
+    assert_eq!(to_value(expected)?, collision);
+
+    for reason in fixtures.queue_add_only {
+        assert!(from_value::<JobAction>(json!({"Skip": {"reason": reason}})).is_err());
+        assert!(from_value::<ItemOutcome>(json!({"Skipped": {"reason": reason}})).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn journal_ignores_only_an_unterminated_final_record() {
     let delta = DurableDelta::QueueAdded {

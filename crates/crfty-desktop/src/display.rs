@@ -1,7 +1,7 @@
 use crfty_core::{
     AnalysisIntent, CRF_FIXED_SCALE, Crf, DurationMs, JobPhase, ObservedOutcome, Operation,
-    OutputTarget, QualityMetric, SearchPrediction, SkipReason, VideoCodec,
-    queue_projection::{AddSummary, SkipKind, Status},
+    OutputTarget, QualityMetric, SearchPrediction, SkipKind, TerminalSkipReason, VideoCodec,
+    queue_projection::{AddSummary, Status},
 };
 use eframe::egui;
 
@@ -225,15 +225,17 @@ pub(crate) fn phase(value: JobPhase) -> &'static str {
     }
 }
 
-pub(crate) fn skip_reason(reason: &SkipReason) -> &'static str {
-    skip_kind(reason.into())
+pub(crate) fn terminal_skip_reason(reason: &TerminalSkipReason) -> &'static str {
+    match reason {
+        TerminalSkipReason::Policy(reason) => skip_kind(reason.into()),
+        TerminalSkipReason::OutputExists => "Output already exists",
+    }
 }
 
 pub(crate) const fn skip_kind(kind: SkipKind) -> &'static str {
     match kind {
         SkipKind::LowResolution => "Resolution below threshold",
         SkipKind::AlreadyAv1Matroska => "Already AV1 in Matroska",
-        SkipKind::OutputExists => "Output already exists",
         SkipKind::AlreadyConverted => "Already converted",
         SkipKind::NotWorthwhile => "Previous search found no worthwhile result",
         SkipKind::ProbableDuplicate => "Matching content was already processed",

@@ -3,14 +3,13 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem::discriminant,
     path::PathBuf,
 };
 
 use crate::{
     AnalysisFileScan, AnalysisGenerationId, AnalysisIntent, AnalysisRowEntry, AnalysisRowId,
-    AnalysisSelection, AppState, Operation, OverwriteDecision, QueueAddRequest, RowEligibility,
-    SkipReason, TimestampReliability,
+    AnalysisSelection, AppState, Operation, OverwriteDecision, PolicySkipReason, QueueAddRequest,
+    QueueAdmissionSkipReason, RowEligibility, TimestampReliability, skip::tally,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +24,14 @@ pub enum AnalysisQueueExclusion {
     Folder,
     DuplicateIdentity,
     ScanFailed,
-    Policy { reason: SkipReason },
+    Policy { reason: PolicySkipReason },
+    Admission { reason: QueueAdmissionSkipReason },
+}
+
+impl From<QueueAdmissionSkipReason> for AnalysisQueueExclusion {
+    fn from(reason: QueueAdmissionSkipReason) -> Self {
+        Self::Admission { reason }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -54,30 +60,7 @@ impl AnalysisQueueSummary {
     }
 
     pub(crate) fn exclude_many(&mut self, reason: AnalysisQueueExclusion, count: u32) {
-        tally(&mut self.excluded, reason, count, |exclusion| {
-            let policy = match exclusion {
-                AnalysisQueueExclusion::Policy { reason } => Some(discriminant(reason)),
-                _ => None,
-            };
-            (discriminant(exclusion), policy)
-        });
-    }
-}
-
-/// Summaries count by kind, never by payload: consumers print one
-/// payload-free line per bucket, so the first entry of a kind stands for
-/// every later one.
-pub(crate) fn tally<T, K: PartialEq>(
-    buckets: &mut Vec<(T, u32)>,
-    entry: T,
-    count: u32,
-    kind: impl Fn(&T) -> K,
-) {
-    let wanted = kind(&entry);
-    if let Some((_, existing)) = buckets.iter_mut().find(|(seen, _)| kind(seen) == wanted) {
-        *existing = existing.saturating_add(count);
-    } else {
-        buckets.push((entry, count));
+        tally(&mut self.excluded, reason, count);
     }
 }
 
@@ -161,9 +144,7 @@ pub(crate) fn plan_analysis_enqueue(
                 Operation::Convert => &status.convert,
             };
             if let RowEligibility::Skip { reason } = eligibility {
-                summary.exclude(AnalysisQueueExclusion::Policy {
-                    reason: reason.clone(),
-                });
+                summary.exclude(AnalysisQueueExclusion::Policy { reason: *reason });
                 continue;
             }
         }
@@ -208,18 +189,18 @@ mod tests {
         ReuseStanding, SettingsCommand, SuccessReply, UnixMillis, VideoCodec, encode_record,
         encode_snapshot, replay,
     };
-    use crate::{DefaultOutputMode, OutputTarget};
+    use crate::{DefaultOutputMode, MediaSkipReason, OutputTarget};
 
     #[test]
     fn exclusions_bucket_policy_skips_by_kind_in_first_seen_order() {
         let low = |pixels| AnalysisQueueExclusion::Policy {
-            reason: SkipReason::LowResolution {
+            reason: PolicySkipReason::Media(MediaSkipReason::LowResolution {
                 pixels,
                 minimum: 921_600,
-            },
+            }),
         };
         let not_worthwhile = |run| AnalysisQueueExclusion::Policy {
-            reason: SkipReason::NotWorthwhile {
+            reason: PolicySkipReason::NotWorthwhile {
                 source_run: crate::RunId(run),
             },
         };
@@ -229,7 +210,7 @@ mod tests {
         summary.exclude_many(low(2), 2);
         summary.exclude(not_worthwhile(3));
         summary.exclude(AnalysisQueueExclusion::Policy {
-            reason: SkipReason::AlreadyAv1Matroska,
+            reason: PolicySkipReason::Media(MediaSkipReason::AlreadyAv1Matroska),
         });
         summary.exclude(not_worthwhile(5));
         assert_eq!(
@@ -240,7 +221,7 @@ mod tests {
                 (not_worthwhile(3), 2),
                 (
                     AnalysisQueueExclusion::Policy {
-                        reason: SkipReason::AlreadyAv1Matroska,
+                        reason: PolicySkipReason::Media(MediaSkipReason::AlreadyAv1Matroska),
                     },
                     1
                 ),
@@ -483,7 +464,7 @@ mod tests {
 
     #[test]
     fn exclusions_preserve_operational_policy_reasons() {
-        let skip = SkipReason::AlreadyAv1Matroska;
+        let skip = PolicySkipReason::Media(MediaSkipReason::AlreadyAv1Matroska);
         let mut folder = row(1, AnalysisFileScan::Discovered);
         folder.entry = AnalysisRowEntry::Folder { failure: None };
         let mut state = state(vec![
@@ -499,9 +480,7 @@ mod tests {
                 scanned(
                     "skip",
                     HistoricalLevel::Scanned,
-                    RowEligibility::Skip {
-                        reason: skip.clone(),
-                    },
+                    RowEligibility::Skip { reason: skip },
                 ),
             ),
             row(4, AnalysisFileScan::Discovered),
@@ -529,8 +508,8 @@ mod tests {
                     (AnalysisQueueExclusion::ScanFailed, 1),
                     (AnalysisQueueExclusion::Policy { reason: skip }, 1),
                     (
-                        AnalysisQueueExclusion::Policy {
-                            reason: SkipReason::AlreadyQueued
+                        AnalysisQueueExclusion::Admission {
+                            reason: QueueAdmissionSkipReason::AlreadyQueued
                         },
                         1
                     )
@@ -773,8 +752,8 @@ mod tests {
             SuccessReply::AnalysisQueued(AnalysisQueueSummary {
                 added: 0,
                 excluded: vec![(
-                    AnalysisQueueExclusion::Policy {
-                        reason: SkipReason::PathNotPersistable
+                    AnalysisQueueExclusion::Admission {
+                        reason: QueueAdmissionSkipReason::PathNotPersistable
                     },
                     1
                 )],

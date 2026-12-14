@@ -941,8 +941,8 @@ mod tests {
     use crate::test_support::{analysis, finished_run, identity, key, live, meta};
     use crate::{
         ArtifactIdentity, ConversionRun, Crf, DurableState, FailureFacts, FileRecord, ImportOrigin,
-        JobAction, OutputState, OutputTransaction, QualityScore, RecordKey, Replacement, RunStage,
-        SkipReason, VideoCodec,
+        JobAction, MediaSkipReason, OutputState, OutputTransaction, PolicySkipReason, QualityScore,
+        RecordKey, Replacement, RunStage, TerminalSkipReason, VideoCodec,
     };
 
     const FINISHED: UnixMillis = UnixMillis(1_700_000_000_000);
@@ -1053,7 +1053,9 @@ mod tests {
                 8,
                 "e",
                 ItemOutcome::Skipped {
-                    reason: SkipReason::AlreadyAv1Matroska,
+                    reason: TerminalSkipReason::Policy(PolicySkipReason::Media(
+                        MediaSkipReason::AlreadyAv1Matroska,
+                    )),
                 },
             ),
             ConversionRun {
@@ -1826,7 +1828,9 @@ mod tests {
             Just(ItemOutcome::Stopped),
             Just(ItemOutcome::Incomplete),
             Just(ItemOutcome::Skipped {
-                reason: SkipReason::AlreadyAv1Matroska
+                reason: TerminalSkipReason::Policy(PolicySkipReason::Media(
+                    MediaSkipReason::AlreadyAv1Matroska
+                ))
             }),
         ]
     }

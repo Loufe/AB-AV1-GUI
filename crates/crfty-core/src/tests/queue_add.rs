@@ -3,14 +3,13 @@ use std::path::PathBuf;
 use crate::test_support::{
     active_state, add_command, add_request, added_without_skips, apply_ok, apply_rejected,
     artifact_identity, basic_scan_state, converted_verdict, destructive_identity,
-    media_observation, not_worthwhile_verdict, transaction, verified_execution,
+    media_observation, not_worthwhile_verdict, transaction,
 };
-use crate::transition::validate_terminal_evidence;
 use crate::{
-    AnalysisIntent, AppState, ClaimId, Command, ContentKey, DestructiveIdentity, DurableDelta,
-    ItemOutcome, JobAction, MediaContainer, Operation, OutputState, OutputTarget, PathHash,
-    QueueAddRequest, QueueCommand, QueueItemId, QueueItemState, Replacement, RunId, SessionState,
-    SkipReason, SuccessReply, VideoCodec,
+    AnalysisIntent, AppState, Command, ContentKey, DestructiveIdentity, DurableDelta, ItemOutcome,
+    MediaContainer, MediaSkipReason, Operation, OutputState, OutputTarget, PathHash,
+    PolicySkipReason, QueueAddRequest, QueueAddSkipReason, QueueAdmissionSkipReason, QueueCommand,
+    QueueItemId, QueueItemState, Replacement, RunId, SessionState, SuccessReply, VideoCodec,
 };
 
 #[test]
@@ -79,15 +78,17 @@ fn enqueue_disposition_is_verdict_aware_and_identity_gated() {
         Option<&DestructiveIdentity>,
         Operation,
         AnalysisIntent,
-        Option<SkipReason>,
+        Option<QueueAddSkipReason>,
     ); 4] = [
         (
             Some(&identity),
             Operation::Convert,
             AnalysisIntent::ReuseIfFresh,
-            Some(SkipReason::NotWorthwhile {
-                source_run: RunId(9),
-            }),
+            Some(QueueAddSkipReason::Policy(
+                PolicySkipReason::NotWorthwhile {
+                    source_run: RunId(9),
+                },
+            )),
         ),
         // Analyze adds are never verdict-filtered.
         (
@@ -151,9 +152,11 @@ fn enqueue_disposition_is_verdict_aware_and_identity_gated() {
             Operation::Convert,
             AnalysisIntent::ReuseIfFresh,
         ),
-        Some(SkipReason::ProbableDuplicate {
-            source_run: RunId(9),
-        })
+        Some(QueueAddSkipReason::Policy(
+            PolicySkipReason::ProbableDuplicate {
+                source_run: RunId(9),
+            }
+        ))
     );
     for reliability in [
         crate::TimestampReliability::Unknown,
@@ -198,7 +201,7 @@ fn enqueue_recognizes_the_replace_mode_output_without_a_fresh_binding() {
             Operation::Convert,
             AnalysisIntent::ReuseIfFresh,
         ),
-        Some(SkipReason::AlreadyConverted {
+        Some(QueueAddSkipReason::AlreadyConverted {
             source_run: RunId(9),
         })
     );
@@ -288,7 +291,9 @@ fn enqueue_filters_ineligible_cached_metadata_only_when_fresh() {
             Operation::Convert,
             AnalysisIntent::ReuseIfFresh,
         ),
-        Some(SkipReason::AlreadyAv1Matroska)
+        Some(QueueAddSkipReason::Policy(PolicySkipReason::Media(
+            MediaSkipReason::AlreadyAv1Matroska
+        )))
     );
     // Media-fact skips ignore intent: refreshing cannot make a file eligible.
     assert_eq!(
@@ -300,7 +305,9 @@ fn enqueue_filters_ineligible_cached_metadata_only_when_fresh() {
             Operation::Convert,
             AnalysisIntent::Refresh,
         ),
-        Some(SkipReason::AlreadyAv1Matroska)
+        Some(QueueAddSkipReason::Policy(PolicySkipReason::Media(
+            MediaSkipReason::AlreadyAv1Matroska
+        )))
     );
     // Stale identity: the cached metadata no longer answers for the file.
     let changed = DestructiveIdentity {
@@ -337,50 +344,6 @@ fn enqueue_filters_ineligible_cached_metadata_only_when_fresh() {
         ),
         None
     );
-}
-
-#[test]
-fn enqueue_time_skip_reasons_are_never_terminal_outcomes() {
-    let spec = crate::JobSpec {
-        slot: crate::ExecutionSlotId::LOCAL,
-        remote_platform: None,
-        background_cores: None,
-        item_id: QueueItemId(1),
-        claim_id: ClaimId(2),
-        run_id: RunId(3),
-        input: PathBuf::from("video.mkv"),
-        source: None,
-        operation: Operation::Convert,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target: OutputTarget::Replace,
-        execution: verified_execution(),
-        action: JobAction::Encode {
-            selected_analysis: None,
-        },
-    };
-    let run = crate::ConversionRun {
-        spec,
-        analysis: None,
-        stage: crate::RunStage::Claimed,
-    };
-    for reason in [
-        SkipReason::AlreadyQueued,
-        SkipReason::AlreadyConverted {
-            source_run: RunId(9),
-        },
-    ] {
-        assert!(
-            validate_terminal_evidence(
-                &run,
-                None,
-                &ItemOutcome::Skipped {
-                    reason: reason.clone()
-                }
-            )
-            .is_err(),
-            "{reason:?} must be rejected as a terminal outcome"
-        );
-    }
 }
 
 #[test]
@@ -424,12 +387,15 @@ fn add_many_judges_each_request_and_reports_one_summary() {
             added: 2,
             skipped: vec![
                 (
-                    SkipReason::ProbableDuplicate {
+                    QueueAddSkipReason::Policy(PolicySkipReason::ProbableDuplicate {
                         source_run: RunId(9)
-                    },
+                    }),
                     1
                 ),
-                (SkipReason::AlreadyQueued, 1),
+                (
+                    QueueAddSkipReason::Admission(QueueAdmissionSkipReason::AlreadyQueued),
+                    1
+                ),
             ],
         })
     );
@@ -471,14 +437,24 @@ fn add_summary_buckets_skips_by_kind_in_first_seen_order() {
             added: 1,
             skipped: vec![
                 (
-                    SkipReason::LowResolution {
-                        pixels: 640 * 720,
-                        minimum: 921_600,
-                    },
+                    QueueAddSkipReason::Policy(PolicySkipReason::Media(
+                        MediaSkipReason::LowResolution {
+                            pixels: 640 * 720,
+                            minimum: 921_600,
+                        }
+                    )),
                     2
                 ),
-                (SkipReason::AlreadyAv1Matroska, 1),
-                (SkipReason::AlreadyQueued, 1),
+                (
+                    QueueAddSkipReason::Policy(PolicySkipReason::Media(
+                        MediaSkipReason::AlreadyAv1Matroska
+                    )),
+                    1
+                ),
+                (
+                    QueueAddSkipReason::Admission(QueueAdmissionSkipReason::AlreadyQueued),
+                    1
+                ),
             ],
         })
     );
@@ -518,7 +494,10 @@ fn add_many_skips_paths_the_journal_cannot_store() {
         applied.reply,
         SuccessReply::QueueAdded(crate::QueueAddSummary {
             added: 1,
-            skipped: vec![(SkipReason::PathNotPersistable, 2)],
+            skipped: vec![(
+                QueueAddSkipReason::Admission(QueueAdmissionSkipReason::PathNotPersistable),
+                2
+            )],
         })
     );
     assert_eq!(
@@ -545,7 +524,10 @@ fn add_many_skips_a_queued_path_until_it_finishes() {
         readd.reply,
         SuccessReply::QueueAdded(crate::QueueAddSummary {
             added: 0,
-            skipped: vec![(SkipReason::AlreadyQueued, 1)],
+            skipped: vec![(
+                QueueAddSkipReason::Admission(QueueAdmissionSkipReason::AlreadyQueued),
+                1
+            )],
         })
     );
     // Once the standing item is finished, the same path enqueues again.
@@ -575,7 +557,10 @@ fn add_many_allocates_ids_only_for_accepted_requests() {
         applied.reply,
         SuccessReply::QueueAdded(crate::QueueAddSummary {
             added: 2,
-            skipped: vec![(SkipReason::AlreadyQueued, 2)]
+            skipped: vec![(
+                QueueAddSkipReason::Admission(QueueAdmissionSkipReason::AlreadyQueued),
+                2
+            )]
         })
     );
     assert_eq!(

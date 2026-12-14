@@ -8,9 +8,9 @@ use crate::test_support::{
 use crate::{
     AnalysisIntent, ClaimId, ContentKey, Crf, DecodeMode, DestructiveIdentity, DurableDelta,
     DurationMs, EncodeCompletion, FailureFacts, FailureKind, FileRecord, FileTimeNs, ItemOutcome,
-    JobAction, JobPhase, MediaContainer, Operation, OutputDelta, OutputState, OutputTarget,
-    PhaseSpan, QualityMetric, QualityScore, QualityTarget, QueueItemId, RemuxCompletion,
-    Replacement, RunId, SkipReason, UnixMillis, VideoCodec, select_job_action,
+    JobAction, JobPhase, MediaContainer, MediaSkipReason, Operation, OutputDelta, OutputState,
+    OutputTarget, PhaseSpan, PolicySkipReason, QualityMetric, QualityScore, QualityTarget,
+    QueueItemId, RemuxCompletion, Replacement, RunId, UnixMillis, VideoCodec, select_job_action,
 };
 
 #[test]
@@ -21,7 +21,7 @@ fn policy_uses_post_rotation_pixel_floor_and_typed_av1_decisions() {
     metadata.rotation_degrees = 90;
     assert_eq!(
         evaluate_eligibility(&metadata, Operation::Convert),
-        Eligibility::Skip(SkipReason::LowResolution {
+        Eligibility::Skip(MediaSkipReason::LowResolution {
             pixels: 640_000,
             minimum: crate::policy::MIN_VIDEO_PIXELS,
         })
@@ -33,7 +33,7 @@ fn policy_uses_post_rotation_pixel_floor_and_typed_av1_decisions() {
     metadata.container = MediaContainer::Matroska;
     assert_eq!(
         evaluate_eligibility(&metadata, Operation::Convert),
-        Eligibility::Skip(SkipReason::AlreadyAv1Matroska)
+        Eligibility::Skip(MediaSkipReason::AlreadyAv1Matroska)
     );
     metadata.container = MediaContainer::Other("mov,mp4".to_owned());
     assert_eq!(
@@ -415,7 +415,7 @@ fn claim_short_circuits_content_with_a_decisive_verdict() {
             &verified_execution(),
         ),
         JobAction::Skip {
-            reason: SkipReason::ProbableDuplicate {
+            reason: PolicySkipReason::ProbableDuplicate {
                 source_run: RunId(4),
             },
         }
@@ -458,10 +458,10 @@ fn claim_short_circuits_content_with_a_decisive_verdict() {
             &verified_execution(),
         ),
         JobAction::Skip {
-            reason: SkipReason::LowResolution {
+            reason: PolicySkipReason::Media(MediaSkipReason::LowResolution {
                 pixels: 640 * 480,
                 minimum: crate::policy::MIN_VIDEO_PIXELS,
-            },
+            }),
         }
     );
     // The verdict outranks the remux branch: re-remuxing already-processed
@@ -478,7 +478,7 @@ fn claim_short_circuits_content_with_a_decisive_verdict() {
             &verified_execution(),
         ),
         JobAction::Skip {
-            reason: SkipReason::ProbableDuplicate {
+            reason: PolicySkipReason::ProbableDuplicate {
                 source_run: RunId(4),
             },
         }
@@ -511,7 +511,7 @@ fn claim_not_worthwhile_skip_respects_the_fallback_floor() {
             &execution,
         ),
         JobAction::Skip {
-            reason: SkipReason::NotWorthwhile {
+            reason: PolicySkipReason::NotWorthwhile {
                 source_run: RunId(4),
             },
         }

@@ -1,10 +1,13 @@
 use super::*;
 use crate::ui::Density;
-use crfty_core::queue_projection::{SkipKind, Status, queue_page};
 use crfty_core::{
     AnalysisIntent, DurableState, ItemActions, ItemOutcome, LocatedTool, LocatedTools, Operation,
     OutputTarget, OverwriteDecision, QueueItem, QueueItemId, QueueItemState, SessionState,
     ToolAvailability, ToolSource, ToolVerification,
+};
+use crfty_core::{
+    SkipKind,
+    queue_projection::{Status, queue_page},
 };
 use egui_kittest::{
     Harness,

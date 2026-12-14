@@ -350,10 +350,7 @@ pub(crate) fn validate_terminal_evidence(
             }
         }
         ItemOutcome::Skipped { reason } => match reason {
-            crate::SkipReason::LowResolution { .. }
-            | crate::SkipReason::AlreadyAv1Matroska
-            | crate::SkipReason::NotWorthwhile { .. }
-            | crate::SkipReason::ProbableDuplicate { .. } => {
+            crate::TerminalSkipReason::Policy(reason) => {
                 if !matches!(&run.spec.action, JobAction::Skip { reason: expected } if expected == reason)
                     || run.analysis.is_some()
                     || output.is_some()
@@ -361,15 +358,10 @@ pub(crate) fn validate_terminal_evidence(
                     return Err("policy skip does not match the prepared job");
                 }
             }
-            crate::SkipReason::OutputExists => {
+            crate::TerminalSkipReason::OutputExists => {
                 if !run.spec.action.produces_output() || output.is_some() {
                     return Err("output-exists skip is incompatible with the run state");
                 }
-            }
-            crate::SkipReason::AlreadyConverted { .. }
-            | crate::SkipReason::AlreadyQueued
-            | crate::SkipReason::PathNotPersistable => {
-                return Err("enqueue-time skip reasons are never terminal outcomes");
             }
         },
         ItemOutcome::Failed(facts) => {

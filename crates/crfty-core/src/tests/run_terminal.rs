@@ -1,15 +1,17 @@
 use crate::test_support::{
     active_state, add_command, apply_ok, apply_rejected, artifact_identity,
-    assert_live_and_replay_agree, destructive_identity, media_observation, reserve_and_prepare,
-    start_session, transaction, verified_analysis,
+    assert_live_and_replay_agree, destructive_identity, media_observation, prepared_video,
+    reserve_and_prepare, reserve_and_prepare_observed, start_session, transaction,
+    verified_analysis,
 };
 use crate::transition::validate_terminal_evidence;
 use crate::{
     AppState, ClaimId, Command, ConflictKind, DecodeMode, DurableDelta, DurationMs,
     EncodeCompletion, FailureFacts, FailureKind, ItemOutcome, JobAction, JobPhase, JournalEnvelope,
     JournalSequence, MediaContainer, OutputDelta, OutputState, PhaseSpan, Preparation,
-    QualityTarget, QueueItemId, RemuxCompletion, Replacement, RunId, SkipReason, SuccessReply,
-    UnixMillis, VideoCodec, WorkerCommand, encode_record, encode_snapshot, replay,
+    QualityTarget, QueueItemId, RemuxCompletion, Replacement, RunId, SuccessReply,
+    TerminalSkipReason, UnixMillis, VideoCodec, WorkerCommand, encode_record, encode_snapshot,
+    replay,
 };
 
 #[test]
@@ -450,7 +452,7 @@ fn output_exists_skip_terminal_requires_producing_run_without_output() {
     assert!(run.spec.action.produces_output());
 
     let skip = ItemOutcome::Skipped {
-        reason: SkipReason::OutputExists,
+        reason: TerminalSkipReason::OutputExists,
     };
     // An output-producing run that wrote nothing may skip because the target
     // already exists on disk.
@@ -464,6 +466,56 @@ fn output_exists_skip_terminal_requires_producing_run_without_output() {
         Replacement::KeepOriginal,
     );
     assert!(validate_terminal_evidence(run, Some(&committed), &skip).is_err());
+}
+
+#[test]
+fn claimed_policy_skip_requires_the_prepared_reason_in_live_and_replayed_state()
+-> Result<(), serde_json::Error> {
+    use crate::{MediaSkipReason, PolicySkipReason, TerminalStage};
+
+    let mut state = AppState::default();
+    apply_ok(&mut state, add_command("video.mkv"));
+    start_session(&mut state);
+    let mut observation = prepared_video();
+    observation.metadata.width = 640;
+    observation.metadata.height = 480;
+    reserve_and_prepare_observed(&mut state, Some(observation));
+
+    for (pixels, accepted) in [(307_201, false), (307_200, true)] {
+        let outcome = ItemOutcome::Skipped {
+            reason: TerminalSkipReason::Policy(PolicySkipReason::Media(
+                MediaSkipReason::LowResolution {
+                    pixels,
+                    minimum: crate::policy::MIN_VIDEO_PIXELS,
+                },
+            )),
+        };
+        assert_live_and_replay_agree(
+            &mut state,
+            Command::Worker(WorkerCommand::Terminal {
+                item_id: QueueItemId(1),
+                claim_id: ClaimId(1),
+                run_id: RunId(2),
+                outcome: outcome.clone(),
+                at: UnixMillis(1_000),
+                phase_spans: Vec::new(),
+                final_telemetry: None,
+            }),
+            DurableDelta::ItemFinished {
+                stage: TerminalStage::Prepared,
+                item_id: QueueItemId(1),
+                claim_id: ClaimId(1),
+                run_id: RunId(2),
+                outcome,
+                at: UnixMillis(1_000),
+                phase_spans: Vec::new(),
+            },
+            accepted,
+        )?;
+    }
+    assert_eq!(state.aggregates.skipped, 1);
+    assert!(crate::observations(&state.durable).is_empty());
+    Ok(())
 }
 
 #[test]

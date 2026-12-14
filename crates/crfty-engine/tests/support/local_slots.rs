@@ -1,8 +1,8 @@
 use std::sync::mpsc::RecvTimeoutError;
 
 use crfty_core::{
-    DurableState, JobSpec, Preparation, QueueAddSummary, QueueItemId, QueueItemState, ReservedJob,
-    RunId, SkipReason, TimestampReliability, fold,
+    DurableState, JobSpec, PolicySkipReason, Preparation, QueueAddSummary, QueueItemId,
+    QueueItemState, ReservedJob, RunId, TimestampReliability, fold,
 };
 use crfty_engine::coordinator::{EngineOptions, LocalSlots, SleepPolicy};
 
@@ -197,7 +197,7 @@ fn duplicate_content_is_probed_again_and_uses_the_settled_verdict() -> TestResul
     assert_eq!(
         trace.finished(duplicate_run.run_id)?,
         ItemOutcome::Skipped {
-            reason: SkipReason::ProbableDuplicate {
+            reason: PolicySkipReason::ProbableDuplicate {
                 source_run: original_run.run_id
             },
         }

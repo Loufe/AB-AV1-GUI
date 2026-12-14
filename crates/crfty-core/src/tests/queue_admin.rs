@@ -6,10 +6,10 @@ use crate::test_support::{
 };
 use crate::{
     AnalysisIntent, AppState, ClaimId, Command, DurableDelta, EncodeCompletion, FailureFacts,
-    FailureKind, ItemOutcome, JournalEnvelope, JournalSequence, Operation, OutputTarget,
-    OverwriteDecision, Preparation, QueueCommand, QueueItemEdit, QueueItemId, QueueItemState,
-    RemuxCompletion, RunId, SessionState, SkipReason, SuccessReply, UnixMillis, WorkerCommand,
-    encode_record, encode_snapshot, replay,
+    FailureKind, ItemOutcome, JournalEnvelope, JournalSequence, MediaSkipReason, Operation,
+    OutputTarget, OverwriteDecision, PolicySkipReason, Preparation, QueueCommand, QueueItemEdit,
+    QueueItemId, QueueItemState, RemuxCompletion, RunId, SessionState, SuccessReply,
+    TerminalSkipReason, UnixMillis, WorkerCommand, encode_record, encode_snapshot, replay,
 };
 
 /// A settled queue for the admin-command decision tables: items 1 (Failed)
@@ -185,7 +185,9 @@ fn clear_completed_removes_every_terminal_outcome_except_failed_and_incomplete()
         },
         ItemOutcome::Stopped,
         ItemOutcome::Skipped {
-            reason: SkipReason::AlreadyAv1Matroska,
+            reason: TerminalSkipReason::Policy(PolicySkipReason::Media(
+                MediaSkipReason::AlreadyAv1Matroska,
+            )),
         },
         ItemOutcome::Incomplete,
         ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),

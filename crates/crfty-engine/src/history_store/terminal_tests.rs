@@ -6,8 +6,8 @@ use crfty_core::{
     ItemOutcome, JobAction, JobPhase, JournalSequence, MediaContainer, Observation, ObservationId,
     Operation, OutputDelta, OutputState, OutputTransaction, PhaseSpan, PreparedSource,
     QualityScore, QueueItemId, RemuxCompletion, Replacement, RetainedArtifact, RetainedLocation,
-    RunId, SearchMeasurement, SessionState, SkipReason, SourceAssessment, UnixMillis, Verdict,
-    VerdictKind, VideoCodec,
+    RunId, SearchMeasurement, SessionState, SourceAssessment, TerminalSkipReason, UnixMillis,
+    Verdict, VerdictKind, VideoCodec,
 };
 use crfty_core::{encode_snapshot, fold};
 
@@ -458,31 +458,57 @@ fn invalid_media_and_verdicts_preserve_the_committed_generation_and_history() ->
 }
 
 #[test]
-fn scans_and_policy_skips_leave_history_empty_after_compaction() -> Result<()> {
-    let (directory, mut store) = history()?;
-    store.append_operations(&prepared_source(), true)?;
-    store.append_operations(
-        &[terminal(ItemOutcome::Skipped {
-            reason: SkipReason::OutputExists,
-        })],
-        true,
-    )?;
-    store.compact_operations(SessionState::Idle, UnixMillis(100))?;
-    drop(store);
+fn scans_and_skips_leave_history_empty_after_compaction() -> Result<()> {
+    use crfty_core::{MediaSkipReason, PolicySkipReason, TerminalStage};
 
-    let mut reopened = HistoryStore::open(directory.path())?;
-    assert_eq!(store::metadata(&reopened.database, "revision")?, 0);
-    assert_eq!(
-        store::metadata(&reopened.database, "recording_high_water")?,
-        0
-    );
-    assert!(reopened.detail(&ObservationId::Native(RUN_ID))?.is_none());
-    assert!(
-        ready(&mut reopened)?
-            .state
-            .conversion_runs
-            .get(&RUN_ID)
-            .is_some_and(|run| { matches!(run.outcome(), Some(ItemOutcome::Skipped { .. })) })
-    );
+    for reason in [
+        TerminalSkipReason::OutputExists,
+        TerminalSkipReason::Policy(PolicySkipReason::Media(MediaSkipReason::AlreadyAv1Matroska)),
+    ] {
+        let (directory, mut store) = history()?;
+        let mut preparation = prepared_source();
+        if let TerminalSkipReason::Policy(policy) = reason {
+            let Some(DurableDelta::ItemPrepared {
+                observation: Some(observation),
+                spec,
+            }) = preparation.last_mut()
+            else {
+                return Err("missing fixture preparation".into());
+            };
+            observation.metadata.codec = VideoCodec::Av1;
+            observation.metadata.container = MediaContainer::Matroska;
+            spec.source = Some(PreparedSource::from(observation.as_ref()));
+            spec.action = JobAction::Skip { reason: policy };
+        }
+        let outcome = ItemOutcome::Skipped { reason };
+        preparation.push(DurableDelta::ItemFinished {
+            stage: TerminalStage::Prepared,
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
+            run_id: RUN_ID,
+            outcome: outcome.clone(),
+            at: UnixMillis(50),
+            phase_spans: Vec::new(),
+        });
+        store.append_operations(&preparation, true)?;
+        store.compact_operations(SessionState::Idle, UnixMillis(100))?;
+        drop(store);
+
+        let mut reopened = HistoryStore::open(directory.path())?;
+        assert_eq!(store::metadata(&reopened.database, "revision")?, 0);
+        assert_eq!(
+            store::metadata(&reopened.database, "recording_high_water")?,
+            0
+        );
+        assert!(reopened.detail(&ObservationId::Native(RUN_ID))?.is_none());
+        assert_eq!(
+            ready(&mut reopened)?
+                .state
+                .conversion_runs
+                .get(&RUN_ID)
+                .and_then(crfty_core::ConversionRun::outcome),
+            Some(&outcome)
+        );
+    }
     Ok(())
 }
