@@ -170,6 +170,6 @@ A lost connection or expired lease cannot prove that a process exited. Recovery 
 | Cancellation and process containment | [Supervisor](../crates/crfty-engine/src/coordinator/supervision.rs), [process supervision contracts](../crates/crfty-engine/tests/process_supervisor.rs), and [remux process contracts](../crates/crfty-engine/tests/remux_process.rs) |
 | Path-add boundary | [Engine command surface](../crates/crfty-engine/src/coordinator/mod.rs), [engine input expansion](../crates/crfty-engine/src/scan.rs), and [writer settings boundary](../crates/crfty-engine/src/driver.rs) |
 | Desktop reorder | [Native Queue view and reorder tests](../crates/crfty-desktop/src/queue.rs) |
-| Action eligibility and add summaries | [Queue verdicts](../crates/crfty-core/src/queue_actions.rs), [verdict tests](../crates/crfty-core/src/tests/queue_actions.rs), [shared queue page and add summary projection](../crates/crfty-network/src/projection.rs) and [local and remote view tests](../crates/crfty-desktop/src/remote/tests.rs) |
+| Action eligibility and add summaries | [Queue verdicts](../crates/crfty-core/src/queue_actions.rs), [verdict tests](../crates/crfty-core/src/tests/queue_actions.rs), [shared queue page and add summary projection](../crates/crfty-core/src/queue_projection.rs) and [local and remote view tests](../crates/crfty-desktop/src/remote/tests.rs) |
 
 The [testing strategy](TESTING.md) owns commands and broader suite coverage. Passing those suites does not establish the pending lifecycle fixes or installed alpha acceptance.

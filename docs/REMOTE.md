@@ -1,6 +1,6 @@
 # Control a Linux queue from another desktop
 
-Run the same CRFty release on the Linux host and the Windows or Linux desktop. The host needs the media tools and access to the library. The desktop needs CRFty, a connection profile and an SSH client. The server owns the library, queue, media tools, settings and History. The desktop displays results and sends commands. Closing it leaves the queue running.
+Run the same CRFty release on the Linux host and the Windows or Linux desktop. The host needs `crfty-cli`, the system D-Bus library, the media tools and access to the library. It can run without a graphical session. The desktop needs CRFty, a connection profile and an SSH client. The server owns the library, queue, media tools, settings and History. The desktop displays results and sends commands. Closing it leaves the queue running.
 
 ## Prepare the Linux host
 
@@ -21,7 +21,7 @@ Create the server profile once. This example uses port 9856 and generates a rand
 )
 ```
 
-Start the host with `./crfty --serve`. It waits for commands on `127.0.0.1`. Leave it running when the desktop disconnects. Use Ctrl+C or SIGTERM to shut it down.
+Start the host with `./crfty-cli --serve`. It waits for commands on `127.0.0.1`. Leave it running when the desktop disconnects. Use Ctrl+C or SIGTERM to shut it down.
 
 ## Set up the desktop
 
@@ -99,7 +99,7 @@ Open the connected desktop and choose **Contribute**. You can also start it with
 
 ### Run a worker without a window
 
-Use `./crfty --worker home` on Linux or `.\crfty.exe --worker home` on Windows. Closing a controller window leaves this separate process running. The worker runs without a window. It opens no queue or History database. It exits on lost authorization. On Linux, SIGINT and SIGTERM request cancellation and wait for the active attempt to stop.
+Use `./crfty-cli --worker home` on Linux or `.\crfty-cli.exe --worker home` on Windows. Closing a controller window leaves this separate process running. The worker runs without a window. It opens no queue or History database. It exits on lost authorization. On Linux, SIGINT and SIGTERM request cancellation and wait for the active attempt to stop.
 
 Worker logs use path masking. Find them under `io.github.loufe.crfty/worker/logs` in the user cache directory (`$XDG_CACHE_HOME` or `~/.cache` on Linux and `%LOCALAPPDATA%` on Windows). The worker uses the parent of this log directory for scratch by default. To change it, set `CRFTY_WORKER_SCRATCH` to an absolute path on a trusted local disk. Limit access to your account. Each worker needs its own scratch parent.
 
@@ -107,7 +107,7 @@ Leave space for at least twice the input size. Searches and unusually large outp
 
 ### Recover interrupted work
 
-The server keeps a [source hold](QUEUE.md#stopping-and-containment) when a worker loses contact during an attempt. A timeout alone cannot establish that its process stopped. After verifying that the worker and its media processes have exited, stop the Linux service. With the same data directory and profile, run `./crfty --confirm-worker-stopped RUN` on the server. Replace `RUN` with the earlier run ID in the failure message. Restart the service and explicitly retry the file. Never release a hold while the worker might still be encoding.
+The server keeps a [source hold](QUEUE.md#stopping-and-containment) when a worker loses contact during an attempt. A timeout alone cannot establish that its process stopped. After verifying that the worker and its media processes have exited, stop the Linux service. With the same data directory and profile, run `./crfty-cli --confirm-worker-stopped RUN` on the server. Replace `RUN` with the earlier run ID in the failure message. Restart the service and explicitly retry the file. Never release a hold while the worker might still be encoding.
 
 For a clean shutdown, choose **Stop after assigned jobs**, wait for the queue to become idle, and close the workers before stopping the Linux service. After a crash, restart the service with the same data directory and library roots. Check the queue and History before retrying. Keep any retained candidate until you inspect the source conflict. Never rename a temporary file into place while the coordinator owns it.
 

@@ -20,6 +20,7 @@ $database = Join-Path $data "history.db"
 
 $required = @(
     "README.md", "LICENSE", "tools/export_history_v3.py", "docs/HISTORY_IMPORT.md", "docs/REMOTE.md",
+    "docs/LIBRARIES.md", "docs/QUEUE.md",
     "third-party-notices/egui/egui-icons.txt", "third-party-notices/egui/Hack-Regular.txt",
     "third-party-notices/egui/UFL.txt", "third-party-notices/egui/OFL.txt",
     "third-party-notices/egui/emoji-icon-font-mit-license.txt",
@@ -31,14 +32,14 @@ if ($IsWindows) {
     $package = Join-Path $install "crfty-windows"
     $appPath = Join-Path $package "crfty.exe"
     $fixture = Join-Path $PSScriptRoot "crfty-contract-fixture.exe"
-    $required += "crfty.exe", "crfty-media-relay.exe"
+    $required += "crfty.exe", "crfty-cli.exe", "crfty-media-relay.exe"
 } else {
     tar -xzf $Archive -C $install
     $package = Join-Path $install "crfty-linux"
     $appPath = Join-Path $package "crfty"
     $fixture = Join-Path $PSScriptRoot "crfty-contract-fixture"
     chmod +x $fixture
-    $required += "crfty", "io.github.loufe.crfty.desktop", "io.github.loufe.crfty.png"
+    $required += "crfty", "crfty-cli", "io.github.loufe.crfty.desktop", "io.github.loufe.crfty.png"
 }
 foreach ($file in $required) {
     $item = Get-Item -LiteralPath (Join-Path $package $file)
@@ -298,8 +299,8 @@ try {
 
     $tools = & (Join-Path $PSScriptRoot "install-media-tools.ps1") (Join-Path $Root "media tools été 動画")
     if ($IsLinux) {
-        bash (Join-Path $PSScriptRoot "accept-headless.sh") $appPath $fixture (Join-Path $Root "headless data") $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
-        bash (Join-Path $PSScriptRoot "accept-remote.sh") $appPath $fixture (Join-Path $Root "remote data") $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
+        bash (Join-Path $PSScriptRoot "accept-headless.sh") (Join-Path $package "crfty-cli") $fixture (Join-Path $Root "headless data") $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
+        bash (Join-Path $PSScriptRoot "accept-remote.sh") $package $fixture (Join-Path $Root "remote data") $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
     }
     $workflowData = Join-Path $Root "interactive data"
     New-Item -ItemType Directory -Path $workflowData | Out-Null

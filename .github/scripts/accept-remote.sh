@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-app=$1 fixture=$2 root=$3
+app="$1/crfty" cli="$1/crfty-cli" fixture=$2 root=$3
 data="$root/server"
 config="$root/profiles"
 client_logs="$root/synthetic controller logs"
@@ -18,7 +18,7 @@ cp "$config/worker.json" "$config/workers/home.json"
 printf '{"port":%d,"token":"%s"}\n' "$port" "$wrong" > "$config/connections/wrong.json"
 
 env -i "PATH=$root/empty" "CRFTY_PROFILE_DIR=$config" "CRFTY_DATA_DIR=$data" "CRFTY_AB_AV1=$fixture" \
-    "$app" --serve 2>"$root/server.stderr" &
+    "$cli" --serve 2>"$root/server.stderr" &
 server=$!
 cleanup() {
     if [[ -n ${worker:-} ]]; then kill -TERM "$worker" 2>/dev/null || true; fi
@@ -76,7 +76,7 @@ sleep 0.4
 open_window
 request "$view" | jq -e '.view.session == "running" and (.view.active | length) == 1' >/dev/null
 request '"drain"' | jq -e '. == "accepted"' >/dev/null
-request "$view" | jq -e '.view.session == "draining"' >/dev/null
+request "$view" | jq -e '.view.session == "stop_after_current"' >/dev/null
 close_window
 kill -TERM "$server"
 timeout 20 tail --pid="$server" --sleep-interval=0.1 -f /dev/null
@@ -101,7 +101,7 @@ jq --arg logs "$data/private logs" \
     "$root/server/config.json" > "$data/config.json"
 launch_library() {
     env -i "PATH=$root/empty" "CRFTY_PROFILE_DIR=$config" "CRFTY_DATA_DIR=$data" \
-        "CRFTY_AB_AV1=$1" "CRFTY_FFMPEG=$2" "CRFTY_FFPROBE=$3" "$app" --serve 2>>"$root/server.stderr" &
+        "CRFTY_AB_AV1=$1" "CRFTY_FFMPEG=$2" "CRFTY_FFPROBE=$3" "$cli" --serve 2>>"$root/server.stderr" &
     server=$!
     for _ in {1..150}; do
         if request "$view" | jq -e '.view.health == "ready"' >/dev/null; then return; fi
@@ -183,7 +183,7 @@ wait_for_controller_log "Controller connection interrupted"
 launch_library "$4" "$5" "$6"
 wait_for_controller_log "Controller reconnected"
 CRFTY_PROFILE_DIR="$config" CRFTY_WORKER_SCRATCH="$root/scratch" XDG_CACHE_HOME="$root/cache" \
-    CRFTY_AB_AV1="$4" CRFTY_FFMPEG="$5" CRFTY_FFPROBE="$6" "$app" --worker home 2>"$root/worker.stderr" &
+    CRFTY_AB_AV1="$4" CRFTY_FFMPEG="$5" CRFTY_FFPROBE="$6" "$cli" --worker home 2>"$root/worker.stderr" &
 worker=$!
 timeout 60 bash -c 'until grep -qs "Worker registered" "$1"; do kill -0 "$2" || exit 1; sleep 0.2; done' _ "$root/worker.stderr" "$worker"
 close_window

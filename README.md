@@ -6,9 +6,9 @@ This branch contains the Rust rewrite for V3. The Python application remains on 
 
 ## Run the desktop application
 
-Download your platform's archive from the [desktop artifact workflow](https://github.com/Loufe/AB-AV1-GUI/actions/workflows/desktop-artifacts.yml) and extract it to a folder of your choice.
+Download your platform's archive from the [desktop artifact workflow](https://github.com/Loufe/AB-AV1-GUI/actions/workflows/desktop-artifacts.yml) and extract it to a folder of your choice. Each archive contains the desktop application `crfty` and the command-line program `crfty-cli`.
 
-- Windows: open `crfty.exe`. Keep the included `crfty-media-relay.exe` next to it so ab-av1 uses the configured FFmpeg and ffprobe.
+- Windows: open `crfty.exe`. Keep the included `crfty-media-relay.exe` beside both executables so ab-av1 uses the configured FFmpeg and ffprobe.
 - Linux: run `./crfty` from the extracted folder. The build targets Ubuntu 24.04 and uses a Wayland or X11 desktop with OpenGL. The Linux build uses the system D-Bus library. On Ubuntu, X11 sessions also need `libxkbcommon-x11-0`. Native file pickers use the system’s desktop portal. With Mesa, `LIBGL_ALWAYS_SOFTWARE=1 ./crfty` selects software OpenGL if the hardware path fails. The archive includes a desktop entry and icon for application menus. Install the executable on your PATH, put the entry in `~/.local/share/applications`, and put the icon in `~/.local/share/icons/hicolor/512x512/apps`.
 
 Press **F1** for keyboard shortcuts. Use **Theme** to switch between light and dark colours or standard and compact spacing for this session.
@@ -29,7 +29,7 @@ Use [remote control](docs/REMOTE.md) to scan Linux libraries, queue analysis and
 
 ## Run a saved queue on Linux
 
-Queue files in the desktop, close the window and run `./crfty --headless` with the same data directory. It processes the pending queue once and exits. This uses the same executable and media tools, without opening a window or a network listener. The system D-Bus library is still required.
+Queue files in the desktop, close the window and run `./crfty-cli --headless` with the same data directory. It processes the pending queue once and exits. It uses the desktop’s saved settings and media tools without opening a window or a network listener. The system D-Bus library is still required.
 
 An empty queue exits successfully. A failed, incomplete or stopped job returns a nonzero exit status. Ctrl+C (exit 130) or SIGTERM (exit 143) stops active work and leaves pending items for the next launch. A shutdown error returns 1. Review stopped items in Queue before retrying them.
 
@@ -67,10 +67,14 @@ cargo build --locked -p crfty-engine --bin crfty-media-relay
 cargo run --locked -p crfty-desktop --bin crfty
 ```
 
+To build just the command-line program on Linux, install `build-essential`, `pkg-config` and `libdbus-1-dev`, then run `cargo build --release --locked -p crfty-cli`. The executable is `target/release/crfty-cli`.
+
 ## Workspace
 
 - `crates/crfty-core` owns domain types, the reducer, shared folds, and projections.
 - `crates/crfty-engine` owns external processes, filesystem work, and persistence.
+- `crates/crfty-network` handles remote control and worker communication.
+- `crates/crfty-cli` starts a worker on either platform and runs a service or a saved queue on Linux.
 - `crates/crfty-desktop` is the native egui application and uses the engine's Rust command and event types.
 
 See [testing](docs/TESTING.md) for the verification commands and [LICENSE](LICENSE) for the GPL-3.0-or-later terms.

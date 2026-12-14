@@ -11,9 +11,10 @@ The Python application held its invariants together with documentation and disci
 ## Workspace
 
 - `crfty-core`: pure domain. State, reducer, fold, policy, projections, and the journal codec, with no filesystem, process, clock, or async runtime.
-- `crfty-engine`: external processes and filesystem I/O. Driver, ab-av1 adapter, scanning, output settlement, media tool discovery and verification, logging. No GUI dependencies.
+- `crfty-engine`: external processes and filesystem I/O. Driver, ab-av1 adapter, scanning, output settlement, media tool discovery and verification, logging. The [read model](design/event-stream.md) applies engine events for all three consumers. No GUI dependencies.
 - `crfty-network`: authenticated HTTP between a controller or worker and the coordinator. Wire types, the Linux host, and the worker client, with no GUI dependencies.
-- `crfty-desktop`: the native desktop shell. It calls the engine and renders the shared Rust read model.
+- `crfty-desktop` builds `crfty` for standalone use and remote control with optional contribution.
+- `crfty-cli` runs a worker on Linux or Windows. On Linux it also serves the queue, processes pending work once or confirms a worker stop. See [launch modes](design/distributed-execution.md#launch-contract).
 
 Crates split by dependency boundary under ADR-001. The synchronous driver and reducer own mutation under ADR-002. Each crate carries subsystem rules in its AGENTS.md.
 

@@ -12,9 +12,7 @@ on:
       - crates/crfty-engine/tests/**
       - crates/crfty-network/**
       - crates/crfty-desktop/src/main.rs
-      - crates/crfty-desktop/src/startup.rs
-      - crates/crfty-desktop/tests/worker.rs
-      - crates/crfty-desktop/src/headless.rs
+      - crates/crfty-cli/**
       - .github/scripts/accept-worker.sh
       - .github/scripts/install-media-tools.ps1
       - .github/workflows/media-contract.yml
@@ -28,9 +26,7 @@ on:
       - crates/crfty-engine/tests/**
       - crates/crfty-network/**
       - crates/crfty-desktop/src/main.rs
-      - crates/crfty-desktop/src/startup.rs
-      - crates/crfty-desktop/tests/worker.rs
-      - crates/crfty-desktop/src/headless.rs
+      - crates/crfty-cli/**
       - .github/scripts/accept-worker.sh
       - .github/scripts/install-media-tools.ps1
       - .github/workflows/media-contract.yml
@@ -57,7 +53,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libdbus-1-dev pkg-config libwayland-dev libxkbcommon-dev libegl-dev libgl-dev
+          sudo apt-get install -y libdbus-1-dev pkg-config
       - name: Install official ab-av1 and FFmpeg
         shell: pwsh
         run: |
@@ -74,7 +70,7 @@ jobs:
       - name: Verify mapped streams and reject truncated replacement candidates
         run: cargo test -p crfty-engine --all-features --locked --lib media::conversion -- --ignored --nocapture
       - name: Run headless worker against a synthetic receiver
-        run: cargo test -p crfty-desktop --all-features --locked --test worker -- --ignored --nocapture
+        run: cargo test -p crfty-cli --all-features --locked --test worker -- --ignored --nocapture
       - name: Publish separate whole videos from the server and a worker
         if: runner.os == 'Linux'
-        run: bash .github/scripts/accept-worker.sh target/debug/crfty "$RUNNER_TEMP/worker-acceptance"
+        run: bash .github/scripts/accept-worker.sh target/debug/crfty-cli "$RUNNER_TEMP/worker-acceptance"

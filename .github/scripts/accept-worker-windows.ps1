@@ -18,7 +18,7 @@ $server = [Diagnostics.ProcessStartInfo]::new("wsl.exe")
 $server.UseShellExecute = $false
 foreach ($item in $guest + @("env", "CRFTY_AB_AV1=$LinuxRoot/media/search/ab-av1",
     "CRFTY_FFMPEG=$LinuxRoot/media/encode/ffmpeg", "CRFTY_FFPROBE=$LinuxRoot/media/encode/ffprobe",
-    "bash", "$LinuxRoot/accept-worker.sh", "$LinuxRoot/crfty-linux/crfty", $linuxTest, "windows", $scratch)) {
+    "bash", "$LinuxRoot/accept-worker.sh", "$LinuxRoot/crfty-linux/crfty-cli", $linuxTest, "windows", $scratch)) {
     $server.ArgumentList.Add($item)
 }
 function Wait-GuestMarker([string] $Name, [int] $Seconds) {

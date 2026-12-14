@@ -8,7 +8,7 @@ Choose a fresh, dedicated `CRFTY_DATA_DIR`. The first startup with library rules
 
 1. Create the source and destination directories. Give the service account permission to read the inputs and write to the outputs. Use separate trees for configuration, application data, temporary files and media.
 2. Save `libraries.json` next to `server.json` in the server profile directory. Set its permissions with `chmod 600 libraries.json`. The profile size limit is 4096 bytes.
-3. Start `crfty --serve`. Restart the service after you edit the file. Removing a root also removes access to pending work under that root.
+3. Start `crfty-cli --serve`. Restart the service after you edit the file. Removing a root also removes access to pending work under that root.
 
 ```json
 {

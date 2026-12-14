@@ -118,7 +118,7 @@ try {
     $start = [System.Diagnostics.ProcessStartInfo]::new("wsl.exe")
     $start.CreateNoWindow = $true
     foreach ($arg in "--distribution", $Distribution, "--user", $User, "--exec", "bash",
-        "$LinuxRoot/accept-remote-host.sh", "$LinuxRoot/crfty-linux/crfty",
+        "$LinuxRoot/accept-remote-host.sh", "$LinuxRoot/crfty-linux/crfty-cli",
         "$LinuxRoot/crfty-contract-fixture", $serverData, "$LinuxRoot/media") {
         $start.ArgumentList.Add($arg)
     }

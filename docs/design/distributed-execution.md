@@ -39,7 +39,7 @@ The controller selects a Linux folder by reference. The VM observes the source, 
 
 ### Proposed choices to verify
 
-One executable on a minimal Linux installation, a loopback listener behind an encrypted tunnel, and strict queue order are working choices. Their tests are a clean install, a connection from a separate Windows host and a busy local slot with a server-only job at the head. The cost of strict order is visible idle capacity. The [explicit exclusions](#explicit-non-goals) apply regardless of these results.
+A service on a minimal Linux installation, a loopback listener behind an encrypted tunnel, and strict queue order are working choices. Their tests are a clean install, a connection from a separate Windows host and a busy local slot with a server-only job at the head. The cost of strict order is visible idle capacity. The [explicit exclusions](#explicit-non-goals) apply regardless of these results.
 
 ## Ownership
 
@@ -75,15 +75,17 @@ The [controller guide](../REMOTE.md) describes the supported desktop and server 
 
 ## Launch contract
 
-Ship one user-facing `crfty` executable per platform and architecture. Select a validated launch mode before creating a window, locating media tools or taking a data-directory lock. Double-click opens the existing standalone application. A saved connection identifies the server and its credentials. The following examples use the profile `home`.
+Each archive ships `crfty` for interactive use and `crfty-cli` for unattended work. Select a validated launch mode before creating a window, locating media tools or taking a data-directory lock. Double-click opens the existing standalone application. A saved connection identifies the server and its credentials. The following examples use the profile `home`.
 
 | Invocation | Presentation | Queue owner | Execution on this host |
 | --- | --- | --- | --- |
 | `crfty` | Native window | Local, private | Local |
-| `crfty --serve` | Headless | Local, listening | Local |
+| `crfty-cli --serve` | Linux service | Local, listening | Local |
+| `crfty-cli --headless` | Linux, one pass | Local, private | Local |
+| `crfty-cli --confirm-worker-stopped RUN` | Linux, recovery | Local, private | None |
 | `crfty --connect home` | Native window | Remote | None |
 | `crfty --connect home --contribute` | Native window | Remote | Contributing worker |
-| `crfty --worker home` | Headless | Remote | Contributing worker |
+| `crfty-cli --worker home` | Headless | Remote | Contributing worker |
 
 These launch presets cover the supported combinations. A server starts a local slot by default. The coordinator retains local inspection and publication tools. The desktop contribution control and the launch flag use the same worker lifecycle. A user who wants contribution independent of the window can run the headless worker alongside a controller-only window. Give each worker exclusive ownership of its scratch workspace.
 
@@ -91,12 +93,11 @@ Parse once into an enum with one variant per mode. Model the remote window's con
 
 ### Startup and packaging
 
-- Keep the existing `crfty` binary target. Let `main.rs` dispatch before constructing the viewport. Move the current window boot into a desktop entry function. Only that path creates egui or opens a native dialog.
-- Extract the local data-directory and `EngineConfig` construction from `crfty-desktop/src/runtime.rs::start_engine`. Standalone and server use the same builder, lock, logging and recovery. Supply a repaint callback for the window and a wake-free event consumer for the service. Remote modes skip coordinator startup entirely.
-- Keep role selection at startup. The single writer, core folds, adapter, tool verification and output settlement have no launch-mode branches. The listener is an additional coordinator client. Keep direct in-process dispatch for standalone operation.
-- Support listening on Linux. Keep standalone, remote control and contribution on Linux and Windows. Enforce the listening restriction in startup and packaging tests. Keep platform logic in process, filesystem and service adapters. A Windows build rejects `--serve` before opening a library.
-- Run the Linux release artifact under a service account with no display, desktop portal or session bus. Check its loader dependencies in a clean VM. The engine already depends on the system D-Bus library. Skip desktop idle inhibition in service mode. A missing session bus differs from a missing linked library. Confirm the release starts, drains events, processes a fixture, handles service stop and restarts with its queue intact. Use the same artifact for the graphical smoke test.
-- Windows release builds select the graphical subsystem. Surface startup errors in the window or a documented worker log, with a failing exit status on invalid launch. Test a detached worker without relying on console output. Preserve the packaged `crfty-media-relay.exe` helper used for explicit FFmpeg and ffprobe selection. It has no user-facing role.
+The desktop and Linux service use the engine's shared startup code for data paths, local capacity, locking, logging and recovery. The desktop supplies a repaint callback. Service commands allow sleep and run without a display or session bus. A connected window and a separate worker skip local coordinator startup.
+
+Only the desktop opens a window or native dialog. Windows builds of `crfty-cli` accept the worker mode. Keep `crfty-media-relay.exe` beside the Windows programs so the worker and standalone desktop use the configured FFmpeg and ffprobe.
+
+The release workflow packages both programs from the same build. Linux acceptance starts the service with `crfty-cli` and controls it with `crfty`. The [testing guide](../TESTING.md#linux-headless-acceptance) covers command-line dependencies, signal handling and recovery.
 
 ### Explicit non-goals
 

@@ -97,8 +97,8 @@ jobs:
           stage="$RUNNER_TEMP/crfty-linux"
           mkdir -p "$stage/tools" "$stage/docs" dist
           cp tools/export_history_v3.py "$stage/tools/"
-          cp docs/HISTORY_IMPORT.md docs/REMOTE.md "$stage/docs/"
-          cp target/release/crfty README.md LICENSE "$stage/"
+          cp docs/HISTORY_IMPORT.md docs/REMOTE.md docs/LIBRARIES.md docs/QUEUE.md "$stage/docs/"
+          cp target/release/crfty target/release/crfty-cli README.md LICENSE "$stage/"
           cp -r "$RUNNER_TEMP/third-party-notices" "$stage/"
           cp crates/crfty-desktop/io.github.loufe.crfty.desktop "$stage/"
           cp crates/crfty-desktop/icons/icon.png "$stage/io.github.loufe.crfty.png"
@@ -111,8 +111,8 @@ jobs:
           New-Item -ItemType Directory -Path $stage, dist -Force | Out-Null
           New-Item -ItemType Directory -Path "$stage/tools", "$stage/docs" | Out-Null
           Copy-Item tools/export_history_v3.py "$stage/tools/"
-          Copy-Item -Path docs/HISTORY_IMPORT.md, docs/REMOTE.md -Destination "$stage/docs/"
-          Copy-Item -Path target/release/crfty.exe, target/release/crfty-media-relay.exe, README.md, LICENSE -Destination $stage
+          Copy-Item -Path docs/HISTORY_IMPORT.md, docs/REMOTE.md, docs/LIBRARIES.md, docs/QUEUE.md -Destination "$stage/docs/"
+          Copy-Item -Path target/release/crfty.exe, target/release/crfty-cli.exe, target/release/crfty-media-relay.exe, README.md, LICENSE -Destination $stage
           Copy-Item -Recurse -Path (Join-Path $env:RUNNER_TEMP "third-party-notices") -Destination $stage
           Compress-Archive -Path $stage -DestinationPath dist/CRFty-windows-x86_64.zip
       - name: Upload the desktop archive
@@ -253,7 +253,7 @@ jobs:
           $kernel = wsl.exe --distribution $env:LINUX_DISTRO --user root --exec uname -r
           if ($kernel -notmatch 'WSL2') { throw "Expected a WSL2 Linux kernel" }
           wsl.exe --distribution $env:LINUX_DISTRO --user root --exec apt-get update
-          wsl.exe --distribution $env:LINUX_DISTRO --user root --exec apt-get install -y libdbus-1-3 libegl1 libgl1 libwayland-client0 libxkbcommon-x11-0 jq curl openssl
+          wsl.exe --distribution $env:LINUX_DISTRO --user root --exec apt-get install -y libdbus-1-3 jq curl openssl
           wsl.exe --distribution $env:LINUX_DISTRO --user root --exec /usr/sbin/useradd --create-home $env:LINUX_USER
 
           function Invoke-Guest { wsl.exe --distribution $env:LINUX_DISTRO --user $env:LINUX_USER --exec @args }
