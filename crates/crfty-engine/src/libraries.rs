@@ -13,7 +13,7 @@ use crfty_core::OutputTransaction;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{LibraryEntry, LibraryRole};
+pub use linux::{LibraryEntry, LibraryListing, LibraryRole};
 
 #[derive(Clone, Debug, Default)]
 pub struct Libraries {

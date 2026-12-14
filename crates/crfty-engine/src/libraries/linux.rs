@@ -15,7 +15,7 @@ use rustix::fs::{
 use super::{Libraries, PinnedPath};
 use crate::{
     media,
-    scan::{ScannedFile, is_discoverable_video},
+    scan::{DirectoryContents, ScannedFile, collect_entries, is_discoverable_video},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,25 @@ pub struct LibraryEntry {
     pub role: LibraryRole,
     path: PathBuf,
     identity: FileSystemId,
+}
+
+#[derive(Default)]
+pub struct LibraryListing {
+    pub entries: Vec<LibraryEntry>,
+    /// Entries whose lookup failed while reading the directory.
+    pub skipped: u32,
+}
+
+pub(crate) struct LibraryExpansion {
+    pub(crate) files: Vec<ScannedFile>,
+    pub(crate) destination: PathBuf,
+    pub(crate) skipped: u32,
+}
+
+fn warn_skipped(operation: &str, skipped: u32) {
+    if skipped != 0 {
+        tracing::warn!(operation, skipped, "could not access library entries");
+    }
 }
 
 fn denied() -> io::Error {
@@ -333,12 +352,16 @@ impl Libraries {
             .and_then(|root| root.open(path))
             .map_err(Unreadable)?;
         directory_access(&handle, false).map_err(Unreadable)?;
-        let children =
-            Self::children(&handle, path, role, extensions, &cancelled).map_err(Unreadable)?;
+        let Some(contents) =
+            Self::children(&handle, path, role, extensions, &cancelled).map_err(Unreadable)?
+        else {
+            return Ok(None);
+        };
         if cancelled() {
             return Ok(None);
         }
-        let mut entries: Vec<_> = children
+        let mut entries: Vec<_> = contents
+            .entries
             .into_iter()
             .map(|entry| VideoEntry {
                 path: entry.path,
@@ -346,10 +369,14 @@ impl Libraries {
             })
             .collect();
         entries.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok((!cancelled()).then_some(VideoDirectory {
-            entries,
-            errors: None,
-        }))
+        if cancelled() {
+            return Ok(None);
+        }
+        let errors = contents.errors.map(|(first, count)| {
+            warn_skipped("discover", count);
+            (io::Error::from(first.kind()), count)
+        });
+        Ok(Some(VideoDirectory { entries, errors }))
     }
 
     pub(crate) fn list(
@@ -357,16 +384,16 @@ impl Libraries {
         role: LibraryRole,
         directory: Option<&LibraryEntry>,
         extensions: &BTreeSet<VideoExtension>,
-    ) -> io::Result<Vec<LibraryEntry>> {
-        let mut entries = Vec::new();
+    ) -> io::Result<LibraryListing> {
         let Some(directory) = directory else {
+            let mut listing = LibraryListing::default();
             for root in self
                 .roots
                 .iter()
                 .flat_map(|roots| roots.iter())
                 .filter(|root| root.role == role)
             {
-                entries.push(LibraryEntry {
+                listing.entries.push(LibraryEntry {
                     name: root.name.clone(),
                     directory: true,
                     role,
@@ -374,15 +401,31 @@ impl Libraries {
                     identity: identity(&root.directory.metadata()?),
                 });
             }
-            return Ok(entries);
+            return Ok(listing);
         };
+        let listing = self.list_directory(role, directory, extensions)?;
+        warn_skipped("browse", listing.skipped);
+        Ok(listing)
+    }
+
+    fn list_directory(
+        &self,
+        role: LibraryRole,
+        directory: &LibraryEntry,
+        extensions: &BTreeSet<VideoExtension>,
+    ) -> io::Result<LibraryListing> {
         if !directory.directory {
             return Err(denied());
         }
         let handle = self.checked(directory, role)?;
-        let mut entries = Self::children(&handle, &directory.path, role, extensions, || false)?;
+        let contents = Self::children(&handle, &directory.path, role, extensions, || false)?
+            .ok_or(io::ErrorKind::Interrupted)?;
+        let mut entries = contents.entries;
         entries.sort_by(|a, b| b.directory.cmp(&a.directory).then(a.path.cmp(&b.path)));
-        Ok(entries)
+        Ok(LibraryListing {
+            entries,
+            skipped: contents.errors.map_or(0, |(_, count)| count),
+        })
     }
 
     fn children(
@@ -391,43 +434,54 @@ impl Libraries {
         role: LibraryRole,
         extensions: &BTreeSet<VideoExtension>,
         cancelled: impl Fn() -> bool,
-    ) -> io::Result<Vec<LibraryEntry>> {
-        let mut entries = Vec::new();
-        for item in fs::read_dir(descriptor(handle))? {
-            if cancelled() {
-                break;
-            }
-            let item = item?;
-            let name = item.file_name();
-            let path = directory.join(&name);
-            let kind = item.file_type()?;
-            if !kind.is_dir()
-                && !(role == LibraryRole::Input
-                    && kind.is_file()
-                    && is_discoverable_video(&path, extensions))
-            {
-                continue;
-            }
-            let file = beneath(handle, Path::new(&name))?;
-            let metadata = file.metadata()?;
-            if kind.is_dir() != metadata.is_dir()
-                || (!kind.is_dir() && (!metadata.is_file() || metadata.nlink() != 1))
-            {
-                continue;
-            }
-            entries.push(LibraryEntry {
-                name: name
-                    .to_string_lossy()
-                    .chars()
-                    .map(|ch| if ch.is_control() { '�' } else { ch })
-                    .collect(),
-                directory: kind.is_dir(),
-                role,
-                path,
-                identity: identity(&metadata),
-            });
+    ) -> io::Result<Option<DirectoryContents<LibraryEntry>>> {
+        let entries = fs::read_dir(descriptor(handle))?;
+        Ok(collect_entries(
+            entries,
+            |item| Self::child(handle, directory, role, extensions, item),
+            cancelled,
+        ))
+    }
+
+    fn child(
+        handle: &File,
+        directory: &Path,
+        role: LibraryRole,
+        extensions: &BTreeSet<VideoExtension>,
+        item: fs::DirEntry,
+    ) -> io::Result<Option<LibraryEntry>> {
+        let name = item.file_name();
+        let path = directory.join(&name);
+        let kind = item.file_type()?;
+        if !kind.is_dir()
+            && !(role == LibraryRole::Input
+                && kind.is_file()
+                && is_discoverable_video(&path, extensions))
+        {
+            return Ok(None);
         }
-        Ok(entries)
+        let file = beneath(handle, Path::new(&name))?;
+        let metadata = file.metadata()?;
+        if metadata.nlink() == 0 {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        if kind.is_dir() != metadata.is_dir() || (!kind.is_dir() && !metadata.is_file()) {
+            return Err(denied());
+        }
+        if !kind.is_dir() && metadata.nlink() != 1 {
+            return Ok(None);
+        }
+        Ok(Some(LibraryEntry {
+            name: name
+                .to_string_lossy()
+                .chars()
+                .map(|ch| if ch.is_control() { '�' } else { ch })
+                .collect(),
+            directory: kind.is_dir(),
+            role,
+            path,
+            identity: identity(&metadata),
+        }))
     }
 
     pub(crate) fn expand(
@@ -435,35 +489,69 @@ impl Libraries {
         source: &LibraryEntry,
         destination: &LibraryEntry,
         extensions: &BTreeSet<VideoExtension>,
-    ) -> io::Result<(Vec<ScannedFile>, PathBuf)> {
+    ) -> io::Result<LibraryExpansion> {
         if !destination.directory {
             return Err(denied());
         }
         self.checked(destination, LibraryRole::Output)?;
-        let mut pending = VecDeque::from([source.clone()]);
+        let mut pending = VecDeque::new();
         let mut files = Vec::new();
+        let mut skipped = 0u32;
+        let role = LibraryRole::Input;
+        if source.directory {
+            let listing = self.list_directory(role, source, extensions)?;
+            skipped = listing.skipped;
+            pending.extend(listing.entries);
+        } else {
+            files.push(self.scanned_file(source.clone(), None)?);
+        }
         while let Some(entry) = pending.pop_front() {
-            if entry.directory {
-                pending.extend(self.list(LibraryRole::Input, Some(&entry), extensions)?);
+            let result = if entry.directory {
+                self.list_directory(role, &entry, extensions)
+                    .map(|listing| {
+                        skipped = skipped.saturating_add(listing.skipped);
+                        pending.extend(listing.entries);
+                    })
             } else {
-                let file = self.checked(&entry, LibraryRole::Input)?;
-                File::open(descriptor(&file))?;
-                let identity = media::unix_observation(&file.metadata()?).destructive;
-                files.push(ScannedFile {
-                    path_hash: Some(media::hash_native_path(&entry.path)),
-                    timestamp_reliability: media::timestamp_reliability(
-                        &identity,
-                        std::time::SystemTime::now(),
-                    ),
-                    identity: Some(identity),
-                    path: entry.path,
-                    source_root: source.directory.then(|| source.path.clone()),
-                });
+                self.scanned_file(entry, Some(source.path.clone()))
+                    .map(|file| files.push(file))
+            };
+            if result.is_err() {
+                skipped = skipped.saturating_add(1);
             }
         }
-        self.checked(source, LibraryRole::Input)?;
-        self.checked(destination, LibraryRole::Output)?;
-        Ok((files, destination.path.clone()))
+        warn_skipped("expand", skipped);
+        self.checked(source, role)?;
+        let destination = self.selected_directory(destination, LibraryRole::Output)?;
+        Ok(LibraryExpansion {
+            files,
+            destination,
+            skipped,
+        })
+    }
+
+    fn scanned_file(
+        &self,
+        entry: LibraryEntry,
+        source_root: Option<PathBuf>,
+    ) -> io::Result<ScannedFile> {
+        let file = self.checked(&entry, LibraryRole::Input)?;
+        let readable = File::open(descriptor(&file))?;
+        let metadata = readable.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(denied());
+        }
+        let identity = media::unix_observation(&metadata).destructive;
+        Ok(ScannedFile {
+            path_hash: Some(media::hash_native_path(&entry.path)),
+            timestamp_reliability: media::timestamp_reliability(
+                &identity,
+                std::time::SystemTime::now(),
+            ),
+            identity: Some(identity),
+            path: entry.path,
+            source_root,
+        })
     }
 }
 
@@ -480,11 +568,157 @@ fn contains(root: &File, path: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{job::CancellationSource, output::OutputManager};
+    use crate::{job::CancellationSource, output::OutputManager, scan::read_video_directory};
     use crfty_core::{OutputState, Replacement, RunId};
-    use std::{os::unix::fs::symlink, process::Command};
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        process::Command,
+    };
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_child_removed_after_enumeration_counts_as_skipped() -> TestResult {
+        let fixture = tempfile::tempdir()?;
+        let movie = fixture.path().join("removed.mkv");
+        let kept = fixture.path().join("kept.mkv");
+        fs::write(&movie, b"fixture")?;
+        fs::write(&kept, b"fixture")?;
+        let handle = open_root(fixture.path())?;
+        let entries = fs::read_dir(descriptor(&handle))?.collect::<io::Result<Vec<_>>>()?;
+        fs::remove_file(movie)?;
+
+        let extensions = [VideoExtension::Mkv].into();
+        let listing = collect_entries(
+            entries.into_iter().map(Ok),
+            |entry| {
+                Libraries::child(
+                    &handle,
+                    fixture.path(),
+                    LibraryRole::Input,
+                    &extensions,
+                    entry,
+                )
+            },
+            || false,
+        )
+        .ok_or("directory collection was cancelled")?;
+        assert!(
+            listing
+                .entries
+                .into_iter()
+                .map(|entry| entry.path)
+                .eq([kept])
+        );
+        assert!(
+            matches!(listing.errors, Some((error, 1)) if error.kind() == io::ErrorKind::NotFound)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn restricted_and_native_discovery_agree_on_entry_filters_and_order() -> TestResult {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path();
+        let nested = root.join("z-folder");
+        fs::create_dir(&nested)?;
+        for relative in ["a.MKV", "b.mp4", ".b.crfty-71.part.mkv", "nested.txt"] {
+            fs::write(root.join(relative), b"fixture")?;
+        }
+        symlink(root.join("a.MKV"), root.join("video-link.mkv"))?;
+        symlink(nested, root.join("folder-link"))?;
+        let libraries =
+            Libraries::restricted([("Input".into(), root.to_owned())].into(), BTreeMap::new())?;
+        let extensions = [VideoExtension::Mkv].into();
+        let paths = |contents: crate::scan::VideoDirectory| {
+            assert!(contents.errors.is_none());
+            contents
+                .entries
+                .into_iter()
+                .map(|entry| (entry.path, entry.is_directory))
+                .collect::<Vec<_>>()
+        };
+        let restricted = libraries
+            .analysis_directory(root, &extensions, || false)
+            .ok()
+            .flatten()
+            .ok_or("restricted discovery failed")?;
+        let native = read_video_directory(root, &extensions, || false)
+            .ok()
+            .flatten()
+            .ok_or("native discovery failed")?;
+        let expected = vec![(root.join("a.MKV"), false), (root.join("z-folder"), true)];
+        assert_eq!(paths(restricted), expected);
+        assert_eq!(paths(native), expected);
+        Ok(())
+    }
+
+    #[test]
+    fn expansion_skips_unreadable_descendants_but_rejects_selected_folders() -> TestResult {
+        let fixture = tempfile::tempdir()?;
+        let input = fixture.path().join("input");
+        let output = fixture.path().join("output");
+        let subfolder = input.join("subfolder");
+        let unreadable_path = subfolder.join("unreadable");
+        fs::create_dir_all(&unreadable_path)?;
+        fs::create_dir(&output)?;
+        let kept = input.join("kept.mkv");
+        fs::write(&kept, b"fixture")?;
+        fs::write(unreadable_path.join("hidden.mkv"), b"fixture")?;
+        let libraries = Libraries::restricted(
+            [("Input".into(), input)].into(),
+            [("Output".into(), output)].into(),
+        )?;
+        let extensions = [VideoExtension::Mkv].into();
+        let source = libraries
+            .list(LibraryRole::Input, None, &extensions)?
+            .entries
+            .into_iter()
+            .next()
+            .ok_or("input root")?;
+        let destination = libraries
+            .list(LibraryRole::Output, None, &extensions)?
+            .entries
+            .into_iter()
+            .next()
+            .ok_or("output root")?;
+        let subfolder_entry = libraries
+            .list(LibraryRole::Input, Some(&source), &extensions)?
+            .entries
+            .into_iter()
+            .find(|entry| entry.directory)
+            .ok_or("subfolder")?;
+        let unreadable_entry = libraries
+            .list(LibraryRole::Input, Some(&subfolder_entry), &extensions)?
+            .entries
+            .into_iter()
+            .next()
+            .ok_or("unreadable entry")?;
+
+        fs::set_permissions(&unreadable_path, fs::Permissions::from_mode(0o000))?;
+        let permissions_enforced = fs::read_dir(&unreadable_path).is_err();
+        let partial = libraries.expand(&source, &destination, &extensions);
+        let only_skipped = libraries.expand(&subfolder_entry, &destination, &extensions);
+        let denied_expansion = libraries.expand(&unreadable_entry, &destination, &extensions);
+        let denied_listing =
+            libraries.list(LibraryRole::Input, Some(&unreadable_entry), &extensions);
+        fs::set_permissions(&unreadable_path, fs::Permissions::from_mode(0o700))?;
+        if permissions_enforced {
+            let partial = partial?;
+            assert_eq!(partial.skipped, 1);
+            assert!(partial.files.into_iter().map(|file| file.path).eq([kept]));
+            let only_skipped = only_skipped?;
+            assert_eq!(only_skipped.skipped, 1);
+            assert!(only_skipped.files.is_empty());
+            assert!(
+                matches!(denied_expansion, Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+            );
+            assert!(
+                matches!(denied_listing, Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn cancelled_library_discovery_discards_the_directory_snapshot() -> TestResult {
@@ -501,9 +735,14 @@ mod tests {
             [("Output".into(), output)].into(),
         )?;
         let extensions = [VideoExtension::Mkv].into();
-        let checked = Cell::new(false);
-        let cancelled = libraries.analysis_directory(&input, &extensions, || checked.replace(true));
+        let checked = Cell::new(0);
+        let cancelled = libraries.analysis_directory(&input, &extensions, || {
+            let check = checked.get() + 1;
+            checked.set(check);
+            check == 2
+        });
         assert!(matches!(cancelled, Ok(None)));
+        assert_eq!(checked.get(), 2);
         let cancelled = libraries.analysis_directory(&input.join("missing"), &extensions, || true);
         assert!(matches!(cancelled, Ok(None)));
         Ok(())
