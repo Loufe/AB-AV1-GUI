@@ -1,8 +1,8 @@
 use std::sync::mpsc::RecvTimeoutError;
 
 use crfty_core::{
-    DurableState, JobSpec, PolicySkipReason, QueueAddSummary, QueueItemId, QueueItemState,
-    ReservedJob, RunId, TerminalSkipReason, TimestampReliability, fold,
+    AnalysisIntent, DurableState, JobSpec, OverwriteDecision, PolicySkipReason, QueueAddSummary,
+    QueueItemId, QueueItemState, ReservedJob, RunId, TerminalSkipReason, fold,
 };
 use crfty_engine::coordinator::{EngineOptions, LocalSlots, SleepPolicy};
 
@@ -302,7 +302,7 @@ fn adding_work_wakes_the_idle_slot_during_an_active_run() -> TestResult<()> {
 
 fn media(directory: &Path, name: &str, seed: u8) -> TestResult<PathBuf> {
     let input = directory.join(name);
-    fs::write(&input, [seed; 8192])?;
+    support::fixtures::write_distinct_media(&input, seed)?;
     Ok(input)
 }
 
@@ -370,17 +370,14 @@ impl Trace {
     ) -> TestResult<()> {
         let requests = files
             .iter()
-            .map(|(input, operation)| QueueAddRequest {
-                input: input.to_path_buf(),
-                path_hash: None,
-                identity: None,
-                timestamp_reliability: TimestampReliability::Unknown,
-                parameters: crfty_core::JobParameters {
-                    operation: *operation,
-                    intent: AnalysisIntent::ReuseIfFresh,
-                    output_target: target.clone(),
-                    overwrite: OverwriteDecision::FollowSettings,
-                },
+            .map(|(input, operation)| {
+                support::fixtures::queue_request(
+                    input.to_path_buf(),
+                    *operation,
+                    AnalysisIntent::ReuseIfFresh,
+                    target.clone(),
+                    OverwriteDecision::FollowSettings,
+                )
             })
             .collect();
         assert_eq!(
@@ -522,21 +519,16 @@ fn interrupt_remote_encode(directory: &Path, input: &Path) -> TestResult<RunId> 
             hardware_decoders: tools.hardware_decoders.clone(),
         },
     };
-    let request = QueueAddRequest {
-        input: input.to_owned(),
-        path_hash: None,
-        identity: None,
-        timestamp_reliability: TimestampReliability::Unknown,
-        parameters: crfty_core::JobParameters {
-            operation: Operation::Convert,
-            intent: AnalysisIntent::Refresh,
-            output_target: OutputTarget::SeparateFolder {
-                directory: directory.join("converted"),
-                source_root: None,
-            },
-            overwrite: OverwriteDecision::Deny,
+    let request = support::fixtures::queue_request(
+        input.to_owned(),
+        Operation::Convert,
+        AnalysisIntent::Refresh,
+        OutputTarget::SeparateFolder {
+            directory: directory.join("converted"),
+            source_root: None,
         },
-    };
+        OverwriteDecision::Deny,
+    );
     journal::begin_session(submit, vec![request], availability)?;
     let job = journal::start_run(
         submit,

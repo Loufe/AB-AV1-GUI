@@ -1,3 +1,4 @@
+pub mod fixtures;
 pub mod journal;
 pub mod native_media;
 pub mod scenario;
@@ -13,16 +14,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use self::fixtures::{engine_config, fixed_tools, located, revisions};
+
 use crfty_core::{
     AnalysisActivity, AnalysisGenerationId, AnalysisResult, AnalysisSnapshot, Crf, EphemeralDelta,
-    ExecutionSettings, LocatedTool, LocatedTools, QualityScore, SearchMeasurement,
-    ToolAvailability, ToolRevisions, ToolSource, ToolVerification, fold_analysis,
+    ExecutionSettings, QualityScore, SearchMeasurement, ToolAvailability, ToolSource,
+    ToolVerification, fold_analysis,
 };
-use crfty_engine::{
-    coordinator::{EngineConfig, FixedTools, ToolsConfig},
-    driver::DriverEvent,
-    tools::MediaTools,
-};
+use crfty_engine::{coordinator::EngineConfig, driver::DriverEvent, tools::MediaTools};
 
 pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -72,39 +71,6 @@ pub fn absolute_environment_path(name: &str) -> TestResult<PathBuf> {
     Ok(path)
 }
 
-pub fn revisions(label: &str) -> ToolRevisions {
-    ToolRevisions {
-        ab_av1: label.to_owned(),
-        ffmpeg: label.to_owned(),
-        encoder: label.to_owned(),
-    }
-}
-
-pub fn located(media: MediaTools, source: ToolSource) -> LocatedTools {
-    LocatedTools {
-        ab_av1: LocatedTool {
-            source,
-            path: media.ab_av1,
-        },
-        ffmpeg: LocatedTool {
-            source,
-            path: media.ffmpeg,
-        },
-        ffprobe: LocatedTool {
-            source,
-            path: media.ffprobe,
-        },
-    }
-}
-
-pub fn fixed_tools(media: MediaTools, source: ToolSource, revisions: ToolRevisions) -> ToolsConfig {
-    ToolsConfig::Fixed(FixedTools {
-        tools: located(media, source),
-        revisions,
-        hardware_decoders: BTreeSet::new(),
-    })
-}
-
 pub fn fixture_available() -> ToolAvailability {
     ToolAvailability::Located {
         tools: located(
@@ -119,19 +85,6 @@ pub fn fixture_available() -> ToolAvailability {
             revisions: revisions("fixture"),
             hardware_decoders: BTreeSet::new(),
         },
-    }
-}
-
-pub fn engine_config(
-    directory: &Path,
-    tools: ToolsConfig,
-    execution: ExecutionSettings,
-) -> EngineConfig {
-    EngineConfig {
-        data_dir: directory.to_path_buf(),
-        config_path: directory.join("config.json"),
-        tools,
-        execution,
     }
 }
 
@@ -150,7 +103,8 @@ pub fn probe_config(
                 ffprobe,
             },
             ToolSource::Environment,
-            revisions(revision),
+            revision,
+            [],
         ),
         ExecutionSettings::default(),
     )

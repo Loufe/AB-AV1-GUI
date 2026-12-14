@@ -12,8 +12,8 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisIntent, DurableDelta, EphemeralDelta, ItemOutcome, Operation, OutputTarget,
-    OverwriteDecision, QueueAddRequest, QueueCommand, SessionCommand, SessionState, VideoCodec,
+    DurableDelta, EphemeralDelta, ItemOutcome, Operation, OutputTarget, QueueAddRequest,
+    QueueCommand, SessionCommand, SessionState, VideoCodec,
 };
 use crfty_engine::{
     coordinator::{EngineRuntime, ToolsConfig},
@@ -291,7 +291,7 @@ fn force_stop_reaches_a_hung_claim_time_probe() {
     assert_eq!(
         engine
             .commands
-            .queue_add_requests(add_one(&input))
+            .queue_add_requests(remux_request(&input))
             .expect("queue add reply"),
         crfty_core::QueueAddSummary {
             added: 1,
@@ -349,7 +349,7 @@ fn force_stop_reaches_a_hung_output_verification_probe() {
     assert_eq!(
         engine
             .commands
-            .queue_add_requests(add_one(&input))
+            .queue_add_requests(remux_request(&input))
             .expect("queue add reply"),
         crfty_core::QueueAddSummary {
             added: 1,
@@ -404,21 +404,13 @@ fn force_stop_reaches_a_hung_output_verification_probe() {
     engine.shutdown().expect("engine shutdown");
 }
 
-fn add_one(input: &Path) -> Vec<QueueAddRequest> {
-    vec![QueueAddRequest {
-        input: input.to_path_buf(),
-        path_hash: None,
-        identity: None,
-        timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-        parameters: crfty_core::JobParameters {
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Suffix {
-                suffix: "_remuxed".to_owned(),
-            },
-            overwrite: OverwriteDecision::FollowSettings,
+fn remux_request(input: &Path) -> Vec<QueueAddRequest> {
+    vec![support::fixtures::conversion(
+        input.to_path_buf(),
+        OutputTarget::Suffix {
+            suffix: "_remuxed".to_owned(),
         },
-    }]
+    )]
 }
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
@@ -563,7 +555,7 @@ fn finalization_cancellation_preserves_the_correct_files_across_restart() {
         let DriverEvent::Snapshot(mut snapshot) = engine.events.recv().expect("snapshot") else {
             panic!("snapshot");
         };
-        let mut requests = add_one(&input);
+        let mut requests = remux_request(&input);
         for request in &mut requests {
             if replace {
                 request.parameters.output_target = OutputTarget::Replace;
@@ -718,7 +710,7 @@ fn shutdown_releases_reservations_and_records_prepared_work_as_stopped() {
         assert_eq!(
             engine
                 .commands
-                .queue_add_requests(add_one(&input))
+                .queue_add_requests(remux_request(&input))
                 .expect("add"),
             crfty_core::QueueAddSummary {
                 added: 1,

@@ -17,20 +17,17 @@ use std::{
 
 use crfty_core::{
     Command, DurableDelta, EphemeralDelta, ExecutionSettings, MediaTool, OutputDelta, OutputTarget,
-    ProbeFailure, QueueAddRequest, QueueCommand, QueueItemId, QueueItemState, Replacement, RunId,
-    SessionCommand, SessionState, Settings, SettingsCommand, SuccessReply, ToolAvailability,
-    ToolCapability, ToolLocationFailure, ToolPathSettings, ToolSource, ToolVerification,
-    ToolsCommand, WorkerCommand,
+    ProbeFailure, QueueCommand, QueueItemId, QueueItemState, Replacement, RunId, SessionCommand,
+    SessionState, Settings, SettingsCommand, SuccessReply, ToolAvailability, ToolCapability,
+    ToolLocationFailure, ToolPathSettings, ToolSource, ToolVerification, ToolsCommand,
+    WorkerCommand,
 };
 
 use support::journal::{self, Placement, RunJournal};
-use support::{fixture_available, located, tool_file_name};
+use support::{fixture_available, fixtures::located, tool_file_name};
 
 const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn add_one(input: PathBuf) -> Vec<QueueAddRequest> {
-    vec![support::journal::conversion(input, OutputTarget::Replace)]
-}
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
     driver::{CommandError, DriverEvent, DriverHandle},
@@ -47,7 +44,7 @@ fn missing_tools() -> ToolsConfig {
 }
 
 fn engine_config(directory: &tempfile::TempDir, tools: ToolsConfig) -> EngineConfig {
-    support::engine_config(directory.path(), tools, ExecutionSettings::default())
+    support::fixtures::engine_config(directory.path(), tools, ExecutionSettings::default())
 }
 
 #[test]
@@ -72,7 +69,10 @@ fn startup_without_tools_replays_and_serves_non_media_commands() {
         seeder
             .commands
             .submit(Command::Queue(QueueCommand::AddMany {
-                requests: add_one(PathBuf::from("video.mkv")),
+                requests: vec![support::fixtures::conversion(
+                    PathBuf::from("video.mkv"),
+                    OutputTarget::Replace
+                )],
             }))
             .expect("seed add reply"),
         SuccessReply::QueueAdded(crfty_core::QueueAddSummary {
@@ -127,7 +127,10 @@ fn startup_without_tools_replays_and_serves_non_media_commands() {
     assert_eq!(
         engine
             .commands
-            .queue_add_requests(add_one(PathBuf::from("another.mkv")))
+            .queue_add_requests(vec![support::fixtures::conversion(
+                PathBuf::from("another.mkv"),
+                OutputTarget::Replace
+            )])
             .expect("tool-free add reply"),
         crfty_core::QueueAddSummary {
             added: 1,
@@ -190,7 +193,10 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() -> support::Tes
     let mut journal = RunJournal::default();
     journal::begin_session(
         |command| journal.submit(command),
-        add_one(input.clone()),
+        vec![support::fixtures::conversion(
+            input.clone(),
+            OutputTarget::Replace,
+        )],
         fixture_available(),
     )?;
     let run = journal::start_run(
@@ -531,7 +537,10 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
     assert_eq!(
         engine
             .commands
-            .queue_add_requests(add_one(input))
+            .queue_add_requests(vec![support::fixtures::conversion(
+                input,
+                OutputTarget::Replace
+            )])
             .expect("add reply"),
         crfty_core::QueueAddSummary {
             added: 1,
@@ -623,7 +632,10 @@ fn incapable_tools_fail_verification_and_never_reserve_an_item() {
     assert_eq!(
         engine
             .commands
-            .queue_add_requests(add_one(input))
+            .queue_add_requests(vec![support::fixtures::conversion(
+                input,
+                OutputTarget::Replace
+            )])
             .expect("add reply"),
         crfty_core::QueueAddSummary {
             added: 1,
