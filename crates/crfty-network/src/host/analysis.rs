@@ -9,7 +9,7 @@ use crfty_core::{
 use crfty_engine::{analysis::AnalysisError, libraries::LibraryRole};
 
 use super::{Control, Host, files::file_error};
-use crate::wire::{AnalysisPage, FileRef, PAGE_SIZE, Response, Selection};
+use crate::wire::{AddSummary, AnalysisPage, FileRef, PAGE_SIZE, Response, Selection};
 
 impl Host {
     pub(super) fn discover(&self, source: &FileRef) -> Response {
@@ -106,11 +106,11 @@ impl Host {
                         unpersistable = count;
                     }
                 }
-                self.after_change(Response::Added {
+                self.after_change(Response::Added(AddSummary {
                     added: summary.added,
                     skipped,
                     unpersistable,
-                })
+                }))
             }
             Ok(Reply::Rejected { .. }) => Response::Rejected,
             Ok(_) => self.after_change(Response::Unknown),

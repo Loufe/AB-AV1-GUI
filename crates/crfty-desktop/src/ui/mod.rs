@@ -34,6 +34,7 @@ pub(crate) fn filter_field(
     ui: &mut Ui,
     id: egui::Id,
     text: &mut String,
+    char_limit: usize,
     name: &str,
     hint: &str,
 ) -> bool {
@@ -42,6 +43,7 @@ pub(crate) fn filter_field(
         .add(
             egui::TextEdit::singleline(text)
                 .id(id)
+                .char_limit(char_limit)
                 .desired_width(filter_width(ui))
                 .hint_text(keys::hint(ui, keys::FIND, hint)),
         )

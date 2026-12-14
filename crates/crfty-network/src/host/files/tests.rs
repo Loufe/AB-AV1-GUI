@@ -6,6 +6,8 @@ use std::{
         fs::{PermissionsExt, symlink},
     },
     path::Path,
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 
 use crfty_core::{ExecutionSettings, OutputTarget, OverwriteDecision};
@@ -17,6 +19,58 @@ use crfty_engine::{
 
 use super::*;
 use crate::{host::Host, wire::Request};
+
+/// The reply only accepts an add. Its outcome arrives through the queue view.
+fn add(host: &Host, request: Request) -> TestResult<AddOutcome> {
+    assert_eq!(host.handle(request), Response::Accepted);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let Response::View(page) = host.handle(Request::View { offset: 0 }) else {
+            return Err("missing page".into());
+        };
+        if let Some(AddStatus::Finished(outcome)) = page.add {
+            return Ok(outcome);
+        }
+        if Instant::now() >= deadline {
+            return Err("add did not finish".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_slow_add_is_accepted_at_once_and_reported_when_it_settles() -> TestResult {
+    let adds = Adds::default();
+    assert_eq!(adds.status(), None);
+    let (release, slow_storage) = mpsc::channel::<()>();
+    let summary = AddSummary {
+        added: 3,
+        skipped: 1,
+        unpersistable: 0,
+    };
+    assert_eq!(
+        adds.start(move || {
+            let _ = slow_storage.recv();
+            AddOutcome::Added(summary)
+        }),
+        Response::Accepted
+    );
+    assert_eq!(adds.status(), Some(AddStatus::Running));
+    assert_eq!(adds.start(|| AddOutcome::Unknown), Response::Rejected);
+    release.send(())?;
+    adds.join();
+    assert_eq!(
+        adds.status(),
+        Some(AddStatus::Finished(AddOutcome::Added(summary)))
+    );
+    assert_eq!(adds.start(|| AddOutcome::Rejected), Response::Accepted);
+    adds.join();
+    assert_eq!(
+        adds.status(),
+        Some(AddStatus::Finished(AddOutcome::Rejected))
+    );
+    Ok(())
+}
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -93,24 +147,27 @@ fn linux_names_and_folder_layout_survive_restart_but_references_do_not() -> Test
         destination: destination.clone(),
     };
     assert_eq!(
-        host.handle(request.clone()),
-        Response::Added {
+        add(&host, request)?,
+        AddOutcome::Added(AddSummary {
             added: 1,
             skipped: 0,
             unpersistable: 0
-        }
+        })
     );
     let folder = select(&host, Role::Input, Some(&films), "series")?;
     assert_eq!(
-        host.handle(Request::Add {
-            source: folder,
-            destination
-        }),
-        Response::Added {
+        add(
+            &host,
+            Request::Add {
+                source: folder,
+                destination
+            }
+        )?,
+        AddOutcome::Added(AddSummary {
             added: 1,
             skipped: 1,
             unpersistable: 1
-        }
+        })
     );
     let Response::View(page) = host.handle(Request::View { offset: 0 }) else {
         return Err("missing page".into());
@@ -184,19 +241,19 @@ fn recheck_roles_permissions_and_swapped_directories_before_submission() -> Test
         }),
         Response::FileError(FileError::Expired)
     );
-    let add = Request::Add {
+    let request = Request::Add {
         source,
         destination,
     };
     fs::set_permissions(&output, fs::Permissions::from_mode(0o555))?;
     assert_eq!(
-        host.handle(add.clone()),
-        Response::FileError(FileError::Denied)
+        add(&host, request.clone())?,
+        AddOutcome::FileError(FileError::Denied)
     );
     fs::set_permissions(&output, fs::Permissions::from_mode(0o755))?;
     fs::rename(input.join("inner"), input.join("moved"))?;
     symlink(base.join("outside"), input.join("inner"))?;
-    assert!(matches!(host.handle(add), Response::FileError(_)));
+    assert!(matches!(add(&host, request)?, AddOutcome::FileError(_)));
     assert!(matches!(
         host.handle(Request::Browse {
             role: Role::Input,

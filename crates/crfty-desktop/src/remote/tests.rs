@@ -24,14 +24,21 @@ fn page() -> QueueView {
         health: Health::Ready,
         session: Session::Idle,
         tools: Tools::Pending,
+        add: None,
     }
 }
 
 fn controller() -> Result<Controller, String> {
+    let client = Arc::new(Client::new(Profile::new(1, "a".repeat(64))?)?);
+    let requests = {
+        let client = Arc::clone(&client);
+        Requests::start(move |request| client.request(request))?
+    };
     Ok(Controller {
-        client: Arc::new(Client::new(Profile::new(1, "a".repeat(64))?)?),
+        client,
         page: page(),
-        task: None,
+        requests,
+        adding: false,
         workspace: Workspace::default(),
         browser: None,
         refresh_at: None,
@@ -209,26 +216,103 @@ fn disconnect_discards_server_selections() -> Result<(), String> {
 
 #[test]
 fn only_complete_adds_report_success() {
-    use crfty_network::wire::FileRef;
     for (added, skipped, success) in [(1, 0, true), (0, 0, false), (1, 1, false)] {
-        let update = exchange(
-            Request::Add {
-                source: FileRef("input".into()),
-                destination: FileRef("output".into()),
-            },
-            0,
-            |request| match request {
-                Request::Add { .. } => Ok(Response::Added {
-                    added,
-                    skipped,
-                    unpersistable: skipped,
-                }),
-                _ => Ok(Response::View(page())),
-            },
-        );
-        assert!(update.notice.is_some());
-        assert_eq!(matches!(update.notice, Some(Notice::Success(_))), success);
+        let notice = add_notice(Some(AddStatus::Finished(AddOutcome::Added(AddSummary {
+            added,
+            skipped,
+            unpersistable: skipped,
+        }))));
+        assert!(notice.is_some());
+        assert_eq!(matches!(notice, Some(Notice::Success(_))), success);
     }
+}
+
+#[test]
+fn an_accepted_add_reports_its_outcome_from_a_later_view() -> Result<(), String> {
+    use crfty_network::wire::{FileError, FileRef};
+    let add = Request::Add {
+        source: FileRef("input".into()),
+        destination: FileRef("output".into()),
+    };
+    let mut running = page();
+    running.add = Some(AddStatus::Running);
+    let mut finished = page();
+    finished.add = Some(AddStatus::Finished(AddOutcome::FileError(
+        FileError::Denied,
+    )));
+    let mut client = controller()?;
+    client.page.add = Some(AddStatus::Finished(AddOutcome::Rejected));
+    client.accept(exchange(add.clone(), 0, |request| match request {
+        Request::Add { .. } => Ok(Response::Accepted),
+        _ => Ok(Response::View(running.clone())),
+    }));
+    assert!(client.adding && client.notice.is_none());
+    client.accept(exchange(Request::View { offset: 0 }, 0, |_| {
+        Ok(Response::View(finished.clone()))
+    }));
+    assert!(
+        matches!(&client.notice, Some(Notice::Warning(text)) if *text == FileError::Denied.to_string())
+    );
+    assert!(!client.adding);
+    client.notice = None;
+    client.accept(exchange(Request::View { offset: 0 }, 0, |_| {
+        Ok(Response::View(finished.clone()))
+    }));
+    assert!(client.notice.is_none());
+
+    // An add that finishes before the first view still reports once, and a
+    // restarted server that lost it reports an unconfirmed action.
+    client.accept(exchange(add.clone(), 0, |request| match request {
+        Request::Add { .. } => Ok(Response::Accepted),
+        _ => Ok(Response::View(finished.clone())),
+    }));
+    assert!(!client.adding && client.notice.is_some());
+    client.notice = None;
+    client.accept(exchange(add, 0, |request| match request {
+        Request::Add { .. } => Ok(Response::Accepted),
+        _ => Ok(Response::View(page())),
+    }));
+    assert!(matches!(&client.notice, Some(Notice::Warning(text)) if text == UNCONFIRMED));
+    Ok(())
+}
+
+#[test]
+fn every_exchange_runs_on_one_long_lived_thread() -> Result<(), String> {
+    let (record, threads) = std::sync::mpsc::channel();
+    let mut requests = Requests::start(move |request| {
+        let _ = record.send(std::thread::current().id());
+        match request {
+            Request::View { .. } => Ok(Response::View(page())),
+            _ => Ok(Response::Accepted),
+        }
+    })?;
+    let ctx = egui::Context::default();
+    for request in [
+        Request::View { offset: 0 },
+        Request::Start,
+        Request::View { offset: 0 },
+    ] {
+        requests.submit(&ctx, request, 0)?;
+        assert!(requests.busy());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let update = loop {
+            if let Some(update) = requests.poll() {
+                break update?;
+            }
+            if Instant::now() >= deadline {
+                return Err("request did not finish".into());
+            }
+            std::thread::yield_now();
+        };
+        assert_eq!(update.page, Ok(page()));
+        assert!(!requests.busy());
+    }
+    drop(requests);
+    let threads: Vec<_> = threads.into_iter().collect();
+    assert_eq!(threads.len(), 4);
+    assert!(threads.windows(2).all(|pair| pair.first() == pair.last()));
+    assert!(!threads.contains(&std::thread::current().id()));
+    Ok(())
 }
 
 #[test]

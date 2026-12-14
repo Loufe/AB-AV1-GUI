@@ -41,6 +41,13 @@ const CONTROLLER_PATH: &str = "/controller/v1";
 const JSON: &str = "application/json";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_REQUEST_BYTES: usize = 4096;
+/// JSON escapes a control character as six bytes.
+const MAX_ESCAPED_CHAR_BYTES: usize = 6;
+/// Covers every History request field except the search text.
+const HISTORY_REQUEST_RESERVE: usize = 512;
+/// The longest History search that fits in one controller request.
+pub const MAX_SEARCH_CHARS: usize =
+    (MAX_REQUEST_BYTES - HISTORY_REQUEST_RESERVE) / MAX_ESCAPED_CHAR_BYTES;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CONNECTIONS: usize = 8;
 const SERVER_DEADLINE: Duration = Duration::from_secs(4);
@@ -52,6 +59,8 @@ pub enum RequestError {
     Unavailable,
     Unauthorized,
     Incompatible,
+    /// The request exceeds the coordinator's size limit.
+    TooLarge,
 }
 
 impl fmt::Display for RequestError {
@@ -64,6 +73,7 @@ impl fmt::Display for RequestError {
             Self::Incompatible => {
                 "Incompatible coordinator response. Check the port and CRFty versions."
             }
+            Self::TooLarge => "The coordinator declined an oversized request.",
         })
     }
 }
@@ -97,9 +107,17 @@ impl Client {
 
     /// Perform exactly one blocking exchange on a desktop worker. After a
     /// missing mutation reply, read a fresh view before offering another action.
+    /// An oversized request is declined like any other rejected action, and
+    /// one the server would refuse is never sent.
     pub fn request(&self, request: wire::Request) -> Result<wire::Response, RequestError> {
-        let reply = self.json(CONTROLLER_PATH, &request)?;
-        validate_response(&request, reply)
+        match self.json(CONTROLLER_PATH, &request) {
+            Ok(reply) => validate_response(&request, reply),
+            Err(RequestError::TooLarge) => {
+                tracing::debug!("Controller request exceeds the size limit");
+                Ok(wire::Response::Rejected)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn json<T: serde::de::DeserializeOwned>(
@@ -107,17 +125,20 @@ impl Client {
         path: &str,
         request: &impl serde::Serialize,
     ) -> Result<T, RequestError> {
-        self.runtime.block_on(self.exchange(path, request))
+        let payload = serde_json::to_vec(request).map_err(|_| RequestError::Incompatible)?;
+        if payload.len() > MAX_REQUEST_BYTES {
+            return Err(RequestError::TooLarge);
+        }
+        self.runtime.block_on(self.exchange(path, payload))
     }
 
     async fn exchange<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
-        request: &impl serde::Serialize,
+        payload: Vec<u8>,
     ) -> Result<T, RequestError> {
         use RequestError::{Incompatible, Unavailable};
 
-        let payload = serde_json::to_vec(request).map_err(|_| Incompatible)?;
         let message = Request::post(path)
             .header(HOST, self.profile.address.to_string())
             .header(AUTHORIZATION, self.profile.authorization.clone())
@@ -158,6 +179,7 @@ async fn read_response<T: serde::de::DeserializeOwned>(
     use RequestError::{Incompatible, Unauthorized, Unavailable};
     match response.status() {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(Unauthorized),
+        StatusCode::PAYLOAD_TOO_LARGE => return Err(RequestError::TooLarge),
         StatusCode::OK => {}
         status if status.is_server_error() => return Err(Unavailable),
         _ => return Err(Incompatible),
@@ -200,7 +222,7 @@ fn validate_response(
     match (request, &reply) {
         (Query::View { .. }, Answer::View(_))
         | (Query::Browse { .. }, Answer::Listing(_))
-        | (Query::Add { .. } | Query::Enqueue { .. }, Answer::Added { .. })
+        | (Query::Enqueue { .. }, Answer::Added(_))
         | (Query::Analysis { .. }, Answer::Analysis(_))
         | (Query::History { .. }, Answer::History(_))
         | (Query::Statistics { .. }, Answer::Statistics { .. })
@@ -209,6 +231,7 @@ fn validate_response(
             Query::Discover { .. }
             | Query::BasicScan { .. }
             | Query::CancelScan { .. }
+            | Query::Add { .. }
             | Query::Edit(_)
             | Query::SaveSettings(_),
             Answer::Accepted,

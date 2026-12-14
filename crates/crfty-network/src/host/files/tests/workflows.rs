@@ -159,11 +159,11 @@ fn selected_analysis_enforces_roles_and_edits_cannot_authorize_replacement() -> 
     );
     assert!(matches!(
         enqueue(a.id.0, Operation::Analyze, None),
-        Response::Added { added: 1, .. }
+        Response::Added(AddSummary { added: 1, .. })
     ));
     assert!(matches!(
         enqueue(b.id.0, Operation::Convert, Some(destination)),
-        Response::Added { added: 1, .. }
+        Response::Added(AddSummary { added: 1, .. })
     ));
     let view = queue(&host)?;
     let [first, second] = view.rows.as_slice() else {
@@ -343,7 +343,7 @@ fn failed_scans_hide_diagnostics_and_history_pages_remain_bound_to_the_query() -
             operation: Operation::Analyze,
             destination: None
         }),
-        Response::Added { added, .. } if u64::from(added) == PAGE_SIZE + 1
+        Response::Added(AddSummary { added, .. }) if u64::from(added) == PAGE_SIZE + 1
     ));
     assert_eq!(host.handle(Request::Start), Response::Accepted);
     let deadline = Instant::now() + Duration::from_secs(15);

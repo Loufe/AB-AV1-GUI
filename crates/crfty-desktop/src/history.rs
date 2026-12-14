@@ -196,7 +196,13 @@ impl HistoryView {
                 }
             });
         });
-        if filters(ui, &mut self.search, &mut self.outcome, &mut self.sort) {
+        if filters(
+            ui,
+            &mut self.search,
+            usize::MAX,
+            &mut self.outcome,
+            &mut self.sort,
+        ) {
             self.table.selection.clear();
             self.restart();
             ui.ctx().request_repaint();
@@ -257,6 +263,7 @@ impl HistoryView {
 pub(crate) fn filters(
     ui: &mut egui::Ui,
     text: &mut String,
+    search_limit: usize,
     status: &mut Option<HistoryOutcome>,
     sort_by: &mut Sort,
 ) -> bool {
@@ -269,6 +276,7 @@ pub(crate) fn filters(
             ui,
             filter_id,
             text,
+            search_limit,
             "Search file names",
             "Filter file names",
         );

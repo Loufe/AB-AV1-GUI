@@ -174,6 +174,7 @@ impl Analysis {
                 ui,
                 filter_id,
                 &mut self.filter,
+                usize::MAX,
                 "Filter this page",
                 "Filter this page",
             );
