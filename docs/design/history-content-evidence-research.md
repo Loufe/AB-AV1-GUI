@@ -8,7 +8,7 @@ This note records what the completed measurement passes established about two ca
 
 It does not select fields, choose between typed content columns and versioned feature payloads, or authorize any collector to run in production.
 
-The measurement harness is standalone research tooling that lives outside this repository and is never committed to it, so its method appears here as prose and its output appears here as tables. The section below records where it lives, because this note is the only durable pointer to it.
+The legacy measurement harness lives outside this repository. The multi-window fixture has a repository-local [replay recipe](history-content-window-fixture.md) and [pathless records](history-content-window-fixture.json).
 
 ## Evidence labels
 
@@ -323,6 +323,40 @@ These passes read only the first twenty frames of each `crowd_run` rendition. Ea
 
 Against resize alone, the median paired CPU difference was 117 ms at 1080p and 121 ms at 4K for SI, and 126 ms and 152 ms for SI plus MAFD. MAFD alone was within run-to-run variation. The 4K resize-only wall measurements ranged from 1,219 to 2,590 ms, making small wall-time differences inconclusive. On the 60-frame 1080p source, individual SI, blur, and block wall-time ranges also overlapped. These are collector costs on lossless short prefixes. The search-relative budget requires representative requested searches and independently timed candidate passes.
 
+## Multi-window search and settled encode fixture
+
+**Measured, one environment.** Six H.264 sources cross 1080p and 2160p with static, moving, and temporally grainy signals. They share one generated `testsrc2` work, including the grain and resolution variants. Each source lasts 7 s at 12 fps and supplies three 1 s requests at 1, 3, and 5 s. Fixed keyframes at one-second intervals make the fixture suitable for checking a join. All 12 decoded frames in each of the 18 directly decoded windows matched the corresponding frames in a separate ab-av1 copy check. This verifies the join for these inputs. Regular keyframes and known frame order make the fixture simpler than arbitrary media.
+
+The fixture ran on a Linux x86-64 VM with four Ryzen 5 5600X vCPUs and tmpfs. The ab-av1 0.11.7 searches used preset 11, `lp=2`, VMAF 90 with native-resolution scoring on alternate frames, and the upstream cache disabled. The size ceiling was 1,000% to isolate quality search from a savings decision. Each successful search fed an independent full FFmpeg encode at the selected CRF. The [replay recipe](history-content-window-fixture.md) records the binary identities, exact search and encode profile, and features.
+
+**Measured.** The independent FFmpeg passes each sought, decoded and optionally filtered all three windows using two decode threads and one filter thread. The combined pass emits SI and MAFD in one decode. Its window means matched the separate feature passes. Each mode reports median wall and child CPU time in milliseconds across five rounds after one warm-up. Each search ran once. The share divides the entire combined pass by the search wall time and includes process launch, seek, decode, filtering, and metadata output.
+
+| Rendition | Decode wall / CPU (ms) | Resize wall / CPU (ms) | SI wall / CPU (ms) | MAFD wall / CPU (ms) | Combined wall / CPU (ms) | Search wall (s) | Combined share |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1080p static | 110 / 128 | 109 / 142 | 304 / 353 | 111 / 143 | 302 / 357 | 17.17 | 1.76% |
+| 1080p motion | 128 / 177 | 132 / 193 | 311 / 418 | 131 / 194 | 307 / 419 | 12.82 | 2.40% |
+| 1080p grain | 463 / 751 | 456 / 767 | 480 / 969 | 465 / 765 | 478 / 964 | 23.12 | 2.07% |
+| 2160p static | 257 / 334 | 265 / 379 | 406 / 597 | 262 / 374 | 411 / 594 | 48.12 | 0.85% |
+| 2160p motion | 340 / 522 | 341 / 564 | 445 / 827 | 340 / 560 | 442 / 830 | 29.25 | 1.51% |
+| 2160p grain | 1,646 / 2,787 | 1,661 / 2,814 | 1,661 / 3,033 | 1,654 / 2,848 | 1,656 / 3,030 | 45.65 | 3.63% |
+
+**Derived.** The workload share was 2.04%, from 3.597 s summed across the per-rendition collector medians divided by 176.134 s of searches. This is below the [5% aggregate budget](history-collection-budgets.md#quality-search-5-percent-aggregate) for the isolated collector on these fixtures. SI accounted for most feature CPU time above resize. The combined pass added 187–270 ms of median paired CPU time over resize. The 2160p grain pass spent about 1.65 s on decode alone. The static controls had zero MAFD at the filter's reported precision. Temporal noise on the same static picture raised MAFD to 0.710–0.712 at 1080p and 0.374–0.375 at 2160p.
+
+Each successful encode produced a settled MP4 with one AV1 stream and one copied Advanced Audio Coding (AAC) stream. All files carried 56,488 bytes of audio payload and 4,010 other bytes outside the audio and video packet payloads. The fixture stores the source-work, content, executor and tool IDs, capture horizons, phase durations and distinct total and video measurements described in the [offline input contract](estimation.md#offline-replay).
+
+| Rendition | Search trials | Selected CRF | Search-predicted bytes | Measured video bytes | Settled file bytes | Encode wall (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1080p static | 6 | 61.25 | 169,120 | 35,169 | 95,667 | 1.17 |
+| 1080p motion | 4 | 45 | 824,738 | 683,186 | 743,684 | 1.76 |
+| 1080p grain | 5 | 49.75 | 343,966 | 71,053 | 131,551 | 2.66 |
+| 2160p static | 7 | 62.75 | 359,718 | 88,575 | 149,073 | 2.60 |
+| 2160p motion | 5 | 53 | 1,084,321 | 1,053,154 | 1,113,652 | 4.35 |
+| 2160p grain | 6 | 61.5 | 451,148 | 109,232 | 169,730 | 4.65 |
+
+Search projections and settled measurements serve different stages. For example, the 1080p grain search projected 343,966 bytes and its settled video stream measured 71,053 bytes. With three one-second search encodes and a seven-second full encode, repeated sample starts and full-encode frame dependencies can affect the byte comparison. A size ablation requires matched stream evidence and independent works.
+
+The search pass overlapped a separate build and elevated VM CPU pressure. A slower denominator can reduce the measured collector share. The shorter windows, exact keyframe seeks, single generated work, and one tool and executor cohort further limit the timing comparison. These timings leave the budget for representative media and production profiles open. The fixture supplies no held-out accuracy evidence.
+
 ## Evidence selection and qualification
 
 | Evidence | Owning stage and budget | Selection |
@@ -338,4 +372,4 @@ Keep trial and terminal facts typed. The benchmark feature record needs a versio
 
 The [preregistered paired ablation](estimation.md#metrics-and-acceptance) already fixes material improvement. The new collector must reduce median absolute log error on the overlap by at least 10% versus the base candidate, the 95% source-work bootstrap interval must exclude zero in the candidate's favour, and coverage must hold. The independent support, coverage, point error, bias, and calibration gates apply separately. Collector timing is a separate test.
 
-The historical corpus has twenty records from six source works, one toolchain, and one window per file. The pinned-toolchain fixture checks compare filter outputs across four short works and controlled derivatives. Both cohorts fall below forty qualified held-out source works with thirty in the candidate and comparator overlap. The earlier corpus records projected sizes, while the production estimator's size evaluation requires measured settled encodes. The prior harness and raw records were unavailable on the fixture host. Held-out error, independent tool-version performance, representative multi-window overhead, and controlled cold-storage packet costs remain unmeasured.
+The historical corpus has twenty records from six source works, one toolchain, and one window per file. The pinned-toolchain prefix checks compare filters across four short works and controlled derivatives. The multi-window fixture adds settled total and video stream measurements for six variants of one generated work. These inputs fall below forty qualified held-out source works with thirty in the candidate and comparator overlap. The prior harness and raw records were unavailable on the fixture host. Held-out error, independent tool-version performance, representative multi-window overhead, and controlled cold-storage packet costs remain unmeasured.
