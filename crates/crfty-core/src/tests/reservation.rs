@@ -174,8 +174,8 @@ fn reservation_identity_survives_removal_restart_and_compaction() {
 #[test]
 fn runtime_identity_exhaustion_is_atomic_and_does_not_consume_empty_reservations() {
     for mark in [
-        crate::DurableState::MAX_RUNTIME_ID - 1,
-        crate::DurableState::MAX_RUNTIME_ID,
+        crate::DurableState::MAX_QUEUE_AND_RUNTIME_ID - 1,
+        crate::DurableState::MAX_QUEUE_AND_RUNTIME_ID,
         u64::MAX,
     ] {
         let mut state = AppState::default();
@@ -191,14 +191,17 @@ fn runtime_identity_exhaustion_is_atomic_and_does_not_consume_empty_reservations
         assert_eq!(state.durable, before);
     }
     let mut state = AppState::default();
-    state.durable.runtime_id_high_water = crate::DurableState::MAX_RUNTIME_ID - 3;
+    state.durable.runtime_id_high_water = crate::DurableState::MAX_QUEUE_AND_RUNTIME_ID - 3;
     apply_ok(&mut state, add_command("video.mkv"));
     start_session(&mut state);
     let last = apply_ok(&mut state, Command::Worker(WorkerCommand::ReserveNext));
     let SuccessReply::Reserved(Some(job)) = last.reply else {
         panic!("expected final safe pair");
     };
-    assert_eq!(job.run_id.0, crate::DurableState::MAX_RUNTIME_ID - 1);
+    assert_eq!(
+        job.run_id.0,
+        crate::DurableState::MAX_QUEUE_AND_RUNTIME_ID - 1
+    );
 }
 
 #[test]
@@ -235,7 +238,7 @@ fn replay_rejects_nonsequential_runtime_pairs_atomically() {
 #[expect(clippy::expect_used, reason = "fixture serialization")]
 fn snapshot_rejects_a_mark_below_retained_ids_or_above_wire_precision() {
     let state = active_state();
-    for mark in [0, 1, crate::DurableState::MAX_RUNTIME_ID + 1] {
+    for mark in [0, 1, crate::DurableState::MAX_QUEUE_AND_RUNTIME_ID + 1] {
         let mut invalid = state.durable.clone();
         invalid.runtime_id_high_water = mark;
         let bytes =
@@ -245,7 +248,7 @@ fn snapshot_rejects_a_mark_below_retained_ids_or_above_wire_precision() {
         assert_eq!(replayed.valid_prefix_len, 0);
     }
     let exhausted = crate::DurableState {
-        runtime_id_high_water: crate::DurableState::MAX_RUNTIME_ID - 1,
+        runtime_id_high_water: crate::DurableState::MAX_QUEUE_AND_RUNTIME_ID - 1,
         ..crate::DurableState::default()
     };
     let bytes =

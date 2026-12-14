@@ -102,11 +102,13 @@ pub(crate) use queue_actions::{
     StartRejection, clears_as_completed, force_stops, is_pending, is_removable, is_retryable,
     rewrites_pending_work, start_rejection, stops_after_current,
 };
+#[cfg(test)]
+pub(crate) use reducer::apply;
 pub use reducer::{
     Applied, Command, Effect, EphemeralDelta, Preparation, ProjectionCommand, QueueAddRequest,
     QueueAddSummary, QueueCommand, QueueItemEdit, Rejection, ReservationDisposition,
     SessionCommand, SessionFinish, SettingsCommand, SuccessReply, SystemCommand, ToolsCommand,
-    WorkerCommand, apply, apply_with_resources,
+    WorkerCommand, apply_with_resources,
 };
 pub use resources::{ResourceFacts, ResourceIdentity};
 pub use search_ladder::SearchLadder;

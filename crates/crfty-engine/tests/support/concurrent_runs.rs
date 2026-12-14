@@ -11,7 +11,8 @@ struct Trace<'a> {
 
 impl Trace<'_> {
     fn commit(&mut self, command: Command) -> Result<SuccessReply> {
-        let applied = apply(&mut self.live, command).map_err(|rejection| rejection.reason)?;
+        let applied = apply_with_resources(&mut self.live, command, &ResourceFacts::new())
+            .map_err(|rejection| rejection.reason)?;
         if !applied.durable.is_empty() {
             for delta in &applied.durable {
                 if let DurableDelta::ItemFinished { run_id, .. } = delta {

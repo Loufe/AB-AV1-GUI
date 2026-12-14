@@ -469,7 +469,8 @@ fn rejected(reason: impl Into<String>) -> Result<Applied, Rejection> {
     Err(Rejection::new(reason))
 }
 
-pub fn apply(state: &mut AppState, command: Command) -> Result<Applied, Rejection> {
+#[cfg(test)]
+pub(crate) fn apply(state: &mut AppState, command: Command) -> Result<Applied, Rejection> {
     apply_with_resources(state, command, &crate::ResourceFacts::new())
 }
 
@@ -850,7 +851,7 @@ fn media_observation_delta(
 }
 
 /// The status projected here reads the state before this command's durable
-/// deltas fold; `apply` re-projects the row once they have, so the published
+/// deltas fold; the reducer re-projects the row once they have, so the published
 /// row always reflects the facts it was published after.
 fn scanned_scan(
     state: &AppState,
@@ -1062,16 +1063,15 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             }))
         }
         QueueCommand::ReorderPending { pending_order } => {
-            let current_order = state
+            let unchanged = state
                 .durable
                 .queue
                 .iter()
                 .filter(|item| is_pending(&item.state))
                 .map(|item| item.id)
-                .collect::<Vec<_>>();
-            // Only a valid order can equal the current one, so the fold still
-            // rejects every invalid submission.
-            if current_order == pending_order {
+                .eq(pending_order.iter().copied());
+            // The checked fold validates changed orders for live use and replay.
+            if unchanged {
                 return Ok(Applied::accepted());
             }
             Ok(Applied::with_durable(DurableDelta::QueueReordered {

@@ -803,7 +803,9 @@ fn snapshot_rejects_queue_ids_outside_the_mark_or_repeated() {
     assert_eq!(valid.queue_item_id_high_water, 2);
     assert!(!valid.conversion_runs.is_empty());
     let corruptions: [fn(&mut crate::DurableState); 5] = [
-        |durable| durable.queue_item_id_high_water = crate::DurableState::MAX_RUNTIME_ID + 1,
+        |durable| {
+            durable.queue_item_id_high_water = crate::DurableState::MAX_QUEUE_AND_RUNTIME_ID + 1
+        },
         |durable| {
             if let Some(item) = durable.queue.last_mut() {
                 item.id = QueueItemId(0);

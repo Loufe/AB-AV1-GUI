@@ -2,7 +2,7 @@
 //! reuse. The reducer projects it from the same execution composition and
 //! job policy the claim runs (`compose_execution`, `select_job_action`), so a
 //! row can never report a result a claim would not reproduce. Statuses are
-//! recomputed inside `apply` whenever the facts they derive from change;
+//! recomputed inside the reducer whenever the facts they derive from change;
 //! nothing here is persisted.
 
 use std::collections::BTreeSet;
@@ -374,7 +374,7 @@ impl RefreshScope {
 /// Decide the refresh scope after a command's deltas have folded. Tool and
 /// execution changes touch every row; durable content facts touch the rows
 /// observing that content. `everything` carries the command-level triggers
-/// `apply` can only see before folding (a base execution or hardware decode
+/// the reducer can only see before folding (a base execution or hardware decode
 /// change).
 #[must_use]
 pub(crate) fn refresh_scope(state: &AppState, applied: &Applied, everything: bool) -> RefreshScope {

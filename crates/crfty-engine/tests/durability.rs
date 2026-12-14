@@ -18,9 +18,10 @@ use crfty_core::{
     FileTimeNs, ItemOutcome, JobPhase, JobProgress, LocatedTool, LocatedTools, MediaContainer,
     MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision, PathBinding,
     PathHash, Preparation, QualityScore, QueueAddRequest, QueueCommand, QueueItemId, Replacement,
-    RunId, SearchMeasurement, SessionCommand, SessionState, Settings, SettingsCommand,
-    SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolRevisions, ToolSource,
-    ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand, apply, fold, replay,
+    ResourceFacts, RunId, SearchMeasurement, SessionCommand, SessionState, Settings,
+    SettingsCommand, SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolRevisions,
+    ToolSource, ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
+    apply_with_resources, fold, replay,
 };
 use crfty_engine::{
     coordinator::{
@@ -906,7 +907,7 @@ fn restart_after_committed_terminal_folds_to_finished_snapshot() {
             }),
         }),
     ] {
-        let Ok(applied) = apply(&mut state, command) else {
+        let Ok(applied) = apply_with_resources(&mut state, command, &ResourceFacts::new()) else {
             panic!("fixture command was rejected");
         };
         durable.extend(applied.durable);
@@ -1150,7 +1151,7 @@ fn startup_releases_reserved_ids_and_keeps_the_next_pair_after_compaction()
         Command::Worker(WorkerCommand::ReserveNext),
     ] {
         batch.extend(
-            apply(&mut app, command)
+            apply_with_resources(&mut app, command, &ResourceFacts::new())
                 .map_err(|rejection| rejection.reason)?
                 .durable,
         );
@@ -1199,8 +1200,12 @@ fn startup_releases_reserved_ids_and_keeps_the_next_pair_after_compaction()
         session: SessionState::Running,
         ..AppState::default()
     };
-    let reserved = apply(&mut app, Command::Worker(WorkerCommand::ReserveNext))
-        .map_err(|rejection| rejection.reason)?;
+    let reserved = apply_with_resources(
+        &mut app,
+        Command::Worker(WorkerCommand::ReserveNext),
+        &ResourceFacts::new(),
+    )
+    .map_err(|rejection| rejection.reason)?;
     let [DurableDelta::ItemReserved { job }] = reserved.durable.as_slice() else {
         return Err("expected next reservation".into());
     };
@@ -1272,7 +1277,7 @@ fn seed_active_output_run(
     let mut state = AppState::default();
     let mut durable = Vec::new();
     for command in commands {
-        let Ok(applied) = apply(&mut state, command) else {
+        let Ok(applied) = apply_with_resources(&mut state, command, &ResourceFacts::new()) else {
             panic!("fixture command was rejected");
         };
         durable.extend(applied.durable);
@@ -1823,7 +1828,7 @@ fn seed_output_recovery(
         }
     }
     for command in commands {
-        let Ok(applied) = apply(&mut state, command) else {
+        let Ok(applied) = apply_with_resources(&mut state, command, &ResourceFacts::new()) else {
             panic!("fixture command was rejected");
         };
         durable.extend(applied.durable);
