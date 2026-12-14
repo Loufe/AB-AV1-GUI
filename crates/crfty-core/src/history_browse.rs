@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use crate::{FailureKind, Observation, ObservedOutcome, TranslatedOutcome};
+use crate::{Crf, FailureKind, Observation, ObservedOutcome, TranslatedOutcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, serde::Serialize)]
 pub enum HistoryOutcome {
@@ -42,14 +42,14 @@ pub struct HistoryBrowseFacts {
     pub before: Option<u64>,
     pub after: Option<u64>,
     pub change: Option<i128>,
-    pub quality: Option<u64>,
+    pub crf: Option<Crf>,
     pub took: Option<u64>,
 }
 
 impl HistoryBrowseFacts {
     #[must_use]
     pub fn of(observation: &Observation) -> Self {
-        let (measured, inspected, quality, took, output) = match observation {
+        let (measured, inspected, crf, took, output) = match observation {
             Observation::Native(native) => {
                 let measured = match &native.outcome {
                     ObservedOutcome::Converted { encode, .. } => encode.measurement.sizes(),
@@ -57,10 +57,10 @@ impl HistoryBrowseFacts {
                     _ => None,
                 }
                 .map(|sizes| (sizes.input, sizes.output));
-                let quality = match &native.outcome {
+                let crf = match &native.outcome {
                     ObservedOutcome::Analyzed { search }
                     | ObservedOutcome::Converted { search, .. } => {
-                        Some(u64::from(search.analysis.measurement.crf.0))
+                        Some(search.analysis.measurement.crf)
                     }
                     _ => None,
                 };
@@ -77,28 +77,26 @@ impl HistoryBrowseFacts {
                     } => None,
                     _ => native.source.as_ref().map(|source| source.size_bytes),
                 };
-                (measured, inspected, quality, took, None)
+                (measured, inspected, crf, took, None)
             }
             Observation::Translated(translated) => {
-                let (quality, output, took) = match &translated.outcome {
+                let (crf, output, took) = match &translated.outcome {
                     TranslatedOutcome::Converted {
                         quality,
                         output_size,
                         encode_duration,
                     } => (
-                        quality.crf.map(|crf| u64::from(crf.0)),
+                        quality.crf,
                         *output_size,
                         encode_duration.map(|duration| duration.0),
                     ),
-                    TranslatedOutcome::Analyzed { quality } => {
-                        (quality.crf.map(|crf| u64::from(crf.0)), None, None)
-                    }
+                    TranslatedOutcome::Analyzed { quality } => (quality.crf, None, None),
                     TranslatedOutcome::NotWorthwhile { .. } => (None, None, None),
                 };
                 (
                     translated.source.size_bytes.zip(output),
                     translated.source.size_bytes,
-                    quality,
+                    crf,
                     took,
                     output,
                 )
@@ -112,7 +110,7 @@ impl HistoryBrowseFacts {
                 .map(|(before, after)| {
                     (i128::from(before) - i128::from(after)) * 10_000 / i128::from(before)
                 }),
-            quality,
+            crf,
             took,
         }
     }
@@ -183,6 +181,20 @@ mod tests {
     }
 
     #[test]
+    fn browse_crf_comes_from_native_measurements_and_translated_quality()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let native = Observation::Native(Box::new(serde_json::from_str(include_str!(
+            "../tests/fixtures/observations/native/valid/analyzed_with_reused_analysis.json"
+        ))?));
+        let translated = Observation::Translated(Box::new(serde_json::from_str(include_str!(
+            "../tests/fixtures/observations/translated/valid/analyzed_from_an_anonymized_record_with_only_crf.json"
+        ))?));
+        assert_eq!(HistoryBrowseFacts::of(&native).crf, Some(Crf(24_000)));
+        assert_eq!(HistoryBrowseFacts::of(&translated).crf, Some(Crf(32_000)));
+        Ok(())
+    }
+
+    #[test]
     fn measured_input_takes_precedence_over_inspected_size_and_sparse_recovery_stays_absent()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut native: crate::NativeObservation = serde_json::from_str(include_str!(
@@ -203,7 +215,7 @@ mod tests {
             facts.before,
             remux.measurement.sizes().map(|sizes| sizes.input)
         );
-        assert_eq!(facts.quality, None);
+        assert_eq!(facts.crf, None);
         assert_eq!(facts.took, None);
         let recovered: crate::NativeObservation = serde_json::from_str(include_str!(
             "../tests/fixtures/observations/native/valid/converted_recovered_without_sizes.json"

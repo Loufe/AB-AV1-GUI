@@ -12,7 +12,6 @@ use std::{
 use crfty_core::{
     Crf, DurationMs, ImportCandidate, ImportOrigin, QualityScore, QualityTarget, RecordKey,
     TranslatedObservation, TranslatedOutcome, TranslatedQuality, TranslatedSource, UnixMillis,
-    VideoCodec,
 };
 use serde::{
     Deserialize, Deserializer,
@@ -304,7 +303,7 @@ impl ImportRecord {
                     .audio
                     .map(|streams| streams.into_iter().map(Into::into).collect()),
                 bitrate_bps: self.bitrate_bps,
-                codec: self.video_codec.map(video_codec),
+                codec: self.video_codec.as_deref().map(crate::media::video_codec),
                 width: self.width,
                 height: self.height,
                 duration_ms: self.duration_ms,
@@ -321,19 +320,9 @@ impl ImportRecord {
     }
 }
 
-fn video_codec(raw: String) -> VideoCodec {
-    match raw.as_str() {
-        "av1" => VideoCodec::Av1,
-        "h264" => VideoCodec::H264,
-        "hevc" => VideoCodec::Hevc,
-        "vp9" => VideoCodec::Vp9,
-        _ => VideoCodec::Other(raw),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use crfty_core::plan_import;
+    use crfty_core::{VideoCodec, plan_import};
     use serde_json::{Value, json};
 
     use super::*;
@@ -357,7 +346,7 @@ mod tests {
                 "search_time_ms": 123,
                 "bitrate_bps": 6000000,
                 "audio": [{"codec":"aac","channels":2,"sample_rate_hz":48000,"bitrate_bps":128000,"language":"eng"},{}],
-                "video_codec": "mpeg2video",
+                "video_codec": "MPEG2VIDEO",
                 "width": 1920,
                 "height": 1080,
                 "duration_ms": 120_000,
@@ -430,6 +419,22 @@ mod tests {
                     target: None
                 },
             }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recognizes_the_hevc_codec_alias_case_insensitively() -> Result<(), ImportError> {
+        let records = parse_import(&file(vec![json!({
+            "record_key": "0123456789abcdef",
+            "status": "analyzed",
+            "video_codec": "H265",
+        })]))?;
+        assert_eq!(
+            records
+                .first()
+                .and_then(|record| record.observation.source.codec.as_ref()),
+            Some(&VideoCodec::Hevc)
         );
         Ok(())
     }

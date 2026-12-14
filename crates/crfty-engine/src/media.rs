@@ -430,14 +430,6 @@ fn parse_probe_document(size_bytes: u64, bytes: &[u8]) -> io::Result<ProbeInspec
         .or_else(|| stream.tags.as_ref().and_then(|tags| tags.rotate))
         .unwrap_or_default()
         .rem_euclid(FULL_ROTATION_DEGREES);
-    let codec_name = stream.codec_name.to_ascii_lowercase();
-    let codec = match codec_name.as_str() {
-        "av1" => VideoCodec::Av1,
-        "h264" => VideoCodec::H264,
-        "hevc" | "h265" => VideoCodec::Hevc,
-        "vp9" => VideoCodec::Vp9,
-        _ => VideoCodec::Other(codec_name),
-    };
     let name = format.format_name;
     if name.trim().is_empty() {
         return Err(io::Error::new(
@@ -452,7 +444,7 @@ fn parse_probe_document(size_bytes: u64, bytes: &[u8]) -> io::Result<ProbeInspec
     };
     Ok(ProbeInspection {
         video: VideoMeta {
-            codec,
+            codec: video_codec(&stream.codec_name),
             container,
             width: stream.width,
             height: stream.height,
@@ -464,6 +456,17 @@ fn parse_probe_document(size_bytes: u64, bytes: &[u8]) -> io::Result<ProbeInspec
         },
         streams: probe.streams,
     })
+}
+
+pub(crate) fn video_codec(codec_name: &str) -> VideoCodec {
+    let codec_name = codec_name.to_ascii_lowercase();
+    match codec_name.as_str() {
+        "av1" => VideoCodec::Av1,
+        "h264" => VideoCodec::H264,
+        "hevc" | "h265" => VideoCodec::Hevc,
+        "vp9" => VideoCodec::Vp9,
+        _ => VideoCodec::Other(codec_name),
+    }
 }
 
 pub(crate) fn audio_codec(codec_name: &str) -> AudioCodec {

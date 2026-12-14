@@ -1,5 +1,10 @@
 use eframe::egui::{self, Key, KeyboardShortcut as Binding, Modifiers};
 
+pub(crate) const QUEUE: Binding = Binding::new(Modifiers::COMMAND, Key::Num1);
+pub(crate) const ANALYSIS: Binding = Binding::new(Modifiers::COMMAND, Key::Num2);
+pub(crate) const HISTORY: Binding = Binding::new(Modifiers::COMMAND, Key::Num3);
+pub(crate) const STATISTICS: Binding = Binding::new(Modifiers::COMMAND, Key::Num4);
+pub(crate) const SETTINGS: Binding = Binding::new(Modifiers::COMMAND, Key::Num5);
 pub(crate) const FILES: Binding = Binding::new(Modifiers::COMMAND, Key::O);
 pub(crate) const FOLDERS: Binding = Binding::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O);
 pub(crate) const START: Binding = Binding::new(Modifiers::COMMAND, Key::Enter);

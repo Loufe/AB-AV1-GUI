@@ -361,7 +361,10 @@ pub(super) fn insert(
             keys.change
                 .map_or(Value::Null, |change| Value::Blob(number::signed(change))),
         ),
-        ("quality".to_owned(), unsigned(keys.quality)),
+        (
+            "quality".to_owned(),
+            unsigned(keys.crf.map(|crf| u64::from(crf.0))),
+        ),
         ("took".to_owned(), unsigned(keys.took)),
         (
             "pair_eligible".to_owned(),
