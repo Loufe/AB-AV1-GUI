@@ -114,11 +114,9 @@ impl Window {
         let cutoff = at.saturating_sub(SMOOTHING_WINDOW);
         while self
             .samples
-            .front()
-            .is_some_and(|(taken, _)| *taken < cutoff)
-        {
-            self.samples.pop_front();
-        }
+            .pop_front_if(|(taken, _)| *taken < cutoff)
+            .is_some()
+        {}
     }
 
     /// Endpoint slope across the window; needs two samples with time between

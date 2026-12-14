@@ -124,13 +124,10 @@ fn discover(
         if cancellation.is_cancelled() {
             return DiscoveryOutcome::Cancelled;
         }
-        let id = match lock(&request.registry).insert(
-            root.clone(),
-            root.clone(),
-            DiscoveredKind::Folder,
-        ) {
-            Ok(id) => id,
-            Err(()) => return DiscoveryOutcome::RowIdExhausted,
+        let Ok(id) =
+            lock(&request.registry).insert(root.clone(), root.clone(), DiscoveredKind::Folder)
+        else {
+            return DiscoveryOutcome::RowIdExhausted;
         };
         batch.push(discovered_entry(id, DiscoveryOrigin::Root, root));
         pending.push_back(DirectoryTask {
@@ -179,13 +176,12 @@ fn discover(
             if cancellation.is_cancelled() {
                 return DiscoveryOutcome::Cancelled;
             }
-            let id = match lock(&request.registry).insert(
+            let Ok(id) = lock(&request.registry).insert(
                 child.path.clone(),
                 directory.source_root.clone(),
                 kind,
-            ) {
-                Ok(id) => id,
-                Err(()) => return DiscoveryOutcome::RowIdExhausted,
+            ) else {
+                return DiscoveryOutcome::RowIdExhausted;
             };
             batch.push(discovered_entry(
                 id,

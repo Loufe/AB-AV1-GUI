@@ -105,10 +105,9 @@ pub struct UnqualifiedSearch {
 impl UnqualifiedSearch {
     fn validate(&self) -> Result<(), &'static str> {
         if self.attempts.is_empty()
-            || self
+            || !self
                 .attempts
-                .windows(2)
-                .any(|pair| matches!(pair, [earlier, later] if earlier.target <= later.target))
+                .is_sorted_by(|earlier, later| earlier.target > later.target)
         {
             return Err("unqualified search requires descending attempt targets");
         }
@@ -158,6 +157,30 @@ impl FailureFacts {
 #[cfg(test)]
 mod tests {
     use super::{DIAGNOSTIC_TAIL_MAX_BYTES, DiagnosticTail};
+
+    #[test]
+    fn unqualified_attempts_must_descend_strictly() {
+        let valid = |targets: &[u8]| {
+            super::UnqualifiedSearch {
+                metric: crate::QualityMetric::Vmaf,
+                decode: crate::DecodeMode::Software,
+                attempts: targets
+                    .iter()
+                    .map(|&target| crate::AnalysisAttempt {
+                        target: crate::QualityTarget(target),
+                        last_measurement: None,
+                    })
+                    .collect(),
+            }
+            .validate()
+            .is_ok()
+        };
+        assert!(valid(&[95]));
+        assert!(valid(&[95, 94, 93]));
+        assert!(!valid(&[]));
+        assert!(!valid(&[95, 94, 94]));
+        assert!(!valid(&[95, 93, 94]));
+    }
 
     #[test]
     fn truncation_keeps_the_tail_within_the_bound() {

@@ -211,38 +211,30 @@ pub(crate) fn run_streaming(
         }
     };
 
-    let stdout = match child.take_stdout() {
-        Some(stdout) => stdout,
-        None => {
-            return terminate_without_readers(
-                &mut child,
-                ProcessFailureStage::CaptureSetup,
-                "supervised process has no stdout pipe".to_owned(),
-            );
-        }
+    let Some(stdout) = child.take_stdout() else {
+        return terminate_without_readers(
+            &mut child,
+            ProcessFailureStage::CaptureSetup,
+            "supervised process has no stdout pipe".to_owned(),
+        );
     };
-    let stderr = match child.take_stderr() {
-        Some(stderr) => stderr,
-        None => {
-            drop(stdout);
-            return terminate_without_readers(
-                &mut child,
-                ProcessFailureStage::CaptureSetup,
-                "supervised process has no stderr pipe".to_owned(),
-            );
-        }
+    let Some(stderr) = child.take_stderr() else {
+        drop(stdout);
+        return terminate_without_readers(
+            &mut child,
+            ProcessFailureStage::CaptureSetup,
+            "supervised process has no stderr pipe".to_owned(),
+        );
     };
 
+    // Reader failures stop this invocation only. The caller may reuse its
+    // cancellation token for later work in the same run.
+    let reader_stop = &CancellationSource::new();
     thread::scope(|scope| {
-        // Reader failures stop this invocation only; the caller's token may be
-        // shared by later work in the same run and must reflect user intent alone.
-        let reader_stop = CancellationSource::new();
-        let reader_cancelled = reader_stop.token();
-        let stdout_stop = reader_stop.clone();
         let stdout_reader = match thread::Builder::new()
             .name("crfty-process-stdout".to_owned())
             .spawn_scoped(scope, move || {
-                read_head(stdout, limits.stdout_head_bytes, observer, stdout_stop)
+                read_head(stdout, limits.stdout_head_bytes, observer, reader_stop)
             }) {
             Ok(reader) => reader,
             Err(error) => {
@@ -254,11 +246,10 @@ pub(crate) fn run_streaming(
                 );
             }
         };
-        let stderr_stop = reader_stop.clone();
         let stderr_reader = match thread::Builder::new()
             .name("crfty-process-stderr".to_owned())
             .spawn_scoped(scope, move || {
-                read_tail_redacted(stderr, limits.stderr_tail_bytes, redactions, stderr_stop)
+                read_tail_redacted(stderr, limits.stderr_tail_bytes, redactions, reader_stop)
             }) {
             Ok(reader) => reader,
             Err(error) => {
@@ -279,7 +270,7 @@ pub(crate) fn run_streaming(
         let started = Instant::now();
         let intended = loop {
             // A stopped reader supplies its own failure when both readers join.
-            if cancellation.is_cancelled() || reader_cancelled.is_cancelled() {
+            if cancellation.is_cancelled() || reader_stop.is_cancelled() {
                 break ProcessTerminal::Cancelled;
             }
             match child.try_wait() {
@@ -410,7 +401,7 @@ fn read_head(
     mut reader: impl Read,
     limit: usize,
     mut observer: impl FnMut(&[u8]) -> Result<(), String>,
-    stop: CancellationSource,
+    stop: &CancellationSource,
 ) -> ReaderResult {
     let mut output = Vec::with_capacity(limit.min(READ_BUFFER_BYTES));
     let mut total_bytes = 0_usize;
@@ -472,7 +463,7 @@ fn read_tail(reader: impl Read, limit: usize) -> ReaderResult {
         reader,
         limit,
         KnownPaths::default(),
-        CancellationSource::new(),
+        &CancellationSource::new(),
     )
 }
 
@@ -480,7 +471,7 @@ fn read_tail_redacted(
     mut reader: impl Read,
     limit: usize,
     redactions: KnownPaths,
-    stop: CancellationSource,
+    stop: &CancellationSource,
 ) -> ReaderResult {
     let mut redactor = redactions.into_stream();
     let mut output = BoundedTail::new(limit);
@@ -536,7 +527,7 @@ mod tests {
             Cursor::new(b"abcdefghij"),
             4,
             |_| Ok(()),
-            super::CancellationSource::new(),
+            &super::CancellationSource::new(),
         );
         assert_eq!(result.output.as_bytes(), b"abcd");
         assert_eq!(result.output.total_bytes(), 10);
@@ -559,7 +550,7 @@ mod tests {
             Cursor::new(b"stdout"),
             0,
             |_| Ok(()),
-            super::CancellationSource::new(),
+            &super::CancellationSource::new(),
         );
         let tail = read_tail(Cursor::new(b"stderr"), 0);
         assert!(head.output.as_bytes().is_empty());
@@ -571,12 +562,7 @@ mod tests {
     #[test]
     fn read_failure_preserves_retained_bytes_and_identifies_the_pipe() {
         let cancellation = super::CancellationSource::new();
-        let result = read_head(
-            FailingReader::default(),
-            8,
-            |_| Ok(()),
-            cancellation.clone(),
-        );
+        let result = read_head(FailingReader::default(), 8, |_| Ok(()), &cancellation);
         assert!(cancellation.is_cancelled());
         assert_eq!(result.output.as_bytes(), b"abc");
         assert_eq!(result.output.total_bytes(), 3);
@@ -593,7 +579,7 @@ mod tests {
             FailingReader::default(),
             8,
             KnownPaths::default(),
-            cancellation.clone(),
+            &cancellation,
         );
         assert!(cancellation.is_cancelled());
         assert!(

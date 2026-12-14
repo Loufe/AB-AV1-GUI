@@ -367,9 +367,10 @@ fn append_cleanup<T>(terminal: JobTerminal<T>, cleanup: String) -> JobTerminal<T
             JobTerminal::Failed(failure)
         }
         JobTerminal::Panicked { cleanup_failure } => JobTerminal::Panicked {
-            cleanup_failure: Some(
-                cleanup_failure.map_or(cleanup.clone(), |prior| format!("{prior}; {cleanup}")),
-            ),
+            cleanup_failure: Some(match cleanup_failure {
+                Some(prior) => format!("{prior}; {cleanup}"),
+                None => cleanup,
+            }),
         },
         terminal => {
             let mut failure = JobFailure::new(match terminal {
