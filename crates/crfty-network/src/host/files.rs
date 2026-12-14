@@ -17,7 +17,7 @@ use crfty_engine::{
 };
 
 use super::{Control, Host, call};
-use crate::wire::{AddOutcome, AddStatus, Entry, FileError, FileRef, Listing, Response, Role};
+use crate::wire::{AddOutcome, AddStatus, Entry, FileError, FileRef, Listing, Response};
 
 const MAX_REFERENCES: usize = 4096;
 
@@ -46,14 +46,10 @@ impl Browser {
     pub(super) fn list(
         &mut self,
         commands: &UserCommandSender,
-        role: Role,
+        role: LibraryRole,
         directory: Option<FileRef>,
         offset: u64,
     ) -> Result<Response, FileError> {
-        let role = match role {
-            Role::Input => LibraryRole::Input,
-            Role::Output => LibraryRole::Output,
-        };
         let selected = directory
             .as_ref()
             .map(|id| self.resolve(id, role))

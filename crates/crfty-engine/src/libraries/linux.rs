@@ -12,17 +12,11 @@ use rustix::fs::{
     Access, AtFlags, CWD, Mode, OFlags, ResolveFlags, StatxFlags, accessat, mkdirat, openat2, statx,
 };
 
-use super::{Libraries, PinnedPath};
+use super::{Libraries, LibraryRole, PinnedPath};
 use crate::{
     media,
     scan::{DirectoryContents, ScannedFile, collect_entries, is_discoverable_video},
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LibraryRole {
-    Input,
-    Output,
-}
 
 #[derive(Debug)]
 pub(super) struct Root {

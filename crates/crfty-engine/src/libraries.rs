@@ -9,11 +9,19 @@ use std::{
 };
 
 use crfty_core::OutputTransaction;
+use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{LibraryEntry, LibraryListing, LibraryRole};
+pub use linux::{LibraryEntry, LibraryListing};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryRole {
+    Input,
+    Output,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Libraries {

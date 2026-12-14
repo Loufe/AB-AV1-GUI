@@ -104,7 +104,12 @@ fn start(base: &Path) -> TestResult<EngineRuntime> {
     )?)
 }
 
-fn select(host: &Host, role: Role, directory: Option<&FileRef>, name: &str) -> TestResult<FileRef> {
+fn select(
+    host: &Host,
+    role: LibraryRole,
+    directory: Option<&FileRef>,
+    name: &str,
+) -> TestResult<FileRef> {
     let reply = host.handle(Request::Browse {
         role,
         directory: directory.cloned(),
@@ -142,10 +147,10 @@ fn linux_names_and_folder_layout_survive_restart_but_references_do_not() -> Test
     )?;
     let (owner, connection) = start(base)?.into_parts();
     let host = Host::start(connection)?;
-    let films = select(&host, Role::Input, None, "Films")?;
-    let converted = select(&host, Role::Output, None, "Converted")?;
-    let destination = select(&host, Role::Output, Some(&converted), "videos")?;
-    let source = select(&host, Role::Input, Some(&films), "CON:clip?.mkv")?;
+    let films = select(&host, LibraryRole::Input, None, "Films")?;
+    let converted = select(&host, LibraryRole::Output, None, "Converted")?;
+    let destination = select(&host, LibraryRole::Output, Some(&converted), "videos")?;
+    let source = select(&host, LibraryRole::Input, Some(&films), "CON:clip?.mkv")?;
     let request = Request::Add {
         source,
         destination: destination.clone(),
@@ -157,7 +162,7 @@ fn linux_names_and_folder_layout_survive_restart_but_references_do_not() -> Test
             ..AddSummary::default()
         })
     );
-    let folder = select(&host, Role::Input, Some(&films), "series")?;
+    let folder = select(&host, LibraryRole::Input, Some(&films), "series")?;
     assert_eq!(
         add(
             &host,
@@ -202,7 +207,7 @@ fn linux_names_and_folder_layout_survive_restart_but_references_do_not() -> Test
     }
     let mut fresh = Browser::default();
     assert_eq!(
-        fresh.list(&connection.commands, Role::Input, Some(films), 0),
+        fresh.list(&connection.commands, LibraryRole::Input, Some(films), 0),
         Err(FileError::Expired)
     );
     owner.shutdown()?;
@@ -228,8 +233,8 @@ fn expansion_reports_unavailable_children_separately_from_policy_skips() -> Test
     };
     let (owner, connection) = start(base)?.into_parts();
     let host = Host::start(connection)?;
-    let source = select(&host, Role::Input, None, "Films")?;
-    let destination = select(&host, Role::Output, None, "Converted")?;
+    let source = select(&host, LibraryRole::Input, None, "Films")?;
+    let destination = select(&host, LibraryRole::Output, None, "Converted")?;
     let request = Request::Add {
         source,
         destination,
@@ -272,12 +277,12 @@ fn recheck_roles_permissions_and_swapped_directories_before_submission() -> Test
     fs::hard_link(base.join("outside/movie.mkv"), input.join("alias.mkv"))?;
     let (owner, connection) = start(base)?.into_parts();
     let host = Host::start(connection)?;
-    let films = select(&host, Role::Input, None, "Films")?;
-    let destination = select(&host, Role::Output, None, "Converted")?;
-    assert!(select(&host, Role::Input, Some(&films), "alias.mkv").is_err());
-    assert!(select(&host, Role::Input, Some(&films), "link").is_err());
-    let inner = select(&host, Role::Input, Some(&films), "inner")?;
-    let source = select(&host, Role::Input, Some(&inner), "movie.mkv")?;
+    let films = select(&host, LibraryRole::Input, None, "Films")?;
+    let destination = select(&host, LibraryRole::Output, None, "Converted")?;
+    assert!(select(&host, LibraryRole::Input, Some(&films), "alias.mkv").is_err());
+    assert!(select(&host, LibraryRole::Input, Some(&films), "link").is_err());
+    let inner = select(&host, LibraryRole::Input, Some(&films), "inner")?;
+    let source = select(&host, LibraryRole::Input, Some(&inner), "movie.mkv")?;
     assert_eq!(
         host.handle(Request::Add {
             source: source.clone(),
@@ -307,7 +312,7 @@ fn recheck_roles_permissions_and_swapped_directories_before_submission() -> Test
     assert!(matches!(add(&host, request)?, AddOutcome::FileError(_)));
     assert!(matches!(
         host.handle(Request::Browse {
-            role: Role::Input,
+            role: LibraryRole::Input,
             directory: Some(inner),
             offset: 0
         }),

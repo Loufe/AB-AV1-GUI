@@ -4,10 +4,10 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use crfty_core::{DISPLAY_PAGE_SIZE, display_file_name};
-use crfty_engine::history_store::{Cursor, Direction, HistoryReadError, Order, PageRequest};
+use crfty_engine::history_store::{Cursor, HistoryReadError, PageRequest};
 
 use super::{Host, random_key};
-use crate::wire::{HistoryEntry, HistoryFilter, HistoryOrder, HistoryPage, Response};
+use crate::wire::{HistoryEntry, HistoryFilter, HistoryPage, Response};
 
 const MAX_CURSORS: usize = 256;
 
@@ -29,21 +29,8 @@ impl Host {
             None => None,
         };
         let request = PageRequest {
-            order: match filter.order {
-                HistoryOrder::Date => Order::Date,
-                HistoryOrder::File => Order::File,
-                HistoryOrder::Before => Order::Before,
-                HistoryOrder::After => Order::After,
-                HistoryOrder::Change => Order::Change,
-                HistoryOrder::Quality => Order::Quality,
-                HistoryOrder::Took => Order::Took,
-                HistoryOrder::Recorded => Order::Recorded,
-            },
-            direction: if filter.descending {
-                Direction::Descending
-            } else {
-                Direction::Ascending
-            },
+            order: filter.order,
+            direction: filter.direction,
             outcomes: filter.outcome.map(|outcome| BTreeSet::from([outcome])),
             search: Some(filter.search),
             after,

@@ -6,6 +6,8 @@ use std::{
     thread,
 };
 
+use crfty_engine::history_store::{Direction, Order};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn local_server() -> io::Result<(Listener, u16)> {
@@ -213,8 +215,8 @@ fn history(search: String) -> wire::Request {
         filter: wire::HistoryFilter {
             search,
             outcome: None,
-            order: wire::HistoryOrder::Date,
-            descending: true,
+            order: Order::Date,
+            direction: Direction::Descending,
         },
     }
 }
@@ -298,8 +300,8 @@ fn the_longest_history_search_reaches_the_server() -> TestResult {
         filter: wire::HistoryFilter {
             search: "\u{1}".repeat(MAX_SEARCH_CHARS),
             outcome: Some(crfty_core::HistoryOutcome::NotWorthwhile),
-            order: wire::HistoryOrder::Recorded,
-            descending: false,
+            order: Order::Recorded,
+            direction: Direction::Ascending,
         },
     };
     assert_eq!(client.request(longest)?, wire::Response::Rejected);

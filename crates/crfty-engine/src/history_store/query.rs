@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 
 pub use crfty_core::HistoryOutcome as OutcomeClass;
 use crfty_core::ObservationId;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{HistoryReadError, database::Value, number};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Order {
     Date,
     File,
@@ -33,7 +33,7 @@ impl Order {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Direction {
     Ascending,
     Descending,
