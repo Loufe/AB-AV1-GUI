@@ -106,10 +106,7 @@ fn extend_paths(request: &CoreRequest, paths: &mut Vec<PathBuf>) {
                     Some(row_ids.iter().copied().collect::<BTreeSet<_>>())
                 }
             };
-            let registry = registry.lock().unwrap_or_else(|poisoned| {
-                tracing::warn!("Resource inspection recovered a poisoned native-path registry");
-                poisoned.into_inner()
-            });
+            let registry = crate::sync::lock(registry);
             paths.extend(
                 registry
                     .rows

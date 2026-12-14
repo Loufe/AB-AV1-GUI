@@ -1,7 +1,7 @@
 //! One supervised operation at a time. Cancellation remains registered until
 //! the adapter has settled its process tree and returned a terminal report.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::{
     output_flow::OutputRun,
@@ -17,8 +17,6 @@ use crate::{
     rate::{RateSample, RateTracker},
 };
 use crfty_core::{FailureFacts, FailureKind, JobPhase, JobProgress, Telemetry};
-
-const ADAPTER_REPORT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 impl JobServices<'_> {
     pub(super) fn encode_attempt(
@@ -100,7 +98,7 @@ impl JobServices<'_> {
         // Each snapshot is observed once: re-reading the same one would
         // flatten the measured rate between real updates.
         handle
-            .follow(ADAPTER_REPORT_POLL_INTERVAL, None, |update| {
+            .follow(None, |update| {
                 let (progress, sample) = map(update);
                 let elapsed = started.elapsed();
                 if let Some(sample) = sample {

@@ -21,9 +21,8 @@ use crate::{
     scan::{DirectoryReadError, read_video_directory},
 };
 
-use super::lock;
 use super::runtime::AnalysisGenerationRegistry;
-use crate::job::CancellationSource;
+use crate::{job::CancellationSource, sync::lock};
 
 const DISCOVERY_BATCH_SIZE: usize = 128;
 
@@ -42,7 +41,7 @@ impl DiscoveryRequest {
         &self,
         path: &Path,
     ) -> Result<Option<crate::scan::VideoDirectory>, DirectoryReadError> {
-        let cancelled = || self.cancellation.token().is_cancelled();
+        let cancelled = || self.cancellation.is_cancelled();
         #[cfg(target_os = "linux")]
         if self.libraries.restricted_mode() {
             return self
@@ -76,7 +75,7 @@ pub(super) fn run_discovery_request(request: &DiscoveryRequest, commands: &Comma
             }
         }
     });
-    if request.cancellation.token().is_cancelled() {
+    if request.cancellation.is_cancelled() {
         return;
     }
     let completion = if let Some(detail) = publish_error {

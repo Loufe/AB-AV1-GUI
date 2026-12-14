@@ -26,9 +26,12 @@ use crate::{
 
 const DRIVER_CHANNEL_CAPACITY: usize = 64;
 const COMMAND_REPLY_CHANNEL_CAPACITY: usize = 0;
-const DRIVER_TICK: Duration = Duration::from_millis(20);
-/// Idle ticks to wait before re-attempting a failed compaction (~10 s at the
-/// 20 ms tick), so a persistent failure never becomes a tight retry loop.
+/// Longest the driver waits for a command before forwarding the latest
+/// published telemetry. Each idle tick also counts down compaction retries.
+const TELEMETRY_FLUSH_TICK: Duration = Duration::from_millis(20);
+/// Idle ticks to wait before re-attempting a failed compaction (about 10 s of
+/// [`TELEMETRY_FLUSH_TICK`]), so a persistent failure never becomes a tight
+/// retry loop.
 const COMPACTION_RETRY_TICKS: u32 = 500;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -272,16 +275,7 @@ impl CoreRequest {
                 }))
             }
             Self::AnalysisQueue { request, registry } => {
-                let registry = match registry.lock() {
-                    Ok(registry) => registry,
-                    Err(poisoned) => {
-                        tracing::warn!(
-                            generation = request.generation.0,
-                            "Analysis queue action recovered a poisoned native-path registry"
-                        );
-                        poisoned.into_inner()
-                    }
-                };
+                let registry = crate::sync::lock(&registry);
                 if registry.generation != request.generation {
                     return Err("queue action names a stale Analysis generation");
                 }
@@ -481,10 +475,7 @@ impl CommandSender {
         // Two simultaneous reservations must not inspect the same old set
         // of paths. Only resource acquisitions serialize here. Cancellation,
         // settlement and the writer itself never wait for this guard.
-        let _admission = self.admission.lock().unwrap_or_else(|poisoned| {
-            tracing::warn!("Recovered a poisoned resource admission guard");
-            poisoned.into_inner()
-        });
+        let _admission = crate::sync::lock(&self.admission);
         let resources = self.inspect(&request, inspection)?;
         self.send_driver(
             DriverCommand::Batch(BatchCommand::Write(request)),
@@ -518,10 +509,7 @@ impl CommandSender {
     }
 
     pub fn publish_telemetry(&self, telemetry: Telemetry) {
-        let mut slot = match self.telemetry.lock() {
-            Ok(slot) => slot,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut slot = crate::sync::lock(&self.telemetry);
         let replace = slot
             .get(&telemetry.run_id)
             .is_none_or(|current| telemetry.sequence > current.sequence);
@@ -728,7 +716,7 @@ fn run_driver(
     let mut compaction_not_due_at = None;
     let mut clean_shutdown = false;
     'running: loop {
-        let first = match receiver.recv_timeout(DRIVER_TICK) {
+        let first = match receiver.recv_timeout(TELEMETRY_FLUSH_TICK) {
             Ok(envelope) => envelope,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 emit_latest_telemetry(&mut state, &events, &telemetry);
@@ -1277,13 +1265,7 @@ fn emit_latest_telemetry(
     events: &mpsc::Sender<DriverEvent>,
     telemetry: &Mutex<BTreeMap<RunId, Telemetry>>,
 ) {
-    let updates = {
-        let mut slot = match telemetry.lock() {
-            Ok(slot) => slot,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        std::mem::take(&mut *slot)
-    };
+    let updates = std::mem::take(&mut *crate::sync::lock(telemetry));
     for (run_id, update) in updates {
         // Only prepared runs publish progress. A terminal commit clears the
         // sample and makes any later report for the same run ineligible.
@@ -2669,7 +2651,7 @@ mod tests {
             }),
         )
         .map_err(|rejection| rejection.reason)?;
-        let mut registry = registry.lock().map_err(|_| "registry poisoned")?;
+        let mut registry = crate::sync::lock(&registry);
         let root_id = registry
             .insert("native".into(), "native".into(), DiscoveredKind::Folder)
             .map_err(|()| "row ID exhausted")?;

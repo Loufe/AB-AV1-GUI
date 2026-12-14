@@ -22,9 +22,8 @@ use crate::{
     media::{self, MediaError, MediaInspector},
 };
 
-use super::lock;
 use super::runtime::AnalysisGenerationRegistry;
-use crate::job::CancellationSource;
+use crate::{job::CancellationSource, sync::lock};
 
 const MIN_SCAN_WORKERS: usize = 4;
 
@@ -128,7 +127,7 @@ pub(super) fn run_basic_scan_request(request: &BasicScanRequest, commands: &Comm
             generation,
             detail: "Basic Scan could not complete its bounded worker pool".to_owned(),
         }
-    } else if !request.cancellation.token().is_cancelled() {
+    } else if !request.cancellation.is_cancelled() {
         AnalysisCommand::FinishBasicScan { generation }
     } else {
         return;

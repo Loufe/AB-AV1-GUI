@@ -251,7 +251,7 @@ impl<'a> Dispatcher<'a> {
                     }
                 }
             };
-            if probe.token().is_cancelled() {
+            if probe.is_cancelled() {
                 continue;
             }
             let duration_ms = observation

@@ -32,10 +32,7 @@ struct OccupiedSlot(JobSlot);
 
 impl Drop for OccupiedSlot {
     fn drop(&mut self) {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        crate::sync::lock(&self.0).take();
     }
 }
 
@@ -131,10 +128,7 @@ impl AbAv1Runtime {
         validate_tool("ffprobe", &tools.ffprobe)?;
         let cancellation = CancellationSource::new();
         {
-            let mut active = self
-                .active
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut active = crate::sync::lock(&self.active);
             if active.is_some() {
                 return Err(StartJobError::Busy);
             }
@@ -154,12 +148,7 @@ impl AbAv1Runtime {
     }
 
     fn stop_and_join(&mut self) -> Result<(), ShutdownError> {
-        if let Some(cancellation) = self
-            .active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
+        if let Some(cancellation) = crate::sync::lock(&self.active).as_ref() {
             cancellation.cancel();
         }
         self.sender.take();

@@ -70,22 +70,15 @@ struct SinkState {
 
 impl LogControl {
     fn lock_maintenance(&self) -> MutexGuard<'_, ()> {
-        self.maintenance
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::sync::lock(&self.maintenance)
     }
 
     fn lock_file_operations(&self) -> MutexGuard<'_, ()> {
-        self.file_operations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::sync::lock(&self.file_operations)
     }
 
     fn lock(&self) -> MutexGuard<'_, SinkState> {
-        match self.state.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        crate::sync::lock(&self.state)
     }
 
     /// Scrubs (when enabled) and writes one line to the target sink.

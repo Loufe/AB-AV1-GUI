@@ -16,7 +16,7 @@ pub(super) struct Cursors(VecDeque<(String, HistoryFilter, Cursor)>);
 
 impl Host {
     pub(super) fn history(&self, cursor: Option<String>, filter: HistoryFilter) -> Response {
-        let Ok(mut cursors) = self.cursors.try_lock() else {
+        let Some(mut cursors) = crfty_engine::sync::try_lock(&self.cursors) else {
             return Response::Rejected;
         };
         let after = match cursor {

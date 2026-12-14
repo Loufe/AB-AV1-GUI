@@ -10,7 +10,7 @@ pub use transfer::{CandidateUpload, WorkerInput};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -188,19 +188,39 @@ pub enum Response {
 
 struct Attempt {
     step: Step,
-    operation: Operation,
+    work: Work,
     profile: AnalysisProfile,
     // A report accepted under a live lease survives expiry while the
     // coordinator is still processing the preceding exchange.
     report: OnceLock<Report>,
     revoked_at: OnceLock<Instant>,
-    upload: Option<Upload>,
+}
+
+/// Only an encode receives a candidate, into the output stage it was
+/// authorized with.
+enum Work {
+    Search { target: QualityTarget },
+    Encode { crf: Crf, upload: Upload },
 }
 
 impl Attempt {
+    fn operation(&self) -> Operation {
+        match &self.work {
+            Work::Search { target } => Operation::Search { target: *target },
+            Work::Encode { crf, .. } => Operation::Encode { crf: *crf },
+        }
+    }
+
+    fn upload(&self) -> Option<&Upload> {
+        match &self.work {
+            Work::Search { .. } => None,
+            Work::Encode { upload, .. } => Some(upload),
+        }
+    }
+
     fn accepts(&self, report: Report) -> bool {
         self.step == report.step
-            && match (self.operation, report.outcome) {
+            && match (self.operation(), report.outcome) {
                 (Operation::Search { .. }, Outcome::Searched(measurement)) => {
                     measurement.predicted_size > 0 && self.valid_measurement(measurement)
                 }
@@ -226,39 +246,69 @@ struct Worker {
     capabilities: Capabilities,
     expires: Instant,
     reservation: Reservation,
-    // Each offer is tied to the run the worker has finished cleaning up.
-    ready: bool,
-    last_ready: Option<Option<RunId>>,
+    offer: Offer,
     shutdown: Option<Shutdown>,
     active: Option<Arc<Attempt>>,
     last: Option<Report>,
-    source: Option<Arc<Source>>,
-    last_upload: Option<Arc<Attempt>>,
-    previous_upload: Option<Step>,
+    uploads: Option<Uploads>,
 }
 
 enum Reservation {
     Available,
     Reserved,
     Preparing,
+    /// The run task binds its input `source` before the first attempt.
     Bound {
         run: RunId,
         cancel: CancellationSource,
+        source: Option<Arc<Source>>,
     },
+}
+
+/// Each offer names the run the worker has finished cleaning up. Repeating
+/// the latest offer, taken or not, retries a lost reply.
+#[derive(Clone, Copy)]
+enum Offer {
+    Unoffered,
+    Open { after: Option<RunId> },
+    Taken { after: Option<RunId> },
+}
+
+impl Offer {
+    fn after(self) -> Option<Option<RunId>> {
+        match self {
+            Self::Unoffered => None,
+            Self::Open { after } | Self::Taken { after } => Some(after),
+        }
+    }
+
+    fn take(&mut self) {
+        if let Self::Open { after } = *self {
+            *self = Self::Taken { after };
+        }
+    }
+}
+
+/// The latest encode attempt, and the step of the one before it if the
+/// coordinator had accepted that candidate, so a worker that lost the
+/// acceptance reply can still settle the earlier step.
+struct Uploads {
+    latest: Arc<Attempt>,
+    previous_accepted: Option<Step>,
 }
 
 impl Worker {
     fn available(&self) -> bool {
-        self.ready && self.shutdown.is_none() && self.settled()
+        matches!(self.offer, Offer::Open { .. }) && self.shutdown.is_none() && self.settled()
     }
 
     fn settled(&self) -> bool {
         matches!(self.reservation, Reservation::Available)
-            && !self.last_upload.as_ref().is_some_and(|attempt| {
-                attempt.upload.as_ref().is_some_and(|upload| {
-                    upload.settlement.get() == Some(&Settlement::Accepted)
-                        && upload.acknowledged.get().is_none()
-                })
+            && !self.uploads.as_ref().is_some_and(|uploads| {
+                uploads
+                    .latest
+                    .upload()
+                    .is_some_and(Upload::awaiting_acknowledgement)
             })
     }
 
@@ -285,14 +335,11 @@ impl Worker {
         let Some(attempt) = &self.active else {
             return true;
         };
-        if matches!(&self.reservation, Reservation::Bound { cancel, .. } if cancel.token().is_cancelled())
-            || attempt
-                .upload
-                .as_ref()
-                .is_some_and(|upload| upload.stalled(now))
+        if matches!(&self.reservation, Reservation::Bound { cancel, .. } if cancel.is_cancelled())
+            || attempt.upload().is_some_and(|upload| upload.stalled(now))
         {
             attempt.revoked_at.get_or_init(|| now);
-            if let Some(upload) = &attempt.upload {
+            if let Some(upload) = attempt.upload() {
                 upload.close_unused_stage();
             }
         }
@@ -316,7 +363,7 @@ impl Worker {
             {
                 return Response::Rejected;
             }
-            if let Some(upload) = &active.upload {
+            if let Some(upload) = active.upload() {
                 upload.close_unused_stage();
             }
             self.active = None;
@@ -351,7 +398,7 @@ impl Worker {
         }
         Response::Attempt {
             step: attempt.step,
-            operation: attempt.operation,
+            operation: attempt.operation(),
             profile: attempt.profile.clone(),
         }
     }
@@ -418,14 +465,11 @@ impl Registry {
                         slot,
                         expires: now + LEASE,
                         reservation: Reservation::Available,
-                        ready: false,
-                        last_ready: None,
+                        offer: Offer::Unoffered,
                         shutdown: None,
                         active: None,
                         last: None,
-                        source: None,
-                        last_upload: None,
-                        previous_upload: None,
+                        uploads: None,
                     },
                 );
                 return Some(Response::Registered {
@@ -442,15 +486,14 @@ impl Registry {
                 if worker.shutdown.is_some() {
                     return None;
                 }
-                if worker.last_ready == Some(after) {
+                if worker.offer.after() == Some(after) {
                     worker.expires = now + LEASE;
                     return Some(Response::Accepted);
                 }
                 if !worker.settled() || worker.last.map(|report| report.step.run) != after {
                     return None;
                 }
-                worker.ready = true;
-                worker.last_ready = Some(after);
+                worker.offer = Offer::Open { after };
                 worker.expires = now + LEASE;
                 if let Some(ready) = &self.ready {
                     ready();
@@ -489,27 +532,25 @@ impl Registry {
         let Some(worker) = self.sessions.get_mut(&session) else {
             return Settlement::Unknown;
         };
-        if worker.previous_upload == Some(step) {
+        let Some(uploads) = &worker.uploads else {
+            return Settlement::Unknown;
+        };
+        if uploads.previous_accepted == Some(step) {
             return Settlement::Accepted;
         }
-        let Some(attempt) = worker
-            .last_upload
-            .as_ref()
-            .filter(|attempt| attempt.step == step)
-        else {
+        let attempt = &uploads.latest;
+        if attempt.step != step {
+            return Settlement::Unknown;
+        }
+        let Some(upload) = attempt.upload() else {
             return Settlement::Unknown;
         };
-        let Some(upload) = &attempt.upload else {
-            return Settlement::Unknown;
-        };
-        if let Some(result) = upload.settlement.get() {
-            if upload.acknowledged.set(()).is_ok()
-                && let Some(ready) = &self.ready
-            {
+        if let Some(first) = upload.acknowledge() {
+            if first && let Some(ready) = &self.ready {
                 ready();
             }
             worker.expires = now + LEASE;
-            return *result;
+            return Settlement::Accepted;
         }
         if attempt.revoked_at.get().is_some()
             || attempt
@@ -546,49 +587,41 @@ impl WorkerPool {
         })))
     }
 
+    fn lock(&self) -> MutexGuard<'_, Registry> {
+        crate::sync::lock(&self.0)
+    }
+
     pub fn handle(&self, request: Request) -> Response {
-        self.0
-            .lock()
-            .ok()
-            .and_then(|mut registry| registry.exchange(request))
-            .unwrap_or(Response::Rejected)
+        self.lock().exchange(request).unwrap_or(Response::Rejected)
     }
 
     pub fn settlement(&self, session: Session, step: Step) -> Settlement {
-        self.0.lock().map_or(Settlement::Unknown, |mut registry| {
-            let now = registry.expire();
-            registry.settlement(session, step, now)
-        })
+        let mut registry = self.lock();
+        let now = registry.expire();
+        registry.settlement(session, step, now)
     }
 
     pub(crate) fn subscribe(&self, wake: impl Fn() + Send + 'static) {
-        if let Ok(mut registry) = self.0.lock() {
-            registry.ready = Some(Box::new(wake));
-        }
+        self.lock().ready = Some(Box::new(wake));
     }
 
     pub(crate) fn unsubscribe(&self) {
-        if let Ok(mut registry) = self.0.lock() {
-            registry.ready = None;
-        }
+        self.lock().ready = None;
     }
 
     pub(crate) fn invalidate_sessions(&self) {
-        if let Ok(mut registry) = self.0.lock() {
-            registry.sessions.clear();
-        }
+        self.lock().sessions.clear();
     }
 
     pub(crate) fn has_capacity(&self) -> bool {
-        self.0.lock().is_ok_and(|mut registry| {
-            registry.expire();
-            registry.sessions.values().any(Worker::available)
-        })
+        let mut registry = self.lock();
+        registry.expire();
+        registry.sessions.values().any(Worker::available)
     }
 
     /// Called by the coordinator only. HTTP handlers never choose an item.
     pub fn reserve(&self) -> Option<RemoteSlot> {
-        let mut registry = self.0.lock().ok()?;
+        let mut registry = self.lock();
         registry.expire();
         let (&session, worker) = registry.sessions.iter_mut().find(|(_, w)| w.available())?;
         worker.reservation = Reservation::Reserved;
@@ -672,13 +705,16 @@ impl RemoteSlot {
         if self.binding.is_none() {
             return Err("no committed remote assignment");
         }
-        let mut registry = self.pool.0.lock().map_err(|_| "worker registry failed")?;
+        let mut registry = self.pool.lock();
         registry.expire();
         let worker = registry
             .sessions
             .get_mut(&self.session)
             .ok_or("worker expired")?;
-        worker.source = Some(Arc::new(source));
+        let Reservation::Bound { source: bound, .. } = &mut worker.reservation else {
+            return Err("no committed remote assignment");
+        };
+        *bound = Some(Arc::new(source));
         Ok(())
     }
 
@@ -689,11 +725,11 @@ impl RemoteSlot {
         observation: Box<MediaObservation>,
         cancellation: CancellationSource,
     ) -> Result<Reply, String> {
-        if self.binding.is_some() || cancellation.token().is_cancelled() {
+        if self.binding.is_some() || cancellation.is_cancelled() {
             return Ok(Reply::RequiresLocal);
         }
         {
-            let mut registry = self.pool.0.lock().map_err(|_| "worker registry failed")?;
+            let mut registry = self.pool.lock();
             registry.expire();
             let Some(worker) = registry.sessions.get_mut(&self.session) else {
                 return Ok(Reply::RequiresLocal);
@@ -719,7 +755,7 @@ impl RemoteSlot {
         if let Reply::Claimed(Some(claim)) = &reply {
             // While the writer decides admission, a stop must not cancel a job
             // that needs a local slot.
-            let mut registry = self.pool.0.lock().map_err(|_| "worker registry failed")?;
+            let mut registry = self.pool.lock();
             if let Some(worker) = registry.sessions.get_mut(&self.session) {
                 if worker.shutdown == Some(Shutdown::Stop) {
                     cancellation.cancel();
@@ -727,6 +763,7 @@ impl RemoteSlot {
                 worker.reservation = Reservation::Bound {
                     run: job.run_id,
                     cancel: cancellation.clone(),
+                    source: None,
                 };
             }
             self.binding = Some(Binding {
@@ -751,10 +788,9 @@ impl RemoteSlot {
     }
 
     pub fn connected(&self) -> bool {
-        self.pool.0.lock().is_ok_and(|mut registry| {
-            registry.expire();
-            registry.sessions.contains_key(&self.session)
-        })
+        let mut registry = self.pool.lock();
+        registry.expire();
+        registry.sessions.contains_key(&self.session)
     }
 
     pub fn authorize(
@@ -790,7 +826,7 @@ impl RemoteSlot {
             .binding
             .as_mut()
             .ok_or("no committed remote assignment")?;
-        let mut registry = self.pool.0.lock().map_err(|_| "worker registry failed")?;
+        let mut registry = self.pool.lock();
         registry.expire();
         let worker = registry
             .sessions
@@ -798,11 +834,18 @@ impl RemoteSlot {
             .ok_or("worker expired")?;
         if self.awaiting.is_some()
             || cancellation.is_cancelled()
-            || matches!(operation, Operation::Encode { .. }) != stage.is_some()
             || !analysis.permits(operation, decoder, execution)
         {
             return Err("attempt is not authorized");
         }
+        let work = match (operation, stage) {
+            (Operation::Search { target }, None) => Work::Search { target },
+            (Operation::Encode { crf }, Some(stage)) => Work::Encode {
+                crf,
+                upload: Upload::new(stage),
+            },
+            _ => return Err("attempt is not authorized"),
+        };
         step.number = step
             .number
             .checked_add(1)
@@ -811,26 +854,24 @@ impl RemoteSlot {
         profile.decode_mode = decoder;
         let attempt = Arc::new(Attempt {
             step: *step,
-            operation,
+            work,
             profile,
             report: OnceLock::new(),
             revoked_at: OnceLock::new(),
-            upload: stage.map(Upload::new),
         });
-        if attempt.upload.is_some() {
-            worker.previous_upload = worker
-                .last_upload
+        if attempt.upload().is_some() {
+            let previous_accepted = worker
+                .uploads
                 .as_ref()
-                .filter(|prior| {
-                    prior.upload.as_ref().is_some_and(|upload| {
-                        upload.settlement.get() == Some(&Settlement::Accepted)
-                    })
-                })
-                .map(|prior| prior.step);
-            worker.last_upload = Some(Arc::clone(&attempt));
+                .filter(|prior| prior.latest.upload().is_some_and(Upload::accepted))
+                .map(|prior| prior.latest.step);
+            worker.uploads = Some(Uploads {
+                latest: Arc::clone(&attempt),
+                previous_accepted,
+            });
         }
         worker.active = Some(Arc::clone(&attempt));
-        worker.ready = false;
+        worker.offer.take();
         self.awaiting = Some(attempt);
         Ok(*step)
     }
@@ -840,14 +881,14 @@ impl RemoteSlot {
         let Some(attempt) = &self.awaiting else {
             return Ok(None);
         };
-        if attempt.upload.as_ref().is_some_and(Upload::writing) {
+        if attempt.upload().is_some_and(Upload::writing) {
             return Ok(None);
         }
         let Some(&report) = attempt.report.get() else {
             return connected.then_some(None).ok_or("worker expired");
         };
         if let (Operation::Search { target }, Outcome::Searched(measurement)) =
-            (attempt.operation, report.outcome)
+            (attempt.operation(), report.outcome)
         {
             let binding = self
                 .binding
@@ -871,24 +912,16 @@ impl RemoteSlot {
     }
 
     pub(crate) fn upload_progress(&self) -> Option<UploadProgress> {
-        self.awaiting.as_ref()?.upload.as_ref()?.progress()
+        self.awaiting.as_ref()?.upload()?.progress()
     }
 
     pub(crate) fn candidate_identity(&self) -> Option<crfty_core::DestructiveIdentity> {
-        self.candidate
-            .as_ref()?
-            .upload
-            .as_ref()?
-            .candidate_identity()
+        self.candidate.as_ref()?.upload()?.candidate_identity()
     }
 
     pub(crate) fn confirm_candidate(&self) {
-        if let Some(upload) = self
-            .candidate
-            .as_ref()
-            .and_then(|attempt| attempt.upload.as_ref())
-        {
-            upload.settlement.get_or_init(|| Settlement::Accepted);
+        if let Some(upload) = self.candidate.as_ref().and_then(|attempt| attempt.upload()) {
+            upload.mark_accepted();
         }
     }
 
@@ -956,13 +989,38 @@ impl RemoteSlot {
 
 impl Drop for RemoteSlot {
     fn drop(&mut self) {
-        if let Ok(mut registry) = self.pool.0.lock() {
-            if self.awaiting.is_some() {
-                registry.sessions.remove(&self.session);
-            } else if let Some(worker) = registry.sessions.get_mut(&self.session) {
-                worker.reservation = Reservation::Available;
-                worker.source = None;
-            }
+        let mut registry = self.pool.lock();
+        if self.awaiting.is_some() {
+            registry.sessions.remove(&self.session);
+        } else if let Some(worker) = registry.sessions.get_mut(&self.session) {
+            worker.reservation = Reservation::Available;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crfty_core::RunId;
+
+    use super::Offer;
+
+    #[test]
+    fn a_taken_offer_still_matches_its_retry_but_is_no_longer_open() {
+        let mut never = Offer::Unoffered;
+        never.take();
+        assert!(matches!(never, Offer::Unoffered));
+        assert_eq!(never.after(), None);
+
+        let mut offer = Offer::Open {
+            after: Some(RunId(3)),
+        };
+        offer.take();
+        assert!(matches!(
+            offer,
+            Offer::Taken {
+                after: Some(RunId(3))
+            }
+        ));
+        assert_eq!(offer.after(), Some(Some(RunId(3))));
     }
 }

@@ -279,20 +279,14 @@ impl Default for CleanupNotes {
 impl CleanupNotes {
     fn record(&self, step: &str, error: &io::Error) {
         tracing::error!("Windows child cleanup failed at {step}: {error}");
-        let mut notes = self.0.lock().unwrap_or_else(|error| {
-            tracing::error!("Windows spawn cleanup notes were poisoned: {error}");
-            error.into_inner()
-        });
+        let mut notes = crate::sync::lock(&self.0);
         if let Some(notes) = notes.as_mut() {
             notes.push(format!("{step}: {error}"));
         }
     }
 
     fn finish<T>(&self, result: io::Result<T>) -> io::Result<T> {
-        let mut notes = self.0.lock().unwrap_or_else(|error| {
-            tracing::error!("Windows spawn cleanup notes were poisoned: {error}");
-            error.into_inner()
-        });
+        let mut notes = crate::sync::lock(&self.0);
         let notes = notes.take().unwrap_or_default();
         result.map_err(|primary| {
             if notes.is_empty() {

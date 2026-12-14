@@ -11,6 +11,10 @@ use std::{
     time::Duration,
 };
 
+/// How often a follower samples progress and forwards upstream cancellation.
+/// A terminal report ends the wait as soon as it is published.
+const FOLLOW_POLL: Duration = Duration::from_millis(20);
+
 /// Authority to request cancellation for one job or a synchronous work scope.
 #[derive(Clone, Debug, Default)]
 pub struct CancellationSource(Arc<AtomicBool>);
@@ -27,6 +31,10 @@ impl CancellationSource {
 
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
     }
 
     pub fn token(&self) -> Cancellation {
@@ -76,17 +84,11 @@ impl<P: Clone> Progress<P> {
     }
 
     pub(crate) fn publish(&self, value: P) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
+        *crate::sync::lock(&self.0) = Some(value);
     }
 
     fn latest(&self) -> Option<P> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        crate::sync::lock(&self.0).clone()
     }
 }
 
@@ -181,13 +183,12 @@ impl<T: Send + 'static, P: Clone + Send + 'static> JobHandle<T, P> {
 }
 
 impl<T: Send + 'static, P: Clone + PartialEq + Send + 'static> JobHandle<T, P> {
-    /// Polls the job to its terminal report every `interval`. Each distinct
-    /// progress snapshot seen while it runs reaches `observe` once; the
-    /// report's final snapshot is left to the caller. A request latched on
-    /// `upstream` cancels the job at the next poll.
+    /// Waits for the terminal report, sampling progress every [`FOLLOW_POLL`].
+    /// Each distinct progress snapshot seen while it runs reaches `observe`
+    /// once; the report's final snapshot is left to the caller. A request
+    /// latched on `upstream` cancels the job at the next sample.
     pub fn follow(
         mut self,
-        interval: Duration,
         upstream: Option<&Cancellation>,
         mut observe: impl FnMut(&P),
     ) -> Result<JobReport<T, P>, WaitError> {
@@ -196,7 +197,7 @@ impl<T: Send + 'static, P: Clone + PartialEq + Send + 'static> JobHandle<T, P> {
             if upstream.is_some_and(Cancellation::is_cancelled) {
                 self.cancel();
             }
-            if let Some(report) = self.recv_report(interval)? {
+            if let Some(report) = self.recv_report(FOLLOW_POLL)? {
                 return Ok(report);
             }
             let Some(update) = self.latest_telemetry() else {
@@ -249,8 +250,19 @@ mod tests {
             handle.recv_report(DEADLINE)?.map(|report| report.terminal),
             Some(true)
         );
-        assert!(!CancellationSource::new().token().is_cancelled());
+        assert!(!CancellationSource::new().is_cancelled());
         Ok(())
+    }
+
+    #[test]
+    fn source_and_tokens_observe_one_latched_request() {
+        let source = CancellationSource::new();
+        let token = source.token();
+        assert!(!source.is_cancelled());
+        source.clone().cancel();
+        assert!(source.is_cancelled());
+        assert!(token.is_cancelled());
+        assert!(source.token().is_cancelled());
     }
 
     #[test]
@@ -265,7 +277,7 @@ mod tests {
                 finished.send(cancellation.is_cancelled())
             })?;
         assert!(handle.recv_report(Duration::ZERO)?.is_none());
-        assert!(!handle.cancellation_source().token().is_cancelled());
+        assert!(!handle.cancellation_source().is_cancelled());
         drop(handle);
         // The message is already available because Drop joined the worker.
         assert!(settled.try_recv()?);
@@ -353,7 +365,7 @@ mod tests {
                 Ok(seen)
             }
         });
-        let report = handle.follow(Duration::from_millis(1), Some(&upstream.token()), |value| {
+        let report = handle.follow(Some(&upstream.token()), |value| {
             let _sent = seen.send(*value);
         })?;
         let seen = driver

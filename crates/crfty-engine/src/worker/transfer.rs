@@ -5,7 +5,7 @@ use std::{
     fs::{File, OpenOptions},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 
@@ -14,9 +14,7 @@ use crfty_core::{DestructiveIdentity, PreparedSource, VideoExtension};
 
 use crate::{libraries::Libraries, media::observe_open_file, output::VerifiedStage};
 
-use super::{
-    Attempt, Operation, Outcome, Report, Session, Settlement, Step, TRANSFER_STALL, WorkerPool,
-};
+use super::{Attempt, Outcome, Report, Reservation, Session, Step, TRANSFER_STALL, WorkerPool};
 
 pub struct WorkerInput {
     pub file: File,
@@ -97,41 +95,73 @@ pub(crate) struct UploadProgress {
     advanced_at: Instant,
 }
 
-pub(super) struct Upload {
-    state: Mutex<UploadState>,
-    pub(super) settlement: OnceLock<Settlement>,
-    pub(super) acknowledged: OnceLock<()>,
+pub(super) struct Upload(Mutex<UploadState>);
+
+/// One encode attempt's candidate. Only `Staged` holds the output stage; a
+/// transfer takes it, and the writer that took it owns it until it drops.
+enum UploadState {
+    Staged(VerifiedStage),
+    /// The attempt ended or lost authority before any transfer began.
+    Unused,
+    Writing(UploadProgress),
+    /// The writer dropped before acceptance, which revoked the attempt.
+    Abandoned(UploadProgress),
+    Received {
+        progress: UploadProgress,
+        candidate: DestructiveIdentity,
+        receipt: Receipt,
+    },
 }
 
-struct UploadState {
-    stage: Option<VerifiedStage>,
-    writing: bool,
-    progress: Option<UploadProgress>,
-    candidate: Option<DestructiveIdentity>,
+/// What the coordinator and the worker know about a received candidate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Receipt {
+    Verifying,
+    /// The coordinator accepted the candidate; the worker has not yet read
+    /// that settlement, so its slot is not free for another assignment.
+    Accepted,
+    Acknowledged,
+}
+
+impl UploadState {
+    fn progress(&self) -> Option<UploadProgress> {
+        match self {
+            Self::Staged(_) | Self::Unused => None,
+            Self::Writing(progress)
+            | Self::Abandoned(progress)
+            | Self::Received { progress, .. } => Some(*progress),
+        }
+    }
+
+    fn receipt(&self) -> Option<Receipt> {
+        match self {
+            Self::Received { receipt, .. } => Some(*receipt),
+            _ => None,
+        }
+    }
+
+    fn begin(&mut self, progress: UploadProgress) -> Option<VerifiedStage> {
+        match std::mem::replace(self, Self::Writing(progress)) {
+            Self::Staged(stage) => Some(stage),
+            previous => {
+                *self = previous;
+                None
+            }
+        }
+    }
 }
 
 impl Upload {
     pub(super) fn new(stage: VerifiedStage) -> Self {
-        Self {
-            state: Mutex::new(UploadState {
-                stage: Some(stage),
-                writing: false,
-                progress: None,
-                candidate: None,
-            }),
-            settlement: OnceLock::new(),
-            acknowledged: OnceLock::new(),
-        }
+        Self(Mutex::new(UploadState::Staged(stage)))
     }
 
     fn lock(&self) -> MutexGuard<'_, UploadState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::sync::lock(&self.0)
     }
 
     pub(super) fn progress(&self) -> Option<UploadProgress> {
-        self.lock().progress
+        self.lock().progress()
     }
 
     pub(super) fn stalled(&self, now: Instant) -> bool {
@@ -142,15 +172,56 @@ impl Upload {
     }
 
     pub(super) fn writing(&self) -> bool {
-        self.lock().writing
+        matches!(*self.lock(), UploadState::Writing(_))
     }
 
     pub(super) fn close_unused_stage(&self) {
-        drop(self.lock().stage.take());
+        let mut state = self.lock();
+        if matches!(*state, UploadState::Staged(_)) {
+            *state = UploadState::Unused;
+        }
     }
 
     pub(super) fn candidate_identity(&self) -> Option<DestructiveIdentity> {
-        self.lock().candidate.clone()
+        match &*self.lock() {
+            UploadState::Received { candidate, .. } => Some(candidate.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn mark_accepted(&self) {
+        if let UploadState::Received { receipt, .. } = &mut *self.lock()
+            && *receipt == Receipt::Verifying
+        {
+            *receipt = Receipt::Accepted;
+        }
+    }
+
+    pub(super) fn accepted(&self) -> bool {
+        matches!(
+            self.lock().receipt(),
+            Some(Receipt::Accepted | Receipt::Acknowledged)
+        )
+    }
+
+    pub(super) fn awaiting_acknowledgement(&self) -> bool {
+        self.lock().receipt() == Some(Receipt::Accepted)
+    }
+
+    /// Records that the worker read the acceptance. `None` before the
+    /// coordinator accepts; otherwise whether this was the first reading.
+    pub(super) fn acknowledge(&self) -> Option<bool> {
+        match &mut *self.lock() {
+            UploadState::Received { receipt, .. } => match receipt {
+                Receipt::Verifying => None,
+                Receipt::Accepted => {
+                    *receipt = Receipt::Acknowledged;
+                    Some(true)
+                }
+                Receipt::Acknowledged => Some(false),
+            },
+            _ => None,
+        }
     }
 }
 
@@ -169,12 +240,15 @@ pub struct CandidateUpload {
 
 impl WorkerPool {
     fn input_source(&self, session: Session, step: Step) -> Option<Arc<Source>> {
-        let mut registry = self.0.lock().ok()?;
+        let mut registry = self.lock();
         registry.expire();
         let worker = registry.sessions.get(&session)?;
         let active = worker.active.as_ref()?;
+        let Reservation::Bound { source, .. } = &worker.reservation else {
+            return None;
+        };
         (active.step == step && active.revoked_at.get().is_none())
-            .then(|| worker.source.clone())
+            .then(|| source.clone())
             .flatten()
     }
 
@@ -204,27 +278,23 @@ impl WorkerPool {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut upload = {
-            let mut registry = self.0.lock().map_err(|_| unauthorized())?;
+            let mut registry = self.lock();
             let now = registry.expire();
             let attempt = registry
                 .sessions
                 .get(&session)
                 .and_then(|worker| worker.active.as_ref())
-                .filter(|attempt| {
-                    attempt.step == step
-                        && attempt.revoked_at.get().is_none()
-                        && matches!(attempt.operation, Operation::Encode { .. })
+                .filter(|attempt| attempt.step == step && attempt.revoked_at.get().is_none())
+                .ok_or_else(unauthorized)?;
+            let destination = attempt.upload().ok_or_else(unauthorized)?;
+            let stage = destination
+                .lock()
+                .begin(UploadProgress {
+                    total_bytes: bytes,
+                    received_bytes: 0,
+                    advanced_at: now,
                 })
                 .ok_or_else(unauthorized)?;
-            let destination = attempt.upload.as_ref().ok_or_else(unauthorized)?;
-            let mut state = destination.lock();
-            let stage = state.stage.take().ok_or_else(unauthorized)?;
-            state.writing = true;
-            state.progress = Some(UploadProgress {
-                total_bytes: bytes,
-                received_bytes: 0,
-                advanced_at: now,
-            });
             CandidateUpload {
                 pool: self.clone(),
                 session,
@@ -250,10 +320,9 @@ impl CandidateUpload {
     }
 
     pub fn is_authorized(&self) -> bool {
-        self.pool.0.lock().is_ok_and(|mut registry| {
-            registry.expire();
-            self.is_active(&registry)
-        })
+        let mut registry = self.pool.lock();
+        registry.expire();
+        self.is_active(&registry)
     }
 
     fn is_active(&self, registry: &super::Registry) -> bool {
@@ -279,9 +348,9 @@ impl CandidateUpload {
         self.digest.update(chunk);
         if received != self.received_bytes {
             self.received_bytes = received;
-            let registry = self.pool.0.lock().map_err(|_| unauthorized())?;
-            let upload = self.attempt.upload.as_ref().ok_or_else(unauthorized)?;
-            if let Some(progress) = &mut upload.lock().progress {
+            let registry = self.pool.lock();
+            let upload = self.attempt.upload().ok_or_else(unauthorized)?;
+            if let UploadState::Writing(progress) = &mut *upload.lock() {
                 progress.received_bytes = received;
                 progress.advanced_at = (registry.now)();
             }
@@ -298,7 +367,7 @@ impl CandidateUpload {
         let bytes = self.expected_bytes;
         let identity = self.stage()?.finish(bytes)?;
         drop(self.stage.take());
-        let mut registry = self.pool.0.lock().map_err(|_| unauthorized())?;
+        let mut registry = self.pool.lock();
         registry.expire();
         if !self.is_active(&registry) {
             return Err(unauthorized());
@@ -307,8 +376,11 @@ impl CandidateUpload {
             .sessions
             .get_mut(&self.session)
             .ok_or_else(unauthorized)?;
-        let upload = self.attempt.upload.as_ref().ok_or_else(unauthorized)?;
+        let upload = self.attempt.upload().ok_or_else(unauthorized)?;
         let mut state = upload.lock();
+        let UploadState::Writing(progress) = *state else {
+            return Err(unauthorized());
+        };
         let report = Report {
             step: self.attempt.step,
             elapsed_ms: 0,
@@ -318,8 +390,11 @@ impl CandidateUpload {
             .report
             .set(report)
             .map_err(|_| unauthorized())?;
-        state.candidate = Some(identity);
-        state.writing = false;
+        *state = UploadState::Received {
+            progress,
+            candidate: identity,
+            receipt: Receipt::Verifying,
+        };
         worker.active = None;
         worker.last = Some(report);
         Ok(())
@@ -329,15 +404,12 @@ impl CandidateUpload {
 impl Drop for CandidateUpload {
     fn drop(&mut self) {
         drop(self.stage.take());
-        if let Some(upload) = &self.attempt.upload {
-            if let Ok(registry) = self.pool.0.lock() {
-                let mut state = upload.lock();
-                if state.writing {
-                    self.attempt.revoked_at.get_or_init(|| (registry.now)());
-                    state.writing = false;
-                }
-            } else {
-                upload.lock().writing = false;
+        if let Some(upload) = self.attempt.upload() {
+            let registry = self.pool.lock();
+            let mut state = upload.lock();
+            if let UploadState::Writing(progress) = *state {
+                self.attempt.revoked_at.get_or_init(|| (registry.now)());
+                *state = UploadState::Abandoned(progress);
             }
         }
     }
@@ -348,4 +420,66 @@ fn unauthorized() -> io::Error {
         io::ErrorKind::PermissionDenied,
         "worker transfer is no longer authorized",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Mutex, time::Instant};
+
+    use crfty_core::{DestructiveIdentity, FileSystemId};
+
+    use super::{Receipt, Upload, UploadProgress, UploadState};
+
+    fn received() -> Upload {
+        Upload(Mutex::new(UploadState::Received {
+            progress: UploadProgress {
+                total_bytes: 3,
+                received_bytes: 3,
+                advanced_at: Instant::now(),
+            },
+            candidate: DestructiveIdentity {
+                file_id: FileSystemId::Unix {
+                    device: 1,
+                    inode: 2,
+                },
+                size: 3,
+                modified_ns: None,
+            },
+            receipt: Receipt::Verifying,
+        }))
+    }
+
+    #[test]
+    fn only_an_accepted_receipt_is_acknowledged_and_only_once() {
+        let upload = received();
+        assert_eq!(upload.acknowledge(), None);
+        assert!(!upload.accepted());
+        upload.mark_accepted();
+        assert!(upload.accepted());
+        assert!(upload.awaiting_acknowledgement());
+        assert_eq!(upload.acknowledge(), Some(true));
+        assert_eq!(upload.acknowledge(), Some(false));
+        upload.mark_accepted();
+        assert!(upload.accepted());
+        assert!(!upload.awaiting_acknowledgement());
+    }
+
+    #[test]
+    fn a_stage_is_taken_once_and_an_abandoned_transfer_keeps_its_progress() {
+        let progress = UploadProgress {
+            total_bytes: 3,
+            received_bytes: 1,
+            advanced_at: Instant::now(),
+        };
+        let mut state = UploadState::Unused;
+        assert!(state.begin(progress).is_none());
+        assert!(matches!(state, UploadState::Unused));
+        assert!(state.progress().is_none());
+        let upload = Upload(Mutex::new(UploadState::Abandoned(progress)));
+        assert!(!upload.writing());
+        assert!(upload.progress() == Some(progress));
+        assert!(upload.candidate_identity().is_none());
+        upload.mark_accepted();
+        assert_eq!(upload.acknowledge(), None);
+    }
 }

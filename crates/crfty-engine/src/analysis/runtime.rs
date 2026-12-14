@@ -15,11 +15,15 @@ use crfty_core::{
     DiscoveredKind, LocatedTools, Reply,
 };
 
-use crate::{driver::CommandSender, job::CancellationSource};
+use crate::{
+    driver::CommandSender,
+    job::CancellationSource,
+    sync::{lock, wait},
+};
 
 use super::basic_scan::{BasicScanRequest, run_basic_scan_request};
 use super::discovery::{DiscoveryRequest, deduplicate_roots, display_text, run_discovery_request};
-use super::{AnalysisError, AnalysisNativeRow, lock, wait};
+use super::{AnalysisError, AnalysisNativeRow};
 
 #[derive(Debug)]
 pub(crate) struct AnalysisGenerationRegistry {
@@ -418,7 +422,7 @@ fn discovery_worker(control: Arc<DiscoveryControl>, commands: CommandSender) {
         let request = {
             let mut state = lock(&control.state);
             while state.pending.is_none() && !state.shutting_down {
-                state = wait(&control.wake, state);
+                state = wait(&control.wake, &control.state, state);
             }
             if state.shutting_down {
                 return;

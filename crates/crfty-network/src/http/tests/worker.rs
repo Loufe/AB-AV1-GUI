@@ -207,7 +207,7 @@ fn draining_a_reserved_slot_does_not_admit_or_cancel_the_queue_reservation() -> 
         )?,
         Reply::RequiresLocal
     );
-    assert!(!cancel.token().is_cancelled());
+    assert!(!cancel.is_cancelled());
     drop(owner);
     assert!(pool.handle(Request::Poll { session }) == Response::Closed);
     assert!(pool.reserve().is_none());
@@ -257,7 +257,7 @@ fn stopping_closes_admission_before_revoking_an_unpolled_attempt() -> TestResult
             action: Shutdown::Stop
         }) == Response::Accepted
     );
-    assert!(cancel.token().is_cancelled());
+    assert!(cancel.is_cancelled());
     assert!(pool.reserve().is_none());
     assert!(pool.handle(Request::Poll { session }) == Response::Cancel { step });
     let report = Report {

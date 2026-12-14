@@ -26,6 +26,7 @@ pub mod rate;
 pub mod remux;
 mod scan;
 pub mod sentinel;
+pub mod sync;
 pub mod tools;
 pub mod worker;
 
