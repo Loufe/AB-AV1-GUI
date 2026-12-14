@@ -122,34 +122,9 @@ fn select_hardware_decoder(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
-    use crate::{
-        AnalysisProfile, LocatedTool, LocatedTools, ProbeFailure, ToolCapability, ToolRevisions,
-        ToolSource,
-    };
-
-    fn located(verification: ToolVerification) -> ToolAvailability {
-        ToolAvailability::Located {
-            tools: LocatedTools {
-                ab_av1: (LocatedTool {
-                    source: ToolSource::SearchPath,
-                    path: PathBuf::from("/usr/bin/ffmpeg"),
-                })
-                .clone(),
-                ffmpeg: LocatedTool {
-                    source: ToolSource::SearchPath,
-                    path: PathBuf::from("/usr/bin/ffmpeg"),
-                },
-                ffprobe: LocatedTool {
-                    source: ToolSource::SearchPath,
-                    path: PathBuf::from("/usr/bin/ffprobe"),
-                },
-            },
-            verification,
-        }
-    }
+    use crate::test_support::located;
+    use crate::{AnalysisProfile, ProbeFailure, ToolCapability, ToolRevisions};
 
     fn compose_for_decoders(
         decoders: &[HardwareDecoder],

@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem::discriminant,
     path::PathBuf,
 };
 
@@ -53,11 +54,30 @@ impl AnalysisQueueSummary {
     }
 
     pub(crate) fn exclude_many(&mut self, reason: AnalysisQueueExclusion, count: u32) {
-        if let Some((_, existing)) = self.excluded.iter_mut().find(|(key, _)| *key == reason) {
-            *existing = existing.saturating_add(count);
-        } else {
-            self.excluded.push((reason, count));
-        }
+        tally(&mut self.excluded, reason, count, |exclusion| {
+            let policy = match exclusion {
+                AnalysisQueueExclusion::Policy { reason } => Some(discriminant(reason)),
+                _ => None,
+            };
+            (discriminant(exclusion), policy)
+        });
+    }
+}
+
+/// Summaries count by kind, never by payload: consumers print one
+/// payload-free line per bucket, so the first entry of a kind stands for
+/// every later one.
+pub(crate) fn tally<T, K: PartialEq>(
+    buckets: &mut Vec<(T, u32)>,
+    entry: T,
+    count: u32,
+    kind: impl Fn(&T) -> K,
+) {
+    let wanted = kind(&entry);
+    if let Some((_, existing)) = buckets.iter_mut().find(|(seen, _)| kind(seen) == wanted) {
+        *existing = existing.saturating_add(count);
+    } else {
+        buckets.push((entry, count));
     }
 }
 
@@ -180,6 +200,7 @@ pub(crate) fn plan_analysis_enqueue(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::apply_ok;
     use crate::{
         AnalysisActivity, AnalysisCommand, AnalysisDisplayText, AnalysisGeneration, AnalysisRow,
         AnalysisRowStatus, AnalysisScanFailure, AnalysisSnapshot, ApplicableLevel, Command,
@@ -189,11 +210,42 @@ mod tests {
     };
     use crate::{DefaultOutputMode, OutputTarget};
 
-    fn apply_ok(state: &mut AppState, command: Command) -> crate::Applied {
-        match crate::apply(state, command) {
-            Ok(applied) => applied,
-            Err(rejection) => panic!("command unexpectedly rejected: {}", rejection.reason),
-        }
+    #[test]
+    fn exclusions_bucket_policy_skips_by_kind_in_first_seen_order() {
+        let low = |pixels| AnalysisQueueExclusion::Policy {
+            reason: SkipReason::LowResolution {
+                pixels,
+                minimum: 921_600,
+            },
+        };
+        let not_worthwhile = |run| AnalysisQueueExclusion::Policy {
+            reason: SkipReason::NotWorthwhile {
+                source_run: crate::RunId(run),
+            },
+        };
+        let mut summary = AnalysisQueueSummary::default();
+        summary.exclude(low(1));
+        summary.exclude(AnalysisQueueExclusion::ScanFailed);
+        summary.exclude_many(low(2), 2);
+        summary.exclude(not_worthwhile(3));
+        summary.exclude(AnalysisQueueExclusion::Policy {
+            reason: SkipReason::AlreadyAv1Matroska,
+        });
+        summary.exclude(not_worthwhile(5));
+        assert_eq!(
+            summary.excluded,
+            vec![
+                (low(1), 3),
+                (AnalysisQueueExclusion::ScanFailed, 1),
+                (not_worthwhile(3), 2),
+                (
+                    AnalysisQueueExclusion::Policy {
+                        reason: SkipReason::AlreadyAv1Matroska,
+                    },
+                    1
+                ),
+            ]
+        );
     }
 
     fn enqueue_rejected(

@@ -255,44 +255,33 @@ pub(crate) enum AnalysisMutationError {
 pub(crate) fn begin_analysis_generation(
     state: &AnalysisSnapshot,
     roots: Vec<AnalysisDisplayText>,
-) -> Result<AnalysisDelta, AnalysisMutationError> {
+) -> Result<(AnalysisGenerationId, AnalysisDelta), &'static str> {
     if roots.is_empty() {
-        return Err(AnalysisMutationError::EmptyRoots);
+        return Err("Analysis discovery requires at least one root");
     }
-    let next = state.current.as_ref().map_or(Ok(1), |current| {
-        current
-            .id
-            .0
-            .checked_add(1)
-            .ok_or(AnalysisMutationError::GenerationExhausted)
-    })?;
-    Ok(AnalysisDelta::Reset {
+    let next = state
+        .current
+        .as_ref()
+        .map_or(Some(1), |current| current.id.0.checked_add(1));
+    let id = AnalysisGenerationId(next.ok_or("Analysis generation id space is exhausted")?);
+    let delta = AnalysisDelta::Reset {
         snapshot: Box::new(AnalysisSnapshot {
             current: Some(AnalysisGeneration {
-                id: AnalysisGenerationId(next),
+                id,
                 roots,
                 activity: AnalysisActivity::Discovering,
                 rows: BTreeMap::new(),
             }),
         }),
-    })
+    };
+    Ok((id, delta))
 }
 
-/// Authoritative reducer-side mutation gate. Unlike the consumer fold,
+/// Authoritative reducer-side mutation gate, checked against standing state
+/// before `apply` folds the accepted delta. Unlike the consumer fold,
 /// replacement must advance the generation and live deltas must name the
 /// current generation. The shell/frontend use [`fold_analysis`] because a
 /// reconnect Reset is allowed to replace any local state.
-pub(crate) fn apply_analysis_mutation(
-    state: &mut AnalysisSnapshot,
-    delta: &AnalysisDelta,
-) -> Result<(), AnalysisMutationError> {
-    validate_analysis_mutation(state, delta)?;
-    fold_analysis(state, delta);
-    Ok(())
-}
-
-/// The gate alone, so a handler can check a delta against standing state
-/// without cloning the snapshot; `apply` folds the accepted delta later.
 pub(crate) fn validate_analysis_mutation(
     state: &AnalysisSnapshot,
     delta: &AnalysisDelta,
@@ -510,6 +499,15 @@ mod tests {
 
     use super::*;
 
+    fn apply_analysis_mutation(
+        state: &mut AnalysisSnapshot,
+        delta: &AnalysisDelta,
+    ) -> Result<(), AnalysisMutationError> {
+        validate_analysis_mutation(state, delta)?;
+        fold_analysis(state, delta);
+        Ok(())
+    }
+
     fn identity(file: u64, size: u64, modified_ns: Option<u64>) -> DestructiveIdentity {
         DestructiveIdentity {
             file_id: FileSystemId::Unix {
@@ -570,9 +568,9 @@ mod tests {
         let mut state = AnalysisSnapshot::default();
         assert_eq!(
             begin_analysis_generation(&state, Vec::new()),
-            Err(AnalysisMutationError::EmptyRoots)
+            Err("Analysis discovery requires at least one root")
         );
-        let first = begin_analysis_generation(
+        let (first_id, first) = begin_analysis_generation(
             &state,
             vec![AnalysisDisplayText {
                 text: "first".to_owned(),
@@ -580,6 +578,7 @@ mod tests {
             }],
         )
         .expect("first generation");
+        assert_eq!(first_id, AnalysisGenerationId(1));
         assert!(matches!(
             first,
             AnalysisDelta::Reset { ref snapshot }
@@ -587,7 +586,7 @@ mod tests {
                     == Some(AnalysisGenerationId(1))
         ));
         apply_analysis_mutation(&mut state, &first).expect("apply first generation");
-        let second = begin_analysis_generation(
+        let (_, second) = begin_analysis_generation(
             &state,
             vec![AnalysisDisplayText {
                 text: "second".to_owned(),
@@ -660,7 +659,7 @@ mod tests {
                     lossy: false,
                 }],
             ),
-            Err(AnalysisMutationError::GenerationExhausted)
+            Err("Analysis generation id space is exhausted")
         );
     }
 

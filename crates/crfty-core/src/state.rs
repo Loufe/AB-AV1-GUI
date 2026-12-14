@@ -273,6 +273,27 @@ impl ConversionRun {
         }
     }
 
+    /// The run-local half of the `ItemFinished` fold; validation applies it
+    /// to a copy so the terminal observation is checked before any mutation.
+    pub(crate) fn finish(
+        &mut self,
+        output: Option<&crate::OutputTransaction>,
+        outcome: &ItemOutcome,
+        at: UnixMillis,
+        phase_spans: &[PhaseSpan],
+    ) {
+        if matches!(outcome, ItemOutcome::Converted(_) | ItemOutcome::Remuxed(_))
+            && let Some(transaction) = output
+        {
+            self.output_content_key = transaction
+                .settled_identity()
+                .map(|artifact| artifact.content_key.clone());
+        }
+        self.outcome = Some(outcome.clone());
+        self.finished_at = Some(at);
+        self.phase_spans = phase_spans.to_vec();
+    }
+
     pub(crate) fn verdict(&self) -> Option<Verdict> {
         let outcome = self.outcome.as_ref()?;
         let decided_at = self.finished_at?;
@@ -461,6 +482,24 @@ impl DurableState {
             }
         }
         Ok(None)
+    }
+
+    /// The reservation `ReserveNext` makes now. With nothing reservable there
+    /// is no reservation, even once the runtime ID space is exhausted.
+    pub(crate) fn next_reservation(&self) -> Result<Option<ReservedJob>, &'static str> {
+        let Some(item) = self.next_reservable()? else {
+            return Ok(None);
+        };
+        let (claim_id, run_id) = self.next_runtime_ids()?;
+        Ok(Some(ReservedJob {
+            item_id: item.id,
+            claim_id,
+            run_id,
+            input: item.input.clone(),
+            operation: item.operation,
+            intent: item.intent,
+            output_target: item.output_target.clone(),
+        }))
     }
 
     // The persisted runtime ID range is part of journal replay validation.
@@ -971,16 +1010,7 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
                 QueueItemState::Finished(outcome.clone()),
             );
             if let Some(run) = state.conversion_runs.get_mut(run_id) {
-                if matches!(outcome, ItemOutcome::Converted(_) | ItemOutcome::Remuxed(_))
-                    && let Some(transaction) = state.outputs.get(run_id)
-                {
-                    run.output_content_key = transaction
-                        .settled_identity()
-                        .map(|artifact| artifact.content_key.clone());
-                }
-                run.outcome = Some(outcome.clone());
-                run.finished_at = Some(*at);
-                run.phase_spans = phase_spans.clone();
+                run.finish(state.outputs.get(run_id), outcome, *at, phase_spans);
                 if let Some(verdict) = run.verdict()
                     && let Some(content_key) = run.spec.content_key()
                     && let Some(record) = state.records.get_mut(content_key)

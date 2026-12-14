@@ -1,10 +1,15 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AppState, ContentKey, ConversionRun, DurableDelta, DurableState, JournalSequence,
-    NativeObservation, NativeRecording, QueueItemState, SessionState, UnixMillis, Verdict, fold,
-    media::validate_media_size, observation::checked_terminal_observation,
-    output::validate_output_delta, state::runtime_pair_matches,
+    AppState, ContentKey, DurableDelta, DurableState, JournalSequence, QueueItemState,
+    SessionState, UnixMillis, Verdict,
+    media::validate_media_size,
+    observation::checked_terminal_observation,
+    state::runtime_pair_matches,
+    transition::{
+        fold_durable_batch, validate_remote_outcome, validate_reservation,
+        validate_terminal_evidence,
+    },
 };
 
 pub const JOURNAL_SCHEMA_VERSION: u32 = 30;
@@ -46,57 +51,6 @@ pub fn compaction_quiescent(state: &AppState) -> bool {
 pub struct JournalEnvelope<Deltas = Vec<DurableDelta>> {
     pub sequence: JournalSequence,
     pub deltas: Deltas,
-}
-
-pub struct DurableBatch {
-    pub state: DurableState,
-    pub recordings: Vec<NativeRecording>,
-}
-
-/// Recordings are captured after their terminal fold, before later deltas can
-/// change related facts. A rejected batch leaves the caller's state intact.
-pub fn apply_durable_batch(
-    before: &DurableState,
-    deltas: &[DurableDelta],
-    capture_paths: bool,
-) -> Result<DurableBatch, &'static str> {
-    let mut recordings = Vec::new();
-    let state = fold_batch(before, deltas, |state, run, observation| {
-        recordings.push(NativeRecording::from_terminal(
-            state,
-            run,
-            observation,
-            capture_paths,
-        ));
-    })?;
-    Ok(DurableBatch { state, recordings })
-}
-
-pub(crate) fn fold_durable_batch(
-    before: &DurableState,
-    deltas: &[DurableDelta],
-) -> Result<DurableState, &'static str> {
-    fold_batch(before, deltas, |_, _, _| {})
-}
-
-fn fold_batch(
-    before: &DurableState,
-    deltas: &[DurableDelta],
-    mut record: impl FnMut(&DurableState, &ConversionRun, NativeObservation),
-) -> Result<DurableState, &'static str> {
-    let mut state = before.clone();
-    for delta in deltas {
-        validate_durable_delta(&state, delta)?;
-        fold(&mut state, delta);
-        // A validated reservation-only terminal has no prepared run.
-        if let DurableDelta::ItemFinished { run_id, .. } = delta
-            && let Some(run) = state.conversion_runs.get(run_id)
-            && let Some(observation) = checked_terminal_observation(&state, run)?
-        {
-            record(&state, run, observation);
-        }
-    }
-    Ok(state)
 }
 
 /// The folded state a compaction wrote as the new journal's head line,
@@ -284,21 +238,15 @@ pub fn replay(bytes: &[u8]) -> JournalReplay {
                     corruption = Some("empty journal batch".to_owned());
                     break;
                 }
-                let advanced = match fold_durable_batch(&state, &envelope.deltas) {
-                    Ok(advanced) => advanced,
-                    Err(reason) => {
-                        corruption = Some(format!("invalid durable transition: {reason}"));
-                        break;
-                    }
+                let Some(next) = expected.checked_add(1) else {
+                    corruption = Some("journal sequence overflow".to_owned());
+                    break;
                 };
-                expected = match expected.checked_add(1) {
-                    Some(next) => next,
-                    None => {
-                        corruption = Some("journal sequence overflow".to_owned());
-                        break;
-                    }
-                };
-                state = advanced;
+                if let Err(reason) = fold_durable_batch(&mut state, &envelope.deltas) {
+                    corruption = Some(format!("invalid durable transition: {reason}"));
+                    break;
+                }
+                expected = next;
             }
         }
         offset += segment.len();
@@ -328,7 +276,7 @@ fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
             return Err("remote hold has no exclusive remote source");
         }
         if let Some(outcome) = &run.outcome {
-            crate::reducer::validate_remote_outcome(state, *id, outcome)?;
+            validate_remote_outcome(state, *id, outcome)?;
         }
     }
     for (path, binding) in &state.paths {
@@ -367,7 +315,7 @@ fn validate_snapshot(state: &DurableState) -> Result<(), &'static str> {
             return Err("snapshot run output key disagrees with its settlement");
         }
         if let Some(outcome) = &run.outcome {
-            crate::reducer::validate_terminal_evidence(run, output, outcome)?;
+            validate_terminal_evidence(run, output, outcome)?;
             checked_terminal_observation(state, run)?;
         }
     }
@@ -437,7 +385,7 @@ fn validate_retained_queue(state: &DurableState) -> Result<(), &'static str> {
                 if run_id.0 != state.runtime_id_high_water {
                     return Err("snapshot reservation is not the latest allocation");
                 }
-                crate::reducer::validate_reservation(state, item.id, claim_id, run_id)?;
+                validate_reservation(state, item.id, claim_id, run_id)?;
                 dispatch_closed = true;
             }
             Some(started) => {
@@ -489,224 +437,6 @@ fn validate_verdict(
         })
     {
         return Err("verdict disagrees with its source run");
-    }
-    Ok(())
-}
-
-fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<(), &'static str> {
-    match delta {
-        DurableDelta::QueueAdded { items } => {
-            if items.is_empty() {
-                return Err("queue addition is empty");
-            }
-            let mut high_water = state.queue_item_id_high_water;
-            for item in items {
-                if item.id != crate::QueueItemId::next_after(high_water)? {
-                    return Err("queue item id is not the next allocation");
-                }
-                if !matches!(item.state, QueueItemState::Queued) {
-                    return Err("new queue item is not queued");
-                }
-                item.output_target.validate()?;
-                high_water = item.id.0;
-            }
-        }
-        DurableDelta::QueueItemsRemoved { item_ids } => {
-            if item_ids.is_empty() {
-                return Err("queue removal set is empty");
-            }
-            let distinct = item_ids
-                .iter()
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>();
-            if distinct.len() != item_ids.len() {
-                return Err("queue removal set contains duplicate ids");
-            }
-            for item_id in item_ids {
-                let removable = state.queue.iter().any(|item| {
-                    item.id == *item_id
-                        && matches!(
-                            item.state,
-                            QueueItemState::Queued | QueueItemState::Finished(_)
-                        )
-                });
-                if !removable {
-                    return Err("removed queue item does not exist or is active");
-                }
-            }
-        }
-        DurableDelta::QueueReordered { pending_order } => {
-            crate::state::validate_pending_order(&state.queue, pending_order)?;
-        }
-        DurableDelta::QueueRetried {
-            item_id,
-            output_target,
-            ..
-        } => {
-            let finished = state.queue.iter().any(|item| {
-                item.id == *item_id && matches!(item.state, QueueItemState::Finished(_))
-            });
-            if !finished {
-                return Err("retried item does not exist or is not finished");
-            }
-            output_target.validate()?;
-        }
-        DurableDelta::QueueEdited {
-            item_id,
-            output_target,
-            ..
-        } => {
-            let queued = state
-                .queue
-                .iter()
-                .any(|item| item.id == *item_id && matches!(item.state, QueueItemState::Queued));
-            if !queued {
-                return Err("edited item does not exist or is not queued");
-            }
-            output_target.validate()?;
-        }
-        DurableDelta::ItemReserved { job } => {
-            if (job.claim_id, job.run_id) != state.next_runtime_ids()? {
-                return Err("reservation does not use the next runtime identity pair");
-            }
-            let matches_item = state.next_reservable()?.is_some_and(|item| {
-                item.id == job.item_id
-                    && item.input == job.input
-                    && item.operation == job.operation
-                    && item.intent == job.intent
-                    && item.output_target == job.output_target
-            });
-            if !matches_item {
-                return Err("reservation does not match an available queue item");
-            }
-        }
-        DurableDelta::MediaObserved { observation } => {
-            observation.validate()?;
-            if let Some(previous) = state.records.get(&observation.binding.content_key) {
-                validate_media_size(
-                    previous.metadata.size_bytes,
-                    observation.metadata.size_bytes,
-                )?;
-            }
-        }
-        DurableDelta::RemoteSettled { run_id } => {
-            if !state.remote_holds.contains(run_id) {
-                return Err("no remote process awaiting settlement for this run");
-            }
-        }
-        DurableDelta::ItemPrepared { spec } => {
-            if state.held_source(spec).is_some() {
-                return Err("assignment conflicts with an unsettled remote process");
-            }
-            spec.validate_prepared(spec.run_id)?;
-            for id in state.active_run_ids() {
-                if let Some(run) = state.conversion_runs.get(&id) {
-                    spec.validate_distinct_assignment(&run.spec)?;
-                }
-            }
-            let matches_item = state.queue.iter().any(|item| {
-                spec.matches_queue_item(item)
-                    && matches!(
-                        item.state,
-                        QueueItemState::Reserved {
-                            claim_id,
-                            run_id,
-                        } if claim_id == spec.claim_id && run_id == spec.run_id
-                    )
-            });
-            let record = spec.content_key().and_then(|key| state.records.get(key));
-            let source_matches = match (&spec.source, record) {
-                (Some(source), Some(record)) => {
-                    source.facts
-                        == crate::SourceFacts::from_media(
-                            source.facts.content_key.clone(),
-                            &record.metadata,
-                        )
-                        && state.paths.get(&source.path_hash).is_some_and(|binding| {
-                            binding.identity == source.identity
-                                && binding.content_key == source.facts.content_key
-                        })
-                }
-                (None, None) => true,
-                _ => false,
-            };
-            let expected_action = crate::select_job_action(
-                record.map(|known| &known.metadata),
-                record,
-                spec.operation,
-                spec.intent,
-                &spec.execution,
-            );
-            if !matches_item
-                || !source_matches
-                || spec.action != expected_action
-                || state.conversion_runs.contains_key(&spec.run_id)
-            {
-                return Err("prepared job does not match its reservation or media record");
-            }
-        }
-        DurableDelta::ItemRunning {
-            item_id,
-            claim_id,
-            run_id,
-            ..
-        } => {
-            crate::reducer::validate_started(state, *item_id, *claim_id, *run_id)?;
-        }
-        DurableDelta::AnalysisRecorded {
-            at: _,
-            run_id,
-            result,
-            assessment,
-        } => {
-            let Some(run) = state.conversion_runs.get(run_id) else {
-                return Err("analysis references a missing run");
-            };
-            crate::reducer::validate_analysis_recorded(
-                state,
-                run.spec.item_id,
-                run.spec.claim_id,
-                *run_id,
-                result,
-                *assessment,
-            )?;
-        }
-        DurableDelta::ReservationReleased {
-            item_id,
-            claim_id,
-            run_id,
-        } => {
-            crate::reducer::validate_reservation(state, *item_id, *claim_id, *run_id)?;
-        }
-        DurableDelta::ItemFinished {
-            item_id,
-            claim_id,
-            run_id,
-            outcome,
-            ..
-        } => {
-            let reserved = state.queue.iter().any(|item| {
-                item.id == *item_id
-                    && matches!(
-                        item.state,
-                        QueueItemState::Reserved {
-                            claim_id: current_claim,
-                            run_id: current_run,
-                        } if current_claim == *claim_id && current_run == *run_id
-                    )
-            });
-            if reserved {
-                crate::reducer::validate_reservation(state, *item_id, *claim_id, *run_id)?;
-                crate::reducer::validate_reservation_outcome(outcome)?;
-                return Ok(());
-            }
-            crate::reducer::validate_prepared_terminal(
-                state, *item_id, *claim_id, *run_id, outcome,
-            )?;
-        }
-        DurableDelta::Output(output) => {
-            validate_output_delta(state, output)?;
-        }
     }
     Ok(())
 }

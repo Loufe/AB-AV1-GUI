@@ -26,6 +26,7 @@ mod resources;
 mod settings;
 mod state;
 mod time;
+mod transition;
 mod translated;
 
 pub use analysis::{
@@ -36,8 +37,7 @@ pub use analysis::{
     CurrentFileIdentity, FreshnessReason, TimestampReliability, fold_analysis,
 };
 pub(crate) use analysis::{
-    AnalysisMutationError, FreshnessDecision, apply_analysis_mutation, begin_analysis_generation,
-    decide_freshness, validate_analysis_mutation,
+    FreshnessDecision, begin_analysis_generation, decide_freshness, validate_analysis_mutation,
 };
 pub(crate) use analysis_enqueue::plan_analysis_enqueue;
 pub use analysis_enqueue::{
@@ -65,9 +65,8 @@ pub use job::{
     WorkerOs, WorkerPlatform,
 };
 pub use journal::{
-    COMPACTION_IDLE_MIN_JOURNAL_BYTES, DurableBatch, JOURNAL_SCHEMA_VERSION, JournalEnvelope,
-    JournalReplay, apply_durable_batch, compaction_due, compaction_quiescent, encode_record,
-    encode_snapshot, replay,
+    COMPACTION_IDLE_MIN_JOURNAL_BYTES, JOURNAL_SCHEMA_VERSION, JournalEnvelope, JournalReplay,
+    compaction_due, compaction_quiescent, encode_record, encode_snapshot, replay,
 };
 pub use media::{
     AudioCodec, AudioStreamMeta, FileRecord, MediaContainer, MediaObservation, PathBinding,
@@ -112,6 +111,7 @@ pub use state::{
     fold_config,
 };
 pub use time::{DurationMs, FileTimeNs, UnixMillis};
+pub use transition::apply_durable_batch;
 pub use translated::{
     ImportCandidate, ImportOrigin, ImportPlan, ImportRejection, ImportReport, RecordKey,
     TranslatedId, TranslatedObservation, TranslatedOutcome, TranslatedQuality, TranslatedSource,
