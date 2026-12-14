@@ -57,8 +57,12 @@ impl Workspace {
     pub(super) fn receive(&mut self, request: Request, response: Response) {
         match (request, response) {
             (Request::Analysis { .. }, Response::Analysis(page)) => self.analysis.receive(page),
-            (Request::Discover { .. }, _) => {
-                self.analysis.suspend();
+            (Request::Discover { .. }, response) => {
+                if response == Response::Accepted {
+                    self.analysis.receive(None);
+                } else {
+                    self.analysis.suspend();
+                }
                 self.refresh |= self.view == View::Analysis;
             }
             (

@@ -362,6 +362,31 @@ fn remote_analysis_preserves_selection_only_within_its_generation() -> Result<()
 }
 
 #[test]
+fn reconnect_resumes_the_page_but_discovering_another_folder_starts_at_the_top()
+-> Result<(), String> {
+    let mut client = controller()?;
+    let workspace = &mut client.workspace;
+    workspace.view = View::Analysis;
+    let mut page = analysis_page("host-1");
+    page.offset = 50;
+    page.total = 51;
+    workspace.analysis.receive(Some(page.clone()));
+    workspace.invalidate();
+    assert_eq!(workspace.query(0), Request::Analysis { offset: 50 });
+    assert!(!workspace.analysis.current("host-1"));
+    workspace.analysis.receive(Some(page));
+    let discover = Request::Discover {
+        source: crfty_network::wire::FileRef("other".into()),
+    };
+    workspace.receive(discover.clone(), Response::Rejected);
+    assert_eq!(workspace.query(0), Request::Analysis { offset: 50 });
+    workspace.receive(discover, Response::Accepted);
+    assert_eq!(workspace.query(0), Request::Analysis { offset: 0 });
+    assert!(!workspace.analysis.current("host-1"));
+    Ok(())
+}
+
+#[test]
 fn disconnect_requires_fresh_server_state_and_drops_expired_actions() -> Result<(), String> {
     use crfty_network::wire::Selection;
     let mut client = controller()?;
