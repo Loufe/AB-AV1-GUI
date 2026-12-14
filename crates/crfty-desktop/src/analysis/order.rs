@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
 use super::{input_bytes, output_bytes, reduction, saved_bytes};
-use crfty_core::{AnalysisGeneration, AnalysisRowEntry, AnalysisRowId};
+use crfty_core::{AnalysisGeneration, AnalysisRow, AnalysisRowEntry, AnalysisRowId};
 use eframe::egui;
 use fastframe_ui::{ColumnSort, TableSort};
 
@@ -87,45 +87,52 @@ pub(super) fn visible_rows(
     sort: Option<&TableSort>,
 ) -> Vec<AnalysisRowId> {
     let filter = filter.trim().to_lowercase();
-    let mut rows: Vec<_> = generation
+    let rows = generation
         .rows
         .values()
         .filter(|row| !matches!(row.entry, AnalysisRowEntry::Folder { failure: None }))
-        .filter(|row| filter.is_empty() || row.display_path.text.to_lowercase().contains(&filter))
-        .collect();
-    if let Some(sort) = sort {
-        rows.sort_by(|left, right| {
-            let direction = sort.sort;
-            let order = match sort.column.as_str() {
-                "file" => compare(
-                    Some(&left.display_name.text),
-                    Some(&right.display_name.text),
-                    direction,
-                    Ord::cmp,
-                ),
-                "input" => compare(input_bytes(left), input_bytes(right), direction, Ord::cmp),
-                "output" => compare(output_bytes(left), output_bytes(right), direction, Ord::cmp),
-                "saved" => compare(saved_bytes(left), saved_bytes(right), direction, Ord::cmp),
-                "reduction" => {
-                    compare(reduction(left), reduction(right), direction, f64::total_cmp)
-                }
-                _ => Ordering::Equal,
-            };
-            order.then_with(|| left.id.cmp(&right.id))
-        });
+        .filter(|row| filter.is_empty() || row.display_path.text.to_lowercase().contains(&filter));
+    let Some(sort) = sort else {
+        return rows.map(|row| row.id).collect();
+    };
+    let direction = sort.sort;
+    match sort.column.as_str() {
+        "file" => sorted(
+            rows,
+            |row| Some(&row.display_name.text),
+            direction,
+            Ord::cmp,
+        ),
+        "input" => sorted(rows, input_bytes, direction, Ord::cmp),
+        "output" => sorted(rows, output_bytes, direction, Ord::cmp),
+        "saved" => sorted(rows, saved_bytes, direction, Ord::cmp),
+        "reduction" => sorted(rows, reduction, direction, f64::total_cmp),
+        _ => rows.map(|row| row.id).collect(),
     }
-    rows.into_iter().map(|row| row.id).collect()
+}
+
+fn sorted<'a, T>(
+    rows: impl Iterator<Item = &'a AnalysisRow>,
+    sort_key: impl Fn(&'a AnalysisRow) -> Option<T>,
+    direction: ColumnSort,
+    cmp: impl Fn(&T, &T) -> Ordering,
+) -> Vec<AnalysisRowId> {
+    let mut keyed_rows: Vec<_> = rows.map(|row| (row.id, sort_key(row))).collect();
+    keyed_rows.sort_unstable_by(|(left_id, left), (right_id, right)| {
+        compare(left.as_ref(), right.as_ref(), direction, &cmp).then_with(|| left_id.cmp(right_id))
+    });
+    keyed_rows.into_iter().map(|(id, _)| id).collect()
 }
 
 fn compare<T>(
-    left: Option<T>,
-    right: Option<T>,
+    left: Option<&T>,
+    right: Option<&T>,
     direction: ColumnSort,
     cmp: impl Fn(&T, &T) -> Ordering,
 ) -> Ordering {
     match (left, right) {
-        (Some(a), Some(b)) if direction == ColumnSort::Descending => cmp(&b, &a),
-        (Some(a), Some(b)) => cmp(&a, &b),
+        (Some(a), Some(b)) if direction == ColumnSort::Descending => cmp(b, a),
+        (Some(a), Some(b)) => cmp(a, b),
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,

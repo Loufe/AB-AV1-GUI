@@ -48,7 +48,8 @@ pub(super) fn choose(ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
 }
 
 pub(crate) struct Scope<'a> {
-    pub selected: &'a [AnalysisRowId],
+    pub selected_count: usize,
+    pub selected_files: &'a dyn Fn() -> Vec<AnalysisRowId>,
     pub filtered_files: Option<&'a [AnalysisRowId]>,
     pub total: usize,
     pub has_selection: bool,
@@ -65,7 +66,7 @@ impl Scope<'_> {
     ) -> Option<AnalysisSelection> {
         let all = format!("{verb} all ({})", self.total);
         let label = if self.has_selection {
-            format!("{verb} selected ({})", self.selected.len())
+            format!("{verb} selected ({})", self.selected_count)
         } else {
             all.clone()
         };
@@ -78,7 +79,7 @@ impl Scope<'_> {
                 tip,
                 primary: primary_action,
                 enabled,
-                main_enabled: !self.has_selection || !self.selected.is_empty(),
+                main_enabled: !self.has_selection || self.selected_count > 0,
                 menu_label: &format!("{verb} options"),
                 menu_tip: "Choose files for this action only.",
             }
@@ -104,7 +105,7 @@ impl Scope<'_> {
         if clicked {
             return Some(if self.has_selection {
                 AnalysisSelection::Selected {
-                    row_ids: self.selected.to_vec(),
+                    row_ids: (self.selected_files)(),
                 }
             } else {
                 AnalysisSelection::AllFiles
@@ -234,7 +235,8 @@ mod tests {
         let mut harness = Harness::builder().build_ui_state(
             |ui, result: &mut Option<AnalysisSelection>| {
                 let scope = Scope {
-                    selected: &[],
+                    selected_count: 0,
+                    selected_files: &Vec::new,
                     filtered_files: Some(&[AnalysisRowId(9)]),
                     total: 42,
                     has_selection: false,
@@ -265,7 +267,8 @@ mod tests {
         let mut harness = Harness::builder().build_ui_state(
             |ui, result: &mut Option<AnalysisSelection>| {
                 let scope = Scope {
-                    selected: &[AnalysisRowId(3)],
+                    selected_count: 1,
+                    selected_files: &|| vec![AnalysisRowId(3)],
                     filtered_files: Some(&[AnalysisRowId(7), AnalysisRowId(9)]),
                     total: 42,
                     has_selection: true,

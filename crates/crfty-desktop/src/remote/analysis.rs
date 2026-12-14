@@ -12,7 +12,10 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Analysis {
     page: Option<AnalysisPage>,
+    confirmed: bool,
     table: TableState,
+    table_id: Option<egui::Id>,
+    page_changed: bool,
     filter: String,
 }
 
@@ -27,9 +30,11 @@ fn selection(value: AnalysisSelection) -> Selection {
 
 impl Analysis {
     pub(super) fn current(&self, generation: &str) -> bool {
-        self.page
-            .as_ref()
-            .is_some_and(|page| page.generation == generation)
+        self.confirmed
+            && self
+                .page
+                .as_ref()
+                .is_some_and(|page| page.generation == generation)
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -47,22 +52,24 @@ impl Analysis {
         }
     }
 
-    pub(super) fn invalidate(&mut self) {
-        self.page = None;
-        self.table.selection.clear();
-        self.filter.clear();
+    pub(super) fn suspend(&mut self) {
+        self.confirmed = false;
     }
 
     pub(super) fn receive(&mut self, page: Option<AnalysisPage>) {
+        // The wire generation includes the server namespace, which changes on restart.
         let same_page = self
             .page
             .as_ref()
             .zip(page.as_ref())
             .is_some_and(|(old, new)| old.generation == new.generation && old.offset == new.offset);
         if !same_page {
-            self.invalidate();
+            self.table.selection.clear();
+            self.filter.clear();
+            self.page_changed = true;
         }
         self.page = page;
+        self.confirmed = true;
     }
 
     pub(super) fn show(
@@ -73,6 +80,11 @@ impl Analysis {
         browser: &mut Option<Browser>,
     ) -> Option<Request> {
         let mut request = None;
+        let return_focus = std::mem::take(&mut self.page_changed)
+            && self
+                .table_id
+                .take()
+                .is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
         let Some(page) = &self.page else {
             ui.heading("Analysis");
             crate::ui::empty(
@@ -82,14 +94,16 @@ impl Analysis {
                 "Discover videos, scan metadata and queue an analysis or conversion.",
             );
             ui.vertical_centered(|ui| {
-                if primary(
+                let chooser = primary(
                     ui,
                     ready,
                     "Choose server folder…",
                     "Discover videos in a server library",
-                )
-                .clicked()
-                {
+                );
+                if return_focus {
+                    chooser.request_focus();
+                }
+                if chooser.clicked() {
                     *browser = Some(Browser::discover());
                 }
             });
@@ -126,6 +140,12 @@ impl Analysis {
                 request = Some(self.query());
             }
         });
+        if !self.confirmed {
+            ui.colored_label(
+                palette(ui).warning,
+                "Showing the last received files. File actions resume after refresh.",
+            );
+        }
         if let AnalysisActivity::Failed { detail } = &page.activity {
             ui.colored_label(palette(ui).danger, detail);
         }
@@ -144,15 +164,20 @@ impl Analysis {
                 "Configure the media tools on the server to scan and process files.",
             );
         }
+        let filter_id = ui.make_persistent_id("analysis-filter");
+        if return_focus {
+            ui.memory_mut(|memory| memory.request_focus(filter_id));
+        }
+        let can_act = ready && self.confirmed;
         ui.horizontal_wrapped(|ui| {
             filter_field(
                 ui,
-                ui.make_persistent_id("analysis-filter"),
+                filter_id,
                 &mut self.filter,
                 "Filter this page",
                 "Filter this page",
             );
-            if let Some(offset) = paging(ui, page.offset, page.total, ready) {
+            if let Some(offset) = paging(ui, page.offset, page.total, can_act) {
                 request = Some(Request::Analysis { offset });
             }
         });
@@ -173,7 +198,8 @@ impl Analysis {
             .map(|row| row.id)
             .collect();
         let scope = Scope {
-            selected: &selected,
+            selected_count: selected.len(),
+            selected_files: &|| selected.clone(),
             filtered_files: filtered_files.as_deref(),
             total: usize::try_from(page.total).unwrap_or(usize::MAX),
             has_selection: !selected.is_empty(),
@@ -184,7 +210,7 @@ impl Analysis {
             if busy {
                 if secondary(
                     ui,
-                    ready,
+                    can_act,
                     "Cancel scan",
                     "Cancel discovery or media inspection",
                 )
@@ -200,7 +226,7 @@ impl Analysis {
                     ui,
                     "Scan",
                     page.activity == AnalysisActivity::Discovered,
-                    ready && tools,
+                    can_act && tools,
                     "Read media metadata on the server without encoding",
                 )
             {
@@ -211,7 +237,7 @@ impl Analysis {
             }
             ui.separator();
             ui.colored_label(palette(ui).muted, "Add to queue");
-            let enabled = ready && page.activity.is_live();
+            let enabled = can_act && page.activity.is_live();
             if let Some(target) = scope.action(
                 ui,
                 "Analyze",
@@ -259,7 +285,8 @@ impl Analysis {
                 self.table.selection.clear();
             }
         });
-        analysis::remote_table(ui, &mut self.table, page, &visible, !needle.is_empty());
+        self.table_id =
+            analysis::remote_table(ui, &mut self.table, page, &visible, !needle.is_empty());
         request
     }
 }

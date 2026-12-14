@@ -1,4 +1,4 @@
-use crfty_core::{AnalysisGeneration, AnalysisRowEntry, ApplicableLevel};
+use crfty_core::{AnalysisGeneration, AnalysisRowEntry, AnalysisRowId, ApplicableLevel};
 use eframe::egui;
 
 use super::{activity, metadata, standing};
@@ -7,6 +7,7 @@ use crate::{display::bytes, ui::palette};
 #[derive(Default)]
 pub(super) struct Summary {
     pub files: usize,
+    pub unreadable_folders: Vec<AnalysisRowId>,
     pub subtitle: String,
     prediction: Option<(String, String)>,
 }
@@ -14,12 +15,16 @@ pub(super) struct Summary {
 impl Summary {
     pub(super) fn from_generation(current: &AnalysisGeneration) -> Self {
         let mut files = 0;
+        let mut unreadable_folders = Vec::new();
         let mut scanned = 0;
         let mut predicted = 0;
         let mut input = 0u64;
         let mut output = 0u64;
         for row in current.rows.values() {
             if !matches!(row.entry, AnalysisRowEntry::File { .. }) {
+                if matches!(row.entry, AnalysisRowEntry::Folder { failure: Some(_) }) {
+                    unreadable_folders.push(row.id);
+                }
                 continue;
             }
             files += 1;
@@ -37,6 +42,7 @@ impl Summary {
         }
         Self {
             files,
+            unreadable_folders,
             subtitle: format!(
                 "{}  ·  {scanned} of {files} scanned",
                 activity(&current.activity)
