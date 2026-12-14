@@ -1,14 +1,9 @@
 #![forbid(unsafe_code)]
 #![cfg(feature = "contract-test-fixture")]
 
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{Mutex, MutexGuard},
-    thread,
-    time::Duration,
-};
+pub mod support;
+
+use std::{env, fs, path::Path, process::Command, thread, time::Duration};
 
 use crfty_core::{
     AnalysisIntent, AnalysisProfile, DecodeMode, DecodePreference, DurableDelta, ExecutionSettings,
@@ -43,7 +38,6 @@ const REAL_FIXTURE_AUDIO_FREQUENCY: u16 = 1_000;
 const REAL_FIXTURE_AUDIO_SAMPLE_RATE: u32 = 48_000;
 const REAL_FIXTURE_AV1_PRESET: &str = "12";
 const REAL_FIXTURE_AV1_CRF: &str = "35";
-static REAL_MEDIA_TEST_LOCK: Mutex<()> = Mutex::new(());
 use crfty_engine::ab_av1::attempt::{EncodeAttempt, MediaRun, RunWorkspace, SearchAttempt};
 use crfty_engine::ab_av1::{
     AbAv1Runtime, EncodeRequest, FaultInjection, JobTerminal, SearchRequest,
@@ -55,8 +49,8 @@ use crfty_engine::tools::MediaTools;
 #[ignore = "requires CRFTY_FFMPEG and CRFTY_FFPROBE with libsvtav1 and libvmaf"]
 fn real_isolated_attempts_reuse_one_input_and_clean_only_their_workspace()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _guard = lock_real_media_tests();
-    let tools = tools_from_environment();
+    let _guard = support::lock_engine();
+    let tools = tools_from_environment()?;
     let root = tempfile::tempdir()?;
     let unrelated = root.path().join("input.mkv");
     fs::write(&unrelated, b"unrelated")?;
@@ -99,14 +93,11 @@ fn real_isolated_attempts_reuse_one_input_and_clean_only_their_workspace()
 #[test]
 #[ignore = "requires CRFTY_FFMPEG and CRFTY_FFPROBE with libsvtav1 and libvmaf"]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn real_search_encode_cancel_panic_and_reuse() {
-    let _guard = lock_real_media_tests();
-    let tools = tools_from_environment();
-    let directory = env::temp_dir().join(format!(
-        "crfty-real-media-{}-{}",
-        std::process::id(),
-        unique_suffix()
-    ));
+fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
+    let _guard = support::lock_engine();
+    let tools = tools_from_environment()?;
+    let fixture_dir = support::temp_dir("real-media")?;
+    let directory = fixture_dir.path();
     fs::create_dir_all(&directory).expect("create real-media directory");
     let short = directory.join("short.mkv");
     let long = directory.join("long.mkv");
@@ -229,20 +220,17 @@ fn real_search_encode_cancel_panic_and_reuse() {
     assert_eq!(probe_codec(&tools.ffprobe, &reused), "av1");
 
     runtime.shutdown().expect("shutdown adapter runtime");
-    fs::remove_dir_all(directory).expect("remove real-media directory");
+    Ok(())
 }
 
 #[test]
 #[ignore = "requires CRFTY_FFMPEG and CRFTY_FFPROBE with libsvtav1 and libvmaf"]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn real_coordinator_analyzes_encodes_verifies_and_promotes() {
-    let _guard = lock_real_media_tests();
-    let tools = tools_from_environment();
-    let directory = env::temp_dir().join(format!(
-        "crfty-real-coordinator-{}-{}",
-        std::process::id(),
-        unique_suffix()
-    ));
+fn real_coordinator_analyzes_encodes_verifies_and_promotes() -> support::TestResult {
+    let _guard = support::lock_engine();
+    let tools = tools_from_environment()?;
+    let fixture_dir = support::temp_dir("real-coordinator")?;
+    let directory = fixture_dir.path();
     fs::create_dir_all(&directory).expect("create coordinator directory");
     let input = directory.join("input.mkv");
     generate_fixture(
@@ -326,20 +314,17 @@ fn real_coordinator_analyzes_encodes_verifies_and_promotes() {
     ));
     assert_eq!(entry.paths.expect("recorded paths").source, input);
     drop(store);
-    fs::remove_dir_all(directory).expect("remove coordinator directory");
+    Ok(())
 }
 
 #[test]
 #[ignore = "requires CRFTY_FFMPEG and CRFTY_FFPROBE with libsvtav1"]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn real_coordinator_remuxes_av1_mp4_without_reencoding() {
-    let _guard = lock_real_media_tests();
-    let tools = tools_from_environment();
-    let directory = env::temp_dir().join(format!(
-        "crfty-real-remux-{}-{}",
-        std::process::id(),
-        unique_suffix()
-    ));
+fn real_coordinator_remuxes_av1_mp4_without_reencoding() -> support::TestResult {
+    let _guard = support::lock_engine();
+    let tools = tools_from_environment()?;
+    let fixture_dir = support::temp_dir("real-remux")?;
+    let directory = fixture_dir.path();
     fs::create_dir_all(&directory).expect("create real-remux directory");
     let input = directory.join("input.mp4");
     generate_av1_mp4_fixture(&tools.ffmpeg, &input);
@@ -381,7 +366,7 @@ fn real_coordinator_remuxes_av1_mp4_without_reencoding() {
         probe_stream_inventory(&tools.ffprobe, &output)
     );
     engine.shutdown().expect("remux coordinator shutdown");
-    fs::remove_dir_all(directory).expect("remove real-remux directory");
+    Ok(())
 }
 
 trait ExpectReport<T, P> {
@@ -403,25 +388,14 @@ impl<T: Send + 'static, P: Clone + Send + 'static> ExpectReport<T, P>
     clippy::expect_used,
     reason = "explicit tool paths required by the ignored native contract"
 )]
-fn tools_from_environment() -> MediaTools {
-    MediaTools {
+fn tools_from_environment() -> support::TestResult<MediaTools> {
+    Ok(MediaTools {
         ab_av1: std::env::var_os("CRFTY_AB_AV1")
             .map(std::path::PathBuf::from)
             .expect("CRFTY_AB_AV1 is set"),
-        ffmpeg: absolute_environment_path("CRFTY_FFMPEG"),
-        ffprobe: absolute_environment_path("CRFTY_FFPROBE"),
-    }
-}
-
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn absolute_environment_path(name: &str) -> PathBuf {
-    let path = PathBuf::from(env::var_os(name).expect("media tool environment variable"));
-    assert!(
-        path.is_absolute() && path.is_file(),
-        "invalid {name}: {}",
-        path.display()
-    );
-    path
+        ffmpeg: support::absolute_environment_path("CRFTY_FFMPEG")?,
+        ffprobe: support::absolute_environment_path("CRFTY_FFPROBE")?,
+    })
 }
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
@@ -572,7 +546,7 @@ fn probe_output(ffprobe: &Path, input: &Path, arguments: &[&str]) -> Vec<u8> {
 fn search_request(input: &Path) -> SearchRequest {
     SearchRequest {
         background_cores: None,
-        scratch: std::env::temp_dir(),
+        scratch: input.parent().unwrap_or(input).to_path_buf(),
         input: input.to_owned(),
         target_vmaf: 80.0,
         max_encoded_percent: 500.0,
@@ -631,16 +605,4 @@ fn probe_codec(ffprobe: &Path, input: &Path) -> String {
         .expect("ffprobe returned UTF-8")
         .trim()
         .to_owned()
-}
-
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn unique_suffix() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system time after epoch")
-        .as_nanos()
-}
-
-fn lock_real_media_tests() -> MutexGuard<'static, ()> {
-    crfty_engine::sync::lock(&REAL_MEDIA_TEST_LOCK)
 }

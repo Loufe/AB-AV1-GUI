@@ -1,8 +1,8 @@
 use std::sync::mpsc::RecvTimeoutError;
 
 use crfty_core::{
-    DurableState, JobSpec, PolicySkipReason, Preparation, QueueAddSummary, QueueItemId,
-    QueueItemState, ReservedJob, RunId, TerminalSkipReason, TimestampReliability, fold,
+    DurableState, JobSpec, PolicySkipReason, QueueAddSummary, QueueItemId, QueueItemState,
+    ReservedJob, RunId, TerminalSkipReason, TimestampReliability, fold,
 };
 use crfty_engine::coordinator::{EngineOptions, LocalSlots, SleepPolicy};
 
@@ -17,7 +17,7 @@ const DISPATCH_QUIET_WINDOW: Duration = Duration::from_millis(500);
 
 #[test]
 fn cancelling_one_run_frees_its_slot_while_the_other_run_finishes() -> TestResult<()> {
-    let _gate = ENGINE_TEST_GATE.lock()?;
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "cancel-search-a.mkv", 1)?;
     let b = media(fixture.path(), "slot-held-b.mkv", 2)?;
@@ -79,7 +79,7 @@ fn cancelling_one_run_frees_its_slot_while_the_other_run_finishes() -> TestResul
 
 #[test]
 fn shutdown_settles_background_search_and_preserves_its_provenance() -> TestResult<()> {
-    let _gate = ENGINE_TEST_GATE.lock()?;
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let input = media(fixture.path(), "cancel-search-shutdown.mkv", 1)?;
     let mut trace = Trace::start(fixture.path())?;
@@ -108,7 +108,7 @@ fn shutdown_settles_background_search_and_preserves_its_provenance() -> TestResu
 
 #[test]
 fn drain_releases_a_hung_unassigned_probe_and_finishes_the_assigned_run() -> TestResult<()> {
-    let _gate = ENGINE_TEST_GATE.lock()?;
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "slot-held-a.mkv", 1)?;
     let b = media(fixture.path(), "hang-claim-b.mkv", 2)?;
@@ -155,7 +155,7 @@ fn drain_releases_a_hung_unassigned_probe_and_finishes_the_assigned_run() -> Tes
 
 #[test]
 fn duplicate_content_is_probed_again_and_uses_the_settled_verdict() -> TestResult<()> {
-    let _gate = ENGINE_TEST_GATE.lock()?;
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let original = media(fixture.path(), "slot-held-original.mkv", 1)?;
     let duplicate = media(fixture.path(), "slot-duplicate.mkv", 1)?;
@@ -214,7 +214,7 @@ fn duplicate_content_is_probed_again_and_uses_the_settled_verdict() -> TestResul
 
 #[test]
 fn adding_work_wakes_the_idle_slot_during_an_active_run() -> TestResult<()> {
-    let _gate = ENGINE_TEST_GATE.lock()?;
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let b = media(fixture.path(), "slot-held-b.mkv", 1)?;
     let c = media(fixture.path(), "c.mkv", 2)?;
@@ -279,8 +279,8 @@ impl Trace {
     }
 
     fn start_with(directory: &Path, options: EngineOptions) -> TestResult<Self> {
-        let ffprobe = copy_as_tool(directory, "ffprobe");
-        let ffmpeg = copy_as_tool(directory, "ffmpeg");
+        let ffprobe = support::install_contract_tool(directory, "ffprobe")?;
+        let ffmpeg = support::install_contract_tool(directory, "ffmpeg")?;
         let engine = EngineRuntime::start_with_options(
             config(directory, ffmpeg, ffprobe),
             None,
@@ -438,33 +438,30 @@ fn is_idle(event: &DriverEvent) -> bool {
 }
 
 fn interrupt_remote_encode(directory: &Path, input: &Path) -> TestResult<RunId> {
-    use crfty_core::{
-        Command, ExecutionSlotId, SystemCommand, ToolAvailability, ToolVerification, UnixMillis,
-        WorkerCommand,
-    };
+    use crfty_core::{ExecutionSlotId, ToolAvailability, ToolVerification};
     use crfty_engine::driver::DriverHandle;
+    use support::journal::{self, Placement};
 
-    let ffprobe = copy_as_tool(directory, "ffprobe");
+    let ffprobe = support::install_contract_tool(directory, "ffprobe")?;
     let observed =
         MediaInspector::new(ffprobe.clone()).observe(input, &CancellationSource::new().token())?;
-    let config = config(directory, copy_as_tool(directory, "ffmpeg"), ffprobe);
+    let config = config(
+        directory,
+        support::install_contract_tool(directory, "ffmpeg")?,
+        ffprobe,
+    );
     let ToolsConfig::Fixed(tools) = config.tools else {
         return Err("missing fixture tools".into());
     };
     let driver = DriverHandle::start(directory, config.config_path)?;
-    let submit = |command| driver.commands.submit(command);
-    assert_eq!(
-        submit(Command::System(SystemCommand::ToolsDiscovered {
-            availability: ToolAvailability::Located {
-                tools: tools.tools,
-                verification: ToolVerification::Verified {
-                    revisions: tools.revisions.clone(),
-                    hardware_decoders: tools.hardware_decoders.clone(),
-                }
-            },
-        }))?,
-        SuccessReply::Accepted
-    );
+    let submit = |command| Ok(driver.commands.submit(command)?);
+    let availability = ToolAvailability::Located {
+        tools: tools.tools,
+        verification: ToolVerification::Verified {
+            revisions: tools.revisions.clone(),
+            hardware_decoders: tools.hardware_decoders.clone(),
+        },
+    };
     let request = QueueAddRequest {
         input: input.to_owned(),
         path_hash: None,
@@ -478,46 +475,20 @@ fn interrupt_remote_encode(directory: &Path, input: &Path) -> TestResult<RunId> 
         },
         overwrite: OverwriteDecision::Deny,
     };
-    assert!(matches!(
-        submit(Command::Queue(QueueCommand::AddMany {
-            requests: vec![request]
-        }))?,
-        SuccessReply::QueueAdded(_)
-    ));
-    assert_eq!(
-        submit(Command::Session(SessionCommand::Start))?,
-        SuccessReply::Accepted
-    );
-    let SuccessReply::Reserved(Some(job)) = submit(Command::Worker(WorkerCommand::ReserveNext))?
-    else {
-        return Err("no reservation".into());
-    };
-    let reply = submit(Command::Worker(WorkerCommand::PrepareRemote {
-        platform: crfty_core::WorkerPlatform {
-            os: crfty_core::WorkerOs::Windows,
-            architecture: crfty_core::WorkerArchitecture::X86_64,
+    journal::begin_session(submit, vec![request], availability)?;
+    let job = journal::start_run(
+        submit,
+        Placement::Remote {
+            slot: ExecutionSlotId::FIRST_REMOTE,
+            platform: crfty_core::WorkerPlatform {
+                os: crfty_core::WorkerOs::Windows,
+                architecture: crfty_core::WorkerArchitecture::X86_64,
+            },
+            observation: Box::new(observed),
+            revisions: tools.revisions,
+            hardware_decoders: tools.hardware_decoders,
         },
-        slot: ExecutionSlotId::FIRST_REMOTE,
-        item_id: job.item_id,
-        claim_id: job.claim_id,
-        run_id: job.run_id,
-        observation: Box::new(observed),
-        revisions: tools.revisions,
-        hardware_decoders: tools.hardware_decoders,
-    }))?;
-    assert!(
-        matches!(reply, SuccessReply::Prepared(Preparation::Claimed(Some(_)))),
-        "{reply:?}"
-    );
-    assert_eq!(
-        submit(Command::Worker(WorkerCommand::Started {
-            item_id: job.item_id,
-            claim_id: job.claim_id,
-            run_id: job.run_id,
-            at: UnixMillis(1_000),
-        }))?,
-        SuccessReply::Accepted
-    );
+    )?;
     driver.shutdown()?;
     Ok(job.run_id)
 }
@@ -527,7 +498,7 @@ fn restart_blocks_remote_retry_and_hard_link_while_an_unrelated_local_job_runs()
     use crfty_core::{FailureFacts, FailureKind, UnixMillis};
     use crfty_engine::history_store::HistoryStore;
 
-    let _gate = ENGINE_TEST_GATE.lock()?;
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "a.mkv", 5)?;
     let alias = fixture.path().join("alias.mkv");

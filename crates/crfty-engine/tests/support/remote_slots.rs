@@ -150,7 +150,7 @@ fn digest(bytes: &[u8]) -> [u8; 64] {
 
 #[test]
 fn draining_worker_finishes_its_unpolled_file_and_settles_the_candidate_once() -> TestResult<()> {
-    let _gate = ENGINE_TEST_GATE.lock()?;
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "slot-held-original.mkv", 13)?;
     let b = media(fixture.path(), "slot-held-b_converted.mp4", 21)?;
@@ -182,9 +182,9 @@ fn draining_worker_finishes_its_unpolled_file_and_settles_the_candidate_once() -
     );
     let remote_machine = tempfile::tempdir()?;
     let tools = MediaTools {
-        ab_av1: copy_as_tool(remote_machine.path(), "ab-av1"),
-        ffmpeg: copy_as_tool(remote_machine.path(), "ffmpeg"),
-        ffprobe: copy_as_tool(remote_machine.path(), "ffprobe"),
+        ab_av1: support::install_contract_tool(remote_machine.path(), "ab-av1")?,
+        ffmpeg: support::install_contract_tool(remote_machine.path(), "ffmpeg")?,
+        ffprobe: support::install_contract_tool(remote_machine.path(), "ffprobe")?,
     };
     let worker = AbAv1Runtime::start()?;
     let cancellation = CancellationSource::new().token();
@@ -326,7 +326,7 @@ fn draining_worker_finishes_its_unpolled_file_and_settles_the_candidate_once() -
 #[test]
 fn cancel_settles_large_stalled_upload_even_while_heartbeats_and_other_work_continue()
 -> TestResult<()> {
-    let _gate = ENGINE_TEST_GATE.lock()?;
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "slot-held-original.mkv", 35)?;
     let b = media(fixture.path(), "b.mp4", 54)?;
@@ -414,7 +414,7 @@ fn cancel_settles_large_stalled_upload_even_while_heartbeats_and_other_work_cont
 
 #[test]
 fn accepted_candidate_survives_a_source_change_and_an_expired_lease() -> TestResult<()> {
-    let _gate = ENGINE_TEST_GATE.lock()?;
+    let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let a = media(fixture.path(), "slot-held-original.mkv", 1)?;
     let b = media(fixture.path(), "b.mp4", 2)?;
@@ -487,7 +487,7 @@ fn accepted_candidate_survives_a_source_change_and_an_expired_lease() -> TestRes
 
 #[test]
 fn incomplete_candidates_never_reach_publication() -> TestResult<()> {
-    let _gate = ENGINE_TEST_GATE.lock()?;
+    let _gate = support::lock_engine();
     for (name, detail) in [
         ("remote-short-output.mp4", "output duration"),
         ("remote-missing-stream.mp4", "output stream"),
@@ -545,7 +545,7 @@ fn incomplete_candidates_never_reach_publication() -> TestResult<()> {
 
 #[test]
 fn wrong_digest_and_stalled_transfer_revoke_the_exact_candidate() -> TestResult<()> {
-    let _gate = ENGINE_TEST_GATE.lock()?;
+    let _gate = support::lock_engine();
     for stall in [false, true] {
         let fixture = tempfile::tempdir()?;
         let a = media(fixture.path(), "slot-held-original.mkv", 13)?;

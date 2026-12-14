@@ -6,42 +6,33 @@
 //! and stays cancellable.
 #![forbid(unsafe_code)]
 
+pub mod support;
+
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use crfty_core::{
-    AnalysisIntent, AnalysisProfile, AnalysisResult, AppState, ClaimId, Command, Crf, DurableDelta,
-    EphemeralDelta, ExecutionSettings, LocatedTool, LocatedTools, MediaTool, Operation,
-    OutputDelta, OutputTarget, OverwriteDecision, ProbeFailure, QualityScore, QueueAddRequest,
-    QueueCommand, QueueItemId, QueueItemState, Replacement, ResourceFacts, RunId,
-    SearchMeasurement, SessionCommand, SessionState, Settings, SettingsCommand, SuccessReply,
-    ToolAvailability, ToolCapability, ToolLocationFailure, ToolPathSettings, ToolRevisions,
-    ToolSource, ToolVerification, ToolsCommand, UnixMillis, WorkerCommand, apply_with_resources,
+    Command, DurableDelta, EphemeralDelta, ExecutionSettings, MediaTool, OutputDelta, OutputTarget,
+    ProbeFailure, QueueAddRequest, QueueCommand, QueueItemId, QueueItemState, Replacement,
+    ResourceFacts, RunId, SearchMeasurement, SessionCommand, SessionState, Settings,
+    SettingsCommand, SuccessReply, ToolAvailability, ToolCapability, ToolLocationFailure,
+    ToolPathSettings, ToolSource, ToolVerification, ToolsCommand, WorkerCommand,
 };
 
+use support::journal::{self, Placement, RunJournal};
+use support::{fixture_available, located, tool_file_name};
+
+const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
+
 fn add_one(input: PathBuf) -> Vec<QueueAddRequest> {
-    vec![QueueAddRequest {
-        input,
-        path_hash: None,
-        identity: None,
-        timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-        operation: Operation::Convert,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target: OutputTarget::Replace,
-        overwrite: OverwriteDecision::FollowSettings,
-    }]
+    vec![support::conversion(input, OutputTarget::Replace)]
 }
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
     driver::{CommandError, DriverEvent, DriverHandle},
-    history_store::HistoryStore,
     output::{FixtureByteInspector, OutputManager},
     tools::{
         MediaTools,
@@ -49,111 +40,20 @@ use crfty_engine::{
     },
 };
 
-/// `AbAv1Runtime` is a process-wide singleton; engine-starting tests in this
-/// file must not overlap.
-static ENGINE_GUARD: Mutex<()> = Mutex::new(());
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-fn execution() -> ExecutionSettings {
-    let mut profile = AnalysisProfile::production();
-    profile.ab_av1_revision = "fixture".to_owned();
-    profile.ffmpeg_revision = "fixture".to_owned();
-    profile.encoder_revision = "fixture".to_owned();
-    ExecutionSettings::production(profile, false)
-}
-
 /// Real discovery over an empty environment: nothing is located.
 fn missing_tools() -> ToolsConfig {
     ToolsConfig::Discover(DiscoveryEnvironment::default())
 }
 
-fn fixture_revisions() -> ToolRevisions {
-    ToolRevisions {
-        ab_av1: "fixture".to_owned(),
-        ffmpeg: "fixture".to_owned(),
-        encoder: "fixture".to_owned(),
-    }
-}
-
-fn located(media: &MediaTools, source: ToolSource) -> LocatedTools {
-    LocatedTools {
-        ab_av1: (LocatedTool {
-            source,
-            path: media.ab_av1.clone(),
-        })
-        .clone(),
-        ffmpeg: LocatedTool {
-            source,
-            path: media.ffmpeg.clone(),
-        },
-        ffprobe: LocatedTool {
-            source,
-            path: media.ffprobe.clone(),
-        },
-    }
-}
-
-/// Located tools for driver-only tests, where no process ever runs.
-fn fixture_available() -> ToolAvailability {
-    ToolAvailability::Located {
-        tools: located(
-            &MediaTools {
-                ab_av1: std::path::PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
-                ffmpeg: PathBuf::from("fixture-ffmpeg"),
-                ffprobe: PathBuf::from("fixture-ffprobe"),
-            },
-            ToolSource::SearchPath,
-        ),
-        verification: ToolVerification::Verified {
-            revisions: fixture_revisions(),
-            hardware_decoders: std::collections::BTreeSet::new(),
-        },
-    }
-}
-
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    #[expect(clippy::expect_used, reason = "fixture setup")]
-    fn new(name: &str) -> Self {
-        let unique = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "crfty-{name}-{}-{nanos}-{unique}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).expect("temporary directory");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _result = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn engine_config(directory: &TestDirectory, tools: ToolsConfig) -> EngineConfig {
-    EngineConfig {
-        data_dir: directory.path().to_path_buf(),
-        config_path: directory.path().join("config.json"),
-        tools,
-        execution: ExecutionSettings::default(),
-    }
+fn engine_config(directory: &tempfile::TempDir, tools: ToolsConfig) -> EngineConfig {
+    support::engine_config(directory.path(), tools, ExecutionSettings::default())
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn startup_without_tools_replays_and_serves_non_media_commands() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("tool-free-startup");
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("tool-free-startup").expect("temporary directory");
     let data_dir = directory.path();
     let config_path = directory.path().join("config.json");
 
@@ -262,117 +162,72 @@ fn startup_without_tools_replays_and_serves_non_media_commands() {
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("tool-free-recovery");
+fn restoring_ffprobe_settles_deferred_output_without_a_restart() -> support::TestResult {
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("tool-free-recovery")?;
     let data_dir = directory.path();
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("already-av1.mkv");
-    fs::write(&input, b"input bytes").expect("input fixture");
+    fs::write(&input, b"input bytes")?;
     let manager = OutputManager::new(FixtureByteInspector);
-    let transaction = manager
-        .plan(
-            RunId(2),
-            &input,
-            &final_path,
-            Replacement::RetireOriginal,
-            false,
-        )
-        .expect("plan transaction");
-    let initial = manager
-        .create_staging(&transaction)
-        .expect("create staging");
-    fs::write(&transaction.staging, vec![1_u8; 8192]).expect("partial staging");
+    let transaction = manager.plan(
+        RunId(2),
+        &input,
+        &final_path,
+        Replacement::RetireOriginal,
+        false,
+    )?;
+    let initial = manager.create_staging(&transaction)?;
+    fs::write(&transaction.staging, vec![1_u8; 8192])?;
 
-    let media_tools = fixture_media(&fixture_path_directory(&directory));
+    let media_tools = fixture_media(&fixture_path_directory(&directory)?);
     let inspector = crfty_engine::media::MediaInspector::new(media_tools.ffprobe.clone());
     let cancellation = crfty_engine::job::CancellationSource::new();
-    let observation = inspector
-        .observe(&input, &cancellation.token())
-        .expect("prepare source");
-    let staging_identity = inspector
-        .inspect_artifact(&transaction.staging, &cancellation.token())
-        .expect("stage artifact");
-    let settings = execution();
-    let mut state = AppState::default();
-    let mut durable = Vec::new();
-    for command in [
-        Command::Queue(QueueCommand::AddMany {
-            requests: add_one(input.clone()),
-        }),
-        Command::System(crfty_core::SystemCommand::ToolsDiscovered {
-            availability: fixture_available(),
-        }),
-        Command::Session(SessionCommand::Start),
-        Command::Worker(WorkerCommand::ReserveNext),
-        Command::Worker(WorkerCommand::PrepareReserved {
+    let observation = inspector.observe(&input, &cancellation.token())?;
+    let staging_identity =
+        inspector.inspect_artifact(&transaction.staging, &cancellation.token())?;
+    let mut journal = RunJournal::default();
+    journal::begin_session(
+        |command| journal.submit(command),
+        add_one(input.clone()),
+        fixture_available(),
+    )?;
+    let run = journal::start_run(
+        |command| journal.submit(command),
+        Placement::Local {
             slot: crfty_core::ExecutionSlotId::LOCAL,
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
             observation: Some(Box::new(observation)),
-        }),
-        Command::Worker(WorkerCommand::Started {
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
-            at: UnixMillis(1_000),
-        }),
-        Command::Worker(WorkerCommand::RecordAnalysis {
-            at: crfty_core::UnixMillis(20),
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
-            result: Box::new(AnalysisResult {
-                requested_target: settings.requested_target,
-                successful_target: settings.requested_target,
-                fallback_floor: settings.fallback_floor,
-                fallback_step: settings.fallback_step,
-                failed_attempts: Vec::new(),
-                measurement: SearchMeasurement {
-                    crf: Crf(30_000),
-                    score: QualityScore(9_500),
-                    predicted_size: 1_000,
-                    predicted_percent_basis_points: 5_000,
-                    predicted_duration_ms: 60_000,
-                    background_cores: None,
-                    from_cache: false,
-                },
-                profile: settings.profile.clone(),
-            }),
-        }),
-        Command::Worker(WorkerCommand::Output(OutputDelta::OutputStarted {
+        },
+    )?;
+    assert_eq!(run.run_id, transaction.run_id);
+    journal.submit(journal::record_analysis(
+        &run,
+        support::fixture_analysis(&run.execution),
+    ))?;
+    for delta in [
+        OutputDelta::OutputStarted {
             transaction: Box::new(transaction.clone()),
-        })),
-        Command::Worker(WorkerCommand::Output(OutputDelta::StagingCreated {
-            run_id: RunId(2),
+        },
+        OutputDelta::StagingCreated {
+            run_id: run.run_id,
             initial,
-        })),
-        Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
-            run_id: RunId(2),
+        },
+        OutputDelta::OutputReady {
+            run_id: run.run_id,
             staging_identity,
-        })),
+        },
     ] {
-        let Ok(applied) = apply_with_resources(&mut state, command, &ResourceFacts::new()) else {
-            panic!("fixture command was rejected");
-        };
-        durable.extend(applied.durable);
+        journal.submit(Command::Worker(WorkerCommand::Output(delta)))?;
     }
-    let mut writer = HistoryStore::open(data_dir).expect("operational store");
-    writer
-        .append_operations(&durable, true)
-        .expect("crash fixture batch");
-    drop(writer);
+    journal.write(data_dir)?;
 
-    let deferred =
-        EngineRuntime::start(engine_config(&directory, missing_tools())).expect("tool-free start");
-    let DriverEvent::Snapshot(snapshot) = deferred.events.recv().expect("deferred snapshot") else {
+    let deferred = EngineRuntime::start(engine_config(&directory, missing_tools()))?;
+    let DriverEvent::Snapshot(snapshot) = deferred.events.recv()? else {
         panic!("expected deferred snapshot");
     };
     assert!(
         matches!(
-            snapshot.durable.queue.first().expect("queued item").state,
+            snapshot.durable.queue.first().ok_or("queued item")?.state,
             QueueItemState::Running { .. }
         ),
         "item must stay active while settlement is deferred: {snapshot:?}"
@@ -381,7 +236,7 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
         .durable
         .outputs
         .get(&RunId(2))
-        .expect("deferred transaction");
+        .ok_or("deferred transaction")?;
     assert!(!deferred_transaction.is_settled());
     assert!(transaction.staging.exists(), "staging must be untouched");
     assert!(matches!(
@@ -392,13 +247,11 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
     settings.tools.ffprobe = Some(media_tools.ffprobe);
     deferred
         .commands
-        .submit_settings(SettingsCommand::Set { settings })
-        .expect("restore ffprobe");
+        .submit_settings(SettingsCommand::Set { settings })?;
     loop {
         match deferred
             .events
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("recovery event")
+            .recv_timeout(std::time::Duration::from_secs(5))?
         {
             DriverEvent::Durable(DurableDelta::ItemFinished {
                 run_id: RunId(2),
@@ -418,32 +271,20 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
         }
     }
     assert!(!input.exists());
-    assert_eq!(
-        fs::read(final_path).expect("promoted output"),
-        vec![1_u8; 8192]
-    );
-    deferred.shutdown().expect("recovered shutdown");
+    assert_eq!(fs::read(final_path)?, vec![1_u8; 8192]);
+    deferred.shutdown()?;
+    Ok(())
 }
 
 /// A PATH-style directory holding contract-fixture copies that answer the
 /// ffprobe JSON version document and the synthetic capability probes.
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn fixture_path_directory(directory: &TestDirectory) -> PathBuf {
-    let fixture = PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture"));
+fn fixture_path_directory(directory: &tempfile::TempDir) -> std::io::Result<PathBuf> {
     let path_dir = directory.path().join("bin");
-    fs::create_dir(&path_dir).expect("fixture PATH directory");
-    fs::copy(&fixture, path_dir.join(tool_file_name("ffmpeg"))).expect("fixture ffmpeg");
-    fs::copy(&fixture, path_dir.join(tool_file_name("ffprobe"))).expect("fixture ffprobe");
-    fs::copy(&fixture, path_dir.join(tool_file_name("ab-av1"))).expect("fixture ab-av1");
-    path_dir
-}
-
-fn tool_file_name(binary: &str) -> String {
-    if cfg!(windows) {
-        format!("{binary}.exe")
-    } else {
-        binary.to_owned()
+    fs::create_dir(&path_dir)?;
+    for tool in ["ffmpeg", "ffprobe", "ab-av1"] {
+        support::install_contract_tool(&path_dir, tool)?;
     }
+    Ok(path_dir)
 }
 
 fn fixture_media(path_dir: &Path) -> MediaTools {
@@ -495,8 +336,8 @@ fn discovery_reports_every_tool_missing_when_no_tier_provides_one() {
 
 #[test]
 fn discovery_locates_search_path_tools_without_verifying_them() {
-    let directory = TestDirectory::new("discovery-search-path");
-    let path_dir = fixture_path_directory(&directory);
+    let directory = support::temp_dir("discovery-search-path").expect("temporary directory");
+    let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
     let availability = discovery::discover(
         &search_path_environment(&path_dir),
         &ToolPathSettings::default(),
@@ -504,7 +345,7 @@ fn discovery_locates_search_path_tools_without_verifying_them() {
     assert_eq!(
         availability,
         ToolAvailability::Located {
-            tools: located(&fixture_media(&path_dir), ToolSource::SearchPath),
+            tools: located(fixture_media(&path_dir), ToolSource::SearchPath),
             verification: ToolVerification::Pending,
         }
     );
@@ -536,8 +377,8 @@ fn relative_environment_overrides_locate_absolute_paths() {
 
 #[test]
 fn settings_paths_win_over_the_search_path_and_fail_closed() {
-    let directory = TestDirectory::new("discovery-settings");
-    let path_dir = fixture_path_directory(&directory);
+    let directory = support::temp_dir("discovery-settings").expect("temporary directory");
+    let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
     let media = fixture_media(&path_dir);
 
     let configured = ToolPathSettings {
@@ -548,7 +389,7 @@ fn settings_paths_win_over_the_search_path_and_fail_closed() {
     assert_eq!(
         discovery::discover(&DiscoveryEnvironment::default(), &configured),
         ToolAvailability::Located {
-            tools: located(&media, ToolSource::Settings),
+            tools: located(media, ToolSource::Settings),
             verification: ToolVerification::Pending,
         }
     );
@@ -574,8 +415,8 @@ fn settings_paths_win_over_the_search_path_and_fail_closed() {
 
 #[test]
 fn environment_overrides_win_over_settings_and_fail_closed() {
-    let directory = TestDirectory::new("discovery-environment");
-    let path_dir = fixture_path_directory(&directory);
+    let directory = support::temp_dir("discovery-environment").expect("temporary directory");
+    let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
     let media = fixture_media(&path_dir);
     let dangling = directory.path().join("missing-ffprobe");
 
@@ -594,7 +435,7 @@ fn environment_overrides_win_over_settings_and_fail_closed() {
     assert_eq!(
         discovery::discover(&overrides, &stale_settings),
         ToolAvailability::Located {
-            tools: located(&media, ToolSource::Environment),
+            tools: located(media, ToolSource::Environment),
             verification: ToolVerification::Pending,
         }
     );
@@ -616,54 +457,13 @@ fn environment_overrides_win_over_settings_and_fail_closed() {
     );
 }
 
-/// Drains events until `predicate` accepts one, returning everything seen up
-/// to and including it; panics on stream close or after ten seconds.
-fn drain_until(
+fn wait_for_session(
     events: &std::sync::mpsc::Receiver<DriverEvent>,
-    predicate: impl Fn(&DriverEvent) -> bool,
-    what: &str,
-) -> Vec<DriverEvent> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let mut seen = Vec::new();
-    loop {
-        let remaining = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .unwrap_or_else(|| panic!("timed out waiting for {what}"));
-        let event = events
-            .recv_timeout(remaining)
-            .unwrap_or_else(|error| panic!("stream ended waiting for {what}: {error}"));
-        let matched = predicate(&event);
-        seen.push(event);
-        if matched {
-            return seen;
-        }
-    }
-}
-
-fn wait_for_tools(
-    events: &std::sync::mpsc::Receiver<DriverEvent>,
-    predicate: impl Fn(&ToolAvailability) -> bool,
-    what: &str,
-) -> ToolAvailability {
-    let seen = drain_until(
+    expected: SessionState,
+) -> support::TestResult {
+    let _seen = support::drain_until(
         events,
-        |event| {
-            matches!(
-                event,
-                DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(tools)) if predicate(tools)
-            )
-        },
-        what,
-    );
-    match seen.into_iter().next_back() {
-        Some(DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(tools))) => tools,
-        other => panic!("drained past the matching tools event: {other:?}"),
-    }
-}
-
-fn wait_for_session(events: &std::sync::mpsc::Receiver<DriverEvent>, expected: SessionState) {
-    let _seen = drain_until(
-        events,
+        EVENT_TIMEOUT,
         |event| {
             matches!(
                 event,
@@ -671,7 +471,8 @@ fn wait_for_session(events: &std::sync::mpsc::Receiver<DriverEvent>, expected: S
             )
         },
         "session state change",
-    );
+    )?;
+    Ok(())
 }
 
 fn is_verified(tools: &ToolAvailability) -> bool {
@@ -697,9 +498,9 @@ fn is_pending(tools: &ToolAvailability) -> bool {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn session_start_probes_located_tools_and_records_their_revisions() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("probe-verifies");
-    let path_dir = fixture_path_directory(&directory);
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("probe-verifies").expect("temporary directory");
+    let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
     let input = directory.path().join("video.mkv");
     fs::write(&input, vec![7_u8; 8192]).expect("input media");
     let engine = EngineRuntime::start(engine_config(
@@ -707,11 +508,17 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
         ToolsConfig::Discover(search_path_environment(&path_dir)),
     ))
     .expect("engine start");
-    let pending = wait_for_tools(&engine.events, is_pending, "pending tools after startup");
+    let pending = support::wait_for_tools(
+        &engine.events,
+        EVENT_TIMEOUT,
+        is_pending,
+        "pending tools after startup",
+    )
+    .expect("tools event");
     assert_eq!(
         pending,
         ToolAvailability::Located {
-            tools: located(&fixture_media(&path_dir), ToolSource::SearchPath),
+            tools: located(fixture_media(&path_dir), ToolSource::SearchPath),
             verification: ToolVerification::Pending,
         }
     );
@@ -730,7 +537,9 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
         .commands
         .submit_session(SessionCommand::Start)
         .expect("start reply");
-    let verified = wait_for_tools(&engine.events, is_verified, "verified tools");
+    let verified =
+        support::wait_for_tools(&engine.events, EVENT_TIMEOUT, is_verified, "verified tools")
+            .expect("tools event");
     let ToolAvailability::Located {
         verification:
             ToolVerification::Verified {
@@ -758,8 +567,9 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
     assert_eq!(revisions.encoder, "fixture-8.1.2");
 
     // The probed revisions are the provenance frozen into the claim.
-    let seen = drain_until(
+    let seen = support::drain_until(
         &engine.events,
+        EVENT_TIMEOUT,
         |event| {
             matches!(
                 event,
@@ -767,7 +577,8 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
             )
         },
         "prepared claim",
-    );
+    )
+    .expect("event stream");
     let Some(DriverEvent::Durable(DurableDelta::ItemPrepared { spec, .. })) = seen.last() else {
         unreachable!();
     };
@@ -786,9 +597,9 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn incapable_tools_fail_verification_and_never_reserve_an_item() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("probe-incapable");
-    let path_dir = fixture_path_directory(&directory);
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("probe-incapable").expect("temporary directory");
+    let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
     write_probe_marker(&path_dir, "missing=libsvtav1");
     let input = directory.path().join("video.mkv");
     fs::write(&input, vec![7_u8; 8192]).expect("input media");
@@ -797,7 +608,13 @@ fn incapable_tools_fail_verification_and_never_reserve_an_item() {
         ToolsConfig::Discover(search_path_environment(&path_dir)),
     ))
     .expect("engine start");
-    let _pending = wait_for_tools(&engine.events, is_pending, "pending tools after startup");
+    let _pending = support::wait_for_tools(
+        &engine.events,
+        EVENT_TIMEOUT,
+        is_pending,
+        "pending tools after startup",
+    )
+    .expect("tools event");
     assert_eq!(
         engine
             .commands
@@ -812,8 +629,9 @@ fn incapable_tools_fail_verification_and_never_reserve_an_item() {
         .commands
         .submit_session(SessionCommand::Start)
         .expect("start reply");
-    let failed = wait_for_tools(
+    let failed = support::wait_for_tools(
         &engine.events,
+        EVENT_TIMEOUT,
         |tools| {
             matches!(
                 tools,
@@ -824,7 +642,8 @@ fn incapable_tools_fail_verification_and_never_reserve_an_item() {
             )
         },
         "failed verification",
-    );
+    )
+    .expect("tools event");
     let ToolAvailability::Located {
         verification:
             ToolVerification::Failed(ProbeFailure::Unsupported {
@@ -840,8 +659,9 @@ fn incapable_tools_fail_verification_and_never_reserve_an_item() {
     assert!(diagnostic.contains("libsvtav1"), "{diagnostic}");
 
     // The session ends without a claim: the item is still queued.
-    let seen = drain_until(
+    let seen = support::drain_until(
         &engine.events,
+        EVENT_TIMEOUT,
         |event| {
             matches!(
                 event,
@@ -849,7 +669,8 @@ fn incapable_tools_fail_verification_and_never_reserve_an_item() {
             )
         },
         "idle after failed verification",
-    );
+    )
+    .expect("event stream");
     assert!(
         !seen.iter().any(|event| matches!(
             event,
@@ -863,21 +684,27 @@ fn incapable_tools_fail_verification_and_never_reserve_an_item() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn shutdown_terminates_a_hanging_probe_promptly() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("probe-hang");
-    let path_dir = fixture_path_directory(&directory);
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("probe-hang").expect("temporary directory");
+    let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
     write_probe_marker(&path_dir, "hang");
     let engine = EngineRuntime::start(engine_config(
         &directory,
         ToolsConfig::Discover(search_path_environment(&path_dir)),
     ))
     .expect("engine start");
-    let _pending = wait_for_tools(&engine.events, is_pending, "pending tools after startup");
+    let _pending = support::wait_for_tools(
+        &engine.events,
+        EVENT_TIMEOUT,
+        is_pending,
+        "pending tools after startup",
+    )
+    .expect("tools event");
     engine
         .commands
         .submit_session(SessionCommand::Start)
         .expect("start reply");
-    wait_for_session(&engine.events, SessionState::Running);
+    wait_for_session(&engine.events, SessionState::Running).expect("session event");
     // Let the worker reach the hanging encoder step before pulling the plug.
     std::thread::sleep(std::time::Duration::from_millis(500));
     let started = std::time::Instant::now();
@@ -892,34 +719,48 @@ fn shutdown_terminates_a_hanging_probe_promptly() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("rediscover");
-    let path_dir = fixture_path_directory(&directory);
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("rediscover").expect("temporary directory");
+    let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
     let media = fixture_media(&path_dir);
     let engine = EngineRuntime::start(engine_config(
         &directory,
         ToolsConfig::Discover(search_path_environment(&path_dir)),
     ))
     .expect("engine start");
-    let _pending = wait_for_tools(&engine.events, is_pending, "pending tools after startup");
+    let _pending = support::wait_for_tools(
+        &engine.events,
+        EVENT_TIMEOUT,
+        is_pending,
+        "pending tools after startup",
+    )
+    .expect("tools event");
     // An empty queue: the session only probes, then finishes.
     engine
         .commands
         .submit_session(SessionCommand::Start)
         .expect("start reply");
-    let _verified = wait_for_tools(&engine.events, is_verified, "verified tools");
-    wait_for_session(&engine.events, SessionState::Idle);
+    let _verified =
+        support::wait_for_tools(&engine.events, EVENT_TIMEOUT, is_verified, "verified tools")
+            .expect("tools event");
+    wait_for_session(&engine.events, SessionState::Idle).expect("session event");
 
     // Rediscovery starts verification over on the same tools.
     engine
         .commands
         .submit_tools(ToolsCommand::Rediscover)
         .expect("rediscover reply");
-    let republished = wait_for_tools(&engine.events, is_pending, "rediscovered tools");
+    let republished = support::wait_for_tools(
+        &engine.events,
+        EVENT_TIMEOUT,
+        is_pending,
+        "rediscovered tools",
+    )
+    .expect("tools event");
     assert_eq!(
         republished,
         ToolAvailability::Located {
-            tools: located(&media, ToolSource::SearchPath),
+            tools: located(media.clone(), ToolSource::SearchPath),
             verification: ToolVerification::Pending,
         }
     );
@@ -935,11 +776,13 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
             settings: settings.clone(),
         })
         .expect("settings reply");
-    let missing = wait_for_tools(
+    let missing = support::wait_for_tools(
         &engine.events,
+        EVENT_TIMEOUT,
         |tools| matches!(tools, ToolAvailability::Missing { .. }),
         "missing after dangling settings path",
-    );
+    )
+    .expect("tools event");
     assert_eq!(
         missing,
         ToolAvailability::Missing {
@@ -968,15 +811,17 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
         .commands
         .submit_settings(SettingsCommand::Set { settings })
         .expect("settings reply");
-    let configured = wait_for_tools(
+    let configured = support::wait_for_tools(
         &engine.events,
+        EVENT_TIMEOUT,
         |tools| matches!(tools, ToolAvailability::Located { .. }),
         "tools from settings paths",
-    );
+    )
+    .expect("tools event");
     assert_eq!(
         configured,
         ToolAvailability::Located {
-            tools: located(&media, ToolSource::Settings),
+            tools: located(media, ToolSource::Settings),
             verification: ToolVerification::Pending,
         }
     );
@@ -986,28 +831,30 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn force_stop_cancels_the_session_probe_before_a_run_exists_and_allows_restart() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
+    let _serial = support::lock_engine();
     assert_session_probe_settles("hang", true);
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn synthetic_search_deadline_settles_internal_probe_and_allows_restart() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
+    let _serial = support::lock_engine();
     assert_session_probe_settles("hang-search", false);
 }
 
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn assert_session_probe_settles(directive: &str, cancel: bool) {
-    let directory = TestDirectory::new(directive);
-    let path_dir = fixture_path_directory(&directory);
+    let directory = support::temp_dir(directive).expect("temporary directory");
+    let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
     write_probe_marker(&path_dir, directive);
     let engine = EngineRuntime::start(engine_config(
         &directory,
         ToolsConfig::Discover(search_path_environment(&path_dir)),
     ))
     .expect("engine");
-    let _pending = wait_for_tools(&engine.events, is_pending, "pending tools");
+    let _pending =
+        support::wait_for_tools(&engine.events, EVENT_TIMEOUT, is_pending, "pending tools")
+            .expect("tools event");
     engine
         .commands
         .submit_session(SessionCommand::Start)
@@ -1048,7 +895,7 @@ fn assert_session_probe_settles(directive: &str, cancel: bool) {
         }
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    wait_for_session(&engine.events, SessionState::Idle);
+    wait_for_session(&engine.events, SessionState::Idle).expect("session event");
     loop {
         let before = fs::read(&heartbeat).expect("heartbeat");
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -1065,8 +912,9 @@ fn assert_session_probe_settles(directive: &str, cancel: bool) {
         .commands
         .submit_session(SessionCommand::Start)
         .expect("restart");
-    let _verified = wait_for_tools(
+    let _verified = support::wait_for_tools(
         &engine.events,
+        EVENT_TIMEOUT,
         |tools| {
             matches!(
                 tools,
@@ -1077,7 +925,8 @@ fn assert_session_probe_settles(directive: &str, cancel: bool) {
             )
         },
         "verified tools after restart",
-    );
-    wait_for_session(&engine.events, SessionState::Idle);
+    )
+    .expect("tools event");
+    wait_for_session(&engine.events, SessionState::Idle).expect("session event");
     engine.shutdown().expect("shutdown");
 }

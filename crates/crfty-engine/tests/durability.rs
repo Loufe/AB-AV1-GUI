@@ -1,31 +1,27 @@
 #![forbid(unsafe_code)]
 
+pub mod support;
+
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use crfty_core::{
-    AnalysisIntent, AnalysisProfile, AnalysisResult, AppState, ArtifactIdentity, AudioCodec,
-    AudioStreamMeta, ClaimId, Command, ContentKey, Crf, DestructiveIdentity, DurableDelta,
-    DurableState, EphemeralDelta, ExecutionSettings, FailureFacts, FailureKind, FileSystemId,
-    FileTimeNs, ItemOutcome, JobPhase, JobProgress, LocatedTool, LocatedTools, MediaContainer,
-    MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision, PathBinding,
-    PathHash, Preparation, QualityScore, QueueAddRequest, QueueCommand, QueueItemId, Replacement,
-    ResourceFacts, RunId, SearchMeasurement, SessionCommand, SessionState, Settings,
-    SettingsCommand, SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolRevisions,
-    ToolSource, ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
+    AnalysisIntent, AppState, ArtifactIdentity, AudioCodec, AudioStreamMeta, ClaimId, Command,
+    ContentKey, DestructiveIdentity, DurableDelta, DurableState, EphemeralDelta, ExecutionSettings,
+    FailureFacts, FailureKind, FileSystemId, FileTimeNs, ItemOutcome, JobPhase, JobProgress,
+    MediaContainer, MediaObservation, Operation, OutputDelta, OutputTarget, OverwriteDecision,
+    PathBinding, PathHash, Preparation, QueueAddRequest, QueueCommand, QueueItemId, Replacement,
+    ResourceFacts, RunId, SessionCommand, SessionState, Settings, SettingsCommand, SuccessReply,
+    SystemCommand, Telemetry, ToolSource, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
     apply_with_resources, fold, replay,
 };
 use crfty_engine::{
     coordinator::{
-        EngineConfig, EngineOptions, EngineRuntime, EngineStartError, FixedTools,
+        EngineConfig, EngineOptions, EngineRuntime, EngineStartError,
         PUBLIC_EVENT_CHANNEL_CAPACITY, SleepPolicy, ToolsConfig,
     },
     driver::{CommandError, DriverEvent, DriverHandle},
@@ -38,70 +34,14 @@ use crfty_engine::{
     tools::MediaTools,
 };
 
+use support::journal::{self, Placement, RunJournal};
+use support::{fixture_analysis, fixture_available};
+
 #[path = "support/concurrent_runs.rs"]
 mod concurrent_runs;
 
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-/// The ab-av1 encoder runtime is a process-wide singleton, so tests that
-/// start a full `EngineRuntime` must not overlap.
-static ENGINE_GUARD: Mutex<()> = Mutex::new(());
-
-fn execution() -> ExecutionSettings {
-    let mut profile = AnalysisProfile::production();
-    profile.ab_av1_revision = "fixture".to_owned();
-    profile.ffmpeg_revision = "fixture".to_owned();
-    profile.encoder_revision = "fixture".to_owned();
-    ExecutionSettings::production(profile, false)
-}
-
-fn fixture_revisions() -> ToolRevisions {
-    ToolRevisions {
-        ab_av1: "fixture".to_owned(),
-        ffmpeg: "fixture".to_owned(),
-        encoder: "fixture".to_owned(),
-    }
-}
-
-fn fixture_located(media: MediaTools) -> LocatedTools {
-    LocatedTools {
-        ab_av1: (LocatedTool {
-            source: ToolSource::SearchPath,
-            path: media.ab_av1,
-        })
-        .clone(),
-        ffmpeg: LocatedTool {
-            source: ToolSource::SearchPath,
-            path: media.ffmpeg,
-        },
-        ffprobe: LocatedTool {
-            source: ToolSource::SearchPath,
-            path: media.ffprobe,
-        },
-    }
-}
-
 fn fixture_tools(media: MediaTools) -> ToolsConfig {
-    ToolsConfig::Fixed(FixedTools {
-        tools: fixture_located(media),
-        revisions: fixture_revisions(),
-        hardware_decoders: std::collections::BTreeSet::new(),
-    })
-}
-
-/// Located tools for driver-only tests, where no process ever runs.
-fn fixture_available() -> ToolAvailability {
-    ToolAvailability::Located {
-        tools: fixture_located(MediaTools {
-            ab_av1: std::path::PathBuf::from(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
-            ffmpeg: PathBuf::from("fixture-ffmpeg"),
-            ffprobe: PathBuf::from("fixture-ffprobe"),
-        }),
-        verification: ToolVerification::Verified {
-            revisions: fixture_revisions(),
-            hardware_decoders: std::collections::BTreeSet::new(),
-        },
-    }
+    support::fixed_tools(media, ToolSource::SearchPath, support::revisions("fixture"))
 }
 
 fn add(name: &str) -> Command {
@@ -110,52 +50,14 @@ fn add(name: &str) -> Command {
 
 fn add_input(input: PathBuf) -> Command {
     Command::Queue(QueueCommand::AddMany {
-        requests: vec![QueueAddRequest {
-            input,
-            path_hash: None,
-            identity: None,
-            timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::FollowSettings,
-        }],
+        requests: vec![support::conversion(input, OutputTarget::Replace)],
     })
-}
-
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    #[expect(clippy::expect_used, reason = "fixture setup")]
-    fn new(name: &str) -> Self {
-        let unique = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "crfty-{name}-{}-{nanos}-{unique}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).expect("temporary directory");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _result = fs::remove_dir_all(&self.0);
-    }
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn data_lock_makes_a_second_driver_start_fail_as_already_running() {
-    let directory = TestDirectory::new("data-lock");
+    let directory = support::temp_dir("data-lock").expect("temporary directory");
     let path = directory.path();
     let config_path = directory.path().join("config.json");
     let driver = DriverHandle::start(path, &config_path).expect("first driver");
@@ -173,8 +75,8 @@ fn data_lock_makes_a_second_driver_start_fail_as_already_running() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn damaged_operations_preserve_history_and_reject_mutation() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("degraded");
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("degraded").expect("temporary directory");
     let config_path = directory.path().join("config.json");
     let driver = DriverHandle::start(directory.path(), &config_path).expect("driver");
     driver
@@ -259,7 +161,7 @@ fn damage_operational_records(directory: &Path) {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn crash_sentinel_reports_an_abnormal_previous_run_and_only_that_run() {
-    let directory = TestDirectory::new("sentinel");
+    let directory = support::temp_dir("sentinel").expect("temporary directory");
     let path = directory.path();
     let config_path = directory.path().join("config.json");
     let sentinel_path = directory
@@ -327,7 +229,7 @@ fn crash_sentinel_reports_an_abnormal_previous_run_and_only_that_run() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn driver_persists_before_emitting_and_replays_after_restart() {
-    let directory = TestDirectory::new("driver");
+    let directory = support::temp_dir("driver").expect("temporary directory");
     let path = directory.path();
     let config_path = directory.path().join("config.json");
     let driver = DriverHandle::start(path, &config_path).expect("driver");
@@ -379,7 +281,7 @@ fn driver_persists_before_emitting_and_replays_after_restart() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn driver_persists_settings_and_restores_them_after_restart() {
-    let directory = TestDirectory::new("driver-settings");
+    let directory = support::temp_dir("driver-settings").expect("temporary directory");
     let data_dir = directory.path();
     let config_path = directory.path().join("config.json");
     let driver = DriverHandle::start(data_dir, &config_path).expect("driver");
@@ -652,7 +554,7 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn history_writes_are_rejected_while_degraded() {
-    let directory = TestDirectory::new("import-degraded");
+    let directory = support::temp_dir("import-degraded").expect("temporary directory");
     let path = directory.path();
     let driver =
         DriverHandle::start(path, directory.path().join("config.json")).expect("seed driver");
@@ -679,7 +581,7 @@ fn history_writes_are_rejected_while_degraded() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn telemetry_pressure_coalesces_and_terminal_value_wins() {
-    let directory = TestDirectory::new("telemetry");
+    let directory = support::temp_dir("telemetry").expect("temporary directory");
     let path = directory.path();
     let driver = DriverHandle::start(path, directory.path().join("config.json")).expect("driver");
     let _snapshot = driver
@@ -780,7 +682,7 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn terminal_publishes_final_telemetry_and_clear_before_item_finished() {
-    let directory = TestDirectory::new("terminal-order");
+    let directory = support::temp_dir("terminal-order").expect("temporary directory");
     let driver = DriverHandle::start(directory.path(), directory.path().join("config.json"))
         .expect("driver");
     for command in [
@@ -864,95 +766,69 @@ fn terminal_publishes_final_telemetry_and_clear_before_item_finished() {
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn restart_after_committed_terminal_folds_to_finished_snapshot() {
-    let directory = TestDirectory::new("fsynced-terminal");
+fn restart_after_committed_terminal_folds_to_finished_snapshot() -> support::TestResult {
+    let directory = support::temp_dir("fsynced-terminal")?;
     let data_dir = directory.path();
-    let mut state = AppState::default();
-    let mut durable = Vec::new();
-    for command in [
-        add("video-1.mkv"),
-        Command::System(SystemCommand::ToolsDiscovered {
-            availability: fixture_available(),
-        }),
-        Command::Session(SessionCommand::Start),
-        Command::Worker(WorkerCommand::ReserveNext),
-        Command::Worker(WorkerCommand::PrepareReserved {
+    let mut journal = RunJournal::default();
+    journal::begin_session(
+        |command| journal.submit(command),
+        vec![support::conversion(
+            "video-1.mkv".into(),
+            OutputTarget::Replace,
+        )],
+        fixture_available(),
+    )?;
+    let run = journal::start_run(
+        |command| journal.submit(command),
+        Placement::Local {
             slot: crfty_core::ExecutionSlotId::LOCAL,
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
             observation: None,
+        },
+    )?;
+    journal.submit(journal::terminal(
+        &run,
+        ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
+        Some(Telemetry {
+            run_id: run.run_id,
+            sequence: 9,
+            phase: JobPhase::Finalizing,
+            progress: JobProgress::OutputPositionMs(100),
+            fps_centi: None,
+            eta_ms: None,
         }),
-        Command::Worker(WorkerCommand::Started {
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
-            at: UnixMillis(1_000),
-        }),
-        Command::Worker(WorkerCommand::Terminal {
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
-            outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
-            at: UnixMillis(1_000),
-            phase_spans: Vec::new(),
-            final_telemetry: Some(Telemetry {
-                run_id: RunId(2),
-                sequence: 9,
-                phase: JobPhase::Finalizing,
-                progress: JobProgress::OutputPositionMs(100),
-                fps_centi: None,
-                eta_ms: None,
-            }),
-        }),
-    ] {
-        let Ok(applied) = apply_with_resources(&mut state, command, &ResourceFacts::new()) else {
-            panic!("fixture command was rejected");
-        };
-        durable.extend(applied.durable);
-    }
-    let mut writer = HistoryStore::open(data_dir).expect("operational store");
-    writer
-        .append_operations(&durable, true)
-        .expect("terminal batch");
-    drop(writer);
+    ))?;
+    journal.write(data_dir)?;
 
     // A restart after commit must fold straight to the finished snapshot
     // without restoring the run's telemetry.
-    let driver =
-        DriverHandle::start(data_dir, directory.path().join("config.json")).expect("driver");
-    let DriverEvent::Snapshot(snapshot) = driver
-        .events()
-        .expect("event receiver")
-        .recv()
-        .expect("replayed snapshot")
-    else {
+    let driver = DriverHandle::start(data_dir, directory.path().join("config.json"))?;
+    let DriverEvent::Snapshot(snapshot) = driver.events().ok_or("event receiver")?.recv()? else {
         panic!("expected replayed snapshot");
     };
     assert!(matches!(
-        snapshot.durable.queue.first().expect("queue item").state,
+        snapshot.durable.queue.first().ok_or("queue item")?.state,
         crfty_core::QueueItemState::Finished(ItemOutcome::Failed { .. })
     ));
     let run = snapshot
         .durable
         .conversion_runs
         .get(&RunId(2))
-        .expect("conversion run");
+        .ok_or("conversion run")?;
     assert!(run.finished().is_some());
-    for event in driver.events().expect("event receiver").try_iter() {
+    for event in driver.events().ok_or("event receiver")?.try_iter() {
         assert!(
             !matches!(event, DriverEvent::Ephemeral(EphemeralDelta::Telemetry(_))),
             "telemetry must not follow a recovered terminal: {event:?}"
         );
     }
-    driver.shutdown().expect("driver shutdown");
+    driver.shutdown()?;
+    Ok(())
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn output_recovery_promotes_and_retires_original() {
-    let directory = TestDirectory::new("replace");
+    let directory = support::temp_dir("replace").expect("temporary directory");
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
     fs::write(&input, b"original-content").expect("input fixture");
@@ -1006,7 +882,7 @@ fn output_recovery_promotes_and_retires_original() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn invalid_partial_staging_is_cleaned_without_media_validation() {
-    let directory = TestDirectory::new("invalid-partial");
+    let directory = support::temp_dir("invalid-partial").expect("temporary directory");
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
     fs::write(&input, b"input bytes").expect("input fixture");
@@ -1038,8 +914,8 @@ fn invalid_partial_staging_is_cleaned_without_media_validation() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn engine_startup_recovers_an_active_partial_staging_transaction() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("engine-startup-recovery");
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("engine-startup-recovery").expect("temporary directory");
     let data_dir = directory.path();
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
@@ -1059,7 +935,7 @@ fn engine_startup_recovers_an_active_partial_staging_transaction() {
         .expect("create staging");
     fs::write(&transaction.staging, b"crash-left partial bytes").expect("partial staging");
 
-    seed_active_output_run(data_dir, &input, &transaction, Some(initial));
+    seed_active_output_run(data_dir, &input, &transaction, Some(initial)).expect("seed active run");
 
     let executable = std::env::current_exe().expect("test executable");
     let config = EngineConfig {
@@ -1138,27 +1014,19 @@ fn engine_startup_recovers_an_active_partial_staging_transaction() {
 #[test]
 fn startup_releases_reserved_ids_and_keeps_the_next_pair_after_compaction()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _serial = ENGINE_GUARD.lock().map_err(|_| "engine guard poisoned")?;
-    let directory = TestDirectory::new("reserved-recovery");
-    let mut app = AppState {
-        tools: fixture_available(),
-        ..AppState::default()
-    };
-    let mut batch = Vec::new();
-    for command in [
-        add("synthetic-reservation.mkv"),
-        Command::Session(SessionCommand::Start),
-        Command::Worker(WorkerCommand::ReserveNext),
-    ] {
-        batch.extend(
-            apply_with_resources(&mut app, command, &ResourceFacts::new())
-                .map_err(|rejection| rejection.reason)?
-                .durable,
-        );
-    }
-    let mut store = HistoryStore::open(directory.path())?;
-    store.append_operations(&batch, true)?;
-    drop(store);
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("reserved-recovery")?;
+    let mut journal = RunJournal::default();
+    journal::begin_session(
+        |command| journal.submit(command),
+        vec![support::conversion(
+            "synthetic-reservation.mkv".into(),
+            OutputTarget::Replace,
+        )],
+        fixture_available(),
+    )?;
+    journal::reserve(|command| journal.submit(command))?;
+    journal.write(directory.path())?;
 
     let executable = std::env::current_exe()?;
     let config = EngineConfig {
@@ -1229,70 +1097,54 @@ fn observe_transaction_input(transaction: &crfty_core::OutputTransaction) -> Med
 /// Journals the durable trail of an active convert run whose output
 /// transaction reached `OutputStarted`, optionally followed by
 /// `StagingCreated`, mirroring the coordinator's journal order.
-#[expect(clippy::expect_used, reason = "fixture setup")]
 fn seed_active_output_run(
     data_dir: &Path,
     input: &Path,
     transaction: &crfty_core::OutputTransaction,
     staging_created: Option<DestructiveIdentity>,
-) {
-    let settings = execution();
-    let run_id = transaction.run_id;
-    let mut commands = vec![
-        add_input(input.to_path_buf()),
-        Command::System(SystemCommand::ToolsDiscovered {
-            availability: fixture_available(),
-        }),
-        Command::Session(SessionCommand::Start),
-        Command::Worker(WorkerCommand::ReserveNext),
-        Command::Worker(WorkerCommand::PrepareReserved {
+) -> support::TestResult {
+    let mut journal = RunJournal::default();
+    journal::begin_session(
+        |command| journal.submit(command),
+        vec![support::conversion(
+            input.to_path_buf(),
+            OutputTarget::Replace,
+        )],
+        fixture_available(),
+    )?;
+    let run = journal::start_run(
+        |command| journal.submit(command),
+        Placement::Local {
             slot: crfty_core::ExecutionSlotId::LOCAL,
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id,
             observation: Some(Box::new(observe_transaction_input(transaction))),
-        }),
-        Command::Worker(WorkerCommand::Started {
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id,
-            at: UnixMillis(1_000),
-        }),
-        Command::Worker(WorkerCommand::RecordAnalysis {
-            at: crfty_core::UnixMillis(20),
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id,
-            result: Box::new(fixture_analysis(&settings)),
-        }),
-        Command::Worker(WorkerCommand::Output(OutputDelta::OutputStarted {
+        },
+    )?;
+    assert_eq!(run.run_id, transaction.run_id);
+    journal.submit(journal::record_analysis(
+        &run,
+        fixture_analysis(&run.execution),
+    ))?;
+    journal.submit(Command::Worker(WorkerCommand::Output(
+        OutputDelta::OutputStarted {
             transaction: Box::new(transaction.clone()),
-        })),
-    ];
+        },
+    )))?;
     if let Some(initial) = staging_created {
-        commands.push(Command::Worker(WorkerCommand::Output(
-            OutputDelta::StagingCreated { run_id, initial },
-        )));
+        journal.submit(Command::Worker(WorkerCommand::Output(
+            OutputDelta::StagingCreated {
+                run_id: run.run_id,
+                initial,
+            },
+        )))?;
     }
-    let mut state = AppState::default();
-    let mut durable = Vec::new();
-    for command in commands {
-        let Ok(applied) = apply_with_resources(&mut state, command, &ResourceFacts::new()) else {
-            panic!("fixture command was rejected");
-        };
-        durable.extend(applied.durable);
-    }
-    let mut writer = HistoryStore::open(data_dir).expect("operational store");
-    writer
-        .append_operations(&durable, true)
-        .expect("recovery fixture batch");
+    journal.write(data_dir)
 }
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn engine_startup_abandons_intent_when_staging_was_never_created() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("engine-startup-no-staging");
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("engine-startup-no-staging").expect("temporary directory");
     let data_dir = directory.path();
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
@@ -1309,7 +1161,7 @@ fn engine_startup_abandons_intent_when_staging_was_never_created() {
         .expect("plan transaction");
     // Crash window: `OutputStarted` is durable but the staging file was never
     // created.
-    seed_active_output_run(data_dir, &input, &transaction, None);
+    seed_active_output_run(data_dir, &input, &transaction, None).expect("seed active run");
 
     let executable = std::env::current_exe().expect("test executable");
     let engine = EngineRuntime::start(EngineConfig {
@@ -1340,8 +1192,9 @@ fn engine_startup_abandons_intent_when_staging_was_never_created() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn engine_startup_preserves_staging_without_a_durable_identity() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("engine-startup-unjournaled-staging");
+    let _serial = support::lock_engine();
+    let directory =
+        support::temp_dir("engine-startup-unjournaled-staging").expect("temporary directory");
     let data_dir = directory.path();
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
@@ -1362,7 +1215,7 @@ fn engine_startup_preserves_staging_without_a_durable_identity() {
         .create_staging(&transaction)
         .expect("create staging");
     fs::write(&transaction.staging, b"crash-left partial bytes").expect("partial staging");
-    seed_active_output_run(data_dir, &input, &transaction, None);
+    seed_active_output_run(data_dir, &input, &transaction, None).expect("seed active run");
 
     let executable = std::env::current_exe().expect("test executable");
     let engine = EngineRuntime::start(EngineConfig {
@@ -1396,8 +1249,8 @@ fn engine_startup_preserves_staging_without_a_durable_identity() {
 #[test]
 #[expect(clippy::expect_used, reason = "test fixture and assertions")]
 fn degraded_operations_preserve_unsettled_output() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("degraded-output-recovery");
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("degraded-output-recovery").expect("temporary directory");
     let data_dir = directory.path();
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
@@ -1419,7 +1272,8 @@ fn degraded_operations_preserve_unsettled_output() {
         &input,
         &transaction,
         Some(staging_identity.clone()),
-    );
+    )
+    .expect("seed active run");
     let mut store = HistoryStore::open(data_dir).expect("operational store");
     store
         .append_operations(
@@ -1468,8 +1322,8 @@ fn degraded_operations_preserve_unsettled_output() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn bulk_queue_add_reaches_a_paused_event_consumer_as_one_delta() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("event-overflow");
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("event-overflow").expect("temporary directory");
     let executable = std::env::current_exe().expect("test executable");
     let config = EngineConfig {
         data_dir: directory.path().to_path_buf(),
@@ -1530,8 +1384,8 @@ fn bulk_queue_add_reaches_a_paused_event_consumer_as_one_delta() {
 fn a_stalled_desktop_resubscribes_after_its_wake_callback_panics() {
     use std::cell::Cell;
 
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("desktop-resubscribe");
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("desktop-resubscribe").expect("temporary directory");
     let (wake, wakes) = std::sync::mpsc::channel();
     let first_wake = Cell::new(true);
     let (owner, mut engine) = EngineRuntime::start_with_options(
@@ -1648,7 +1502,7 @@ enum OutputCrashCut {
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
 fn seed_output_recovery(
-    directory: &TestDirectory,
+    directory: &tempfile::TempDir,
     replacement: Replacement,
     cut: OutputCrashCut,
     remote: bool,
@@ -1718,73 +1572,54 @@ fn seed_output_recovery(
         (ffprobe, identity)
     };
 
-    let settings = execution();
-    let mut state = AppState::default();
-    let mut durable = Vec::new();
     let observation = Box::new(observe_transaction_input(&transaction));
-    let prepare = if remote {
-        WorkerCommand::PrepareRemote {
+    let placement = if remote {
+        Placement::Remote {
             slot: crfty_core::ExecutionSlotId::FIRST_REMOTE,
             platform: crfty_core::WorkerPlatform {
                 os: crfty_core::WorkerOs::Windows,
                 architecture: crfty_core::WorkerArchitecture::X86_64,
             },
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
             observation,
-            revisions: fixture_revisions(),
+            revisions: support::revisions("fixture"),
             hardware_decoders: BTreeSet::new(),
         }
     } else {
-        WorkerCommand::PrepareReserved {
+        Placement::Local {
             slot: crfty_core::ExecutionSlotId::LOCAL,
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
             observation: Some(observation),
         }
     };
-    let mut commands = vec![
-        Command::Queue(QueueCommand::AddMany {
-            requests: vec![QueueAddRequest {
-                input: input.clone(),
-                path_hash: None,
-                identity: None,
-                timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target,
-                overwrite: OverwriteDecision::FollowSettings,
-            }],
-        }),
-        Command::System(SystemCommand::ToolsDiscovered {
-            availability: fixture_available(),
-        }),
-        Command::Session(SessionCommand::Start),
-        Command::Worker(WorkerCommand::ReserveNext),
-        Command::Worker(prepare),
-        Command::Worker(WorkerCommand::Started {
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
-            at: UnixMillis(1_000),
-        }),
-        Command::Worker(WorkerCommand::RecordAnalysis {
-            at: crfty_core::UnixMillis(20),
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
-            result: Box::new(fixture_analysis(&settings)),
-        }),
-        Command::Worker(WorkerCommand::Output(OutputDelta::OutputStarted {
+    let mut journal = RunJournal::default();
+    journal::begin_session(
+        |command| journal.submit(command),
+        vec![support::conversion(input.clone(), output_target)],
+        fixture_available(),
+    )
+    .expect("queue fixture run");
+    let run = journal::start_run(|command| journal.submit(command), placement)
+        .expect("start fixture run");
+    assert_eq!(run.run_id, transaction.run_id);
+    journal
+        .submit(journal::record_analysis(
+            &run,
+            fixture_analysis(&run.execution),
+        ))
+        .expect("record fixture analysis");
+    for delta in [
+        OutputDelta::OutputStarted {
             transaction: Box::new(transaction.clone()),
-        })),
-        Command::Worker(WorkerCommand::Output(OutputDelta::StagingCreated {
-            run_id: RunId(2),
+        },
+        OutputDelta::StagingCreated {
+            run_id: run.run_id,
             initial,
-        })),
-    ];
+        },
+    ] {
+        journal
+            .submit(Command::Worker(WorkerCommand::Output(delta)))
+            .expect("stage output");
+    }
+    let mut commands = Vec::new();
     if cut != OutputCrashCut::Receiving {
         if remote {
             commands.push(Command::Worker(WorkerCommand::RemoteSettled {
@@ -1828,25 +1663,19 @@ fn seed_output_recovery(
         }
     }
     for command in commands {
-        let Ok(applied) = apply_with_resources(&mut state, command, &ResourceFacts::new()) else {
-            panic!("fixture command was rejected");
-        };
-        durable.extend(applied.durable);
+        journal.submit(command).expect("apply output crash cut");
     }
     assert_eq!(
-        state
+        journal
+            .state
             .durable
             .outputs
-            .get(&RunId(2))
+            .get(&run.run_id)
             .expect("transaction at crash cut")
             .is_settled(),
         cut == OutputCrashCut::Settled
     );
-    let mut writer = HistoryStore::open(data_dir).expect("operational store");
-    writer
-        .append_operations(&durable, true)
-        .expect("settled fixture batch");
-    drop(writer);
+    journal.write(data_dir).expect("persist output crash cut");
     OutputRecoveryFixture {
         data_dir: data_dir.to_path_buf(),
         input,
@@ -1860,7 +1689,7 @@ fn seed_output_recovery(
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
 fn restart_output_fixture(
-    directory: &TestDirectory,
+    directory: &tempfile::TempDir,
     fixture: &OutputRecoveryFixture,
 ) -> EngineRuntime {
     let executable = directory
@@ -1892,7 +1721,7 @@ fn restart_output_fixture(
 }
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
-fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFixture) {
+fn recover_output_success(directory: &tempfile::TempDir, fixture: &OutputRecoveryFixture) {
     let engine = restart_output_fixture(directory, fixture);
     let DriverEvent::Snapshot(snapshot) = engine.events.recv().expect("recovered snapshot") else {
         panic!("expected recovered snapshot");
@@ -1964,9 +1793,9 @@ fn recover_output_success(directory: &TestDirectory, fixture: &OutputRecoveryFix
 #[test]
 fn startup_recovers_linked_separate_output_once_across_restarts()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _serial = ENGINE_GUARD.lock().map_err(|_| "engine guard poisoned")?;
+    let _serial = support::lock_engine();
     for remote in [false, true] {
-        let directory = TestDirectory::new("linked-separate-output");
+        let directory = support::temp_dir("linked-separate-output")?;
         let fixture = seed_output_recovery(
             &directory,
             Replacement::KeepOriginal,
@@ -1984,9 +1813,9 @@ fn startup_recovers_linked_separate_output_once_across_restarts()
 #[test]
 fn restricted_startup_recovers_atomic_separate_output_once_across_restarts()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _serial = ENGINE_GUARD.lock().map_err(|_| "engine guard poisoned")?;
+    let _serial = support::lock_engine();
     for remote in [false, true] {
-        let directory = TestDirectory::new("restricted-atomic-output");
+        let directory = support::temp_dir("restricted-atomic-output")?;
         // The atomic rename leaves just the final name if it precedes OutputCommitted.
         let mut fixture = seed_output_recovery(
             &directory,
@@ -2005,7 +1834,7 @@ fn restricted_startup_recovers_atomic_separate_output_once_across_restarts()
 
 #[cfg(feature = "contract-test-fixture")]
 fn verify_repeated_recovery(
-    directory: &TestDirectory,
+    directory: &tempfile::TempDir,
     fixture: &OutputRecoveryFixture,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let expected = FixtureByteInspector.inspect_file(&fixture.final_path)?;
@@ -2023,8 +1852,9 @@ fn verify_repeated_recovery(
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn startup_recovery_labels_settled_keep_original_success_converted() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("settled-keep-original-recovery");
+    let _serial = support::lock_engine();
+    let directory =
+        support::temp_dir("settled-keep-original-recovery").expect("temporary directory");
     let fixture = seed_output_recovery(
         &directory,
         Replacement::KeepOriginal,
@@ -2038,8 +1868,9 @@ fn startup_recovery_labels_settled_keep_original_success_converted() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn startup_recovery_labels_settled_retired_original_success_converted() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("settled-retired-original-recovery");
+    let _serial = support::lock_engine();
+    let directory =
+        support::temp_dir("settled-retired-original-recovery").expect("temporary directory");
     let fixture = seed_output_recovery(
         &directory,
         Replacement::RetireOriginal,
@@ -2054,7 +1885,7 @@ fn startup_recovery_labels_settled_retired_original_success_converted() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn startup_recovery_completes_replacement_from_each_output_crash_cut() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
+    let _serial = support::lock_engine();
     for cut in [
         OutputCrashCut::Ready,
         OutputCrashCut::Renamed,
@@ -2062,7 +1893,7 @@ fn startup_recovery_completes_replacement_from_each_output_crash_cut() {
         OutputCrashCut::RetirementIntent,
         OutputCrashCut::OriginalRemoved,
     ] {
-        let directory = TestDirectory::new("retire-original-recovery");
+        let directory = support::temp_dir("retire-original-recovery").expect("temporary directory");
         let fixture = seed_output_recovery(&directory, Replacement::RetireOriginal, cut, false);
         recover_output_success(&directory, &fixture);
         assert!(
@@ -2075,7 +1906,8 @@ fn startup_recovery_completes_replacement_from_each_output_crash_cut() {
         OutputCrashCut::Renamed,
         OutputCrashCut::Settled,
     ] {
-        let directory = TestDirectory::new("replace-in-place-recovery");
+        let directory =
+            support::temp_dir("replace-in-place-recovery").expect("temporary directory");
         let fixture = seed_output_recovery(&directory, Replacement::ReplaceInPlace, cut, false);
         recover_output_success(&directory, &fixture);
         recover_output_success(&directory, &fixture);
@@ -2085,8 +1917,8 @@ fn startup_recovery_completes_replacement_from_each_output_crash_cut() {
 #[test]
 fn startup_abandons_partial_remote_candidate_and_waits_for_explicit_retry()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _serial = ENGINE_GUARD.lock().map_err(|_| "engine guard poisoned")?;
-    let directory = TestDirectory::new("partial-remote-output");
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("partial-remote-output")?;
     let fixture = seed_output_recovery(
         &directory,
         Replacement::KeepOriginal,
@@ -2149,26 +1981,6 @@ fn startup_abandons_partial_remote_candidate_and_waits_for_explicit_retry()
     Ok(())
 }
 
-fn fixture_analysis(settings: &ExecutionSettings) -> AnalysisResult {
-    AnalysisResult {
-        requested_target: settings.requested_target,
-        successful_target: settings.requested_target,
-        fallback_floor: settings.fallback_floor,
-        fallback_step: settings.fallback_step,
-        failed_attempts: Vec::new(),
-        measurement: SearchMeasurement {
-            crf: Crf(30_000),
-            score: QualityScore(9_500),
-            predicted_size: 1_000,
-            predicted_percent_basis_points: 5_000,
-            predicted_duration_ms: 60_000,
-            background_cores: None,
-            from_cache: false,
-        },
-        profile: settings.profile.clone(),
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct RejectingMediaInspector;
 
@@ -2191,7 +2003,7 @@ impl ArtifactInspector for RejectingMediaInspector {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn abandonment_intent_authorizes_only_the_observed_partial_staging() {
-    let directory = TestDirectory::new("abandon");
+    let directory = support::temp_dir("abandon").expect("temporary directory");
     let input = directory.path().join("input.mkv");
     let final_path = directory.path().join("output.mkv");
     fs::write(&input, b"original").expect("input fixture");
@@ -2233,7 +2045,7 @@ fn ready_output(
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn recovery_recognizes_crashes_after_rename_and_delete() {
-    let directory = TestDirectory::new("crash-boundaries");
+    let directory = support::temp_dir("crash-boundaries").expect("temporary directory");
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
     fs::write(&input, b"original").expect("input fixture");
@@ -2284,7 +2096,8 @@ fn source_change_preserves_the_verified_artifact_at_each_settlement_boundary() {
     }
 
     for boundary in [Boundary::Ready, Boundary::Renamed, Boundary::Committed] {
-        let directory = TestDirectory::new("source-change-during-settlement");
+        let directory =
+            support::temp_dir("source-change-during-settlement").expect("temporary directory");
         let input = directory.path().join("input.mp4");
         let final_path = directory.path().join("input.mkv");
         fs::write(&input, b"original").expect("source fixture");
@@ -2364,7 +2177,7 @@ fn source_change_preserves_the_verified_artifact_at_each_settlement_boundary() {
 #[test]
 #[expect(clippy::expect_used, reason = "test fixture and assertions")]
 fn in_place_replacement_retains_staging_when_the_original_changes() {
-    let directory = TestDirectory::new("changed-in-place-source");
+    let directory = support::temp_dir("changed-in-place-source").expect("temporary directory");
     let input = directory.path().join("input.mkv");
     fs::write(&input, b"original").expect("source fixture");
     let manager = OutputManager::new(FixtureByteInspector);
@@ -2437,7 +2250,7 @@ fn in_place_replacement_retains_staging_when_the_original_cannot_be_inspected()
         }
     }
 
-    let directory = TestDirectory::new("uninspectable-in-place-source");
+    let directory = support::temp_dir("uninspectable-in-place-source")?;
     let input = directory.path().join("input.mkv");
     fs::write(&input, b"original")?;
     let manager = OutputManager::new(FixtureByteInspector);
@@ -2485,7 +2298,7 @@ fn in_place_replacement_retains_staging_when_the_original_cannot_be_inspected()
 #[test]
 #[expect(clippy::expect_used, reason = "test assertions")]
 fn same_path_promotion_is_recognized_after_rename() {
-    let directory = TestDirectory::new("same-path-promotion-recovery");
+    let directory = support::temp_dir("same-path-promotion-recovery").expect("temporary directory");
     let input = directory.path().join("input.mkv");
     fs::write(&input, b"original").expect("source fixture");
     let manager = OutputManager::new(FixtureByteInspector);
@@ -2518,7 +2331,7 @@ fn same_path_promotion_is_recognized_after_rename() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn same_path_replacement_preserves_hardlink_sibling() {
-    let directory = TestDirectory::new("hardlink");
+    let directory = support::temp_dir("hardlink").expect("temporary directory");
     let input = directory.path().join("video.mkv");
     let sibling = directory.path().join("sibling.mkv");
     fs::write(&input, b"original").expect("input fixture");
@@ -2550,7 +2363,7 @@ fn same_path_replacement_preserves_hardlink_sibling() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn restage_recreates_missing_staging_and_the_ready_pin_follows() {
-    let directory = TestDirectory::new("restage");
+    let directory = support::temp_dir("restage").expect("temporary directory");
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
     fs::write(&input, b"original").expect("input fixture");
@@ -2610,7 +2423,7 @@ fn restage_recreates_missing_staging_and_the_ready_pin_follows() {
 #[test]
 #[expect(clippy::expect_used, reason = "test fixture and assertions")]
 fn retry_refuses_replaced_staging_before_and_after_the_intent() {
-    let directory = TestDirectory::new("retry-staging-identity");
+    let directory = support::temp_dir("retry-staging-identity").expect("temporary directory");
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
     fs::write(&input, b"original").expect("input fixture");
@@ -2647,7 +2460,7 @@ fn retry_refuses_replaced_staging_before_and_after_the_intent() {
 #[test]
 #[expect(clippy::expect_used, reason = "test fixture and assertions")]
 fn startup_settles_a_no_clobber_publication_with_two_links() {
-    let directory = TestDirectory::new("published-link");
+    let directory = support::temp_dir("published-link").expect("temporary directory");
     let input = directory.path().join("input.mp4");
     let final_path = directory.path().join("input.mkv");
     fs::write(&input, b"original").expect("input fixture");
@@ -2684,7 +2497,7 @@ fn startup_settles_a_no_clobber_publication_with_two_links() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn output_preparation_enforces_overwrite_policy_before_staging() {
-    let directory = TestDirectory::new("overwrite-policy");
+    let directory = support::temp_dir("overwrite-policy").expect("temporary directory");
     let input = directory.path().join("input.mkv");
     let final_path = directory.path().join("output.mkv");
     fs::write(&input, b"input").expect("input fixture");
@@ -2707,7 +2520,7 @@ fn output_preparation_enforces_overwrite_policy_before_staging() {
 #[test]
 fn a_staging_collision_is_a_failure_and_preserves_the_existing_file()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = TestDirectory::new("staging-collision");
+    let directory = support::temp_dir("staging-collision")?;
     let input = directory.path().join("input.mkv");
     let destination = directory.path().join("output.mkv");
     fs::write(&input, b"original")?;
@@ -2746,7 +2559,7 @@ fn a_staging_collision_is_a_failure_and_preserves_the_existing_file()
 #[test]
 fn inspection_failure_takes_precedence_over_an_existing_destination()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = TestDirectory::new("output-inspection-failure");
+    let directory = support::temp_dir("output-inspection-failure")?;
     let input = directory.path().join("missing.mkv");
     let destination = directory.path().join("output.mkv");
     fs::write(&destination, b"existing output")?;
@@ -2773,7 +2586,7 @@ fn inspection_failure_takes_precedence_over_an_existing_destination()
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn planning_creates_no_filesystem_entries() {
-    let directory = TestDirectory::new("plan-no-writes");
+    let directory = support::temp_dir("plan-no-writes").expect("temporary directory");
     let input = directory.path().join("input.mkv");
     let final_path = directory.path().join("output.mkv");
     fs::write(&input, b"input").expect("input fixture");
@@ -2799,7 +2612,7 @@ fn planning_creates_no_filesystem_entries() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn changed_destination_becomes_conflict_without_deletion() {
-    let directory = TestDirectory::new("destination-conflict");
+    let directory = support::temp_dir("destination-conflict").expect("temporary directory");
     let input = directory.path().join("input.mkv");
     let final_path = directory.path().join("output.mkv");
     fs::write(&input, b"original").expect("input fixture");
@@ -2877,7 +2690,7 @@ fn current(state: &DurableState, run_id: RunId) -> crfty_core::OutputTransaction
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn ready_abandonment_recovers_both_deletion_crash_windows() {
     for deleted in [false, true] {
-        let directory = TestDirectory::new("ready-abandon");
+        let directory = support::temp_dir("ready-abandon").expect("temporary directory");
         let input = directory.path().join("input.mkv");
         let destination = directory.path().join("output.mkv");
         fs::write(&input, b"original").expect("input");
@@ -2895,7 +2708,8 @@ fn ready_abandonment_recovers_both_deletion_crash_windows() {
             .create_staging(&transaction)
             .expect("create staging");
         let data_dir = directory.path();
-        seed_active_output_run(data_dir, &input, &transaction, Some(initial));
+        seed_active_output_run(data_dir, &input, &transaction, Some(initial))
+            .expect("seed active run");
         let mut store = HistoryStore::open(data_dir).expect("operational store");
         let OperationalState::Ready(replayed) = store.operations().expect("fixture replay") else {
             panic!("fixture operations unavailable");
@@ -2935,7 +2749,7 @@ fn ready_abandonment_recovers_both_deletion_crash_windows() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn ready_abandonment_never_deletes_changed_staging() {
     for changed_after_intent in [false, true] {
-        let directory = TestDirectory::new("changed-ready-abandon");
+        let directory = support::temp_dir("changed-ready-abandon").expect("temporary directory");
         let input = directory.path().join("input.mkv");
         let destination = directory.path().join("output.mkv");
         fs::write(&input, b"original").expect("input");
@@ -2981,7 +2795,7 @@ fn ready_abandonment_never_deletes_changed_staging() {
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn staging_deletion_failure_remains_an_error() {
-    let directory = TestDirectory::new("failed-staging-removal");
+    let directory = support::temp_dir("failed-staging-removal").expect("temporary directory");
     let input = directory.path().join("input.mkv");
     let destination = directory.path().join("output.mkv");
     fs::write(&input, b"original").expect("input");
@@ -3020,7 +2834,7 @@ fn staging_deletion_failure_remains_an_error() {
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn missing_partial_staging_is_abandoned_but_missing_ready_staging_is_preserved() {
     for ready in [false, true] {
-        let directory = TestDirectory::new("missing-staging");
+        let directory = support::temp_dir("missing-staging").expect("temporary directory");
         let input = directory.path().join("input.mkv");
         let destination = directory.path().join("output.mkv");
         fs::write(&input, b"original").expect("input");
@@ -3060,8 +2874,8 @@ fn missing_partial_staging_is_abandoned_but_missing_ready_staging_is_preserved()
 #[test]
 #[expect(clippy::expect_used, reason = "fixture setup and assertions")]
 fn exhausted_runtime_ids_do_not_prevent_engine_startup_or_queue_edits() {
-    let _serial = ENGINE_GUARD.lock().expect("engine guard");
-    let directory = TestDirectory::new("exhausted-runtime-ids");
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("exhausted-runtime-ids").expect("temporary directory");
     let data_dir = directory.path();
     let durable = DurableState {
         runtime_id_high_water: (1_u64 << 53) - 2,
@@ -3127,7 +2941,7 @@ fn exhausted_runtime_ids_do_not_prevent_engine_startup_or_queue_edits() {
 #[test]
 fn resources_protect_late_adds_and_retries_until_settlement()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = TestDirectory::new("resource-reservation");
+    let directory = support::temp_dir("resource-reservation")?;
     let root = directory.path();
     let input = root.join("film.mp4");
     let target = root.join("film.mkv");
@@ -3145,61 +2959,47 @@ fn resources_protect_late_adds_and_retries_until_settlement()
     )?;
     let driver = DriverHandle::start(root, root.join("config.json"))?;
     let sender = &driver.commands;
-    for command in [
-        add_input(alias.clone()),
-        add_input(input),
-        Command::System(SystemCommand::ToolsDiscovered {
-            availability: fixture_available(),
-        }),
-        Command::Session(SessionCommand::Start),
-        Command::Worker(WorkerCommand::ReserveNext),
-        Command::Worker(WorkerCommand::PrepareReserved {
+    let submit = |command| Ok(sender.submit(command)?);
+    journal::begin_session(
+        submit,
+        vec![
+            support::conversion(alias.clone(), OutputTarget::Replace),
+            support::conversion(input, OutputTarget::Replace),
+        ],
+        fixture_available(),
+    )?;
+    let first = journal::reserve(submit)?;
+    let failed = journal::prepare(
+        submit,
+        &first,
+        Placement::Local {
             slot: crfty_core::ExecutionSlotId::LOCAL,
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
             observation: None,
-        }),
-        Command::Worker(WorkerCommand::Terminal {
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
-            outcome: ItemOutcome::Failed(FailureFacts::new(
-                FailureKind::Internal,
-                "fixture failure",
-            )),
-            at: UnixMillis(100),
-            phase_spans: Vec::new(),
-            final_telemetry: None,
-        }),
-        Command::Worker(WorkerCommand::ReserveNext),
-        Command::Worker(WorkerCommand::PrepareReserved {
+        },
+    )?;
+    assert_eq!(failed.item_id, QueueItemId(1));
+    sender.accept(journal::terminal(
+        &failed,
+        ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture failure")),
+        None,
+    ))?;
+    let active = journal::start_run(
+        submit,
+        Placement::Local {
             slot: crfty_core::ExecutionSlotId::LOCAL,
-            item_id: QueueItemId(2),
-            claim_id: ClaimId(3),
-            run_id,
             observation: Some(Box::new(observe_transaction_input(&transaction))),
-        }),
-        Command::Worker(WorkerCommand::Started {
-            item_id: QueueItemId(2),
-            claim_id: ClaimId(3),
-            run_id,
-            at: UnixMillis(1_000),
-        }),
-        Command::Worker(WorkerCommand::RecordAnalysis {
-            at: crfty_core::UnixMillis(20),
-            item_id: QueueItemId(2),
-            claim_id: ClaimId(3),
-            run_id,
-            result: Box::new(fixture_analysis(&execution())),
-        }),
-        Command::Worker(WorkerCommand::Output(OutputDelta::OutputStarted {
+        },
+    )?;
+    assert_eq!(active.run_id, run_id);
+    sender.accept(journal::record_analysis(
+        &active,
+        fixture_analysis(&active.execution),
+    ))?;
+    sender.accept(Command::Worker(WorkerCommand::Output(
+        OutputDelta::OutputStarted {
             transaction: Box::new(transaction),
-        })),
-    ] {
-        let reply = sender.submit(command);
-        assert!(reply.is_ok(), "{reply:?}");
-    }
+        },
+    )))?;
     let retry = Command::Queue(QueueCommand::Retry {
         item_id: QueueItemId(1),
         patch: None,
