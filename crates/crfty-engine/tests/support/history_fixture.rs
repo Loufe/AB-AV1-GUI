@@ -7,8 +7,8 @@ use std::{
 
 use crfty_core::{
     Command, ExecutionSlotId, ImportCandidate, ItemOutcome, LocatedTool, LocatedTools,
-    OutputTarget, QueueCommand, SessionState, ToolAvailability, ToolRevisions, ToolSource,
-    ToolVerification, UnixMillis, WorkerCommand,
+    OutputTarget, QueueCommand, SessionCommand, SessionState, ToolAvailability, ToolRevisions,
+    ToolSource, ToolVerification, UnixMillis, WorkerCommand,
 };
 use crfty_engine::history_store::HistoryStore;
 
@@ -46,6 +46,17 @@ fn prepare_run(journal: &mut journal::RunJournal) -> Result<crfty_core::JobSpec,
             observation: None,
         },
     )
+}
+
+fn stop_run(
+    journal: &mut journal::RunJournal,
+    job: &crfty_core::JobSpec,
+) -> Result<(), Box<dyn Error>> {
+    journal.submit(Command::Session(SessionCommand::CancelRun {
+        run_id: job.run_id,
+    }))?;
+    journal.submit(journal::terminal(job, ItemOutcome::Stopped, None))?;
+    Ok(())
 }
 
 fn boundary(cut: &str) {
@@ -89,7 +100,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             )?;
             let job = prepare_run(&mut journal)?;
             store.append_operations(&std::mem::take(&mut journal.operations), true)?;
-            journal.submit(journal::terminal(&job, ItemOutcome::Stopped, None))?;
+            stop_run(&mut journal, &job)?;
             store
                 .append_operations_with_commit_hook(&journal.operations, true, || boundary(&cut))?;
         }
@@ -130,7 +141,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             )?;
             let first = prepare_run(&mut journal)?;
             store.append_operations(&std::mem::take(&mut journal.operations), true)?;
-            journal.submit(journal::terminal(&first, ItemOutcome::Stopped, None))?;
+            stop_run(&mut journal, &first)?;
             store.append_operations(&std::mem::take(&mut journal.operations), true)?;
 
             journal.submit(Command::Queue(QueueCommand::AddMany {
@@ -140,7 +151,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 )],
             }))?;
             let second = prepare_run(&mut journal)?;
-            journal.submit(journal::terminal(&second, ItemOutcome::Stopped, None))?;
+            stop_run(&mut journal, &second)?;
             store.append_operations(&std::mem::take(&mut journal.operations), true)?;
 
             journal.submit(Command::Queue(QueueCommand::AddMany {
