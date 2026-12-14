@@ -10,7 +10,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use regex::Regex;
+
 const SKIP_DIRS: [&str; 2] = ["target", ".git"];
+const ISSUE_URL: &str =
+    r"(?i)https?://(?:www\.)?github\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/issues/[0-9]+\b";
 
 fn collect_sources(root: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
@@ -30,12 +34,18 @@ fn collect_sources(root: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
 
 /// The comment portion of a line: the whole line for `//`-, `/*`-, and
 /// `*`-led lines, otherwise the tail of a trailing `//` comment, if any.
+/// URL schemes in code may contain a literal `//` before the comment.
 fn comment_text(line: &str) -> Option<&str> {
     let trimmed = line.trim_start();
     if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
         return Some(trimmed);
     }
-    line.find("//").and_then(|pos| line.get(pos..))
+    line.match_indices("//")
+        .find(|(pos, _)| {
+            line.get(..*pos)
+                .is_some_and(|prefix| !prefix.ends_with(':'))
+        })
+        .and_then(|(pos, _)| line.get(pos..))
 }
 
 /// `#` followed by one to five digits ending at a word boundary: the shape of
@@ -81,6 +91,7 @@ fn is_path_header(first_line: &str) -> bool {
 
 #[test]
 fn workspace_comments_follow_source_policy() -> io::Result<()> {
+    let issue_url = Regex::new(ISSUE_URL).map_err(io::Error::other)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut sources = Vec::new();
     collect_sources(&root.join("crates"), &mut sources)?;
@@ -93,7 +104,7 @@ fn workspace_comments_follow_source_policy() -> io::Result<()> {
             let Some(comment) = comment_text(line) else {
                 continue;
             };
-            if has_issue_ref(comment) {
+            if has_issue_ref(comment) || issue_url.is_match(comment) {
                 violations.push(format!(
                     "{}:{}: issue reference in comment",
                     path.display(),
@@ -110,5 +121,21 @@ fn workspace_comments_follow_source_policy() -> io::Result<()> {
         "source policy violations (AGENTS.md \"Comments\"):\n{}",
         violations.join("\n")
     );
+    Ok(())
+}
+
+#[test]
+fn github_issue_urls_are_flagged_in_comments() -> Result<(), regex::Error> {
+    let issue_url = Regex::new(ISSUE_URL)?;
+    let url = "https://github.com/example/crfty/issues/188";
+    for line in [
+        format!("/// See {url}."),
+        format!("/* See [the issue]({url}). */"),
+        format!("let url = {url:?}; // See <{url}>"),
+    ] {
+        assert!(comment_text(&line).is_some_and(|text| issue_url.is_match(text)));
+    }
+    assert_eq!(comment_text(&format!("let url = {url:?};")), None);
+    assert!(!issue_url.is_match("https://github.com/example/crfty/issues?q=is%3Aopen"));
     Ok(())
 }

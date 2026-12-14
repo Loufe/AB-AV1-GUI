@@ -1,5 +1,5 @@
 use crate::ui::keys;
-use eframe::egui::{self, Key, Modifiers, RichText, Ui};
+use eframe::egui::{self, KeyboardShortcut, RichText, Ui};
 use fastframe_ui::Icon;
 
 use super::{Desktop, Health, SessionState, View};
@@ -8,12 +8,12 @@ use crate::{
     ui::{Density, palette},
 };
 
-const NAV: [(View, Key, &str); 5] = [
-    (View::Queue, Key::Num1, "Ctrl+1"),
-    (View::Analysis, Key::Num2, "Ctrl+2"),
-    (View::History, Key::Num3, "Ctrl+3"),
-    (View::Statistics, Key::Num4, "Ctrl+4"),
-    (View::Settings, Key::Num5, "Ctrl+5"),
+const NAV: [(View, KeyboardShortcut); 5] = [
+    (View::Queue, keys::QUEUE),
+    (View::Analysis, keys::ANALYSIS),
+    (View::History, keys::HISTORY),
+    (View::Statistics, keys::STATISTICS),
+    (View::Settings, keys::SETTINGS),
 ];
 
 impl Desktop {
@@ -172,8 +172,8 @@ impl Desktop {
                     ui.label("Queue an analysis to predict output size, or queue a conversion to encode. Start work in Queue.");
                     ui.separator();
                     egui::Grid::new("shortcuts").min_row_height(18.).show(ui, |ui| {
-                        for (view, _, shortcut) in NAV {
-                            ui.monospace(shortcut);
+                        for (view, shortcut) in NAV {
+                            ui.monospace(ui.ctx().format_shortcut(&shortcut));
                             ui.label(view.label());
                             ui.end_row();
                         }
@@ -209,20 +209,19 @@ impl Desktop {
 }
 
 pub(crate) fn navigation_shortcut(ui: &Ui) -> Option<View> {
-    NAV.into_iter().find_map(|(view, key, _)| {
-        keys::pressed(ui, egui::KeyboardShortcut::new(Modifiers::COMMAND, key)).then_some(view)
-    })
+    NAV.into_iter()
+        .find_map(|(view, shortcut)| keys::pressed(ui, shortcut).then_some(view))
 }
 
 pub(crate) fn navigation_buttons(ui: &mut Ui, current: View) -> Option<View> {
     let p = palette(ui);
     let mut next = None;
-    for (view, _, shortcut) in NAV {
+    for (view, shortcut) in NAV {
         let selected = current == view;
         let label = RichText::new(view.label()).color(if selected { p.accent } else { p.text });
         let button = ui
             .add(egui::Button::new(label).frame_when_inactive(false))
-            .on_hover_text(format!("{}  ·  {shortcut}", view.label()));
+            .on_hover_text(keys::hint(ui, shortcut, view.label()));
         if selected {
             ui.painter().hline(
                 button.rect.x_range(),
@@ -286,12 +285,12 @@ mod tests {
                 density.apply(&harness.ctx);
                 harness.run_steps(3);
                 let mut edge = 0.;
-                for (view, key, _) in NAV {
+                for (view, shortcut) in NAV {
                     let button = harness.get_by_role_and_label(egui::Role::Button, view.label());
                     let rect = button.rect();
                     assert!(rect.left() >= edge);
                     edge = rect.right();
-                    harness.key_press_modifiers(Modifiers::COMMAND, key);
+                    harness.key_press_modifiers(shortcut.modifiers, shortcut.logical_key);
                     harness.run_steps(2);
                     assert!(harness.state().view == view);
                 }
@@ -303,9 +302,14 @@ mod tests {
                 harness.get_by_label("Compact").click();
                 harness.run_steps(3);
                 assert!(Density::current(&harness.ctx) == Density::Compact);
-                harness.key_press(Key::F1);
+                harness.ctx.set_os(egui::os::OperatingSystem::Mac);
+                harness.key_press(egui::Key::F1);
                 harness.run_steps(2);
                 assert!(harness.state().help_open);
+                for (_, shortcut) in NAV {
+                    let label = harness.ctx.format_shortcut(&shortcut);
+                    harness.get_by_label(label.as_str());
+                }
             }
         }
     }

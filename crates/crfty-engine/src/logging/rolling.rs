@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 /// Rotate the active file once it reaches this size (V2's
-//  `RotatingFileHandler` cap).
+/// `RotatingFileHandler` cap).
 pub(crate) const FILE_CAP_BYTES: u64 = 10 * 1024 * 1024;
 /// Rolled files kept per launch (V2's `backupCount`).
 pub(crate) const ROLLED_KEEP: u32 = 5;
