@@ -34,6 +34,42 @@ pub struct AnalysisDisplayText {
     pub lossy: bool,
 }
 
+/// Filesystem facts emitted during discovery. IDs increase in discovery order,
+/// and a child refers to a folder published by an earlier batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredEntry {
+    pub id: AnalysisRowId,
+    pub origin: DiscoveryOrigin,
+    pub display_name: AnalysisDisplayText,
+    pub display_path: AnalysisDisplayText,
+}
+
+/// Every selected root is a folder. Only children may be files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveryOrigin {
+    Root,
+    Child {
+        parent: AnalysisRowId,
+        kind: DiscoveredKind,
+    },
+}
+
+impl DiscoveryOrigin {
+    #[must_use]
+    pub const fn kind(self) -> DiscoveredKind {
+        match self {
+            Self::Root => DiscoveredKind::Folder,
+            Self::Child { kind, .. } => kind,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveredKind {
+    Folder,
+    File,
+}
+
 /// A directory-local Level-0 failure. The generation continues after every
 /// variant: this is standing row state, not a generation-wide terminal error.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -173,6 +209,22 @@ pub struct AnalysisSnapshot {
     pub current: Option<AnalysisGeneration>,
 }
 
+impl AnalysisSnapshot {
+    pub(crate) fn generation(
+        &self,
+        generation: AnalysisGenerationId,
+    ) -> Result<&AnalysisGeneration, &'static str> {
+        let current = self
+            .current
+            .as_ref()
+            .ok_or("no Analysis generation exists")?;
+        if current.id != generation {
+            return Err("command names a stale Analysis generation");
+        }
+        Ok(current)
+    }
+}
+
 /// Live Analysis updates, folded with [`fold_analysis`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnalysisDelta {
@@ -198,13 +250,21 @@ pub enum AnalysisCommand {
     Begin {
         roots: Vec<AnalysisDisplayText>,
     },
-    UpsertRows {
+    DiscoverEntries {
         generation: AnalysisGenerationId,
-        rows: Vec<AnalysisRow>,
+        entries: Vec<DiscoveredEntry>,
     },
-    SetActivity {
+    FailDirectory {
         generation: AnalysisGenerationId,
-        activity: AnalysisActivity,
+        row_id: AnalysisRowId,
+        failure: AnalysisDirectoryFailure,
+    },
+    FinishDiscovery {
+        generation: AnalysisGenerationId,
+    },
+    FailDiscovery {
+        generation: AnalysisGenerationId,
+        detail: String,
     },
     BeginBasicScan {
         generation: AnalysisGenerationId,
@@ -229,6 +289,13 @@ pub enum AnalysisCommand {
     FinishBasicScan {
         generation: AnalysisGenerationId,
     },
+    FailBasicScan {
+        generation: AnalysisGenerationId,
+        detail: String,
+    },
+    Cancel {
+        generation: AnalysisGenerationId,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,16 +304,6 @@ pub enum BasicScanDisposition {
     Observe,
     Missing,
     Unavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AnalysisMutationError {
-    EmptyRoots,
-    GenerationExhausted,
-    InvalidActivityTransition,
-    ResetIsNotNext,
-    StaleGeneration,
-    UnknownRow,
 }
 
 /// Allocate and install the next process-local generation. The discovery
@@ -277,99 +334,82 @@ pub(crate) fn begin_analysis_generation(
     Ok((id, delta))
 }
 
-/// Authoritative reducer-side mutation gate, checked against standing state
-/// before `apply` folds the accepted delta. Unlike the consumer fold,
-/// replacement must advance the generation and live deltas must name the
-/// current generation. The shell/frontend use [`fold_analysis`] because a
-/// reconnect Reset is allowed to replace any local state.
-pub(crate) fn validate_analysis_mutation(
-    state: &AnalysisSnapshot,
-    delta: &AnalysisDelta,
-) -> Result<(), AnalysisMutationError> {
-    match delta {
-        AnalysisDelta::Reset { snapshot } => {
-            let Some(next) = snapshot.current.as_ref() else {
-                return Err(AnalysisMutationError::ResetIsNotNext);
-            };
-            if next.roots.is_empty() {
-                return Err(AnalysisMutationError::EmptyRoots);
+impl AnalysisGeneration {
+    pub(crate) fn discover_entries(
+        &self,
+        entries: Vec<DiscoveredEntry>,
+    ) -> Result<AnalysisDelta, &'static str> {
+        let mut previous = self
+            .rows
+            .last_key_value()
+            .map_or(AnalysisRowId(0), |(id, _)| *id);
+        let mut rows = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if entry.id <= previous {
+                return Err("Analysis discovery row IDs must increase");
             }
-            let expected = state.current.as_ref().map_or(Ok(1), |current| {
-                current
-                    .id
-                    .0
-                    .checked_add(1)
-                    .ok_or(AnalysisMutationError::GenerationExhausted)
-            })?;
-            if next.id != AnalysisGenerationId(expected) {
-                return Err(AnalysisMutationError::ResetIsNotNext);
-            }
-        }
-        AnalysisDelta::RowsUpserted { generation, rows } => {
-            let Some(current) = state
-                .current
-                .as_ref()
-                .filter(|current| current.id == *generation)
-            else {
-                return Err(AnalysisMutationError::StaleGeneration);
-            };
-            // New row ids are allocated only while discovery or a scan is
-            // producing them; afterwards a live generation still refreshes
-            // the rows it has.
-            match current.activity {
-                AnalysisActivity::Discovering | AnalysisActivity::BasicScanning => {}
-                AnalysisActivity::Discovered | AnalysisActivity::Ready => {
-                    if rows.iter().any(|row| !current.rows.contains_key(&row.id)) {
-                        return Err(AnalysisMutationError::UnknownRow);
+            previous = entry.id;
+            let parent = match entry.origin {
+                DiscoveryOrigin::Root => None,
+                DiscoveryOrigin::Child { parent, .. } => {
+                    let Some(folder) = self.rows.get(&parent) else {
+                        return Err("Analysis discovery parent does not exist");
+                    };
+                    match &folder.entry {
+                        AnalysisRowEntry::Folder { failure: None } => {}
+                        AnalysisRowEntry::Folder { failure: Some(_) } => {
+                            return Err("Analysis discovery parent has already failed");
+                        }
+                        AnalysisRowEntry::File { .. } => {
+                            return Err("Analysis discovery parent is not a folder");
+                        }
                     }
+                    Some(parent)
                 }
-                AnalysisActivity::Cancelled | AnalysisActivity::Failed { .. } => {
-                    return Err(AnalysisMutationError::InvalidActivityTransition);
-                }
-            }
-        }
-        AnalysisDelta::ActivityChanged {
-            generation,
-            activity,
-        } => {
-            let Some(current) = state
-                .current
-                .as_ref()
-                .filter(|current| current.id == *generation)
-            else {
-                return Err(AnalysisMutationError::StaleGeneration);
             };
-            if !activity_transition_allowed(&current.activity, activity) {
-                return Err(AnalysisMutationError::InvalidActivityTransition);
-            }
+            rows.push(AnalysisRow {
+                id: entry.id,
+                parent,
+                entry: match entry.origin.kind() {
+                    DiscoveredKind::Folder => AnalysisRowEntry::Folder { failure: None },
+                    DiscoveredKind::File => AnalysisRowEntry::File {
+                        scan: AnalysisFileScan::Discovered,
+                    },
+                },
+                display_name: entry.display_name,
+                display_path: entry.display_path,
+            });
         }
+        Ok(AnalysisDelta::RowsUpserted {
+            generation: self.id,
+            rows,
+        })
     }
-    Ok(())
-}
 
-fn activity_transition_allowed(from: &AnalysisActivity, to: &AnalysisActivity) -> bool {
-    matches!(
-        (from, to),
-        (AnalysisActivity::Discovering, AnalysisActivity::Discovered)
-            | (AnalysisActivity::Discovering, AnalysisActivity::Cancelled)
-            | (
-                AnalysisActivity::Discovering,
-                AnalysisActivity::Failed { .. }
-            )
-            | (
-                AnalysisActivity::Discovered,
-                AnalysisActivity::BasicScanning
-            )
-            | (AnalysisActivity::Discovered, AnalysisActivity::Cancelled)
-            | (AnalysisActivity::BasicScanning, AnalysisActivity::Ready)
-            | (AnalysisActivity::BasicScanning, AnalysisActivity::Cancelled)
-            | (
-                AnalysisActivity::BasicScanning,
-                AnalysisActivity::Failed { .. }
-            )
-            | (AnalysisActivity::Ready, AnalysisActivity::BasicScanning)
-            | (AnalysisActivity::Ready, AnalysisActivity::Cancelled)
-    )
+    pub(crate) fn fail_directory(
+        &self,
+        row_id: AnalysisRowId,
+        failure: AnalysisDirectoryFailure,
+    ) -> Result<AnalysisDelta, &'static str> {
+        let row = self
+            .rows
+            .get(&row_id)
+            .ok_or("Analysis directory row does not exist")?;
+        let AnalysisRowEntry::Folder { failure: prior } = &row.entry else {
+            return Err("Analysis directory failure requires a folder row");
+        };
+        if prior.is_some() {
+            return Err("Analysis directory failure is already recorded");
+        }
+        let mut row = row.clone();
+        row.entry = AnalysisRowEntry::Folder {
+            failure: Some(failure),
+        };
+        Ok(AnalysisDelta::RowsUpserted {
+            generation: self.id,
+            rows: vec![row],
+        })
+    }
 }
 
 /// Structural Analysis fold shared by the reducer and shell mirror. A stale
@@ -499,15 +539,6 @@ mod tests {
 
     use super::*;
 
-    fn apply_analysis_mutation(
-        state: &mut AnalysisSnapshot,
-        delta: &AnalysisDelta,
-    ) -> Result<(), AnalysisMutationError> {
-        validate_analysis_mutation(state, delta)?;
-        fold_analysis(state, delta);
-        Ok(())
-    }
-
     fn identity(file: u64, size: u64, modified_ns: Option<u64>) -> DestructiveIdentity {
         DestructiveIdentity {
             file_id: FileSystemId::Unix {
@@ -527,9 +558,7 @@ mod tests {
         AnalysisRow {
             id: AnalysisRowId(id),
             parent: None,
-            entry: AnalysisRowEntry::File {
-                scan: AnalysisFileScan::Discovered,
-            },
+            entry: AnalysisRowEntry::Folder { failure: None },
             display_name: display.clone(),
             display_path: display,
         }
@@ -563,93 +592,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn reducer_allocates_generations_and_rejects_stale_mutations() {
-        let mut state = AnalysisSnapshot::default();
+    fn a_new_generation_requires_roots_and_an_available_id() {
         assert_eq!(
-            begin_analysis_generation(&state, Vec::new()),
+            begin_analysis_generation(&AnalysisSnapshot::default(), Vec::new()),
             Err("Analysis discovery requires at least one root")
-        );
-        let (first_id, first) = begin_analysis_generation(
-            &state,
-            vec![AnalysisDisplayText {
-                text: "first".to_owned(),
-                lossy: false,
-            }],
-        )
-        .expect("first generation");
-        assert_eq!(first_id, AnalysisGenerationId(1));
-        assert!(matches!(
-            first,
-            AnalysisDelta::Reset { ref snapshot }
-                if snapshot.current.as_ref().map(|generation| generation.id)
-                    == Some(AnalysisGenerationId(1))
-        ));
-        apply_analysis_mutation(&mut state, &first).expect("apply first generation");
-        let (_, second) = begin_analysis_generation(
-            &state,
-            vec![AnalysisDisplayText {
-                text: "second".to_owned(),
-                lossy: false,
-            }],
-        )
-        .expect("second generation");
-        apply_analysis_mutation(&mut state, &second).expect("apply second generation");
-        assert_eq!(
-            state.current.as_ref().map(|generation| generation.id),
-            Some(AnalysisGenerationId(2))
-        );
-
-        let stale = AnalysisDelta::RowsUpserted {
-            generation: AnalysisGenerationId(1),
-            rows: vec![row(1, "stale.mkv")],
-        };
-        assert_eq!(
-            apply_analysis_mutation(&mut state, &stale),
-            Err(AnalysisMutationError::StaleGeneration)
-        );
-        assert!(
-            state
-                .current
-                .as_ref()
-                .expect("current generation")
-                .rows
-                .is_empty()
-        );
-
-        assert_eq!(
-            apply_analysis_mutation(
-                &mut state,
-                &AnalysisDelta::Reset {
-                    snapshot: Box::new(snapshot(2)),
-                },
-            ),
-            Err(AnalysisMutationError::ResetIsNotNext)
-        );
-        assert_eq!(
-            apply_analysis_mutation(
-                &mut state,
-                &AnalysisDelta::Reset {
-                    snapshot: Box::default(),
-                },
-            ),
-            Err(AnalysisMutationError::ResetIsNotNext)
-        );
-        let mut empty_roots = snapshot(3);
-        empty_roots
-            .current
-            .as_mut()
-            .expect("generation")
-            .roots
-            .clear();
-        assert_eq!(
-            apply_analysis_mutation(
-                &mut state,
-                &AnalysisDelta::Reset {
-                    snapshot: Box::new(empty_roots),
-                },
-            ),
-            Err(AnalysisMutationError::EmptyRoots)
         );
         assert_eq!(
             begin_analysis_generation(
@@ -671,14 +617,14 @@ mod tests {
             &mut state,
             &AnalysisDelta::RowsUpserted {
                 generation: AnalysisGenerationId(1),
-                rows: vec![row(1, "stale.mkv")],
+                rows: vec![row(1, "stale")],
             },
         );
         fold_analysis(
             &mut state,
             &AnalysisDelta::RowsUpserted {
                 generation: AnalysisGenerationId(2),
-                rows: vec![row(2, "current.mkv")],
+                rows: vec![row(2, "current")],
             },
         );
         fold_analysis(
@@ -695,113 +641,8 @@ mod tests {
         assert_eq!(current.activity, AnalysisActivity::Discovering);
         assert_eq!(
             current.rows,
-            BTreeMap::from([(AnalysisRowId(2), row(2, "current.mkv"))])
+            BTreeMap::from([(AnalysisRowId(2), row(2, "current"))])
         );
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn activity_transitions_enforce_the_generation_lifecycle() {
-        let allowed = [
-            (AnalysisActivity::Discovering, AnalysisActivity::Discovered),
-            (AnalysisActivity::Discovering, AnalysisActivity::Cancelled),
-            (
-                AnalysisActivity::Discovering,
-                AnalysisActivity::Failed {
-                    detail: "discovery failed".to_owned(),
-                },
-            ),
-            (
-                AnalysisActivity::Discovered,
-                AnalysisActivity::BasicScanning,
-            ),
-            (AnalysisActivity::Discovered, AnalysisActivity::Cancelled),
-            (AnalysisActivity::BasicScanning, AnalysisActivity::Ready),
-            (AnalysisActivity::BasicScanning, AnalysisActivity::Cancelled),
-            (
-                AnalysisActivity::BasicScanning,
-                AnalysisActivity::Failed {
-                    detail: "scan failed".to_owned(),
-                },
-            ),
-            (AnalysisActivity::Ready, AnalysisActivity::BasicScanning),
-            (AnalysisActivity::Ready, AnalysisActivity::Cancelled),
-        ];
-        for (from, to) in allowed {
-            let mut state = snapshot(1);
-            state.current.as_mut().expect("generation").activity = from;
-            assert_eq!(
-                apply_analysis_mutation(
-                    &mut state,
-                    &AnalysisDelta::ActivityChanged {
-                        generation: AnalysisGenerationId(1),
-                        activity: to,
-                    },
-                ),
-                Ok(())
-            );
-        }
-
-        for from in [
-            AnalysisActivity::Cancelled,
-            AnalysisActivity::Failed {
-                detail: "terminal".to_owned(),
-            },
-        ] {
-            let mut state = snapshot(1);
-            state.current.as_mut().expect("generation").activity = from;
-            assert_eq!(
-                apply_analysis_mutation(
-                    &mut state,
-                    &AnalysisDelta::ActivityChanged {
-                        generation: AnalysisGenerationId(1),
-                        activity: AnalysisActivity::Discovering,
-                    },
-                ),
-                Err(AnalysisMutationError::InvalidActivityTransition)
-            );
-        }
-    }
-
-    #[test]
-    #[expect(clippy::expect_used, reason = "test assertion")]
-    fn rows_are_allocated_while_producing_and_refreshed_while_live() {
-        let mut state = snapshot(1);
-        fold_analysis(
-            &mut state,
-            &AnalysisDelta::RowsUpserted {
-                generation: AnalysisGenerationId(1),
-                rows: vec![row(1, "known.mkv")],
-            },
-        );
-        let known = AnalysisDelta::RowsUpserted {
-            generation: AnalysisGenerationId(1),
-            rows: vec![row(1, "known-refreshed.mkv")],
-        };
-        let unknown = AnalysisDelta::RowsUpserted {
-            generation: AnalysisGenerationId(1),
-            rows: vec![row(2, "too-late.mkv")],
-        };
-        for activity in [AnalysisActivity::Discovered, AnalysisActivity::Ready] {
-            state.current.as_mut().expect("generation").activity = activity;
-            assert_eq!(apply_analysis_mutation(&mut state, &known), Ok(()));
-            assert_eq!(
-                apply_analysis_mutation(&mut state, &unknown),
-                Err(AnalysisMutationError::UnknownRow)
-            );
-        }
-        for activity in [
-            AnalysisActivity::Cancelled,
-            AnalysisActivity::Failed {
-                detail: "terminal".to_owned(),
-            },
-        ] {
-            state.current.as_mut().expect("generation").activity = activity;
-            assert_eq!(
-                apply_analysis_mutation(&mut state, &known),
-                Err(AnalysisMutationError::InvalidActivityTransition)
-            );
-        }
     }
 
     #[test]

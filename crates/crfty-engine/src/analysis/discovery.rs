@@ -11,9 +11,9 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisActivity, AnalysisCommand, AnalysisDirectoryFailure, AnalysisDisplayText,
-    AnalysisFileScan, AnalysisGenerationId, AnalysisRow, AnalysisRowEntry, AnalysisRowId, Command,
-    Reply, VideoExtension,
+    AnalysisCommand, AnalysisDirectoryFailure, AnalysisDisplayText, AnalysisGenerationId,
+    AnalysisRowId, Command, DiscoveredEntry, DiscoveredKind, DiscoveryOrigin, Reply,
+    VideoExtension,
 };
 
 use crate::{
@@ -21,8 +21,8 @@ use crate::{
     scan::{DirectoryReadError, read_video_directory},
 };
 
+use super::lock;
 use super::runtime::AnalysisGenerationRegistry;
-use super::{NativeEntryKind, lock};
 use crate::job::CancellationSource;
 
 const DISCOVERY_BATCH_SIZE: usize = 128;
@@ -57,26 +57,21 @@ pub(super) fn run_discovery_request(request: &DiscoveryRequest, commands: &Comma
     let Some(batch_size) = NonZeroUsize::new(DISCOVERY_BATCH_SIZE) else {
         return;
     };
-    let mut batch_error = None;
-    let outcome = discover(request, batch_size, |rows| {
-        if request.cancellation.token().is_cancelled() {
-            return false;
-        }
-        match commands.submit(Command::Analysis(AnalysisCommand::UpsertRows {
-            generation: request.generation,
-            rows,
-        })) {
+    let generation = request.generation;
+    let mut publish_error = None;
+    let outcome = discover(request, batch_size, |command| {
+        match commands.submit(Command::Analysis(command)) {
             Ok(Reply::Accepted) => true,
             Ok(Reply::Rejected { reason } | Reply::DurabilityUnknown { reason }) => {
-                batch_error = Some(reason);
+                publish_error = Some(reason);
                 false
             }
             Ok(reply) => {
-                batch_error = Some(format!("unexpected Analysis batch reply: {reply:?}"));
+                publish_error = Some(format!("unexpected Analysis discovery reply: {reply:?}"));
                 false
             }
             Err(error) => {
-                batch_error = Some(error.to_string());
+                publish_error = Some(error.to_string());
                 false
             }
         }
@@ -84,34 +79,33 @@ pub(super) fn run_discovery_request(request: &DiscoveryRequest, commands: &Comma
     if request.cancellation.token().is_cancelled() {
         return;
     }
-    let activity = if let Some(detail) = batch_error {
+    let completion = if let Some(detail) = publish_error {
         tracing::debug!(
-            generation = request.generation.0,
-            "Analysis discovery batch stopped: {detail}"
+            generation = generation.0,
+            "Analysis discovery publication stopped: {detail}"
         );
-        AnalysisActivity::Failed {
-            detail: "Analysis discovery could not publish a row batch".to_owned(),
+        AnalysisCommand::FailDiscovery {
+            generation,
+            detail: "Analysis discovery could not publish its results".to_owned(),
         }
     } else {
         match outcome {
-            DiscoveryOutcome::Complete => AnalysisActivity::Discovered,
+            DiscoveryOutcome::Complete => AnalysisCommand::FinishDiscovery { generation },
             DiscoveryOutcome::Cancelled => return,
-            DiscoveryOutcome::RowIdExhausted => AnalysisActivity::Failed {
+            DiscoveryOutcome::RowIdExhausted => AnalysisCommand::FailDiscovery {
+                generation,
                 detail: "Analysis row id space is exhausted".to_owned(),
             },
         }
     };
-    match commands.submit(Command::Analysis(AnalysisCommand::SetActivity {
-        generation: request.generation,
-        activity,
-    })) {
+    match commands.submit(Command::Analysis(completion)) {
         Ok(Reply::Accepted | Reply::Rejected { .. }) => {}
         Ok(reply) => tracing::warn!(
-            generation = request.generation.0,
+            generation = generation.0,
             "unexpected Analysis completion reply: {reply:?}"
         ),
         Err(error) => tracing::warn!(
-            generation = request.generation.0,
+            generation = generation.0,
             "failed to submit Analysis completion: {error}"
         ),
     }
@@ -128,47 +122,46 @@ struct DirectoryTask {
     id: AnalysisRowId,
     path: PathBuf,
     source_root: PathBuf,
-    parent: Option<AnalysisRowId>,
 }
 
 fn discover(
     request: &DiscoveryRequest,
     batch_size: NonZeroUsize,
-    mut emit: impl FnMut(Vec<AnalysisRow>) -> bool,
+    mut publish: impl FnMut(AnalysisCommand) -> bool,
 ) -> DiscoveryOutcome {
+    let generation = request.generation;
+    let cancellation = request.cancellation.token();
+    let mut emit = |command| !cancellation.is_cancelled() && publish(command);
     let mut pending = VecDeque::new();
     let mut batch = Vec::with_capacity(batch_size.get());
     for root in &request.roots {
-        if request.cancellation.token().is_cancelled() {
+        if cancellation.is_cancelled() {
             return DiscoveryOutcome::Cancelled;
         }
-        let id = match insert_native_row(
-            &request.registry,
+        let id = match lock(&request.registry).insert(
             root.clone(),
             root.clone(),
-            None,
-            NativeEntryKind::Folder,
+            DiscoveredKind::Folder,
         ) {
             Ok(id) => id,
             Err(()) => return DiscoveryOutcome::RowIdExhausted,
         };
-        batch.push(public_row(id, None, NativeEntryKind::Folder, root, None));
+        batch.push(discovered_entry(id, DiscoveryOrigin::Root, root));
         pending.push_back(DirectoryTask {
             id,
             path: root.clone(),
             source_root: root.clone(),
-            parent: None,
         });
-        if batch.len() == batch_size.get() && !emit_batch(request, &mut emit, &mut batch) {
+        if batch.len() == batch_size.get() && !emit_batch(generation, &mut emit, &mut batch) {
             return DiscoveryOutcome::Cancelled;
         }
     }
-    if !batch.is_empty() && !emit_batch(request, &mut emit, &mut batch) {
+    if !batch.is_empty() && !emit_batch(generation, &mut emit, &mut batch) {
         return DiscoveryOutcome::Cancelled;
     }
 
     while let Some(directory) = pending.pop_front() {
-        if request.cancellation.token().is_cancelled() {
+        if cancellation.is_cancelled() {
             return DiscoveryOutcome::Cancelled;
         }
         let contents = match request.read_directory(&directory.path) {
@@ -181,7 +174,11 @@ fn discover(
                     }
                     DirectoryReadError::Unreadable(error) => failure_for(error),
                 };
-                if !emit_directory_failure(request, &directory, failure, &mut emit) {
+                if !emit(AnalysisCommand::FailDirectory {
+                    generation,
+                    row_id: directory.id,
+                    failure,
+                }) {
                     return DiscoveryOutcome::Cancelled;
                 }
                 continue;
@@ -189,49 +186,52 @@ fn discover(
         };
         for child in contents.entries {
             let kind = if child.is_directory {
-                NativeEntryKind::Folder
+                DiscoveredKind::Folder
             } else {
-                NativeEntryKind::File
+                DiscoveredKind::File
             };
-            if request.cancellation.token().is_cancelled() {
+            if cancellation.is_cancelled() {
                 return DiscoveryOutcome::Cancelled;
             }
-            let id = match insert_native_row(
-                &request.registry,
+            let id = match lock(&request.registry).insert(
                 child.path.clone(),
                 directory.source_root.clone(),
-                Some(directory.id),
                 kind,
             ) {
                 Ok(id) => id,
                 Err(()) => return DiscoveryOutcome::RowIdExhausted,
             };
-            batch.push(public_row(id, Some(directory.id), kind, &child.path, None));
-            if kind == NativeEntryKind::Folder {
+            batch.push(discovered_entry(
+                id,
+                DiscoveryOrigin::Child {
+                    parent: directory.id,
+                    kind,
+                },
+                &child.path,
+            ));
+            if kind == DiscoveredKind::Folder {
                 pending.push_back(DirectoryTask {
                     id,
                     path: child.path,
                     source_root: directory.source_root.clone(),
-                    parent: Some(directory.id),
                 });
             }
-            if batch.len() == batch_size.get() && !emit_batch(request, &mut emit, &mut batch) {
+            if batch.len() == batch_size.get() && !emit_batch(generation, &mut emit, &mut batch) {
                 return DiscoveryOutcome::Cancelled;
             }
         }
-        if !batch.is_empty() && !emit_batch(request, &mut emit, &mut batch) {
+        if !batch.is_empty() && !emit_batch(generation, &mut emit, &mut batch) {
             return DiscoveryOutcome::Cancelled;
         }
         if let Some((error, count)) = contents.errors
-            && !emit_directory_failure(
-                request,
-                &directory,
-                AnalysisDirectoryFailure::EntriesUnavailable {
+            && !emit(AnalysisCommand::FailDirectory {
+                generation,
+                row_id: directory.id,
+                failure: AnalysisDirectoryFailure::EntriesUnavailable {
                     count,
                     detail: error.to_string(),
                 },
-                &mut emit,
-            )
+            })
         {
             return DiscoveryOutcome::Cancelled;
         }
@@ -240,63 +240,21 @@ fn discover(
 }
 
 fn emit_batch(
-    request: &DiscoveryRequest,
-    emit: &mut impl FnMut(Vec<AnalysisRow>) -> bool,
-    batch: &mut Vec<AnalysisRow>,
+    generation: AnalysisGenerationId,
+    emit: &mut impl FnMut(AnalysisCommand) -> bool,
+    batch: &mut Vec<DiscoveredEntry>,
 ) -> bool {
-    if request.cancellation.token().is_cancelled() {
-        return false;
-    }
-    emit(std::mem::take(batch))
+    emit(AnalysisCommand::DiscoverEntries {
+        generation,
+        entries: std::mem::take(batch),
+    })
 }
 
-fn emit_directory_failure(
-    request: &DiscoveryRequest,
-    directory: &DirectoryTask,
-    failure: AnalysisDirectoryFailure,
-    emit: &mut impl FnMut(Vec<AnalysisRow>) -> bool,
-) -> bool {
-    if request.cancellation.token().is_cancelled() {
-        return false;
-    }
-    emit(vec![public_row(
-        directory.id,
-        directory.parent,
-        NativeEntryKind::Folder,
-        &directory.path,
-        Some(failure),
-    )])
-}
-
-fn insert_native_row(
-    registry: &Mutex<AnalysisGenerationRegistry>,
-    path: PathBuf,
-    source_root: PathBuf,
-    parent: Option<AnalysisRowId>,
-    kind: NativeEntryKind,
-) -> Result<AnalysisRowId, ()> {
-    lock(registry).insert(path, source_root, parent, kind)
-}
-
-fn public_row(
-    id: AnalysisRowId,
-    parent: Option<AnalysisRowId>,
-    kind: NativeEntryKind,
-    path: &Path,
-    directory_failure: Option<AnalysisDirectoryFailure>,
-) -> AnalysisRow {
+fn discovered_entry(id: AnalysisRowId, origin: DiscoveryOrigin, path: &Path) -> DiscoveredEntry {
     let name = path.file_name().unwrap_or(path.as_os_str());
-    AnalysisRow {
+    DiscoveredEntry {
         id,
-        parent,
-        entry: match kind {
-            NativeEntryKind::Folder => AnalysisRowEntry::Folder {
-                failure: directory_failure,
-            },
-            NativeEntryKind::File => AnalysisRowEntry::File {
-                scan: AnalysisFileScan::Discovered,
-            },
-        },
+        origin,
         display_name: display_text(name),
         display_path: display_text(path.as_os_str()),
     }
@@ -331,7 +289,7 @@ fn failure_for(error: io::Error) -> AnalysisDirectoryFailure {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fs};
+    use std::fs;
 
     use super::super::test_support::{extensions, test_directory};
     use super::*;
@@ -351,14 +309,17 @@ mod tests {
     }
 
     #[expect(clippy::expect_used, reason = "fixture setup")]
-    fn collect(request: &DiscoveryRequest, batch_size: usize) -> Vec<Vec<AnalysisRow>> {
+    fn collect(request: &DiscoveryRequest, batch_size: usize) -> Vec<Vec<DiscoveredEntry>> {
         let mut batches = Vec::new();
         assert_eq!(
             discover(
                 request,
                 NonZeroUsize::new(batch_size).expect("non-zero batch"),
-                |rows| {
-                    batches.push(rows);
+                |command| {
+                    let AnalysisCommand::DiscoverEntries { entries, .. } = command else {
+                        panic!("unexpected discovery command: {command:?}");
+                    };
+                    batches.push(entries);
                     true
                 }
             ),
@@ -425,19 +386,19 @@ mod tests {
         let batches = collect(&request, 7);
         assert!(batches.len() > 10);
         assert!(batches.iter().all(|batch| batch.len() <= 7));
-        let rows: Vec<_> = batches.into_iter().flatten().collect();
-        let positions: BTreeMap<_, _> = rows
-            .iter()
-            .enumerate()
-            .map(|(position, row)| (row.id, position))
-            .collect();
-        for row in &rows {
-            if let Some(parent) = row.parent {
-                assert!(
-                    positions.get(&parent).expect("parent row position")
-                        < positions.get(&row.id).expect("child row position")
-                );
+        let mut published_folders = BTreeSet::new();
+        for batch in batches {
+            for entry in &batch {
+                if let DiscoveryOrigin::Child { parent, .. } = entry.origin {
+                    assert!(published_folders.contains(&parent));
+                }
             }
+            published_folders.extend(
+                batch
+                    .into_iter()
+                    .filter(|entry| entry.origin.kind() == DiscoveredKind::Folder)
+                    .map(|entry| entry.id),
+            );
         }
         fs::remove_dir_all(root).expect("remove fixture");
     }
@@ -462,26 +423,35 @@ mod tests {
         fs::write(kept.join("movie.mkv"), b"v").expect("movie");
         let request = request(vec![root.clone()]);
         let mut batches = Vec::new();
-        let mut removed = false;
+        let mut doomed_id = None;
+        let mut failures = Vec::new();
         assert_eq!(
-            discover(&request, NonZeroUsize::new(32).expect("batch"), |rows| {
-                if !removed && rows.iter().any(|row| row.display_name.text == "a-doomed") {
-                    fs::remove_dir(&doomed).expect("remove doomed");
-                    removed = true;
+            discover(&request, NonZeroUsize::new(32).expect("batch"), |command| {
+                match command {
+                    AnalysisCommand::DiscoverEntries { entries, .. } => {
+                        if let Some(row) = entries
+                            .iter()
+                            .find(|row| row.display_name.text == "a-doomed")
+                        {
+                            assert!(doomed_id.replace(row.id).is_none());
+                            fs::remove_dir(&doomed).expect("remove doomed");
+                        }
+                        batches.push(entries);
+                    }
+                    AnalysisCommand::FailDirectory {
+                        row_id, failure, ..
+                    } => {
+                        assert_eq!(Some(row_id), doomed_id);
+                        failures.push(failure);
+                    }
+                    other => panic!("unexpected discovery command: {other:?}"),
                 }
-                batches.push(rows);
                 true
             }),
             DiscoveryOutcome::Complete
         );
         let rows: Vec<_> = batches.into_iter().flatten().collect();
-        assert!(rows.iter().any(|row| {
-            row.display_name.text == "a-doomed"
-                && row.entry
-                    == AnalysisRowEntry::Folder {
-                        failure: Some(AnalysisDirectoryFailure::Missing),
-                    }
-        }));
+        assert_eq!(failures, vec![AnalysisDirectoryFailure::Missing]);
         assert!(rows.iter().any(|row| row.display_name.text == "movie.mkv"));
         fs::remove_dir_all(root).expect("remove fixture");
     }
@@ -496,8 +466,8 @@ mod tests {
         let request = request(vec![root.clone()]);
         let mut batches = Vec::new();
         assert_eq!(
-            discover(&request, NonZeroUsize::new(2).expect("batch"), |rows| {
-                batches.push(rows);
+            discover(&request, NonZeroUsize::new(2).expect("batch"), |command| {
+                batches.push(command);
                 request.cancellation.cancel();
                 true
             }),
@@ -521,7 +491,7 @@ mod tests {
         let rows: Vec<_> = collect(&request, 32).into_iter().flatten().collect();
         let row = rows
             .iter()
-            .find(|row| matches!(row.entry, AnalysisRowEntry::File { .. }))
+            .find(|row| row.origin.kind() == DiscoveredKind::File)
             .expect("file row");
         assert!(row.display_name.lossy);
         let native = lock(&request.registry)
@@ -536,19 +506,31 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_verbatim_and_unc_root_spellings_are_retained() {
+    fn windows_verbatim_and_unc_root_spellings_are_retained() -> Result<(), &'static str> {
         let roots = vec![
             PathBuf::from(r"\\?\C:\Videos\Long Folder"),
             PathBuf::from(r"\\server\share\Videos"),
         ];
         let request = request(roots.clone());
-        let _batches = collect(&request, 32);
+        // Stop after registering the roots so the fixture never contacts a share.
+        let outcome = discover(
+            &request,
+            NonZeroUsize::new(roots.len()).ok_or("no fixture roots")?,
+            |command| {
+                assert!(
+                    matches!(command, AnalysisCommand::DiscoverEntries { entries, .. } if entries.len() == roots.len())
+                );
+                false
+            },
+        );
+        assert_eq!(outcome, DiscoveryOutcome::Cancelled);
         let native: Vec<_> = lock(&request.registry)
             .rows
             .values()
             .map(|row| row.path.clone())
             .collect();
         assert_eq!(native, roots);
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -589,14 +571,33 @@ mod tests {
             return;
         }
         let request = request(vec![root.clone()]);
-        let rows: Vec<_> = collect(&request, 32).into_iter().flatten().collect();
-        assert!(rows.iter().any(|row| {
-            row.display_name.text == "secret"
-                && row.entry
-                    == AnalysisRowEntry::Folder {
-                        failure: Some(AnalysisDirectoryFailure::PermissionDenied),
+        let mut secret_id = None;
+        let mut failures = Vec::new();
+        let outcome = discover(&request, NonZeroUsize::new(32).expect("batch"), |command| {
+            match command {
+                AnalysisCommand::DiscoverEntries { entries, .. } => {
+                    if let Some(entry) = entries
+                        .iter()
+                        .find(|entry| entry.display_name.text == "secret")
+                    {
+                        secret_id = Some(entry.id);
                     }
-        }));
+                }
+                AnalysisCommand::FailDirectory {
+                    row_id, failure, ..
+                } => failures.push((row_id, failure)),
+                other => panic!("unexpected discovery command: {other:?}"),
+            }
+            true
+        });
+        assert_eq!(outcome, DiscoveryOutcome::Complete);
+        assert_eq!(
+            failures,
+            [(
+                secret_id.expect("secret folder"),
+                AnalysisDirectoryFailure::PermissionDenied
+            )]
+        );
         fs::set_permissions(&secret, fs::Permissions::from_mode(0o755)).expect("restore");
         fs::remove_dir_all(root).expect("remove fixture");
     }

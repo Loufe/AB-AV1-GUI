@@ -9,8 +9,8 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisCommand, AnalysisSelection, Command, DurableState, OutputDelta, QueueCommand,
-    QueueItemId, ResourceFacts, ResourceIdentity, RunId, WorkerCommand,
+    AnalysisCommand, AnalysisSelection, Command, DiscoveredKind, DurableState, OutputDelta,
+    QueueCommand, QueueItemId, ResourceFacts, ResourceIdentity, RunId, WorkerCommand,
 };
 
 use super::{CommandSender, DriverCommand, SubmitError};
@@ -126,7 +126,7 @@ fn extend_paths(command: &DriverCommand, paths: &mut Vec<PathBuf>) {
                     .rows
                     .iter()
                     .filter(|(id, row)| {
-                        row.kind == crate::analysis::NativeEntryKind::File
+                        row.kind == DiscoveredKind::File
                             && selected.as_ref().is_none_or(|ids| ids.contains(id))
                     })
                     .map(|(_, row)| row.path.clone()),

@@ -7,16 +7,17 @@ use crate::transition::{
     validate_analysis_recorded, validate_prepared_terminal, validate_reservation,
 };
 use crate::{
-    AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisFileScan, AnalysisIntent,
-    AnalysisResult, AnalysisRow, AnalysisRowEntry, AppState, BasicScanDisposition, ClaimId,
-    ClaimedJob, ConfigDelta, ContentKey, CurrentFileIdentity, DurableDelta, ExecutionSettings,
-    FreshnessDecision, ItemOutcome, JobSpec, LocatedTools, MediaObservation, MediaTool, Operation,
-    OutputDelta, OutputTarget, OverwriteDecision, PathHash, PhaseSpan, QueueItem, QueueItemId,
-    QueueItemState, ReservedJob, RunId, ScanFacts, SessionAggregates, SessionState, Settings,
-    SkipReason, StatisticsPayload, Telemetry, ToolAvailability, ToolPathSettings, ToolVerification,
-    UnixMillis, VideoMeta, begin_analysis_generation, compose_execution, decide_freshness,
-    evaluate_enqueue, fold_analysis, fold_config, project_row_status, refresh_analysis_rows,
-    refresh_scope, select_job_action, statistics, validate_analysis_mutation,
+    AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisFileScan, AnalysisGeneration,
+    AnalysisGenerationId, AnalysisIntent, AnalysisResult, AnalysisRow, AnalysisRowEntry, AppState,
+    BasicScanDisposition, ClaimId, ClaimedJob, ConfigDelta, ContentKey, CurrentFileIdentity,
+    DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome, JobSpec, LocatedTools,
+    MediaObservation, MediaTool, Operation, OutputDelta, OutputTarget, OverwriteDecision, PathHash,
+    PhaseSpan, QueueItem, QueueItemId, QueueItemState, ReservedJob, RunId, ScanFacts,
+    SessionAggregates, SessionState, Settings, SkipReason, StatisticsPayload, Telemetry,
+    ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis, VideoMeta,
+    begin_analysis_generation, compose_execution, decide_freshness, evaluate_enqueue,
+    fold_analysis, fold_config, project_row_status, refresh_analysis_rows, refresh_scope,
+    select_job_action, statistics,
 };
 
 /// Sanity bound for a requester-supplied UTC offset: one day in minutes.
@@ -678,29 +679,50 @@ fn apply_analysis_command(
             applied.reply = SuccessReply::AnalysisStarted { generation };
             delta
         }
-        AnalysisCommand::UpsertRows { generation, rows } => {
-            AnalysisDelta::RowsUpserted { generation, rows }
+        AnalysisCommand::DiscoverEntries {
+            generation,
+            entries,
+        } => discovery_generation(state, generation)?.discover_entries(entries)?,
+        AnalysisCommand::FailDirectory {
+            generation,
+            row_id,
+            failure,
+        } => discovery_generation(state, generation)?.fail_directory(row_id, failure)?,
+        AnalysisCommand::FinishDiscovery { generation } => {
+            discovery_generation(state, generation)?;
+            activity_delta(generation, AnalysisActivity::Discovered)
         }
-        AnalysisCommand::SetActivity {
-            generation,
-            activity,
-        } => AnalysisDelta::ActivityChanged {
-            generation,
-            activity,
-        },
+        AnalysisCommand::FailDiscovery { generation, detail } => {
+            discovery_generation(state, generation)?;
+            activity_delta(generation, AnalysisActivity::Failed { detail })
+        }
         AnalysisCommand::BeginBasicScan { generation } => {
             if let Some(summary) = state.tools.blocking_summary() {
                 return rejected(format!("media tools are unavailable: {summary}"));
             }
-            AnalysisDelta::ActivityChanged {
-                generation,
-                activity: AnalysisActivity::BasicScanning,
+            let current = state.analysis.generation(generation)?;
+            if !matches!(
+                current.activity,
+                AnalysisActivity::Discovered | AnalysisActivity::Ready
+            ) {
+                return rejected("Basic Scan requires a discovered or ready Analysis generation");
             }
+            activity_delta(generation, AnalysisActivity::BasicScanning)
         }
-        AnalysisCommand::FinishBasicScan { generation } => AnalysisDelta::ActivityChanged {
-            generation,
-            activity: AnalysisActivity::Ready,
-        },
+        AnalysisCommand::FinishBasicScan { generation } => {
+            basic_scan_generation(state, generation)?;
+            activity_delta(generation, AnalysisActivity::Ready)
+        }
+        AnalysisCommand::FailBasicScan { generation, detail } => {
+            basic_scan_generation(state, generation)?;
+            activity_delta(generation, AnalysisActivity::Failed { detail })
+        }
+        AnalysisCommand::Cancel { generation } => {
+            if !state.analysis.generation(generation)?.activity.is_live() {
+                return rejected("Analysis generation has already ended");
+            }
+            activity_delta(generation, AnalysisActivity::Cancelled)
+        }
         AnalysisCommand::FailFile {
             generation,
             row_id,
@@ -724,10 +746,26 @@ fn apply_analysis_command(
             scan_row_delta(generation, row, scan)
         }
     };
-    validate_analysis_mutation(&state.analysis, &delta)
-        .map_err(|error| format!("Analysis mutation rejected: {error:?}"))?;
     applied.ephemeral.push(EphemeralDelta::Analysis(delta));
     Ok(applied)
+}
+
+fn discovery_generation(
+    state: &AppState,
+    generation: AnalysisGenerationId,
+) -> Result<&AnalysisGeneration, Rejection> {
+    let current = state.analysis.generation(generation)?;
+    if current.activity != AnalysisActivity::Discovering {
+        return Err("Analysis generation is not discovering".into());
+    }
+    Ok(current)
+}
+
+fn activity_delta(generation: AnalysisGenerationId, activity: AnalysisActivity) -> AnalysisDelta {
+    AnalysisDelta::ActivityChanged {
+        generation,
+        activity,
+    }
 }
 
 fn inspect_analysis_file(
@@ -913,22 +951,23 @@ fn scan_row_delta(
     }
 }
 
-fn basic_scan_file(
+fn basic_scan_generation(
     state: &AppState,
-    generation: crate::AnalysisGenerationId,
-    row_id: crate::AnalysisRowId,
-) -> Result<(&AnalysisRow, &AnalysisFileScan), Rejection> {
-    let current = state
-        .analysis
-        .current
-        .as_ref()
-        .ok_or("no Analysis generation exists")?;
-    if current.id != generation {
-        return Err("Basic Scan names a stale Analysis generation".into());
-    }
+    generation: AnalysisGenerationId,
+) -> Result<&AnalysisGeneration, Rejection> {
+    let current = state.analysis.generation(generation)?;
     if current.activity != AnalysisActivity::BasicScanning {
         return Err("Analysis generation is not Basic Scanning".into());
     }
+    Ok(current)
+}
+
+fn basic_scan_file(
+    state: &AppState,
+    generation: AnalysisGenerationId,
+    row_id: crate::AnalysisRowId,
+) -> Result<(&AnalysisRow, &AnalysisFileScan), Rejection> {
+    let current = basic_scan_generation(state, generation)?;
     let row = current
         .rows
         .get(&row_id)

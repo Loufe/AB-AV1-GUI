@@ -36,11 +36,10 @@ pub use analysis::{
     AnalysisDirectoryFailure, AnalysisDisplayText, AnalysisFileScan, AnalysisGeneration,
     AnalysisGenerationId, AnalysisRow, AnalysisRowEntry, AnalysisRowId, AnalysisRowRef,
     AnalysisScanFailure, AnalysisSelection, AnalysisSnapshot, BasicScanDisposition,
-    CurrentFileIdentity, FreshnessReason, TimestampReliability, fold_analysis,
+    CurrentFileIdentity, DiscoveredEntry, DiscoveredKind, DiscoveryOrigin, FreshnessReason,
+    TimestampReliability, fold_analysis,
 };
-pub(crate) use analysis::{
-    FreshnessDecision, begin_analysis_generation, decide_freshness, validate_analysis_mutation,
-};
+pub(crate) use analysis::{FreshnessDecision, begin_analysis_generation, decide_freshness};
 pub(crate) use analysis_enqueue::plan_analysis_enqueue;
 pub use analysis_enqueue::{
     AnalysisQueueExclusion, AnalysisQueueFile, AnalysisQueueRequest, AnalysisQueueSummary,
