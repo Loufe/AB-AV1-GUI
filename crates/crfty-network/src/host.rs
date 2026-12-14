@@ -567,6 +567,19 @@ mod tests {
             thread::sleep(HOST_STATE_POLL);
         }
         assert!(host.is_finished());
+        let history = |cursor| {
+            host.handle(Request::History {
+                cursor,
+                filter: crate::wire::HistoryFilter {
+                    search: String::new(),
+                    outcome: None,
+                    order: crfty_engine::history_store::Order::Date,
+                    direction: crfty_engine::history_store::Direction::Descending,
+                },
+            })
+        };
+        assert_eq!(history(Some("expired".into())), Response::Rejected);
+        assert_eq!(history(None), Response::Unavailable);
         assert!(matches!(host.shutdown(), Err(HostError::LostEngine)));
         Ok(())
     }

@@ -124,7 +124,9 @@ The [desktop event contract](event-stream.md) already handles startup, backlog a
 
 **History pages.** The host keeps the cursor because its sort key can contain a file name. The controller receives an opaque token. The engine checks the cursor against the order, direction, outcomes and search text before it opens the database. The host rejects an unknown token or a cursor from another query. A stopped engine or a storage failure makes History unavailable. Storage diagnostics stay on the host.
 
-**Controller data.** The protocol uses the same Analysis selection, History order and library role as the local code. The host limits a selection of individual rows to one page. Server settings expose scan extensions, hardware decoding, background Analysis capacity and privacy. Executable paths and output defaults stay on the server.
+**HTTP exchanges.** Controller and worker clients open one authenticated loopback connection per request. JSON requests share a deadline that covers the connection, request and bounded response. Media streams use the same connection setup with separate byte checks, cancellation and stall limits. The worker may retry an idempotent request once after a lost response. A controller that loses a mutation reply refreshes the view before offering another action.
+
+**Controller data.** The protocol uses the same Analysis selection, History sort order and direction, and library role as the local code. The host limits a selection of individual rows to one page. Server settings expose scan extensions, hardware decoding, background Analysis capacity and privacy. Executable paths and output defaults stay on the server.
 
 **Shared presentation.** Project queue rows, available actions, Analysis facts and worker summaries once, using the existing core rules. Local mode can feed the projection from its folded model. Remote mode projects on the server and sends display values and IDs. Keep the same row renderer and interaction code. No fake local paths, synthetic durable journal or second implementation of eligibility policy.
 
