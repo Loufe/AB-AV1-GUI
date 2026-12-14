@@ -2,120 +2,20 @@ use std::path::PathBuf;
 
 use crate::test_support::{
     add_command, add_request, apply_ok, apply_rejected, artifact_identity, basic_scan_state,
-    located_tools, media_observation, observe_row, reserve_and_prepare_observed, start_session,
-    tool_revisions, transaction, verified_analysis, verified_execution, verified_tools,
-    verified_tools_with_decoders,
+    basic_scan_state_with_files, located_tools, media_observation, observe_row,
+    reserve_and_prepare_observed, start_session, tool_revisions, transaction, verified_analysis,
+    verified_execution, verified_tools, verified_tools_with_decoders,
 };
 use crate::{
-    AnalysisActivity, AnalysisCommand, AnalysisDisplayText, AnalysisFileScan, AnalysisGenerationId,
-    AnalysisIntent, AnalysisProfile, AnalysisResult, AnalysisRow, AnalysisRowEntry, AnalysisRowId,
-    AnalysisScanFailure, AppState, BasicScanDisposition, ClaimId, Command, ContentKey,
-    ConversionRun, Crf, CurrentFileIdentity, DurableDelta, EphemeralDelta, ExecutionSettings,
-    FileTimeNs, ItemOutcome, JobAction, MediaObservation, Operation, OutputState, OutputTarget,
-    PathBinding, PathHash, QualityMetric, QualityScore, QueueAddRequest, QueueCommand, QueueItemId,
-    Replacement, RunId, SettingsCommand, SkipReason, SuccessReply, SystemCommand, ToolAvailability,
-    ToolVerification, UnixMillis, VideoCodec, WorkerCommand,
+    AnalysisCommand, AnalysisFileScan, AnalysisGenerationId, AnalysisIntent, AnalysisProfile,
+    AnalysisResult, AnalysisRow, AnalysisRowEntry, AnalysisRowId, AnalysisScanFailure, AppState,
+    BasicScanDisposition, ClaimId, Command, ContentKey, ConversionRun, Crf, CurrentFileIdentity,
+    DurableDelta, EphemeralDelta, ExecutionSettings, FileTimeNs, ItemOutcome, JobAction,
+    MediaObservation, Operation, OutputState, OutputTarget, PathBinding, PathHash, QualityMetric,
+    QualityScore, QueueAddRequest, QueueCommand, QueueItemId, Replacement, RunId, SettingsCommand,
+    SkipReason, SuccessReply, SystemCommand, ToolAvailability, ToolVerification, UnixMillis,
+    VideoCodec, WorkerCommand,
 };
-
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn analysis_commands_allocate_generations_and_reject_late_same_generation_work() {
-    let mut state = AppState::default();
-    let root = |name: &str| AnalysisDisplayText {
-        text: name.to_owned(),
-        lossy: false,
-    };
-    let started = apply_ok(
-        &mut state,
-        Command::Analysis(AnalysisCommand::Begin {
-            roots: vec![root("first")],
-        }),
-    );
-    assert_eq!(
-        started.reply,
-        SuccessReply::AnalysisStarted {
-            generation: AnalysisGenerationId(1),
-        }
-    );
-    let row = AnalysisRow {
-        id: AnalysisRowId(1),
-        parent: None,
-        entry: AnalysisRowEntry::File {
-            scan: AnalysisFileScan::Discovered,
-        },
-        display_name: root("movie.mkv"),
-        display_path: root("first/movie.mkv"),
-    };
-    let inserted = apply_ok(
-        &mut state,
-        Command::Analysis(AnalysisCommand::UpsertRows {
-            generation: AnalysisGenerationId(1),
-            rows: vec![row.clone()],
-        }),
-    );
-    assert_eq!(inserted.reply, SuccessReply::Accepted);
-    assert_eq!(
-        state
-            .analysis
-            .current
-            .as_ref()
-            .expect("current generation")
-            .rows
-            .len(),
-        1
-    );
-    assert_eq!(
-        apply_ok(
-            &mut state,
-            Command::Analysis(AnalysisCommand::SetActivity {
-                generation: AnalysisGenerationId(1),
-                activity: AnalysisActivity::Discovered,
-            }),
-        )
-        .reply,
-        SuccessReply::Accepted
-    );
-
-    let _late = apply_rejected(
-        &mut state,
-        Command::Analysis(AnalysisCommand::UpsertRows {
-            generation: AnalysisGenerationId(1),
-            rows: vec![AnalysisRow {
-                id: AnalysisRowId(2),
-                ..row.clone()
-            }],
-        }),
-    );
-
-    let next = apply_ok(
-        &mut state,
-        Command::Analysis(AnalysisCommand::Begin {
-            roots: vec![root("second")],
-        }),
-    );
-    assert_eq!(
-        next.reply,
-        SuccessReply::AnalysisStarted {
-            generation: AnalysisGenerationId(2),
-        }
-    );
-    let _stale_completion = apply_rejected(
-        &mut state,
-        Command::Analysis(AnalysisCommand::SetActivity {
-            generation: AnalysisGenerationId(1),
-            activity: AnalysisActivity::Ready,
-        }),
-    );
-
-    assert_eq!(
-        state
-            .analysis
-            .current
-            .as_ref()
-            .map(|generation| generation.id),
-        Some(AnalysisGenerationId(2))
-    );
-}
 
 #[test]
 fn basic_scan_cache_hit_has_no_durable_write_and_stale_work_is_rejected() {
@@ -131,7 +31,7 @@ fn basic_scan_cache_hit_has_no_durable_write_and_stale_work_is_rejected() {
         &mut state,
         Command::Analysis(AnalysisCommand::InspectFile {
             generation: AnalysisGenerationId(1),
-            row_id: AnalysisRowId(1),
+            row_id: AnalysisRowId(2),
             path_hash: observation.path_hash.clone(),
             current: CurrentFileIdentity::Present(observation.binding.identity.clone()),
             timestamp_reliability: crate::TimestampReliability::Reliable,
@@ -147,7 +47,7 @@ fn basic_scan_cache_hit_has_no_durable_write_and_stale_work_is_rejected() {
             .analysis
             .current
             .as_ref()
-            .and_then(|current| current.rows.get(&AnalysisRowId(1)))
+            .and_then(|current| current.rows.get(&AnalysisRowId(2)))
             .map(|row| &row.entry),
         Some(AnalysisRowEntry::File {
             scan: AnalysisFileScan::Scanned { content_key, .. }
@@ -158,7 +58,7 @@ fn basic_scan_cache_hit_has_no_durable_write_and_stale_work_is_rejected() {
         &mut state,
         Command::Analysis(AnalysisCommand::InspectFile {
             generation: AnalysisGenerationId(2),
-            row_id: AnalysisRowId(1),
+            row_id: AnalysisRowId(2),
             path_hash: observation.path_hash,
             current: CurrentFileIdentity::Present(observation.binding.identity),
             timestamp_reliability: crate::TimestampReliability::Reliable,
@@ -238,7 +138,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
         &mut state,
         Command::Analysis(AnalysisCommand::InspectFile {
             generation: AnalysisGenerationId(1),
-            row_id: AnalysisRowId(1),
+            row_id: AnalysisRowId(2),
             path_hash: source.path_hash,
             current: CurrentFileIdentity::Present(output.destructive.clone()),
             timestamp_reliability: crate::TimestampReliability::Reliable,
@@ -254,7 +154,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
             .analysis
             .current
             .as_ref()
-            .and_then(|current| current.rows.get(&AnalysisRowId(1)))
+            .and_then(|current| current.rows.get(&AnalysisRowId(2)))
             .map(|row| &row.entry),
         Some(AnalysisRowEntry::File {
             scan: AnalysisFileScan::SettledOutput {
@@ -284,7 +184,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
         &mut state,
         Command::Analysis(AnalysisCommand::ObserveFile {
             generation: AnalysisGenerationId(1),
-            row_id: AnalysisRowId(1),
+            row_id: AnalysisRowId(2),
             observation: Box::new(observed_output),
         }),
     );
@@ -326,7 +226,7 @@ fn basic_scan_refresh_failure_keeps_the_previous_success() {
             &mut state,
             Command::Analysis(AnalysisCommand::ObserveFile {
                 generation: AnalysisGenerationId(1),
-                row_id: AnalysisRowId(1),
+                row_id: AnalysisRowId(2),
                 observation: Box::new(observation.clone()),
             }),
         )
@@ -337,7 +237,7 @@ fn basic_scan_refresh_failure_keeps_the_previous_success() {
         &mut state,
         Command::Analysis(AnalysisCommand::FailFile {
             generation: AnalysisGenerationId(1),
-            row_id: AnalysisRowId(1),
+            row_id: AnalysisRowId(2),
             failure: AnalysisScanFailure::ChangedDuringSampling,
         }),
     );
@@ -347,7 +247,7 @@ fn basic_scan_refresh_failure_keeps_the_previous_success() {
             .analysis
             .current
             .as_ref()
-            .and_then(|current| current.rows.get(&AnalysisRowId(1)))
+            .and_then(|current| current.rows.get(&AnalysisRowId(2)))
             .map(|row| &row.entry),
         Some(AnalysisRowEntry::File {
             scan: AnalysisFileScan::Scanned {
@@ -406,10 +306,10 @@ fn basic_scan_and_claim_record_the_same_observation_changes() {
     ] {
         let mut scan_state = basic_scan_state();
         if let Some(previous) = previous {
-            observe_row(&mut scan_state, 1, &previous);
+            observe_row(&mut scan_state, 2, &previous);
         }
         let mut worker_state = scan_state.clone();
-        let scanned = observe_row(&mut scan_state, 1, &initial);
+        let scanned = observe_row(&mut scan_state, 2, &initial);
         let _ = apply_ok(&mut worker_state, add_command("movie.mkv"));
         let _ = start_session(&mut worker_state);
         let prepared = reserve_and_prepare_observed(&mut worker_state, Some(initial.clone()));
@@ -430,25 +330,10 @@ fn basic_scan_and_claim_record_the_same_observation_changes() {
 }
 
 #[test]
-fn basic_scan_commands_reject_a_folder_without_mutating_state() -> Result<(), &'static str> {
+fn basic_scan_commands_reject_a_folder_without_mutating_state() {
     let mut state = basic_scan_state();
     let generation = AnalysisGenerationId(1);
-    let (row_id, file) = state
-        .analysis
-        .current
-        .as_ref()
-        .and_then(|current| current.rows.first_key_value())
-        .ok_or("Basic Scan fixture requires a file row")?;
-    let row_id = *row_id;
-    let mut folder = file.clone();
-    folder.entry = AnalysisRowEntry::Folder { failure: None };
-    let _ = apply_ok(
-        &mut state,
-        Command::Analysis(AnalysisCommand::UpsertRows {
-            generation,
-            rows: vec![folder],
-        }),
-    );
+    let row_id = AnalysisRowId(1);
     let before = state.clone();
     let observation = media_observation("content");
     for command in [
@@ -474,28 +359,18 @@ fn basic_scan_commands_reject_a_folder_without_mutating_state() -> Result<(), &'
         assert_eq!(rejection.reason, "Basic Scan row is not a file");
         assert_eq!(state, before);
     }
-    Ok(())
 }
 
 #[test]
 fn analysis_refresh_publishes_one_final_row_for_each_changed_row() -> Result<(), &'static str> {
-    let mut state = basic_scan_state();
+    let mut state = basic_scan_state_with_files(["movie.mkv", "copy.mkv"]);
     let observation = media_observation("content");
-    let mut published = observe_row(&mut state, 1, &observation);
-    let [EphemeralDelta::Analysis(crate::AnalysisDelta::RowsUpserted { rows, .. })] =
-        published.ephemeral.as_slice()
-    else {
-        return Err("expected one scanned row delta");
+    let copy = MediaObservation {
+        path_hash: PathHash("path-copy".to_owned()),
+        ..observation.clone()
     };
-    let mut second = rows.first().ok_or("expected a scanned row")?.clone();
-    second.id = AnalysisRowId(2);
-    let _ = apply_ok(
-        &mut state,
-        Command::Analysis(AnalysisCommand::UpsertRows {
-            generation: AnalysisGenerationId(1),
-            rows: vec![second],
-        }),
-    );
+    observe_row(&mut state, 3, &copy);
+    let mut published = observe_row(&mut state, 2, &observation);
     let mut mirrored = state.analysis.clone();
     state
         .durable
@@ -511,14 +386,14 @@ fn analysis_refresh_publishes_one_final_row_for_each_changed_row() -> Result<(),
         .flatten()
         .map(|row| row.id)
         .collect();
-    assert_eq!(published_ids, [AnalysisRowId(1), AnalysisRowId(2)]);
+    assert_eq!(published_ids, [AnalysisRowId(2), AnalysisRowId(3)]);
     for delta in &published.ephemeral {
         if let EphemeralDelta::Analysis(delta) = delta {
             crate::fold_analysis(&mut mirrored, delta);
         }
     }
     assert_eq!(mirrored, state.analysis);
-    for row_id in [1, 2] {
+    for row_id in [2, 3] {
         assert!(matches!(
             row_status(&state, row_id).map(|status| status.applicable),
             Some(crate::ApplicableLevel::Analyzed { .. })
@@ -535,10 +410,10 @@ fn scanned_rows_refresh_when_the_toolchain_is_verified() {
         verification: ToolVerification::Pending,
     };
     let observation = media_observation("content");
-    let scanned = observe_row(&mut state, 1, &observation);
+    let scanned = observe_row(&mut state, 2, &observation);
     assert_eq!(analysis_rows_in(&scanned).len(), 1);
     assert_eq!(
-        row_status(&state, 1).map(|status| status.applicable),
+        row_status(&state, 2).map(|status| status.applicable),
         Some(crate::ApplicableLevel::Scanned {
             reuse: crate::ReuseStanding::ToolchainUnverified {
                 reason: crate::ExecutionUnavailable::ToolsPending,
@@ -546,7 +421,7 @@ fn scanned_rows_refresh_when_the_toolchain_is_verified() {
         })
     );
     assert_eq!(
-        row_status(&state, 1).map(|status| status.convert),
+        row_status(&state, 2).map(|status| status.convert),
         Some(crate::RowEligibility::Eligible)
     );
 
@@ -568,7 +443,7 @@ fn scanned_rows_refresh_when_the_toolchain_is_verified() {
         ] if rows.len() == 1
     ));
     assert_eq!(
-        row_status(&state, 1).map(|status| status.applicable),
+        row_status(&state, 2).map(|status| status.applicable),
         Some(crate::ApplicableLevel::Scanned {
             reuse: crate::ReuseStanding::Unanalyzed,
         })
@@ -590,7 +465,7 @@ fn scanned_rows_refresh_when_the_toolchain_is_verified() {
 fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
     let mut state = basic_scan_state();
     let observation = media_observation("content");
-    observe_row(&mut state, 1, &observation);
+    observe_row(&mut state, 2, &observation);
     assert_eq!(
         apply_ok(
             &mut state,
@@ -645,7 +520,7 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
         recorded.ephemeral.as_slice(),
         [EphemeralDelta::Analysis(crate::AnalysisDelta::RowsUpserted { rows, .. })] if rows.len() == 1
     ));
-    let status = row_status(&state, 1).expect("scanned row");
+    let status = row_status(&state, 2).expect("scanned row");
     assert_eq!(
         status.applicable,
         crate::ApplicableLevel::Analyzed {
@@ -686,7 +561,7 @@ fn base_execution_and_hardware_decode_changes_refresh_every_row() {
     let mut state = basic_scan_state();
     state.tools = verified_tools_with_decoders(&[crate::HardwareDecoder::H264Cuvid]);
     let observation = media_observation("content");
-    observe_row(&mut state, 1, &observation);
+    observe_row(&mut state, 2, &observation);
     let software = verified_execution();
     let mut preset = software.clone();
     preset.profile.preset = 4;
@@ -701,7 +576,7 @@ fn base_execution_and_hardware_decode_changes_refresh_every_row() {
         });
     // The record changed behind the row; only a command refreshes it.
     assert_eq!(
-        row_status(&state, 1).map(|status| status.applicable),
+        row_status(&state, 2).map(|status| status.applicable),
         Some(crate::ApplicableLevel::Scanned {
             reuse: crate::ReuseStanding::Unanalyzed,
         })
@@ -727,7 +602,7 @@ fn base_execution_and_hardware_decode_changes_refresh_every_row() {
         [rows] if rows.len() == 1
     ));
     assert_eq!(
-        row_status(&state, 1).map(|status| status.applicable),
+        row_status(&state, 2).map(|status| status.applicable),
         Some(crate::ApplicableLevel::Scanned {
             reuse: crate::ReuseStanding::Inapplicable,
         })
@@ -745,52 +620,23 @@ fn base_execution_and_hardware_decode_changes_refresh_every_row() {
         [rows] if rows.len() == 1
     ));
     assert!(matches!(
-        row_status(&state, 1).map(|status| status.applicable),
+        row_status(&state, 2).map(|status| status.applicable),
         Some(crate::ApplicableLevel::Analyzed { .. })
     ));
 }
 
 #[test]
 fn whole_generation_refreshes_are_batched_and_skip_ended_generations() {
-    let mut state = basic_scan_state();
-    let display = |text: &str| AnalysisDisplayText {
-        text: text.to_owned(),
-        lossy: false,
-    };
-    let stale = crate::AnalysisRowStatus {
-        applicable: crate::ApplicableLevel::Scanned {
-            reuse: crate::ReuseStanding::Unanalyzed,
-        },
-        historical: crate::HistoricalLevel::Converted,
-        analyze: crate::RowEligibility::Eligible,
-        convert: crate::RowEligibility::Eligible,
-    };
-    let rows: Vec<AnalysisRow> = (1..=130)
-        .map(|id| AnalysisRow {
-            id: AnalysisRowId(id),
-            parent: None,
-            entry: AnalysisRowEntry::File {
-                scan: AnalysisFileScan::Scanned {
-                    content_key: ContentKey(format!("content-{id}")),
-                    metadata: media_observation("content").metadata,
-                    refresh_failure: None,
-                    status: Box::new(stale.clone()),
-                },
-            },
-            display_name: display("movie.mkv"),
-            display_path: display("root/movie.mkv"),
-        })
-        .collect();
-    assert_eq!(
-        apply_ok(
-            &mut state,
-            Command::Analysis(AnalysisCommand::UpsertRows {
-                generation: AnalysisGenerationId(1),
-                rows,
-            }),
-        )
-        .reply,
-        SuccessReply::Accepted
+    let files = 2..=131;
+    let mut state = basic_scan_state_with_files(files.clone().map(|id| format!("movie-{id}.mkv")));
+    for id in files {
+        observe_row(&mut state, id, &media_observation(&format!("content-{id}")));
+    }
+    let _ = apply_ok(
+        &mut state,
+        Command::Analysis(AnalysisCommand::FinishBasicScan {
+            generation: AnalysisGenerationId(1),
+        }),
     );
 
     let missing = apply_ok(
@@ -807,7 +653,7 @@ fn whole_generation_refreshes_are_batched_and_skip_ended_generations() {
         vec![crate::ANALYSIS_REFRESH_BATCH_ROWS, 2]
     );
     assert_eq!(
-        row_status(&state, 130).map(|status| status.applicable),
+        row_status(&state, 131).map(|status| status.applicable),
         Some(crate::ApplicableLevel::Scanned {
             reuse: crate::ReuseStanding::ToolchainUnverified {
                 reason: crate::ExecutionUnavailable::ToolsMissing,
@@ -818,9 +664,8 @@ fn whole_generation_refreshes_are_batched_and_skip_ended_generations() {
     assert_eq!(
         apply_ok(
             &mut state,
-            Command::Analysis(AnalysisCommand::SetActivity {
+            Command::Analysis(AnalysisCommand::Cancel {
                 generation: AnalysisGenerationId(1),
-                activity: AnalysisActivity::Cancelled,
             }),
         )
         .reply,

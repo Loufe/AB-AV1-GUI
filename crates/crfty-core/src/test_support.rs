@@ -4,19 +4,18 @@
 use std::path::PathBuf;
 
 use crate::{
-    AnalysisActivity, AnalysisCommand, AnalysisDisplayText, AnalysisFileScan, AnalysisGenerationId,
-    AnalysisIntent, AnalysisProfile, AnalysisResult, AnalysisRow, AnalysisRowEntry, AnalysisRowId,
-    AppState, Applied, ArtifactIdentity, AudioCodec, AudioStreamMeta, BasicScanDisposition,
-    ClaimId, Command, ContentKey, ConversionRun, Crf, DecodeMode, DestructiveIdentity,
-    DurableDelta, DurationMs, EncodeCompletion, ExecutionSettings, FailureFacts, FailureKind,
-    FileSystemId, FileTimeNs, ItemOutcome, JobAction, JobPhase, JobSpec, JournalEnvelope,
-    JournalSequence, LocatedTool, LocatedTools, MediaContainer, MediaObservation, Operation,
-    OutputState, OutputTarget, OutputTransaction, OverwriteDecision, PathBinding, PathHash,
-    PhaseSpan, QualityMetric, QualityScore, QualityTarget, QueueAddRequest, QueueCommand,
-    QueueItemId, QueueItemState, Replacement, ResourceIdentity, RunId, SearchMeasurement,
-    SessionCommand, SuccessReply, SystemCommand, ToolAvailability, ToolRevisions, ToolSource,
-    ToolVerification, UnixMillis, VideoCodec, VideoMeta, WorkerCommand, encode_record,
-    encode_snapshot, observations, replay,
+    AnalysisCommand, AnalysisDisplayText, AnalysisGenerationId, AnalysisIntent, AnalysisProfile,
+    AnalysisResult, AnalysisRowId, AppState, Applied, ArtifactIdentity, AudioCodec,
+    AudioStreamMeta, BasicScanDisposition, ClaimId, Command, ContentKey, ConversionRun, Crf,
+    DecodeMode, DestructiveIdentity, DiscoveredEntry, DiscoveredKind, DurableDelta, DurationMs,
+    EncodeCompletion, ExecutionSettings, FailureFacts, FailureKind, FileSystemId, FileTimeNs,
+    ItemOutcome, JobAction, JobPhase, JobSpec, JournalEnvelope, JournalSequence, LocatedTool,
+    LocatedTools, MediaContainer, MediaObservation, Operation, OutputState, OutputTarget,
+    OutputTransaction, OverwriteDecision, PathBinding, PathHash, PhaseSpan, QualityMetric,
+    QualityScore, QualityTarget, QueueAddRequest, QueueCommand, QueueItemId, QueueItemState,
+    Replacement, ResourceIdentity, RunId, SearchMeasurement, SessionCommand, SuccessReply,
+    SystemCommand, ToolAvailability, ToolRevisions, ToolSource, ToolVerification, UnixMillis,
+    VideoCodec, VideoMeta, WorkerCommand, encode_record, encode_snapshot, observations, replay,
 };
 
 pub(crate) fn apply_ok(state: &mut AppState, command: Command) -> Applied {
@@ -408,19 +407,44 @@ pub(crate) fn not_worthwhile_verdict(source_run: RunId) -> crate::Verdict {
 }
 
 pub(crate) fn basic_scan_state() -> AppState {
+    basic_scan_state_with_files(["movie.mkv"])
+}
+
+pub(crate) fn analysis_display(text: &str) -> AnalysisDisplayText {
+    AnalysisDisplayText {
+        text: text.to_owned(),
+        lossy: false,
+    }
+}
+
+pub(crate) fn discovered_entry(
+    id: u64,
+    parent: Option<u64>,
+    kind: DiscoveredKind,
+    name: &str,
+    path: &str,
+) -> DiscoveredEntry {
+    DiscoveredEntry {
+        id: AnalysisRowId(id),
+        parent: parent.map(AnalysisRowId),
+        kind,
+        display_name: analysis_display(name),
+        display_path: analysis_display(path),
+    }
+}
+
+pub(crate) fn basic_scan_state_with_files(
+    names: impl IntoIterator<Item = impl AsRef<str>>,
+) -> AppState {
     let mut state = AppState {
         tools: verified_tools(),
         ..AppState::default()
-    };
-    let display = |text: &str| AnalysisDisplayText {
-        text: text.to_owned(),
-        lossy: false,
     };
     assert!(matches!(
         apply_ok(
             &mut state,
             Command::Analysis(AnalysisCommand::Begin {
-                roots: vec![display("root")],
+                roots: vec![analysis_display("root")],
             }),
         )
         .reply,
@@ -429,17 +453,36 @@ pub(crate) fn basic_scan_state() -> AppState {
     assert_eq!(
         apply_ok(
             &mut state,
-            Command::Analysis(AnalysisCommand::UpsertRows {
+            Command::Analysis(AnalysisCommand::DiscoverEntries {
                 generation: AnalysisGenerationId(1),
-                rows: vec![AnalysisRow {
-                    id: AnalysisRowId(1),
-                    parent: None,
-                    entry: AnalysisRowEntry::File {
-                        scan: AnalysisFileScan::Discovered,
-                    },
-                    display_name: display("movie.mkv"),
-                    display_path: display("root/movie.mkv"),
-                }],
+                entries: vec![discovered_entry(
+                    1,
+                    None,
+                    DiscoveredKind::Folder,
+                    "root",
+                    "root"
+                )],
+            }),
+        )
+        .reply,
+        SuccessReply::Accepted
+    );
+    let entries = (2..).zip(names).map(|(id, name)| {
+        let name = name.as_ref();
+        discovered_entry(
+            id,
+            Some(1),
+            DiscoveredKind::File,
+            name,
+            &format!("root/{name}"),
+        )
+    });
+    assert_eq!(
+        apply_ok(
+            &mut state,
+            Command::Analysis(AnalysisCommand::DiscoverEntries {
+                generation: AnalysisGenerationId(1),
+                entries: entries.collect(),
             }),
         )
         .reply,
@@ -448,9 +491,8 @@ pub(crate) fn basic_scan_state() -> AppState {
     assert_eq!(
         apply_ok(
             &mut state,
-            Command::Analysis(AnalysisCommand::SetActivity {
+            Command::Analysis(AnalysisCommand::FinishDiscovery {
                 generation: AnalysisGenerationId(1),
-                activity: AnalysisActivity::Discovered,
             }),
         )
         .reply,
