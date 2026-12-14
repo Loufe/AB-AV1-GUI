@@ -251,7 +251,6 @@ pub enum WorkerCommand {
         claim_id: ClaimId,
         run_id: RunId,
         result: Box<AnalysisResult>,
-        assessment: crate::SourceAssessment,
     },
     Terminal {
         item_id: QueueItemId,
@@ -1312,7 +1311,7 @@ fn apply_session(state: &mut AppState, command: SessionCommand) -> Result<Applie
                 .durable
                 .conversion_runs
                 .get(&run_id)
-                .is_some_and(|run| run.outcome.is_some())
+                .is_some_and(|run| run.finished().is_some())
             {
                 return rejected("operator confirmation requires an interrupted remote run");
             }
@@ -1548,23 +1547,14 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             claim_id,
             run_id,
             result,
-            assessment,
         } => {
             // The durable record names only the run; this is the one check
             // that the worker's item and claim are that run's.
-            validate_analysis_recorded(
-                &state.durable,
-                item_id,
-                claim_id,
-                run_id,
-                &result,
-                assessment,
-            )?;
+            validate_analysis_recorded(&state.durable, item_id, claim_id, run_id, &result)?;
             Ok(Applied::with_durable(DurableDelta::AnalysisRecorded {
                 at,
                 run_id,
                 result,
-                assessment,
             }))
         }
         WorkerCommand::Terminal {

@@ -205,7 +205,7 @@ fn failure_prose_stays_operational_through_history_path_recording_scrub_and_rest
                     .state
                     .conversion_runs
                     .get(&RunId(2))
-                    .and_then(|run| run.outcome.as_ref()),
+                    .and_then(crfty_core::ConversionRun::outcome),
                 Some(&outcome)
             );
             assert_eq!(
@@ -277,7 +277,8 @@ fn backward_wall_clock_terminal_preserves_exact_stamps_and_monotonic_spans_after
             .state
             .conversion_runs
             .get(&RunId(2))
-            .map(|run| &run.phase_spans),
+            .and_then(crfty_core::ConversionRun::finished)
+            .map(|finished| &finished.phase_spans),
         Some(&spans)
     );
     assert_eq!(store::metadata(&store.database, "revision")?, 1);
@@ -411,7 +412,7 @@ fn terminal_batch_and_history_are_atomic_and_survive_compaction()
             .state
             .conversion_runs
             .get(&RunId(2))
-            .and_then(|run| run.outcome.as_ref()),
+            .and_then(crfty_core::ConversionRun::outcome),
         None
     );
     store.append_operations(&[stopped()], true)?;

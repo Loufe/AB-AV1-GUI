@@ -68,7 +68,7 @@ impl DurableState {
                 let run = self.conversion_runs.get(id)?;
                 // Recovery can finish and remove the queue row before
                 // the worker on the other host has actually stopped.
-                (run.outcome.is_some() && *id != owner).then_some(run.spec.input.as_path())
+                (run.finished().is_some() && *id != owner).then_some(run.spec.input.as_path())
             }))
     }
 }

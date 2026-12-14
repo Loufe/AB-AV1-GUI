@@ -58,8 +58,7 @@
             "encoder_revision": "SVT-AV1 3.0.0"
           }
         },
-        "duration": 61000,
-        "assessment": "Matched"
+        "duration": 61000
       },
       "encode": {
         "measurement": {
@@ -69,8 +68,7 @@
           }
         },
         "duration": 251000,
-        "output_content_key": "blake2b:9a8b7c6d5e4f3a2b",
-        "assessment": "Matched"
+        "output_content_key": "blake2b:9a8b7c6d5e4f3a2b"
       }
     }
   },

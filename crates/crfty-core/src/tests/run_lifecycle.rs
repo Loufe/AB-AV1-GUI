@@ -90,11 +90,8 @@ fn background_analysis_is_frozen_at_claim_and_checked_on_replay()
         .conversion_runs
         .get(&spec.run_id)
         .ok_or("missing job")?;
-    assert!(
-        run.validate_analysis(&verified_analysis(), crate::SourceAssessment::Matched)
-            .is_err()
-    );
-    run.validate_analysis(&cached, crate::SourceAssessment::Matched)?;
+    assert!(run.validate_analysis(&verified_analysis()).is_err());
+    run.validate_analysis(&cached)?;
     let mut reused = spec;
     reused.action = JobAction::Analyze {
         selected_analysis: Some(Box::new(cached)),
@@ -108,6 +105,44 @@ fn background_analysis_is_frozen_at_claim_and_checked_on_replay()
         .ok_or("missing setting")? = serde_json::json!(0);
     assert!(serde_json::from_value::<crate::Settings>(invalid).is_err());
     Ok(())
+}
+
+#[test]
+fn a_run_finished_before_its_process_started_has_no_start_instant() {
+    let mut state = AppState::default();
+    apply_ok(&mut state, add_command("video.mkv"));
+    start_session(&mut state);
+    reserve_and_prepare(&mut state);
+    let stage = |state: &AppState| {
+        state
+            .durable
+            .conversion_runs
+            .get(&RunId(2))
+            .map(|run| run.stage.clone())
+    };
+    assert_eq!(stage(&state), Some(crate::RunStage::Claimed));
+    let outcome = ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture"));
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::Terminal {
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
+            run_id: RunId(2),
+            outcome: outcome.clone(),
+            at: UnixMillis(2_000),
+            phase_spans: Vec::new(),
+            final_telemetry: None,
+        }),
+    );
+    assert_eq!(
+        stage(&state),
+        Some(crate::RunStage::Finished(crate::FinishedRun {
+            outcome,
+            started_at: None,
+            finished_at: UnixMillis(2_000),
+            phase_spans: Vec::new(),
+        }))
+    );
 }
 
 #[test]
@@ -142,9 +177,15 @@ fn run_facts_fold_start_finish_instants_and_phase_spans() {
         .conversion_runs
         .get(&RunId(2))
         .expect("finished run");
-    assert_eq!(run.started_at, Some(UnixMillis(1_000)));
-    assert_eq!(run.finished_at, Some(UnixMillis(2_000)));
-    assert_eq!(run.phase_spans, spans);
+    assert_eq!(
+        run.stage,
+        crate::RunStage::Finished(crate::FinishedRun {
+            outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
+            started_at: Some(UnixMillis(1_000)),
+            finished_at: UnixMillis(2_000),
+            phase_spans: spans,
+        })
+    );
 }
 
 #[test]
@@ -223,7 +264,8 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
         batch
             .conversion_runs
             .get(&RunId(2))
-            .map(|run| &run.phase_spans),
+            .and_then(ConversionRun::finished)
+            .map(|finished| &finished.phase_spans),
         Some(&spans)
     );
     let mut partitioned = before.clone();
@@ -346,7 +388,7 @@ fn checked_batch_excludes_skips_and_reservation_only_terminals()
 }
 
 #[test]
-fn snapshot_checks_embedded_run_identity_and_analysis_assessment()
+fn snapshot_checks_embedded_run_identity_stage_and_analysis()
 -> Result<(), Box<dyn std::error::Error>> {
     let state = active_state().durable;
     let corruption = |state: &crate::DurableState| {
@@ -356,8 +398,15 @@ fn snapshot_checks_embedded_run_identity_and_analysis_assessment()
     assert!(corruption(&state)?.is_none());
     let invalid_cases: [fn(&mut ConversionRun); 4] = [
         |run| run.spec.run_id = RunId(1),
-        |run| run.started_at = None,
-        |run| run.search_assessment = Some(crate::SourceAssessment::PropertiesChanged),
+        |run| run.stage = crate::RunStage::Claimed,
+        |run| {
+            run.stage = crate::RunStage::Finished(crate::FinishedRun {
+                outcome: ItemOutcome::Stopped,
+                started_at: run.started_at(),
+                finished_at: UnixMillis(2_000),
+                phase_spans: Vec::new(),
+            });
+        },
         |run| {
             if let Some(result) = &mut run.analysis {
                 result.measurement.score = QualityScore(u16::MAX);
@@ -415,7 +464,6 @@ fn assert_analysis_at_live_and_replay_boundaries(
         state,
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id,
             claim_id,
             run_id,
@@ -423,7 +471,6 @@ fn assert_analysis_at_live_and_replay_boundaries(
         }),
         DurableDelta::AnalysisRecorded {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             run_id,
             result,
         },
@@ -472,7 +519,6 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
             &mut state,
             Command::Worker(WorkerCommand::RecordAnalysis {
                 at: crate::UnixMillis(20),
-                assessment: crate::SourceAssessment::Matched,
                 item_id: QueueItemId(item),
                 claim_id: ClaimId(claim),
                 run_id: RunId(2),
@@ -482,26 +528,6 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
 
         assert_eq!(state, before);
     }
-    let assessment = crate::SourceAssessment::PropertiesChanged;
-    let result = Box::new(verified_analysis());
-    assert_live_and_replay_agree(
-        &mut state,
-        Command::Worker(WorkerCommand::RecordAnalysis {
-            at: crate::UnixMillis(20),
-            assessment,
-            item_id: QueueItemId(1),
-            claim_id: ClaimId(1),
-            run_id: RunId(2),
-            result: result.clone(),
-        }),
-        DurableDelta::AnalysisRecorded {
-            at: crate::UnixMillis(20),
-            assessment,
-            run_id: RunId(2),
-            result,
-        },
-        false,
-    )?;
     assert_analysis_at_live_and_replay_boundaries(
         &mut state,
         QueueItemId(1),
@@ -611,7 +637,6 @@ fn worker_rejections_preserve_the_reason() {
     let record = |run_id| {
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id,

@@ -109,7 +109,6 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
             at: crfty_core::UnixMillis(20),
             run_id: RUN_ID,
             result: Box::new(result),
-            assessment: SourceAssessment::Matched,
         });
     }
     if matches!(outcome, ItemOutcome::Converted(_) | ItemOutcome::Remuxed(_)) || retained {
@@ -158,7 +157,6 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
                 DurableDelta::Output(OutputDelta::OutputReady {
                     run_id: RUN_ID,
                     staging_identity: artifact.clone(),
-                    assessment: SourceAssessment::Matched,
                 }),
                 DurableDelta::Output(OutputDelta::OutputCommitted {
                     run_id: RUN_ID,
@@ -202,7 +200,6 @@ fn native_terminals_commit_with_their_observations_through_restart_and_compactio
                     target: crfty_core::DEFAULT_VMAF_TARGET,
                     last_measurement: None,
                 }],
-                assessment: SourceAssessment::Matched,
             },
             OutcomeClass::NotWorthwhile,
             false,
@@ -258,7 +255,7 @@ fn native_terminals_commit_with_their_observations_through_restart_and_compactio
                 .state
                 .conversion_runs
                 .get(&RUN_ID)
-                .is_some_and(|run| run.outcome.is_none())
+                .is_some_and(|run| run.finished().is_none())
         );
         assert!(store.detail(&id)?.is_none());
         assert_eq!(store::metadata(&store.database, "revision")?, 0);
@@ -270,7 +267,7 @@ fn native_terminals_commit_with_their_observations_through_restart_and_compactio
                 .state
                 .conversion_runs
                 .get(&RUN_ID)
-                .and_then(|run| run.outcome.as_ref()),
+                .and_then(crfty_core::ConversionRun::outcome),
             Some(&outcome)
         );
         let entry = store.detail(&id)?.ok_or("missing native observation")?;
@@ -482,7 +479,7 @@ fn scans_and_policy_skips_leave_history_empty_after_compaction() -> Result<()> {
             .state
             .conversion_runs
             .get(&RUN_ID)
-            .is_some_and(|run| { matches!(run.outcome, Some(ItemOutcome::Skipped { .. })) })
+            .is_some_and(|run| { matches!(run.outcome(), Some(ItemOutcome::Skipped { .. })) })
     );
     Ok(())
 }

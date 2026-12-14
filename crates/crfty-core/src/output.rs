@@ -342,7 +342,6 @@ pub enum OutputDelta {
     OutputReady {
         run_id: RunId,
         staging_identity: ArtifactIdentity,
-        assessment: SourceAssessment,
     },
     OutputCommitted {
         run_id: RunId,
@@ -541,9 +540,7 @@ pub(crate) fn validate_output_delta(
         (
             Some(transaction),
             OutputDelta::OutputReady {
-                staging_identity,
-                assessment: SourceAssessment::Matched,
-                ..
+                staging_identity, ..
             },
         ) if matches!(
             &transaction.state,

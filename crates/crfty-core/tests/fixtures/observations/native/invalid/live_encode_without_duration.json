@@ -35,16 +35,14 @@
               "encoder_revision": "SVT-AV1 3.0.0"
             }
           },
-          "duration": 61000,
-          "assessment": null
+          "duration": 61000
         },
         "encode": {
           "measurement": {
             "Live": { "sizes": { "input": 8000000, "output": 3250000 }, "decode": "Software" }
           },
           "duration": null,
-          "output_content_key": "blake2b:9a8b7c6d5e4f3a2b",
-          "assessment": null
+          "output_content_key": "blake2b:9a8b7c6d5e4f3a2b"
         }
       }
     },

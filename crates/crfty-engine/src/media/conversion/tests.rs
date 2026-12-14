@@ -1,8 +1,6 @@
 use std::{env, error::Error, fs, path::Path, process::Command};
 
-use crfty_core::{
-    DecodeMode, OutputDelta, OutputState, OutputTransaction, Replacement, RunId, SourceAssessment,
-};
+use crfty_core::{DecodeMode, OutputDelta, OutputState, OutputTransaction, Replacement, RunId};
 
 use super::*;
 use crate::{
@@ -189,7 +187,6 @@ fn replacement_verification_preserves_originals_for_incomplete_media() -> Result
         transaction.fold_delta(&OutputDelta::OutputReady {
             run_id: transaction.run_id,
             staging_identity,
-            assessment: SourceAssessment::Matched,
         });
         settle(&manager, &mut transaction)?;
         assert!(matches!(

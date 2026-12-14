@@ -46,16 +46,14 @@
             "encoder_revision": "SVT-AV1 3.0.0"
           }
         },
-        "duration": null,
-        "assessment": null
+        "duration": null
       },
       "encode": {
         "measurement": {
           "Recovered": { "sizes": { "input": 120000000, "output": 41000000 } }
         },
         "duration": null,
-        "output_content_key": "blake2b:5555666677778888",
-        "assessment": null
+        "output_content_key": "blake2b:5555666677778888"
       }
     }
   },

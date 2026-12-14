@@ -11,8 +11,7 @@
           "Live": { "sizes": { "input": 8000000, "output": 3250000 }, "decode": "Software" }
         },
         "duration": 251000,
-        "output_content_key": null,
-        "assessment": null
+        "output_content_key": null
       }
     }
   },

@@ -32,8 +32,7 @@
                     }
                   }
                 },
-                "output_content_key": "blake2b:out-eeee000000000001",
-                "assessment": null
+                "output_content_key": "blake2b:out-eeee000000000001"
               }
             }
           },
@@ -187,8 +186,7 @@
                     }
                   }
                 },
-                "output_content_key": "blake2b:out-eeee000000000002",
-                "assessment": null
+                "output_content_key": "blake2b:out-eeee000000000002"
               }
             }
           },

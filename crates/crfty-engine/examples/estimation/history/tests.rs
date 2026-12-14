@@ -1,5 +1,5 @@
 use super::*;
-use crfty_core::{DurationMs, EncodeEvidence, HardwareDecoder, QualityTarget, SourceAssessment};
+use crfty_core::{DurationMs, EncodeEvidence, HardwareDecoder, QualityTarget};
 use crfty_engine::history_store::HistoryStore;
 use std::{error::Error, num::NonZeroU16};
 
@@ -258,34 +258,6 @@ fn analyzed_outcomes_supply_search_time_only_for_analyze_runs() -> TestResult {
 }
 
 #[test]
-fn a_conversion_qualifies_each_phase_using_its_own_assessment() -> TestResult {
-    for target in [Target::SearchMs, Target::EncodeMs, Target::OutputBytes] {
-        let (benchmark, bindings, mut native) = fixture(target)?;
-        let (search, encode) = conversion(&mut native)?;
-        if target == Target::SearchMs {
-            encode.assessment = Some(SourceAssessment::PropertiesChanged);
-        } else {
-            search.assessment = None;
-        }
-        let outcome = replay(&benchmark, bindings, native)?;
-        assert!(matches!(
-            (target, outcome.label),
-            (Target::SearchMs, Label::Phase { ms: 61000, .. })
-                | (Target::EncodeMs, Label::Phase { ms: 251000, .. })
-                | (
-                    Target::OutputBytes,
-                    Label::Size {
-                        total: 3_250_000,
-                        ..
-                    }
-                )
-        ));
-        assert_eq!(outcome.reference, None);
-    }
-    Ok(())
-}
-
-#[test]
 fn a_fresh_restricted_search_cannot_be_claimed_as_foreground() -> TestResult {
     for target in [Target::SearchMs, Target::EncodeMs, Target::OutputBytes] {
         let (benchmark, bindings, mut native) = fixture(target)?;
@@ -418,15 +390,10 @@ fn wrong_partition_is_rejected_before_sqlite_is_opened() -> TestResult {
 }
 
 #[test]
-fn search_time_requires_a_positive_span_and_matched_source() -> TestResult {
-    for (assessment, duration) in [
-        (None, Some(DurationMs(61_000))),
-        (Some(SourceAssessment::Matched), None),
-        (Some(SourceAssessment::Matched), Some(DurationMs(0))),
-    ] {
+fn search_time_requires_a_positive_span() -> TestResult {
+    for duration in [None, Some(DurationMs(0))] {
         let (benchmark, bindings, mut native) = fixture(Target::SearchMs)?;
         let (search, _) = conversion(&mut native)?;
-        search.assessment = assessment;
         search.duration = duration;
         assert!(matches!(
             replay(&benchmark, bindings, native)?.label,

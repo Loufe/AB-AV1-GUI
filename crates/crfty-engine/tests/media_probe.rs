@@ -697,8 +697,9 @@ fn shutdown_releases_reservations_and_records_prepared_work_as_stopped() {
                 .values()
                 .next()
                 .expect("prepared run");
-            assert_eq!(run.outcome, Some(ItemOutcome::Stopped));
-            assert!(!run.phase_spans.is_empty());
+            let finished = run.finished().expect("finished run");
+            assert_eq!(finished.outcome, ItemOutcome::Stopped);
+            assert!(!finished.phase_spans.is_empty());
         } else {
             assert_eq!(item.state, crfty_core::QueueItemState::Queued);
             assert!(snapshot.durable.conversion_runs.is_empty());

@@ -179,7 +179,6 @@ fn output_ledger_rejects_skipped_and_mismatched_transitions() -> Result<(), serd
     let _ready_without_staging = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
-            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: artifact_identity("staging", 8),
         })),
@@ -203,7 +202,6 @@ fn output_ledger_rejects_skipped_and_mismatched_transitions() -> Result<(), serd
     let _empty_ready = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
-            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: artifact_identity("staging", 0),
         })),
@@ -212,29 +210,21 @@ fn output_ledger_rejects_skipped_and_mismatched_transitions() -> Result<(), serd
     let _foreign_ready = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
-            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: artifact_identity("other", 8),
         })),
     );
 
-    for (assessment, accepted) in [
-        (crate::SourceAssessment::IdentityDiffers, false),
-        (crate::SourceAssessment::Matched, true),
-    ] {
-        let ready = OutputDelta::OutputReady {
-            assessment,
-            run_id: RunId(2),
-            staging_identity: artifact_identity("staging", 8),
-        };
-        assert_live_and_replay_agree(
-            &mut state,
-            Command::Worker(WorkerCommand::Output(ready.clone())),
-            DurableDelta::Output(ready),
-            accepted,
-        )?;
-    }
-    Ok(())
+    let ready = OutputDelta::OutputReady {
+        run_id: RunId(2),
+        staging_identity: artifact_identity("staging", 8),
+    };
+    assert_live_and_replay_agree(
+        &mut state,
+        Command::Worker(WorkerCommand::Output(ready.clone())),
+        DurableDelta::Output(ready),
+        true,
+    )
 }
 
 #[test]
@@ -267,7 +257,6 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -299,7 +288,6 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
     let _stale = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
-            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: artifact_identity("wrong", 5),
         })),
@@ -363,7 +351,6 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
-            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(2),
             staging_identity: ArtifactIdentity {
                 content_key: ContentKey("ck-retry".to_owned()),

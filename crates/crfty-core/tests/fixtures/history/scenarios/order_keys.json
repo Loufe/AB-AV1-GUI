@@ -215,8 +215,7 @@
                     "encoder_revision": "SVT-AV1 3.0.0"
                   }
                 },
-                "duration": 60000,
-                "assessment": null
+                "duration": 60000
               },
               "encode": {
                 "measurement": {
@@ -229,8 +228,7 @@
                   }
                 },
                 "duration": 240000,
-                "output_content_key": "blake2b:out-ffff000000000001",
-                "assessment": null
+                "output_content_key": "blake2b:out-ffff000000000001"
               }
             }
           },
@@ -274,8 +272,7 @@
                     }
                   }
                 },
-                "output_content_key": "blake2b:out-ffff000000000002",
-                "assessment": null
+                "output_content_key": "blake2b:out-ffff000000000002"
               }
             }
           },

@@ -136,7 +136,6 @@ fn remuxed(input: u64) -> ObservedOutcome {
                 },
             },
             output_content_key: None,
-            assessment: None,
         },
     }
 }

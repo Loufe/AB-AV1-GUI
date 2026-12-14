@@ -1,8 +1,7 @@
 use std::{collections::BTreeSet, error::Error, path::Path};
 
 use crfty_core::{
-    DurationMs, NativeObservation, Observation, ObservationPaths, ObservedOutcome, Operation,
-    RunId, SourceAssessment,
+    DurationMs, NativeObservation, Observation, ObservationPaths, ObservedOutcome, Operation, RunId,
 };
 
 use super::{
@@ -114,7 +113,6 @@ fn pages_keep_raw_facts_and_continue_across_writes_and_scrubs() -> Result<(), Bo
         return Err("expected analyzed fixture".into());
     };
     search.analysis.measurement.background_cores = None;
-    search.assessment = Some(SourceAssessment::Matched);
     search.duration = Some(DurationMs(600_000));
     let analyzed = Observation::Native(Box::new(analyzed));
     let mut converted: NativeObservation = serde_json::from_str(include_str!(

@@ -8,8 +8,7 @@
     "Remuxed": {
       "remux": {
         "measurement": { "Live": { "sizes": { "input": 4000000000 } } },
-        "output_content_key": null,
-        "assessment": null
+        "output_content_key": null
       }
     }
   },

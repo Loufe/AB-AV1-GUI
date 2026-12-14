@@ -184,7 +184,6 @@ fn decisive_outcomes_upsert_the_record_verdict() {
         &mut skipped,
         3,
         ItemOutcome::NotWorthwhile {
-            assessment: crate::SourceAssessment::Matched,
             attempts: Vec::new(),
         },
         6_000,
@@ -221,7 +220,6 @@ fn decisive_outcomes_upsert_the_record_verdict() {
         &mut keyless,
         3,
         ItemOutcome::NotWorthwhile {
-            assessment: crate::SourceAssessment::Matched,
             attempts: Vec::new(),
         },
         6_000,
@@ -276,7 +274,6 @@ fn latest_decisive_run_wins_the_verdict() {
             claim_id: ClaimId(8),
             run_id: RunId(9),
             outcome: ItemOutcome::NotWorthwhile {
-                assessment: crate::SourceAssessment::Matched,
                 attempts: Vec::new(),
             },
             at: UnixMillis(9_000),
@@ -547,7 +544,6 @@ fn finished_verdict_absorbs_the_measured_summary() {
         &mut state,
         &DurableDelta::AnalysisRecorded {
             at: crate::UnixMillis(20),
-            assessment: crate::SourceAssessment::Matched,
             run_id: RunId(3),
             result: Box::new(verified_analysis()),
         },

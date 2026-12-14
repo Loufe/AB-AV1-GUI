@@ -181,7 +181,6 @@ fn clear_completed_removes_every_terminal_outcome_except_failed_and_incomplete()
         ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
         ItemOutcome::Remuxed(RemuxCompletion::RecoveredAtStartup),
         ItemOutcome::NotWorthwhile {
-            assessment: crate::SourceAssessment::Matched,
             attempts: Vec::new(),
         },
         ItemOutcome::Stopped,
@@ -430,7 +429,7 @@ fn retry_flows_through_the_next_reservation_and_replays() {
             .durable
             .conversion_runs
             .get(&RunId(2))
-            .is_some_and(|run| run.outcome.is_some())
+            .is_some_and(|run| run.finished().is_some())
     );
     let replayed = replay(&bytes);
     assert!(replayed.corruption.is_none());
@@ -898,8 +897,8 @@ fn incomplete_is_retained_and_retry_preserves_its_previous_run() {
             .conversion_runs
             .get(&run.spec.run_id)
             .expect("previous run")
-            .outcome,
-        Some(ItemOutcome::Incomplete)
+            .outcome(),
+        Some(&ItemOutcome::Incomplete)
     );
     assert_eq!(
         state

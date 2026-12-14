@@ -5,7 +5,7 @@ use std::{thread, time::Duration};
 
 use crfty_core::{
     ClaimedJob, Crf, DecodeMode, FailureFacts, FailureKind, ItemOutcome, JobPhase, JobProgress,
-    SearchLadder, SourceAssessment, Telemetry,
+    SearchLadder, Telemetry,
 };
 
 use crate::{
@@ -180,8 +180,7 @@ impl RemoteRun<'_> {
                     let selected = ladder.select(measurement);
                     require_accepted(
                         "record worker analysis",
-                        self.owner
-                            .record_analysis(SourceAssessment::Matched, selected.failed_attempts),
+                        self.owner.record_analysis(selected.failed_attempts),
                     )?;
                     return Ok(Ok((measurement.crf, selected.profile.decode_mode)));
                 }

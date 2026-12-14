@@ -182,16 +182,22 @@ mod tests {
         spans
     }
 
-    fn run_shell(run: u64, content_key: &ContentKey, operation: Operation) -> ConversionRun {
+    fn run_shell(
+        run: u64,
+        content_key: &ContentKey,
+        operation: Operation,
+        outcome: ItemOutcome,
+        phase_spans: Vec<PhaseSpan>,
+    ) -> ConversionRun {
         ConversionRun {
-            search_assessment: None,
             spec: spec(run, content_key, operation),
             analysis: None,
-            output_content_key: None,
-            outcome: None,
-            started_at: Some(UnixMillis(0)),
-            finished_at: Some(UnixMillis(1_000_000)),
-            phase_spans: Vec::new(),
+            stage: crate::RunStage::Finished(crate::FinishedRun {
+                outcome,
+                started_at: Some(UnixMillis(0)),
+                finished_at: UnixMillis(1_000_000),
+                phase_spans,
+            }),
         }
     }
 
@@ -220,15 +226,19 @@ mod tests {
             decided_at: UnixMillis(1_000_000),
         });
         state.records.insert(content_key.clone(), record);
-        let mut conversion = run_shell(run, &content_key, Operation::Convert);
+        let mut conversion = run_shell(
+            run,
+            &content_key,
+            Operation::Convert,
+            ItemOutcome::Converted(EncodeCompletion::LiveEncode {
+                input_size: 1_000_000,
+                output_size: 400_000,
+                encode_decode: DecodeMode::Software,
+            }),
+            spans(analyzing_ms, encoding_ms),
+        );
         conversion.spec.source = Some(crate::test_support::prepared_source(frozen_source));
         conversion.analysis = Some(analysis_with_prediction(60_000));
-        conversion.outcome = Some(ItemOutcome::Converted(EncodeCompletion::LiveEncode {
-            input_size: 1_000_000,
-            output_size: 400_000,
-            encode_decode: DecodeMode::Software,
-        }));
-        conversion.phase_spans = spans(analyzing_ms, encoding_ms);
         state.conversion_runs.insert(RunId(run), conversion);
     }
 
@@ -239,11 +249,15 @@ mod tests {
             content_key.clone(),
             FileRecord::new(source, crate::UnixMillis(10)),
         );
-        let mut analyzed = run_shell(run, &content_key, Operation::Analyze);
+        let mut analyzed = run_shell(
+            run,
+            &content_key,
+            Operation::Analyze,
+            ItemOutcome::Analyzed,
+            spans(analyzing_ms, 0),
+        );
         analyzed.spec.source = Some(crate::test_support::prepared_source(frozen_source));
         analyzed.analysis = Some(analysis_with_prediction(60_000));
-        analyzed.outcome = Some(ItemOutcome::Analyzed);
-        analyzed.phase_spans = spans(analyzing_ms, 0);
         state.conversion_runs.insert(RunId(run), analyzed);
     }
 
@@ -267,13 +281,16 @@ mod tests {
             decided_at: UnixMillis(1_000_000),
         });
         state.records.insert(content_key.clone(), record);
-        let mut declined = run_shell(run, &content_key, Operation::Convert);
+        let mut declined = run_shell(
+            run,
+            &content_key,
+            Operation::Convert,
+            ItemOutcome::NotWorthwhile {
+                attempts: Vec::new(),
+            },
+            spans(analyzing_ms, 0),
+        );
         declined.spec.source = Some(crate::test_support::prepared_source(frozen_source));
-        declined.outcome = Some(ItemOutcome::NotWorthwhile {
-            assessment: crate::SourceAssessment::Matched,
-            attempts: Vec::new(),
-        });
-        declined.phase_spans = spans(analyzing_ms, 0);
         state.conversion_runs.insert(RunId(run), declined);
     }
 
@@ -297,14 +314,6 @@ mod tests {
         }
     }
 
-    fn assessed_model(state: &DurableState) -> EstimationModel {
-        let observations: Vec<_> = crate::test_support::assessed_observations(state)
-            .into_iter()
-            .map(|observation| Observation::Native(Box::new(observation)))
-            .collect();
-        EstimationModel::from_observations(&observations)
-    }
-
     /// Five HEVC 1080p conversions of a 600s video at rates 1..=5.
     fn hevc_ladder_state() -> DurableState {
         let mut state = DurableState::default();
@@ -323,7 +332,7 @@ mod tests {
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn fresh_analysis_prediction_wins_for_convert() {
-        let model = assessed_model(&hevc_ladder_state());
+        let model = EstimationModel::from_state(&hevc_ladder_state());
         let analysis = analysis_with_prediction(123_456);
         let estimate = model
             .estimate(
@@ -357,7 +366,7 @@ mod tests {
     fn analysis_prediction_never_answers_analyze_estimates() {
         // The prediction covers encoding; analyze estimates fall through to
         // the ladder, which has no analyze samples here.
-        let model = assessed_model(&hevc_ladder_state());
+        let model = EstimationModel::from_state(&hevc_ladder_state());
         let analysis = analysis_with_prediction(123_456);
         assert_eq!(
             model.estimate(
@@ -372,7 +381,7 @@ mod tests {
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn historical_estimate_scales_the_median_rate_by_duration() {
-        let model = assessed_model(&hevc_ladder_state());
+        let model = EstimationModel::from_state(&hevc_ladder_state());
         let estimate = model
             .estimate(
                 Operation::Convert,
@@ -391,7 +400,7 @@ mod tests {
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn ladder_falls_back_by_bucket_then_codec() {
-        let model = assessed_model(&hevc_ladder_state());
+        let model = EstimationModel::from_state(&hevc_ladder_state());
         // Same codec, different bucket: the resolution group is empty, the
         // codec group answers.
         let by_codec = model
@@ -425,7 +434,7 @@ mod tests {
                 step * 600_000,
             );
         }
-        let model = assessed_model(&state);
+        let model = EstimationModel::from_state(&state);
         assert_eq!(
             model.estimate(
                 Operation::Convert,
@@ -449,7 +458,7 @@ mod tests {
                 step * 100_000,
             );
         }
-        let model = assessed_model(&state);
+        let model = EstimationModel::from_state(&state);
         for (width, height, tier) in [
             (1920, 1080, Tier::CodecResolution),
             (3840, 2160, Tier::Codec),
@@ -502,7 +511,7 @@ mod tests {
             meta(VideoCodec::Hevc, 1920, 1080, 600_000),
             3_000_000,
         );
-        let model = assessed_model(&state);
+        let model = EstimationModel::from_state(&state);
         let estimate = model
             .estimate(
                 Operation::Analyze,
@@ -538,7 +547,7 @@ mod tests {
                 600_000,
             );
         }
-        let model = assessed_model(&state);
+        let model = EstimationModel::from_state(&state);
         assert_eq!(
             model.estimate(
                 Operation::Convert,
@@ -548,7 +557,7 @@ mod tests {
             None
         );
         // A zero-duration request cannot be scaled either.
-        let populated = assessed_model(&hevc_ladder_state());
+        let populated = EstimationModel::from_state(&hevc_ladder_state());
         assert_eq!(
             populated.estimate(
                 Operation::Convert,
@@ -560,21 +569,13 @@ mod tests {
     }
 
     #[test]
-    fn production_unassessed_history_never_supplies_a_rate() {
-        let state = hevc_ladder_state();
-        let model = EstimationModel::from_state(&state);
-        assert!(model.convert.all.is_empty());
-        assert!(model.analyze.all.is_empty());
-    }
-
-    #[test]
     fn samples_keep_frozen_sources_and_all_qualified_runs_without_verdicts() {
         let mut state = hevc_ladder_state();
         for record in state.records.values_mut() {
             record.verdict = None;
             record.metadata = meta(VideoCodec::Av1, 0, 0, 0);
         }
-        let mut observations = crate::test_support::assessed_observations(&state);
+        let mut observations = crate::observations(&state);
         for observation in &mut observations {
             if let Some(source) = &mut observation.source {
                 source.content_key = ContentKey("one-content-with-several-runs".to_owned());
@@ -610,8 +611,8 @@ mod tests {
             "../tests/fixtures/observations/translated/valid/converted_with_sizes_and_quality.json"
         ))?);
         let state = hevc_ladder_state();
-        let matched = crate::test_support::assessed_observations(&state);
-        let Some(base) = matched.first() else {
+        let ladder = crate::observations(&state);
+        let Some(base) = ladder.first() else {
             panic!("ladder has observations");
         };
         let mut rejected = vec![imported];
@@ -625,20 +626,6 @@ mod tests {
         ] {
             let mut observation = base.clone();
             observation.outcome = outcome;
-            rejected.push(Observation::Native(Box::new(observation)));
-        }
-        for assessment in [
-            None,
-            Some(crate::SourceAssessment::IdentityDiffers),
-            Some(crate::SourceAssessment::PropertiesChanged),
-            Some(crate::SourceAssessment::Absent),
-            Some(crate::SourceAssessment::Unassessable),
-        ] {
-            let mut observation = base.clone();
-            if let crate::ObservedOutcome::Converted { search, encode } = &mut observation.outcome {
-                search.assessment = assessment;
-                encode.assessment = assessment;
-            }
             rejected.push(Observation::Native(Box::new(observation)));
         }
         let model = EstimationModel::from_observations(&rejected);
@@ -663,7 +650,7 @@ mod tests {
         #[test]
         #[expect(clippy::expect_used, reason = "test assertion")]
         fn estimates_scale_linearly_with_duration(duration_ms in 1_000u64..10_000_000) {
-            let model = assessed_model(&hevc_ladder_state());
+            let model = EstimationModel::from_state(&hevc_ladder_state());
             let estimate = model
                 .estimate(
                     Operation::Convert,

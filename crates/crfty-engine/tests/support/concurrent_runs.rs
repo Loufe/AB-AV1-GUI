@@ -92,7 +92,6 @@ impl Trace<'_> {
                 item_id: job.item_id,
                 claim_id: job.claim_id,
                 run_id: job.run_id,
-                assessment: crfty_core::SourceAssessment::Matched,
                 result: Box::new(fixture_analysis(&job.execution)),
             }))?;
         }

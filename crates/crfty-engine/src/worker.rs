@@ -17,8 +17,8 @@ use std::{
 use crfty_core::{
     AnalysisAttempt, AnalysisProfile, AnalysisResult, CRF_FIXED_SCALE, ClaimId, Command, Crf,
     DecodeMode, ExecutionSettings, ExecutionSlotId, HardwareDecoder, MediaObservation,
-    QualityTarget, QueueItemId, Reply, ReservedJob, RunId, SearchMeasurement, SourceAssessment,
-    ToolRevisions, WorkerCommand,
+    QualityTarget, QueueItemId, Reply, ReservedJob, RunId, SearchMeasurement, ToolRevisions,
+    WorkerCommand,
 };
 use serde::{Deserialize, Serialize};
 
@@ -925,11 +925,11 @@ impl RemoteSlot {
         }
     }
 
-    /// The coordinator supplies source continuity and retry history. Only the
-    /// accepted step determines the measurement, tool profile and target.
+    /// The coordinator records a search only after the source matched across
+    /// it, and supplies the retry history. Only the accepted step determines
+    /// the measurement, tool profile and target.
     pub fn record_analysis(
         &mut self,
-        assessment: SourceAssessment,
         failed_attempts: Vec<AnalysisAttempt>,
     ) -> Result<Reply, SubmitError> {
         let Some(binding) = &mut self.binding else {
@@ -954,7 +954,6 @@ impl RemoteSlot {
                 claim_id: binding.step.claim,
                 run_id: binding.step.run,
                 result,
-                assessment,
             }))?;
         if reply == Reply::Accepted {
             binding.analysis = recorded;

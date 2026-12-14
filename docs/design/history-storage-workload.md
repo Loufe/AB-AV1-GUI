@@ -40,9 +40,10 @@ The decided guardrail is first paint under 100 milliseconds at 50,000 records. S
 | Sources | 70 percent of content keys observed once; the rest observed 2 to 20 times |
 | Audio | One Advanced Audio Coding (AAC) stream per native source, with bitrate absent for every third content key. Translated conversions carry two streams. |
 | Attempts | 1 to 11 per not-worthwhile observation; 0 to 5 failed fallback attempts per search |
-| Assessment | 60 percent of native analyzed observations hold a matched search assessment; 60 percent of native converted observations hold matched search and encode assessments; all others are unassessed |
 | Paths | 95 percent of native and 80 percent of translated observations hold a path row; converted and remuxed native rows also hold an output path |
 | Absent facts | 10 percent of translated rows lack an update instant; 30 percent lack sizes or quality |
+
+Native evidence has no assessment dimension. History records search, encode, and remux evidence only for a phase whose source matched, and records any other assessment as a source-conflict failure, so an unassessed or mismatched native observation cannot occur and the generator does not produce one.
 
 Timed operations, each reported as median and 95th percentile over repeated runs:
 
@@ -83,7 +84,7 @@ Both candidates completed the 50,000-record workload in release builds on Debian
 | Record one terminal observation | 15.4 / 27.6 ms | 32.0 / 32.5 ms |
 | Scrub every path | 94.6 / 97.5 ms | 165.4 / 165.6 ms |
 
-Reads used 21 trials per operation and writes used three. End-to-end first paint, Windows packaging, and migration rehearsals remain acceptance checks.
+Reads used 21 trials per operation and writes used three. These runs used an earlier record shape in which search, encode, and remux evidence also carried a nullable assessment column, and 40 percent of native searches left it empty. End-to-end first paint, Windows packaging, and migration rehearsals remain acceptance checks.
 
 ## Candidate mappings
 

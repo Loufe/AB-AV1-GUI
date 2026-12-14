@@ -54,7 +54,6 @@ fn session_aggregates_absorb_counts_every_outcome_and_live_evidence() {
     );
     aggregates.absorb(
         &ItemOutcome::NotWorthwhile {
-            assessment: crate::SourceAssessment::Matched,
             attempts: Vec::new(),
         },
         &[],

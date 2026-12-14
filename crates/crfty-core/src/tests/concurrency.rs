@@ -622,7 +622,6 @@ fn publication_requires_a_settled_remote_process_and_preserves_the_original() {
             claim_id: job.claim_id,
             run_id: job.run_id,
             result: Box::new(result),
-            assessment: crate::SourceAssessment::Matched,
         }),
     );
     let output = |replacement| {
@@ -647,7 +646,6 @@ fn publication_requires_a_settled_remote_process_and_preserves_the_original() {
     let ready = Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
         run_id: job.run_id,
         staging_identity,
-        assessment: crate::SourceAssessment::Matched,
     }));
     apply_rejected(&mut state, ready.clone());
     apply_ok(

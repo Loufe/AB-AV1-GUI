@@ -40,9 +40,9 @@ Each outcome carries only the evidence it can honestly hold. Everything below is
 
 | Outcome | Always present | Present when known |
 | --- | --- | --- |
-| Analyzed | Search evidence: the analysis with its predictions | Search duration, source assessment |
-| Converted | Search evidence and encode evidence; a live encode carries both sizes and its decode mode | Encode duration, recovered sizes, output content key, assessments |
-| Remuxed | Remux evidence; a live remux carries both sizes | Recovered sizes, output content key, assessment |
+| Analyzed | Search evidence: the analysis with its predictions | Search duration |
+| Converted | Search evidence and encode evidence; a live encode carries both sizes and its decode mode | Encode duration, recovered sizes, output content key |
+| Remuxed | Remux evidence; a live remux carries both sizes | Recovered sizes, output content key |
 | Not worthwhile | Requested target, floor, and at least one fallback attempt | Search duration and each attempt's last measurement |
 | Failed | Typed failure kind, including whether panic cleanup failed | Unqualified search attempts after a source conflict |
 | Stopped, Incomplete | Nothing beyond the run facts | |
@@ -63,17 +63,17 @@ Consumers never read run fields directly. Each obtains facts through a typed acc
 
 | Accessor | Yields when |
 | --- | --- |
-| Decisive fact | Converted, remuxed, or not worthwhile with an identified source; no assessment required |
-| Reduction fact | Converted or remuxed with both sizes measured and the producing phase assessed as matched |
-| Statistics fact | A decisive native fact, with sizes from the reduction accessor, times from the rate accessor, and converted CRF and quality only when the search was assessed as matched |
-| Analyze rate sample | Analyzed or converted with a positive search duration, a positive source duration, and the search assessed as matched |
-| Convert rate sample | Converted with a positive encode duration, a positive source duration, and the encode assessed as matched |
-| Prediction pair | Converted with measured sizes and encode duration, and both search and encode assessed as matched |
+| Decisive fact | Converted, remuxed, or not worthwhile with an identified source |
+| Reduction fact | Converted or remuxed with both sizes measured |
+| Statistics fact | A decisive native fact, with sizes from the reduction accessor, times from the rate accessor, and CRF and quality from a converted fact's search |
+| Analyze rate sample | Analyzed or converted with a positive search duration and a positive source duration |
+| Convert rate sample | Converted with a positive encode duration and a positive source duration |
+| Prediction pair | Converted with measured sizes and encode duration |
 | Imported fact | Translated converted, not worthwhile, or analyzed, carrying only the facts its record held |
 
-A translated observation has no content key and no assessment, so every accessor except the imported fact yields nothing for it, and the imported fact yields nothing for a native observation. The imported cohort is labelled separately and never deduplicated against native evidence (ADR-025).
+A translated observation has no content key, so every accessor except the imported fact yields nothing for it, and the imported fact yields nothing for a native observation. The imported cohort is labelled separately and never deduplicated against native evidence (ADR-025).
 
-A matching source assessment qualifies each phase under the [source-continuity contract](design/source-continuity.md). An analyzed run can supply an analyze rate without contributing a converted file, and a conversion can supply a matched search measurement even when its encode evidence is unassessed. A later encode failure can leave a search reusable in operational state. The failed observation itself supplies no aggregate evidence.
+Source assessment is settled before evidence reaches History. Under the [source-continuity contract](design/source-continuity.md), a search publishes its analysis or a not-worthwhile verdict, and an encode or remux settles its output, only when the source matched its prepared baseline across that phase. Any other assessment ends the run as a source-conflict failure whose failure kind keeps the assessment. Search, encode, and remux evidence therefore exists only for a matched phase and carries no assessment of its own. An unassessed or mismatched phase has no representation on a decisive or analyzed observation. An analyzed run can supply an analyze rate without contributing a converted file. A later encode failure can leave a search reusable in operational state. The failed observation itself supplies no aggregate evidence.
 
 Statistics count the latest decisive native observation per content in run order. Later analyzed, failed, stopped, and incomplete observations leave that decision in place. A later decisive observation replaces the whole fact, so a recovered conversion missing its sizes does not inherit measurements from earlier work. Each fact uses source metadata frozen at preparation. The terminal-run summary remains an operational count, including failed, stopped, incomplete, and skipped outcomes, and is exposed at the observation boundary separately from aggregate eligibility. An unknown finish instant supplies no date or cumulative-series point; its qualified measurements still contribute to undated totals.
 

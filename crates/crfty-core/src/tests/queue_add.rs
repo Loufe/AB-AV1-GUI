@@ -359,14 +359,9 @@ fn enqueue_time_skip_reasons_are_never_terminal_outcomes() {
         },
     };
     let run = crate::ConversionRun {
-        search_assessment: None,
         spec,
         analysis: None,
-        output_content_key: None,
-        outcome: None,
-        started_at: None,
-        finished_at: None,
-        phase_spans: Vec::new(),
+        stage: crate::RunStage::Claimed,
     };
     for reason in [
         SkipReason::AlreadyQueued,

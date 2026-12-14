@@ -325,7 +325,6 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
             at: crfty_core::UnixMillis(20),
-            assessment: crfty_core::SourceAssessment::Matched,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -357,7 +356,6 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
         Command::Worker(WorkerCommand::Output(OutputDelta::OutputReady {
             run_id: RunId(2),
             staging_identity,
-            assessment: crfty_core::SourceAssessment::Matched,
         })),
     ] {
         let Ok(applied) = apply(&mut state, command) else {

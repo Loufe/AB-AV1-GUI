@@ -1273,7 +1273,7 @@ fn emit_latest_telemetry(
             .durable
             .conversion_runs
             .get(&run_id)
-            .is_some_and(|run| run.outcome.is_none())
+            .is_some_and(|run| run.finished().is_none())
             && state
                 .telemetry
                 .get(&run_id)
@@ -1404,7 +1404,7 @@ mod tests {
                 .conversion_runs
                 .get(&RunId(2))
                 .ok_or("missing restarted run")?;
-            assert_eq!(run.outcome.is_some(), committed);
+            assert_eq!(run.finished().is_some(), committed);
             assert_eq!(snapshot.durable.runtime_id_high_water, 2);
             assert_eq!(events.recv()?, DriverEvent::AbnormalShutdown);
             driver.shutdown()?;

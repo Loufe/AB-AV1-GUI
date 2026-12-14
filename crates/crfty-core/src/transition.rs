@@ -92,7 +92,7 @@ fn finished_observation(
         return Ok(None);
     };
     let mut finished = run.clone();
-    finished.finish(state.outputs.get(&run_id), outcome, at, phase_spans);
+    finished.finish(outcome, at, phase_spans);
     checked_terminal_observation(state, &finished)
 }
 
@@ -253,7 +253,6 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             at: _,
             run_id,
             result,
-            assessment,
         } => {
             let Some(run) = state.conversion_runs.get(run_id) else {
                 return Err("analysis references a missing run");
@@ -264,7 +263,6 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
                 run.spec.claim_id,
                 *run_id,
                 result,
-                *assessment,
             )?;
         }
         DurableDelta::ReservationReleased {
@@ -341,12 +339,9 @@ pub(crate) fn validate_terminal_evidence(
             }
             validate_completion(run, output, outcome.live_sizes())?;
         }
-        ItemOutcome::NotWorthwhile {
-            attempts,
-            assessment,
-        } => {
-            if *assessment != crate::SourceAssessment::Matched || run.spec.source.is_none() {
-                return Err("not-worthwhile outcome requires a matching source assessment");
+        ItemOutcome::NotWorthwhile { attempts } => {
+            if run.spec.source.is_none() {
+                return Err("not-worthwhile outcome requires a prepared source");
             }
             if run.analysis.is_some() || output.is_some() {
                 return Err("not-worthwhile outcome cannot retain analysis or output state");
@@ -424,7 +419,7 @@ fn validate_completion(
     output: Option<&crate::OutputTransaction>,
     sizes: Option<MeasuredSizes>,
 ) -> Result<(), &'static str> {
-    if run.started_at.is_none() {
+    if run.started_at().is_none() {
         return Err("successful outcome requires a started run");
     }
     let transaction = output.ok_or("successful outcome requires a settled output")?;
@@ -459,8 +454,7 @@ fn validate_started(
         run.spec.run_id == run_id
             && run.spec.item_id == item_id
             && run.spec.claim_id == claim_id
-            && run.outcome.is_none()
-            && run.started_at.is_none()
+            && matches!(run.stage, crate::RunStage::Claimed)
     });
     if !matches_claim || !matches_run {
         return Err("running transition has a stale claim");
@@ -474,7 +468,6 @@ pub(crate) fn validate_analysis_recorded(
     claim_id: ClaimId,
     run_id: RunId,
     result: &AnalysisResult,
-    assessment: crate::SourceAssessment,
 ) -> Result<(), &'static str> {
     let Some(run) = state.conversion_runs.get(&run_id) else {
         return Err("analysis references a missing run");
@@ -483,7 +476,7 @@ pub(crate) fn validate_analysis_recorded(
         || run.spec.item_id != item_id
         || run.spec.claim_id != claim_id
         || run.spec.run_id != run_id
-        || run.outcome.is_some()
+        || run.finished().is_some()
     {
         return Err("analysis transition has a stale claim");
     }
@@ -497,7 +490,7 @@ pub(crate) fn validate_analysis_recorded(
     {
         return Err("analysis content record is missing");
     }
-    run.validate_analysis(result, assessment)
+    run.validate_analysis(result)
 }
 
 /// A prepared claim stays active from `ItemPrepared` through `ItemFinished`;
@@ -570,7 +563,7 @@ pub(crate) fn validate_prepared_terminal(
     {
         return Err("terminal transition has a stale claim");
     }
-    if run.outcome.is_some() {
+    if run.finished().is_some() {
         return Err("run already has a terminal outcome");
     }
     validate_remote_outcome(state, run_id, outcome)?;

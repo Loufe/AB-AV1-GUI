@@ -306,7 +306,7 @@ fn real_coordinator_analyzes_encodes_verifies_and_promotes() {
             .durable
             .conversion_runs
             .get(&run_id)
-            .and_then(|run| run.outcome.as_ref()),
+            .and_then(crfty_core::ConversionRun::outcome),
         Some(crfty_core::ItemOutcome::Converted(_))
     ));
     restarted

@@ -1,5 +1,5 @@
 {
-  "description": "Bounded prediction-pair reads return only observations the prediction_pair accessor admits, in recording order, continued by recording sequence. Conversions whose search and encode were both assessed as matched and measured sizes and encode time qualify. An unassessed conversion, a recovered conversion without sizes, a conversion whose source changed during the encode, a failed run, and translated evidence do not.",
+  "description": "Bounded prediction-pair reads return only observations the prediction_pair accessor admits, in recording order, continued by recording sequence. Conversions with measured sizes and encode time qualify. A recovered conversion that recorded no encode span, a recovered conversion without sizes, a failed run, a run whose source changed during the encode, and translated evidence do not.",
   "steps": [
     {
       "Record": {
@@ -51,8 +51,7 @@
                     "encoder_revision": "SVT-AV1 3.0.0"
                   }
                 },
-                "duration": 60000,
-                "assessment": "Matched"
+                "duration": 60000
               },
               "encode": {
                 "measurement": {
@@ -65,8 +64,7 @@
                   }
                 },
                 "duration": 240000,
-                "output_content_key": "blake2b:out-3333000000000001",
-                "assessment": "Matched"
+                "output_content_key": "blake2b:out-3333000000000001"
               }
             }
           },
@@ -126,22 +124,19 @@
                     "encoder_revision": "SVT-AV1 3.0.0"
                   }
                 },
-                "duration": 60000,
-                "assessment": null
+                "duration": 60000
               },
               "encode": {
                 "measurement": {
-                  "Live": {
+                  "Recovered": {
                     "sizes": {
                       "input": 8000000,
                       "output": 3000000
-                    },
-                    "decode": "Software"
+                    }
                   }
                 },
-                "duration": 240000,
-                "output_content_key": "blake2b:out-3333000000000002",
-                "assessment": null
+                "duration": null,
+                "output_content_key": "blake2b:out-3333000000000002"
               }
             }
           },
@@ -201,8 +196,7 @@
                     "encoder_revision": "SVT-AV1 3.0.0"
                   }
                 },
-                "duration": 60000,
-                "assessment": "Matched"
+                "duration": 60000
               },
               "encode": {
                 "measurement": {
@@ -211,8 +205,7 @@
                   }
                 },
                 "duration": null,
-                "output_content_key": "blake2b:out-3333000000000003",
-                "assessment": "Matched"
+                "output_content_key": "blake2b:out-3333000000000003"
               }
             }
           },
@@ -311,8 +304,7 @@
                     "encoder_revision": "SVT-AV1 3.0.0"
                   }
                 },
-                "duration": 60000,
-                "assessment": "Matched"
+                "duration": 60000
               },
               "encode": {
                 "measurement": {
@@ -325,8 +317,7 @@
                   }
                 },
                 "duration": 200000,
-                "output_content_key": "blake2b:out-3333000000000004",
-                "assessment": "Matched"
+                "output_content_key": "blake2b:out-3333000000000004"
               }
             }
           },
@@ -389,52 +380,13 @@
             "encoder": "SVT-AV1 3.0.0"
           },
           "outcome": {
-            "Converted": {
-              "search": {
-                "analysis": {
-                  "requested_target": 95,
-                  "successful_target": 95,
-                  "fallback_floor": 90,
-                  "fallback_step": 1,
-                  "failed_attempts": [],
-                  "measurement": {
-                    "crf": 31000,
-                    "score": 9512,
-                    "predicted_size": 3100000,
-                    "predicted_percent_basis_points": 3875,
-                    "predicted_duration_ms": 240000,
-                    "from_cache": false
-                  },
-                  "profile": {
-                    "preset": 6,
-                    "max_encoded_percent_basis_points": 8000,
-                    "samples": null,
-                    "sample_duration_ms": 20000,
-                    "thorough": false,
-                    "metric": "Vmaf",
-                    "decode_mode": "Software",
-                    "ab_av1_revision": "ab-av1 0.10.0",
-                    "ffmpeg_revision": "ffmpeg 7.1",
-                    "encoder_revision": "SVT-AV1 3.0.0"
-                  }
-                },
-                "duration": 60000,
-                "assessment": "Matched"
+            "Failed": {
+              "kind": {
+                "SourceConflict": {
+                  "assessment": "PropertiesChanged"
+                }
               },
-              "encode": {
-                "measurement": {
-                  "Live": {
-                    "sizes": {
-                      "input": 6000000,
-                      "output": 2000000
-                    },
-                    "decode": "Software"
-                  }
-                },
-                "duration": 200000,
-                "output_content_key": "blake2b:out-3333000000000006",
-                "assessment": "PropertiesChanged"
-              }
+              "unqualified_search": null
             }
           },
           "started_at": null,
@@ -493,8 +445,7 @@
                     "encoder_revision": "SVT-AV1 3.0.0"
                   }
                 },
-                "duration": 60000,
-                "assessment": "Matched"
+                "duration": 60000
               },
               "encode": {
                 "measurement": {
@@ -507,8 +458,7 @@
                   }
                 },
                 "duration": 150000,
-                "output_content_key": "blake2b:out-3333000000000007",
-                "assessment": "Matched"
+                "output_content_key": "blake2b:out-3333000000000007"
               }
             }
           },

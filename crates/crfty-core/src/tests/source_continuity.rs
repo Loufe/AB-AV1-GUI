@@ -140,11 +140,7 @@ fn plan(
     }
 }
 
-fn record_search(
-    state: &mut AppState,
-    assessment: SourceAssessment,
-    accepted: bool,
-) -> Result<(), serde_json::Error> {
+fn record_search(state: &mut AppState) -> Result<(), serde_json::Error> {
     let result = Box::new(verified_analysis());
     assert_live_and_replay_agree(
         state,
@@ -154,15 +150,13 @@ fn record_search(
             claim_id: CLAIM,
             run_id: RUN,
             result: result.clone(),
-            assessment,
         }),
         DurableDelta::AnalysisRecorded {
             at: crate::UnixMillis(20),
             run_id: RUN,
             result,
-            assessment,
         },
-        accepted,
+        true,
     )
 }
 
@@ -216,59 +210,61 @@ fn source_failure(assessment: SourceAssessment) -> FailureFacts {
 }
 
 #[test]
-fn search_assessment_controls_analysis_reuse_and_not_worthwhile() -> Result<(), serde_json::Error> {
+fn only_a_matched_search_publishes_analysis_or_a_not_worthwhile_verdict()
+-> Result<(), serde_json::Error> {
     let source = prepared_video();
     let result = verified_analysis();
     let attempts = vec![AnalysisAttempt {
         target: result.requested_target,
         last_measurement: Some(result.measurement),
     }];
+    let reusable = |state: &AppState| {
+        state
+            .durable
+            .records
+            .get(&source.binding.content_key)
+            .and_then(|record| crate::policy::select_analysis(record, &verified_execution()))
+    };
+    let verdict = |state: &AppState| {
+        state
+            .durable
+            .records
+            .get(&source.binding.content_key)
+            .and_then(|record| record.verdict.clone())
+    };
     for (target, input, _, _) in modes() {
         let prepared = active(target, input, &source);
-        for (_, assessment) in source_cases(&source.binding.identity) {
-            let matched = assessment == SourceAssessment::Matched;
-            let mut declined = prepared.clone();
-            terminal(
-                &mut declined,
-                ItemOutcome::NotWorthwhile {
-                    attempts: attempts.clone(),
-                    assessment,
-                },
-                matched,
-            )?;
-            assert!(
-                declined
-                    .durable
-                    .records
-                    .get(&source.binding.content_key)
-                    .is_some_and(|record| record.verdict.is_some() == matched)
-            );
 
-            let mut searched = prepared.clone();
-            record_search(&mut searched, assessment, matched)?;
-            assert!(
-                searched
-                    .durable
-                    .records
-                    .get(&source.binding.content_key)
-                    .is_some_and(|record| {
-                        crate::policy::select_analysis(record, &verified_execution()).as_ref()
-                            == matched.then_some(&result)
-                    })
-            );
-            if !matched {
-                let mut failure = source_failure(assessment);
-                failure.unqualified_search = Some(Box::new(UnqualifiedSearch {
-                    metric: result.profile.metric,
-                    decode: result.profile.decode_mode,
-                    attempts: attempts.clone(),
-                }));
-                terminal(&mut searched, ItemOutcome::Failed(failure.clone()), true)?;
-                assert!(
-                    matches!(observations(&searched.durable).as_slice(), [native]
-                    if native.outcome == ObservedOutcome::Failed { kind: failure.kind, unqualified_search: failure.unqualified_search })
-                );
-            }
+        let mut declined = prepared.clone();
+        terminal(
+            &mut declined,
+            ItemOutcome::NotWorthwhile {
+                attempts: attempts.clone(),
+            },
+            true,
+        )?;
+        assert!(verdict(&declined).is_some());
+
+        let mut searched = prepared.clone();
+        record_search(&mut searched)?;
+        assert_eq!(reusable(&searched).as_ref(), Some(&result));
+
+        for (_, assessment) in source_cases(&source.binding.identity)
+            .into_iter()
+            .filter(|(_, assessment)| *assessment != SourceAssessment::Matched)
+        {
+            let mut changed = prepared.clone();
+            let mut failure = source_failure(assessment);
+            failure.unqualified_search = Some(Box::new(UnqualifiedSearch {
+                metric: result.profile.metric,
+                decode: result.profile.decode_mode,
+                attempts: attempts.clone(),
+            }));
+            terminal(&mut changed, ItemOutcome::Failed(failure.clone()), true)?;
+            assert_eq!(reusable(&changed), None);
+            assert_eq!(verdict(&changed), None);
+            assert!(matches!(observations(&changed.durable).as_slice(), [native]
+                if native.outcome == ObservedOutcome::Failed { kind: failure.kind, unqualified_search: failure.unqualified_search }));
         }
     }
     Ok(())
@@ -381,53 +377,50 @@ fn encode_and_remux_conflicts_retain_verified_staging_and_preserve_qualified_sea
             }
             let mut state = active(target.clone(), input, &source);
             if !remux {
-                record_search(&mut state, SourceAssessment::Matched, true)?;
+                record_search(&mut state)?;
             }
             stage(
                 &mut state,
                 &plan(input, destination, replacement, &source),
                 &artifact,
             )?;
-            for (_, assessment) in source_cases(&source.binding.identity) {
-                let mut state = state.clone();
-                let matched = assessment == SourceAssessment::Matched;
-                output(
-                    &mut state,
-                    OutputDelta::OutputReady {
-                        run_id: RUN,
-                        staging_identity: artifact.clone(),
+            let mut ready = state.clone();
+            output(
+                &mut ready,
+                OutputDelta::OutputReady {
+                    run_id: RUN,
+                    staging_identity: artifact.clone(),
+                },
+                true,
+            )?;
+            for (_, assessment) in source_cases(&source.binding.identity)
+                .into_iter()
+                .filter(|(_, assessment)| *assessment != SourceAssessment::Matched)
+            {
+                let success = if remux {
+                    ItemOutcome::Remuxed(RemuxCompletion::RecoveredAtStartup)
+                } else {
+                    ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup)
+                };
+                let state = assert_retained(
+                    state.clone(),
+                    RetainedArtifact {
+                        identity: artifact.clone(),
                         assessment,
+                        location: RetainedLocation::Staging,
                     },
-                    matched,
+                    success,
                 )?;
-                if !matched {
-                    let success = if remux {
-                        ItemOutcome::Remuxed(RemuxCompletion::RecoveredAtStartup)
-                    } else {
-                        ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup)
-                    };
-                    let state = assert_retained(
-                        state,
-                        RetainedArtifact {
-                            identity: artifact.clone(),
-                            assessment,
-                            location: RetainedLocation::Staging,
-                        },
-                        success,
-                    )?;
-                    let source_key = &source.binding.content_key;
-                    assert!(state.durable.conversion_runs.get(&RUN).is_some_and(|run| {
-                        run.spec.content_key() == Some(source_key)
-                            && run.search_assessment
-                                == (!remux).then_some(SourceAssessment::Matched)
-                    }));
-                    assert!(state.durable.records.get(source_key).is_some_and(|record| {
-                        record.verdict.is_none()
-                            && crate::policy::select_analysis(record, &verified_execution())
-                                == (!remux).then(verified_analysis)
-                    }));
-                    assert_unmeasured(&state, source.metadata.size_bytes);
-                }
+                let source_key = &source.binding.content_key;
+                assert!(state.durable.conversion_runs.get(&RUN).is_some_and(|run| {
+                    run.spec.content_key() == Some(source_key) && run.analysis.is_some() == !remux
+                }));
+                assert!(state.durable.records.get(source_key).is_some_and(|record| {
+                    record.verdict.is_none()
+                        && crate::policy::select_analysis(record, &verified_execution())
+                            == (!remux).then(verified_analysis)
+                }));
+                assert_unmeasured(&state, source.metadata.size_bytes);
             }
         }
     }
@@ -473,14 +466,13 @@ fn recovery_rechecks_the_source_until_settlement() -> Result<(), serde_json::Err
     for (target, input, destination, replacement) in modes() {
         let plan = plan(input, destination, replacement, &source);
         let mut ready = active(target, input, &source);
-        record_search(&mut ready, SourceAssessment::Matched, true)?;
+        record_search(&mut ready)?;
         stage(&mut ready, &plan, &artifact)?;
         output(
             &mut ready,
             OutputDelta::OutputReady {
                 run_id: RUN,
                 staging_identity: artifact.clone(),
-                assessment: SourceAssessment::Matched,
             },
             true,
         )?;
