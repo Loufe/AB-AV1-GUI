@@ -10,14 +10,15 @@ use crfty_core::{
 };
 
 use crate::lock::DataLock;
+use rusqlite::types::Value;
 
 use super::{
     HistoryReadError, Page, PageRequest, Result, StoreError,
-    database::{Database, Value},
-    mapping::{self, Children, Facts},
+    database::Database,
+    mapping::{self, Facts},
     number,
-    query::{OutcomeClass, SqlQuery, outcome_text},
-    schema,
+    query::{MAX_PAGE_SIZE, OutcomeClass, SqlQuery, outcome_text},
+    records, schema,
 };
 
 /// The store owns its connection and the exclusive data-directory lock.
@@ -50,52 +51,20 @@ impl HistoryReader {
     ) -> Result<Option<Box<crfty_core::StatisticsPayload>>> {
         let mut database = Database::open_reader(&self.database_path)?;
         let transaction = database.transaction(false)?;
-        let columns: Vec<_> = mapping::columns(false).into_keys().collect();
-        let sql = format!(
-            "SELECT seq,identity,{} FROM observations
-            WHERE fact_tag='Translated' AND seq>? ORDER BY seq LIMIT 200",
-            columns.join(",")
-        );
+
         let mut totals = crfty_core::ImportedStatistics::new(offset);
-        let mut after = number::unsigned(0);
+        let mut after = 0;
         loop {
-            let rows = transaction
-                .database
-                .query(&sql, &[Value::Blob(after.clone())])?;
+            let rows = records::read(
+                transaction.database,
+                "fact_tag='Translated' AND seq>? ORDER BY seq LIMIT 200",
+                &[Value::Blob(number::unsigned(after))],
+            )?;
             if rows.is_empty() {
                 break;
             }
-            let owners = rows
-                .iter()
-                .map(|row| {
-                    row.first()
-                        .cloned()
-                        .ok_or_else(|| StoreError("missing imported sequence".to_owned()))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let mut children = read_children(transaction.database, &owners)?;
-            for row in rows {
-                let mut values = row.into_iter();
-                let (Some(Value::Blob(seq)), Some(Value::Text(identity))) =
-                    (values.next(), values.next())
-                else {
-                    return Err(StoreError(
-                        "Invalid translated observation identity".to_owned(),
-                    ));
-                };
+            for (seq, observation) in rows {
                 after = seq;
-                let facts = columns.iter().cloned().zip(values).collect();
-                let observation = mapping::unpack(
-                    &facts,
-                    &children
-                        .remove(&number::read_unsigned(&after)?)
-                        .unwrap_or_default(),
-                )?;
-                if observation.id() != parse_identity(&identity)? {
-                    return Err(StoreError(
-                        "History identity disagrees with its facts".to_owned(),
-                    ));
-                }
                 let fact = observation
                     .imported_fact()
                     .ok_or_else(|| StoreError("Expected a translated observation".to_owned()))?;
@@ -114,25 +83,31 @@ impl HistoryReader {
     ) -> std::result::Result<BrowsePage, HistoryReadError> {
         let query = SqlQuery::build(request)?;
         let mut database = Database::open_reader(&self.database_path)?;
-        let transaction = database.transaction(false)?;
-        let page = select_page(transaction.database, query)?;
-        let entries = page
-            .ids
-            .iter()
-            .map(|id| {
-                detail(transaction.database, id)?.ok_or_else(|| {
-                    StoreError("History page references a missing observation".to_owned())
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        transaction.commit()?;
-        Ok(BrowsePage {
-            entries,
-            matched: page.matched,
-            revision: page.revision,
-            next: page.next,
-        })
+        Ok(browse(&mut database, query)?)
     }
+}
+
+pub(super) fn browse(database: &mut Database, query: SqlQuery) -> Result<BrowsePage> {
+    let transaction = database.transaction(false)?;
+    let page = select_page(transaction.database, query)?;
+    let mut details = entries(transaction.database, &page.ids)?;
+    // IN lookups have no ordering guarantee. Restore the keyset order, including ties.
+    let entries = page
+        .ids
+        .iter()
+        .map(|id| {
+            details.remove(id).ok_or_else(|| {
+                StoreError("History page references a missing observation".to_owned())
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    transaction.commit()?;
+    Ok(BrowsePage {
+        entries,
+        matched: page.matched,
+        revision: page.revision,
+        next: page.next,
+    })
 }
 
 #[derive(Debug)]
@@ -253,14 +228,16 @@ impl HistoryStore {
         crfty_core::validate_import(&batch).map_err(ImportError::Rejected)?;
         let transaction = self.database.transaction(true)?;
         let mut existing = BTreeMap::new();
-        for candidate in &batch {
-            let id = candidate.observation.id();
-            if !existing.contains_key(&id)
-                && let Some(entry) =
-                    detail(transaction.database, &ObservationId::Translated(id.clone()))?
-                && let Observation::Translated(observation) = entry.observation
-            {
-                existing.insert(id, *observation);
+        for chunk in batch.chunks(MAX_PAGE_SIZE) {
+            let ids = chunk
+                .iter()
+                .map(|candidate| ObservationId::Translated(candidate.observation.id()))
+                .collect::<Vec<_>>();
+            for (_, observation) in by_identity(transaction.database, &ids)? {
+                let Observation::Translated(observation) = observation else {
+                    return Err(StoreError("Expected a translated observation".to_owned()).into());
+                };
+                existing.insert(observation.id(), *observation);
             }
         }
         let plan = plan_import(batch, |id| existing.get(id)).map_err(ImportError::Rejected)?;
@@ -299,7 +276,10 @@ impl HistoryStore {
     }
 
     pub fn detail(&mut self, id: &ObservationId) -> Result<Option<Entry>> {
-        read_detail(&mut self.database, id)
+        let transaction = self.database.transaction(false)?;
+        let entry = entries(transaction.database, std::slice::from_ref(id))?.remove(id);
+        transaction.commit()?;
+        Ok(entry)
     }
 
     pub fn page(
@@ -320,18 +300,26 @@ impl HistoryStore {
             ));
         }
         let transaction = self.database.transaction(false)?;
+
+        let fetch =
+            i64::try_from(limit + 1).map_err(|error| StoreError::context("pair limit", error))?;
         let rows = transaction.database.query(
             "SELECT identity,seq FROM observations WHERE pair_eligible=1 AND seq>? ORDER BY seq ASC LIMIT ?",
-            &[Value::Blob(number::unsigned(after.unwrap_or(0))),Value::Integer(i64::try_from(limit+1).map_err(|error| StoreError::context("pair limit",error))?)])?;
+            &[
+                Value::Blob(number::unsigned(after.unwrap_or(0))),
+                Value::Integer(fetch),
+            ],
+            |row| {
+                let id = parse_identity(&row.get::<_, String>("identity")?)?;
+                Ok((id, u64::from_be_bytes(row.get("seq")?)))
+            },
+        )?;
         let more = rows.len() > limit;
         let mut ids = Vec::new();
         let mut next = None;
-        for row in rows.into_iter().take(limit) {
-            let [Value::Text(identity), Value::Blob(seq)] = row.as_slice() else {
-                return Err(StoreError("invalid prediction-pair row".to_owned()));
-            };
-            ids.push(parse_identity(identity)?);
-            next = more.then_some(number::read_unsigned(seq)?);
+        for (id, seq) in rows.into_iter().take(limit) {
+            ids.push(id);
+            next = more.then_some(seq);
         }
         transaction.commit()?;
         Ok(PairPage { ids, next })
@@ -432,13 +420,6 @@ fn insert_facts(database: &Database, table: &str, facts: &Facts) -> Result<()> {
     Ok(())
 }
 
-fn read_detail(database: &mut Database, id: &ObservationId) -> Result<Option<Entry>> {
-    let transaction = database.transaction(false)?;
-    let entry = detail(transaction.database, id)?;
-    transaction.commit()?;
-    Ok(entry)
-}
-
 fn select_page(database: &Database, mut query: SqlQuery) -> Result<Page> {
     let revision = metadata(database, "revision")?;
     let path_join = "LEFT JOIN observation_paths p ON p.owner=o.seq";
@@ -447,43 +428,44 @@ fn select_page(database: &Database, mut query: SqlQuery) -> Result<Page> {
     } else {
         ""
     };
-    let count = database.query(
+    let matched = database.one(
         &format!(
-            "SELECT COUNT(*) FROM observations o {count_join} WHERE {}",
+            "SELECT COUNT(*) AS matched FROM observations o {count_join} WHERE {}",
             query.filter
         ),
         &query.parameters,
+        |row| {
+            u64::try_from(row.get::<_, i64>("matched")?)
+                .map_err(|error| StoreError::context("History count", error))
+        },
     )?;
-    let matched = match count.first().and_then(|row| row.first()) {
-        Some(Value::Integer(count)) => {
-            u64::try_from(*count).map_err(|error| StoreError::context("History count", error))?
-        }
-        _ => return Err(StoreError("missing History count".to_owned())),
-    };
     query.following_parameters.push(Value::Integer(
         i64::try_from(query.limit + 1).map_err(|error| StoreError::context("page limit", error))?,
     ));
     let row_join = if query.needs_paths() { path_join } else { "" };
     let mut rows = database.query(
         &format!(
-            "SELECT o.identity,o.seq,{} FROM observations o {row_join}
+            "SELECT o.identity,o.seq,{} AS sort_value FROM observations o {row_join}
              WHERE ({}) AND ({}) ORDER BY {} LIMIT ?",
             query.column, query.filter, query.following, query.ordering
         ),
         &query.following_parameters,
+        |row| {
+            Ok((
+                parse_identity(&row.get::<_, String>("identity")?)?,
+                u64::from_be_bytes(row.get("seq")?),
+                query.sort_value(row)?,
+            ))
+        },
     )?;
     let more = rows.len() > query.limit;
     rows.truncate(query.limit);
     let mut ids = Vec::new();
     let mut next = None;
-    for row in rows {
-        let [Value::Text(identity), Value::Blob(seq_bytes), value] = row.as_slice() else {
-            return Err(StoreError("invalid History page row".to_owned()));
-        };
-        ids.push(parse_identity(identity)?);
-        let seq = number::read_unsigned(seq_bytes)?;
+    for (id, seq, value) in rows {
+        ids.push(id);
         if more && ids.len() == query.limit {
-            next = Some(query.cursor(value.clone(), seq));
+            next = Some(query.cursor(value, seq));
         }
     }
     Ok(Page {
@@ -496,14 +478,11 @@ fn select_page(database: &Database, mut query: SqlQuery) -> Result<Page> {
 }
 
 pub(super) fn metadata(database: &Database, column: &str) -> Result<u64> {
-    let rows = database.query(
+    database.one(
         &format!("SELECT {column} FROM history_meta WHERE singleton=1"),
         &[],
-    )?;
-    match rows.first().and_then(|row| row.first()) {
-        Some(Value::Blob(bytes)) => number::read_unsigned(bytes),
-        _ => Err(StoreError(format!("missing History metadata {column}"))),
-    }
+        |row| Ok(u64::from_be_bytes(row.get(column)?)),
+    )
 }
 
 pub(super) fn advance_revision(database: &Database) -> Result<()> {
@@ -517,99 +496,64 @@ pub(super) fn advance_revision(database: &Database) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn read_children(
-    database: &Database,
-    owners: &[Value],
-) -> Result<BTreeMap<u64, Children>> {
-    let columns: Vec<_> = mapping::columns(true).into_keys().collect();
-    let placeholders = vec!["?"; owners.len()].join(",");
-    let sql = format!(
-        "SELECT owner,list,ordinal,{} FROM history_children
-         WHERE owner IN ({placeholders}) ORDER BY owner,list,ordinal",
-        columns.join(",")
-    );
-    let rows = database.query(&sql, owners)?;
-    decode_children(rows, &columns)
-}
-
-pub(super) fn decode_children(
-    rows: Vec<Vec<Value>>,
-    columns: &[String],
-) -> Result<BTreeMap<u64, Children>> {
-    let mut children = BTreeMap::<u64, Children>::new();
-    for row in rows {
-        let mut values = row.into_iter();
-        let (Some(Value::Blob(sequence)), Some(Value::Text(list)), Some(Value::Integer(ordinal))) =
-            (values.next(), values.next(), values.next())
-        else {
-            return Err(StoreError("invalid History child position".to_owned()));
-        };
-        let entries = children
-            .entry(number::read_unsigned(&sequence)?)
-            .or_default()
-            .entry(list)
-            .or_default();
-        if usize::try_from(ordinal).ok() != Some(entries.len()) {
-            return Err(StoreError("History child list has a gap".to_owned()));
-        }
-        entries.push(columns.iter().cloned().zip(values).collect());
+fn by_identity(database: &Database, ids: &[ObservationId]) -> Result<Vec<(u64, Observation)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(children)
+    let placeholders = vec!["?"; ids.len()].join(",");
+    let parameters = ids
+        .iter()
+        .map(|id| identity(id).map(Value::Text))
+        .collect::<Result<Vec<_>>>()?;
+    records::read(
+        database,
+        &format!("identity IN ({placeholders})"),
+        &parameters,
+    )
 }
 
-fn detail(database: &Database, id: &ObservationId) -> Result<Option<Entry>> {
-    let observation_columns: Vec<_> = mapping::columns(false).into_keys().collect();
-    let observation_rows = database.query(
-        &format!(
-            "SELECT seq,{} FROM observations WHERE identity=?",
-            observation_columns.join(",")
-        ),
-        &[Value::Text(identity(id)?)],
-    )?;
-    let Some(observation_row) = observation_rows.into_iter().next() else {
-        return Ok(None);
-    };
-    let mut observation_values = observation_row.into_iter();
-    let Some(Value::Blob(seq_bytes)) = observation_values.next() else {
-        return Err(StoreError("invalid History detail sequence".to_owned()));
-    };
-    let seq = number::read_unsigned(&seq_bytes)?;
-    let facts = observation_columns
+fn entries(database: &Database, ids: &[ObservationId]) -> Result<BTreeMap<ObservationId, Entry>> {
+    let observations = by_identity(database, ids)?;
+    if observations.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let owners = observations
+        .iter()
+        .map(|(seq, _)| Value::Blob(number::unsigned(*seq)))
+        .collect::<Vec<_>>();
+    let mut paths = database
+        .query(
+            &format!(
+                "SELECT owner,source,output FROM observation_paths WHERE owner IN ({})",
+                vec!["?"; owners.len()].join(",")
+            ),
+            &owners,
+            |row| {
+                let owner = u64::from_be_bytes(row.get("owner")?);
+                let source = decode_path(&row.get::<_, Vec<u8>>("source")?)?;
+                let output = row
+                    .get::<_, Option<Vec<u8>>>("output")?
+                    .as_deref()
+                    .map(decode_path)
+                    .transpose()?;
+                Ok((owner, ObservationPaths { source, output }))
+            },
+        )?
         .into_iter()
-        .zip(observation_values)
-        .collect();
-    let children = read_children(database, &[Value::Blob(number::unsigned(seq))])?
-        .remove(&seq)
-        .unwrap_or_default();
-    let observation = mapping::unpack(&facts, &children)?;
-    if observation.id() != *id {
-        return Err(StoreError(
-            "History identity disagrees with its facts".to_owned(),
-        ));
-    }
-    let path_rows = database.query(
-        "SELECT source,output FROM observation_paths WHERE owner=?",
-        &[Value::Blob(number::unsigned(seq))],
-    )?;
-    let paths = path_rows
-        .first()
-        .map(|row| match row.as_slice() {
-            [Value::Blob(source), output] => Ok(ObservationPaths {
-                source: decode_path(source)?,
-                output: match output {
-                    Value::Null => None,
-                    Value::Blob(bytes) => Some(decode_path(bytes)?),
-                    _ => return Err(StoreError("invalid output path".to_owned())),
+        .collect::<BTreeMap<_, _>>();
+    Ok(observations
+        .into_iter()
+        .map(|(seq, observation)| {
+            (
+                observation.id(),
+                Entry {
+                    seq,
+                    observation,
+                    paths: paths.remove(&seq),
                 },
-            }),
-            _ => Err(StoreError("invalid History path row".to_owned())),
+            )
         })
-        .transpose()?;
-    Ok(Some(Entry {
-        seq,
-        observation,
-        paths,
-    }))
+        .collect())
 }
 
 fn unsigned(value: Option<u64>) -> Value {

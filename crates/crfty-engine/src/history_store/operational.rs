@@ -1,3 +1,5 @@
+use rusqlite::types::Value;
+
 use crfty_core::{
     AppState, DurableDelta, JournalEnvelope, JournalReplay, JournalRow, Observation, UnixMillis,
     apply_durable_transition, compaction_quiescent, encode_record, encode_snapshot, replay,
@@ -5,11 +7,7 @@ use crfty_core::{
 
 use crate::driver::DriverTransition;
 
-use super::{
-    HistoryStore, Result, StoreError,
-    database::{Database, Value},
-    mapping, number, store,
-};
+use super::{HistoryStore, Result, StoreError, database::Database, mapping, number, store};
 
 #[derive(Debug)]
 pub enum OperationalState {
@@ -296,28 +294,34 @@ fn load(database: &Database) -> Result<OperationalState> {
 
 fn read_records(database: &Database) -> Result<JournalReplay> {
     let mut replay = JournalReplay::empty();
-    for row in database.query(
+    database.query(
         "SELECT record FROM operational_snapshot WHERE singleton=1",
         &[],
-    )? {
-        let [Value::Blob(record)] = row.as_slice() else {
-            return Err(StoreError("invalid operational snapshot row".to_owned()));
-        };
-        replay
-            .push_row(JournalRow::Snapshot, record)
-            .map_err(StoreError)?;
-    }
-    for row in database.query(
+        |row| {
+            replay
+                .push_row(JournalRow::Snapshot, record(row)?)
+                .map_err(StoreError)
+        },
+    )?;
+    database.query(
         "SELECT seq,record FROM operational_log ORDER BY seq ASC",
         &[],
-    )? {
-        let [Value::Blob(seq), Value::Blob(record)] = row.as_slice() else {
-            return Err(StoreError("invalid operational log row".to_owned()));
-        };
-        let sequence = crfty_core::JournalSequence(number::read_unsigned(seq)?);
-        replay
-            .push_row(JournalRow::Delta(sequence), record)
-            .map_err(StoreError)?;
-    }
+        |row| {
+            let seq = row
+                .get_ref("seq")?
+                .as_blob()
+                .map_err(|error| StoreError::context("read operational sequence", error))?;
+            let sequence = crfty_core::JournalSequence(number::read_unsigned(seq)?);
+            replay
+                .push_row(JournalRow::Delta(sequence), record(row)?)
+                .map_err(StoreError)
+        },
+    )?;
     Ok(replay)
+}
+
+fn record<'a>(row: &'a rusqlite::Row<'_>) -> Result<&'a [u8]> {
+    row.get_ref("record")?
+        .as_blob()
+        .map_err(|error| StoreError::context("read operational payload", error))
 }

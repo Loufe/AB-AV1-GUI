@@ -27,16 +27,16 @@ pub fn report_durability_settings(store: &super::HistoryStore) -> super::Result<
         "page_size",
         "wal_autocheckpoint",
     ] {
-        let rows = store.database.query(&format!("PRAGMA {pragma}"), &[])?;
-        match rows.first().and_then(|row| row.first()) {
-            Some(super::database::Value::Integer(value)) => println!("{pragma}={value}"),
-            Some(super::database::Value::Text(value)) => println!("{pragma}={value}"),
-            _ => {
-                return Err(super::StoreError(format!(
-                    "missing SQLite setting {pragma}"
-                )));
-            }
-        }
+        let value = store
+            .database
+            .one(&format!("PRAGMA {pragma}"), &[], |row| {
+                if pragma == "journal_mode" {
+                    Ok(row.get::<_, String>(pragma)?)
+                } else {
+                    Ok(row.get::<_, i64>(pragma)?.to_string())
+                }
+            })?;
+        println!("{pragma}={value}");
     }
     Ok(())
 }

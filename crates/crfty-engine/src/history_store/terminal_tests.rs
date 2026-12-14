@@ -436,7 +436,7 @@ fn invalid_media_and_verdicts_preserve_the_committed_generation_and_history() ->
         let snapshot = encode_snapshot("test", UnixMillis(100), generation.next_sequence, &state)?;
         reopened.database.execute(
             "UPDATE operational_snapshot SET record=?",
-            &[super::super::database::Value::Blob(snapshot)],
+            &[rusqlite::types::Value::Blob(snapshot)],
         )?;
         drop(reopened);
         reopened = HistoryStore::open(directory.path())?;

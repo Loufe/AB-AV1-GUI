@@ -1,8 +1,6 @@
-use super::{
-    Result, StoreError,
-    database::{Database, Value},
-    mapping, number,
-};
+use rusqlite::types::Value;
+
+use super::{Result, StoreError, database::Database, mapping, number};
 
 const HISTORY_SCHEMA_VERSION: i64 = 10;
 
@@ -15,11 +13,9 @@ pub(super) fn require_current(database: &Database) -> Result<()> {
 }
 
 fn version(database: &Database) -> Result<i64> {
-    let rows = database.query("PRAGMA user_version", &[])?;
-    match rows.first().and_then(|row| row.first()) {
-        Some(Value::Integer(version)) => Ok(*version),
-        _ => Err(unsupported()),
-    }
+    database.one("PRAGMA user_version", &[], |row| {
+        Ok(row.get("user_version")?)
+    })
 }
 
 fn unsupported() -> StoreError {
@@ -29,9 +25,11 @@ fn unsupported() -> StoreError {
 pub(super) fn initialize(writer: &mut Database) -> Result<()> {
     match version(writer)? {
         HISTORY_SCHEMA_VERSION => return writer.configure_writer(),
-        0 if writer
-            .query("SELECT 1 FROM sqlite_schema LIMIT 1", &[])?
-            .is_empty() => {}
+        0 if writer.one(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema) AS is_empty",
+            &[],
+            |row| Ok(row.get::<_, bool>("is_empty")?),
+        )? => {}
         _ => return Err(unsupported()),
     }
     writer.configure_writer()?;
@@ -101,10 +99,10 @@ pub(super) fn initialize(writer: &mut Database) -> Result<()> {
         "INSERT INTO history_meta(singleton,recording_high_water,revision,runtime_high_water,operation_next_sequence)
          VALUES(1,?,?,?,?)",
         &[
-            super::database::Value::Blob(number::unsigned(0)),
-            super::database::Value::Blob(number::unsigned(0)),
-            super::database::Value::Blob(number::unsigned(0)),
-            super::database::Value::Blob(number::unsigned(0)),
+            Value::Blob(number::unsigned(0)),
+            Value::Blob(number::unsigned(0)),
+            Value::Blob(number::unsigned(0)),
+            Value::Blob(number::unsigned(0)),
         ],
     )?;
     database.batch(&format!("PRAGMA user_version={HISTORY_SCHEMA_VERSION}"))?;

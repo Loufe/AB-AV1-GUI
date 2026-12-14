@@ -3,13 +3,14 @@ use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 use crfty_core::{
     ClaimId, DurableDelta, Observation, ObservationId, QueueItemId, RunId, SessionState, UnixMillis,
 };
+use rusqlite::types::Value;
 
 mod facts;
 use facts::{prepared, prepared_for, stopped, stopped_for};
 
 use super::{
     Direction, HistoryReader, HistoryStore, OperationalState, Order, OutcomeClass, PageRequest,
-    Result, StoreError, database::Value, mapping, number, store,
+    Result, StoreError, mapping, number, store,
 };
 
 fn history() -> std::result::Result<(tempfile::TempDir, HistoryStore), Box<dyn std::error::Error>> {
@@ -540,19 +541,18 @@ fn malformed_operational_rows_stop_writes_without_hiding_history()
                 ],
             )?;
         } else {
-            let rows = store
-                .database
-                .query("SELECT record FROM operational_log ORDER BY seq", &[])?;
+            let rows = store.database.query(
+                "SELECT record FROM operational_log ORDER BY seq",
+                &[],
+                |row| Ok(row.get::<_, Vec<u8>>("record")?),
+            )?;
             let mut bytes = Vec::new();
             let mut split = 0;
-            for row in rows {
-                let [Value::Blob(record)] = row.as_slice() else {
-                    return Err("invalid fixture row".into());
-                };
+            for record in rows {
                 if bytes.is_empty() {
                     split = record.len() / 2;
                 }
-                bytes.extend_from_slice(record);
+                bytes.extend_from_slice(&record);
             }
             store.database.execute("DELETE FROM operational_log", &[])?;
             if corruption == 1 {
@@ -673,7 +673,14 @@ fn missing_operations_and_mismatched_metadata_stop_writes_without_changing_evide
                 "SELECT * FROM operational_log ORDER BY seq",
             ]
             .into_iter()
-            .map(|sql| store.database.query(sql, &[]))
+            .map(|sql| {
+                store.database.query(sql, &[], |row| {
+                    row.as_ref()
+                        .column_names()
+                        .map(|name| Ok((name.to_owned(), row.get::<_, Value>(name)?)))
+                        .collect::<Result<std::collections::BTreeMap<_, _>>>()
+                })
+            })
             .collect::<Result<Vec<_>>>()
         };
         let before = evidence(&store)?;
@@ -988,5 +995,77 @@ fn browse_validates_the_query_before_opening_storage()
         }),
         Err(HistoryReadError::Storage(_))
     ));
+    Ok(())
+}
+
+#[test]
+fn browse_batches_paths_and_children_in_keyset_order()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use super::{database::Database, query::SqlQuery};
+    let (directory, mut writer) = history()?;
+    let template: crfty_core::TranslatedObservation = serde_json::from_str(include_str!(
+        "../../../crfty-core/tests/fixtures/observations/translated/valid/converted_with_sizes_and_quality.json"
+    ))?;
+    let mut expected = Vec::new();
+    for seq in 1..=201u64 {
+        let mut item = template.clone();
+        item.record_key = crfty_core::RecordKey::new(format!("{seq:016x}"))
+            .map_err(|error| StoreError(error.to_owned()))?;
+        item.source
+            .audio
+            .as_mut()
+            .ok_or("missing synthetic audio")?
+            .truncate(usize::try_from(seq % 3)?);
+        let observation = Observation::Translated(Box::new(item));
+        let paths = (seq % 4 != 0).then(|| crfty_core::ObservationPaths {
+            source: format!("file-{}.mkv", seq % 5).into(),
+            output: Some(format!("output-{seq}.mkv").into()),
+        });
+        writer.record(observation.clone(), paths.clone(), false)?;
+        expected.push(super::Entry {
+            seq,
+            observation,
+            paths,
+        });
+    }
+    expected.sort_by_key(|entry| {
+        (
+            entry.paths.is_none(),
+            entry.paths.as_ref().map(|paths| paths.source.clone()),
+            std::cmp::Reverse(entry.seq),
+        )
+    });
+    let mut reader = Database::open_reader(&directory.path().join(store::DATABASE_FILE))?;
+    for limit in [1, 50, 200] {
+        let mut cursor = None;
+        let mut offset = 0;
+        loop {
+            let query = SqlQuery::build(PageRequest {
+                order: Order::File,
+                direction: Direction::Ascending,
+                outcomes: None,
+                search: None,
+                after: cursor.as_ref(),
+                limit,
+            })?;
+            let before = reader.query_count();
+            let page = store::browse(&mut reader, query)?;
+            assert_eq!(reader.query_count() - before, 6);
+            assert_eq!(page.matched, 201);
+            assert_eq!(page.revision, 201);
+            assert!(
+                page.entries
+                    .iter()
+                    .eq(expected.iter().skip(offset).take(limit))
+            );
+            offset += page.entries.len();
+            assert_eq!(page.next.is_some(), offset < expected.len());
+            cursor = page.next;
+            if cursor.is_none() || limit == 1 {
+                break;
+            }
+        }
+        assert_eq!(offset, if limit == 1 { 1 } else { 201 });
+    }
     Ok(())
 }

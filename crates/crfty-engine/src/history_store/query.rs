@@ -4,7 +4,10 @@ pub use crfty_core::HistoryOutcome as OutcomeClass;
 use crfty_core::ObservationId;
 use serde::{Deserialize, Serialize};
 
-use super::{HistoryReadError, database::Value, number};
+use super::{HistoryReadError, number};
+use rusqlite::types::Value;
+
+pub(super) const MAX_PAGE_SIZE: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Order {
@@ -97,7 +100,7 @@ pub(super) struct SqlQuery {
 
 impl SqlQuery {
     pub(super) fn build(request: PageRequest<'_>) -> Result<Self, HistoryReadError> {
-        if !(1..=200).contains(&request.limit) {
+        if !(1..=MAX_PAGE_SIZE).contains(&request.limit) {
             return Err(HistoryReadError::InvalidLimit);
         }
         let identity = QueryIdentity {
@@ -178,6 +181,17 @@ impl SqlQuery {
 
     pub(super) fn needs_paths(&self) -> bool {
         self.searches_files() || self.identity.order == Order::File
+    }
+
+    pub(super) fn sort_value(&self, row: &rusqlite::Row<'_>) -> super::Result<Value> {
+        Ok(match self.identity.order {
+            Order::File => row
+                .get::<_, Option<String>>("sort_value")?
+                .map_or(Value::Null, Value::Text),
+            _ => row
+                .get::<_, Option<Vec<u8>>>("sort_value")?
+                .map_or(Value::Null, Value::Blob),
+        })
     }
 
     pub(super) fn cursor(&self, value: Value, seq: u64) -> Cursor {

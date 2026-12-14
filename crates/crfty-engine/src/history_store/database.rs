@@ -1,35 +1,48 @@
 use std::path::Path;
 
+use rusqlite::{CachedStatement, Connection, Row, params_from_iter, types::Value};
+
 use super::{Result, StoreError};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Value {
-    Null,
-    Integer(i64),
-    Text(String),
-    Blob(Vec<u8>),
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::context("read SQLite History row", error)
+    }
 }
 
-pub(super) struct Database(rusqlite::Connection);
+pub(super) struct Database {
+    connection: Connection,
+    #[cfg(test)]
+    queries: std::cell::Cell<usize>,
+}
 
 impl Database {
+    fn new(connection: Connection) -> Self {
+        Self {
+            connection,
+            #[cfg(test)]
+            queries: std::cell::Cell::new(0),
+        }
+    }
+
     pub(super) fn open(path: &Path) -> Result<Self> {
-        rusqlite::Connection::open(path)
-            .map(Self)
+        Connection::open(path)
+            .map(Self::new)
             .map_err(|error| StoreError::context("open SQLite History store", error))
     }
 
     pub(super) fn configure_writer(&self) -> Result<()> {
-        self.query("PRAGMA journal_mode=WAL", &[])?;
-        self.query("PRAGMA synchronous=FULL", &[])?;
-        self.query("PRAGMA foreign_keys=ON", &[])?;
-        for (pragma, expected) in [
-            ("synchronous", Value::Integer(2)),
-            ("foreign_keys", Value::Integer(1)),
-            ("journal_mode", Value::Text("wal".to_owned())),
-        ] {
-            let rows = self.query(&format!("PRAGMA {pragma}"), &[])?;
-            if rows.first().and_then(|row| row.first()) != Some(&expected) {
+        let mode: String = self.one("PRAGMA journal_mode=WAL", &[], |row| {
+            Ok(row.get("journal_mode")?)
+        })?;
+        if mode != "wal" {
+            return Err(StoreError("History journal mode must be WAL".to_owned()));
+        }
+        self.batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON")?;
+        for (pragma, expected) in [("synchronous", 2_i64), ("foreign_keys", 1)] {
+            let actual: i64 =
+                self.one(&format!("PRAGMA {pragma}"), &[], |row| Ok(row.get(pragma)?))?;
+            if actual != expected {
                 return Err(StoreError(format!(
                     "History durability setting {pragma} was not applied"
                 )));
@@ -39,64 +52,59 @@ impl Database {
     }
 
     pub(super) fn open_reader(path: &Path) -> Result<Self> {
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map(Self)
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map(Self::new)
             .map_err(|error| StoreError::context("open SQLite History reader", error))
     }
 
     pub(super) fn batch(&self, sql: &str) -> Result<()> {
-        self.0
+        self.connection
             .execute_batch(sql)
             .map_err(|error| StoreError::context("execute SQLite batch", error))
     }
 
     pub(super) fn execute(&self, sql: &str, parameters: &[Value]) -> Result<u64> {
         let changed = self
-            .0
-            .execute(
-                sql,
-                rusqlite::params_from_iter(parameters.iter().map(sqlite_value)),
-            )
+            .connection
+            .prepare_cached(sql)
+            .map_err(|error| StoreError::context("prepare SQLite statement", error))?
+            .execute(params_from_iter(parameters))
             .map_err(|error| StoreError::context("execute SQLite statement", error))?;
         u64::try_from(changed).map_err(|error| StoreError::context("SQLite change count", error))
     }
 
-    pub(super) fn query(&self, sql: &str, parameters: &[Value]) -> Result<Vec<Vec<Value>>> {
-        let mut statement = self
-            .0
-            .prepare(sql)
-            .map_err(|error| StoreError::context("prepare SQLite query", error))?;
-        let columns = statement.column_count();
-        let mut rows = statement
-            .query(rusqlite::params_from_iter(
-                parameters.iter().map(sqlite_value),
-            ))
-            .map_err(|error| StoreError::context("query SQLite store", error))?;
-        let mut result = Vec::new();
-        while let Some(row) = rows
-            .next()
-            .map_err(|error| StoreError::context("read SQLite row", error))?
-        {
-            let mut values = Vec::new();
-            for column in 0..columns {
-                let value: rusqlite::types::Value = row
-                    .get(column)
-                    .map_err(|error| StoreError::context("read SQLite value", error))?;
-                values.push(match value {
-                    rusqlite::types::Value::Null => Value::Null,
-                    rusqlite::types::Value::Integer(value) => Value::Integer(value),
-                    rusqlite::types::Value::Text(value) => Value::Text(value),
-                    rusqlite::types::Value::Blob(value) => Value::Blob(value),
-                    rusqlite::types::Value::Real(_) => {
-                        return Err(StoreError(
-                            "unexpected floating-point History fact".to_owned(),
-                        ));
-                    }
-                });
-            }
-            result.push(values);
-        }
-        Ok(result)
+    #[cfg(test)]
+    pub(super) fn query_count(&self) -> usize {
+        self.queries.get()
+    }
+
+    fn read(&self, sql: &str) -> Result<CachedStatement<'_>> {
+        #[cfg(test)]
+        self.queries.set(self.queries.get() + 1);
+        self.connection
+            .prepare_cached(sql)
+            .map_err(|error| StoreError::context("prepare SQLite query", error))
+    }
+
+    pub(super) fn query<T>(
+        &self,
+        sql: &str,
+        parameters: &[Value],
+        decode: impl FnMut(&Row<'_>) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        self.read(sql)?
+            .query_and_then(params_from_iter(parameters), decode)?
+            .collect()
+    }
+
+    pub(super) fn one<T>(
+        &self,
+        sql: &str,
+        parameters: &[Value],
+        decode: impl FnOnce(&Row<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.read(sql)?
+            .query_one(params_from_iter(parameters), |row| Ok(decode(row)))?
     }
 
     pub(super) fn transaction(&mut self, write: bool) -> Result<Transaction<'_>> {
@@ -131,11 +139,24 @@ impl Drop for Transaction<'_> {
     }
 }
 
-fn sqlite_value(value: &Value) -> rusqlite::types::Value {
-    match value {
-        Value::Null => rusqlite::types::Value::Null,
-        Value::Integer(value) => rusqlite::types::Value::Integer(*value),
-        Value::Text(value) => rusqlite::types::Value::Text(value.clone()),
-        Value::Blob(value) => rusqlite::types::Value::Blob(value.clone()),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn singleton_queries_require_one_row_and_rebind_cached_parameters() -> Result<()> {
+        let database = Database::open(Path::new(":memory:"))?;
+        let read = |limit| {
+            database.one(
+                "SELECT ? AS amount UNION ALL SELECT -1 LIMIT ?",
+                &[Value::Integer(limit), Value::Integer(limit)],
+                |row| Ok(row.get::<_, i64>("amount")?),
+            )
+        };
+        assert!(read(0).is_err());
+        assert!(read(2).is_err());
+        assert_eq!(read(1)?, 1);
+        assert_eq!(database.query_count(), 3);
+        Ok(())
     }
 }
