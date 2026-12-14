@@ -1,0 +1,189 @@
+use crfty_core::VideoCodec;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::{Manifest, model::Input};
+
+fn report(benchmarks: &[Benchmark]) -> Result<Value, String> {
+    serde_json::to_value(audit(benchmarks)?).map_err(|error| error.to_string())
+}
+
+fn fixture(document: &str) -> Result<Benchmark, String> {
+    serde_json::from_str(document).map_err(|error| error.to_string())
+}
+
+fn counts(works: usize, keys: usize, rows: usize, input_rows: usize, input_works: usize) -> Value {
+    json!({
+        "works": works, "content_keys": keys, "rows": rows,
+        "rows_with_inputs": input_rows, "works_with_inputs": input_works
+    })
+}
+
+#[test]
+fn reports_only_aggregate_counts_for_the_included_manifests() -> Result<(), String> {
+    let empty = counts(0, 0, 0, 0, 0);
+    let one = counts(1, 1, 1, 1, 1);
+    let benchmarks = [
+        fixture(include_str!("../fixtures/manifest.json"))?,
+        fixture(include_str!("../fixtures/history-manifest.json"))?,
+        fixture(include_str!("../fixtures/pilot-manifest.json"))?,
+    ];
+    assert_eq!(
+        report(&benchmarks)?,
+        json!({
+            "evidence": "manifest_only",
+            "holdout_support_minimum": {"labeled_works": 40, "overlap_works": 30},
+            "benchmarks": [
+                {
+                    "revision": "synthetic-v1", "profile": "copy-audio", "target": "output_bytes",
+                    "scopes": [{
+                        "executor": "e1", "tools": "t1", "train": counts(5, 5, 5, 5, 5),
+                        "validation": counts(1, 3, 3, 2, 1), "holdout": one,
+                        "meets_holdout_capture_minimum": false
+                    }]
+                },
+                {
+                    "revision": "synthetic-history-v1", "profile": "copy-audio", "target": "output_bytes",
+                    "scopes": [{
+                        "executor": "e1", "tools": "t1", "train": empty,
+                        "validation": one, "holdout": empty,
+                        "meets_holdout_capture_minimum": false
+                    }]
+                },
+                {
+                    "revision": "size-pilot-v1", "profile": "vmaf90-svt11-video", "target": "output_bytes",
+                    "scopes": [{
+                        "executor": "linux-pilot", "tools": "svt-4-2-0-151",
+                        "train": counts(2, 6, 6, 6, 2), "validation": one, "holdout": empty,
+                        "meets_holdout_capture_minimum": false
+                    }]
+                }
+            ]
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn support_minimum_uses_unique_works_within_each_cohort() -> Result<(), String> {
+    let works: Vec<_> = (0..1_000)
+        .map(|index| format!("audit-work-{index}"))
+        .filter(|work| split(work) == Split::Holdout)
+        .take(40)
+        .collect();
+    let mut captures = Vec::new();
+    for (executor, tools, total, input_works) in [
+        ("e2", "t1", 39, 30),
+        ("e1", "t2", 40, 29),
+        ("e1", "t1", 40, 30),
+    ] {
+        for (index, work) in works.iter().take(total).enumerate() {
+            let input = || {
+                (index < input_works).then_some(Input {
+                    codec: VideoCodec::H264,
+                    width: 1920,
+                    height: 1080,
+                    basis: 1_000,
+                    carried: 0,
+                })
+            };
+            let key = format!("key-{index}");
+            let capture = |id, key| Capture {
+                id,
+                key,
+                work: work.clone(),
+                input: input(),
+                executor: executor.into(),
+                tools: tools.into(),
+                horizon: 0,
+            };
+            captures.push(capture(format!("{executor}-{tools}-{index}"), key.clone()));
+            if index == 0 {
+                captures.push(capture(format!("{executor}-{tools}-repeat"), key));
+                captures.push(capture(
+                    format!("{executor}-{tools}-segment"),
+                    "other-key".into(),
+                ));
+            }
+        }
+    }
+    let benchmark = Benchmark {
+        target: Target::EncodeMs,
+        profile: "encode-profile".into(),
+        manifest: Manifest {
+            revision: "capture-boundary".into(),
+            stage_inputs: ["codec", "width", "height", "duration_ms"]
+                .map(String::from)
+                .into(),
+            captures,
+            observations: Vec::new(),
+        },
+    };
+    let result = report(&[benchmark])?;
+    let scopes = result
+        .pointer("/benchmarks/0/scopes")
+        .and_then(Value::as_array)
+        .ok_or("expected scope array")?;
+    let [enough, missing_inputs, missing_works] = scopes.as_slice() else {
+        return Err("expected three separate scopes".into());
+    };
+    for (scope, executor, tools, expected, meets_minimum) in [
+        (enough, "e1", "t1", counts(40, 41, 42, 32, 30), true),
+        (
+            missing_inputs,
+            "e1",
+            "t2",
+            counts(40, 41, 42, 31, 29),
+            false,
+        ),
+        (missing_works, "e2", "t1", counts(39, 40, 41, 32, 30), false),
+    ] {
+        assert_eq!(scope.get("executor"), Some(&json!(executor)));
+        assert_eq!(scope.get("tools"), Some(&json!(tools)));
+        assert_eq!(scope.get("holdout"), Some(&expected));
+        assert_eq!(
+            scope.get("meets_holdout_capture_minimum"),
+            Some(&json!(meets_minimum))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn validates_each_manifest_and_checks_grouping_across_scopes() -> Result<(), String> {
+    let load = || fixture(include_str!("../fixtures/history-manifest.json"));
+    let other_scope = || -> Result<Benchmark, String> {
+        let mut second = load()?;
+        second.profile = "other-profile".into();
+        second.manifest.revision = "other-revision".into();
+        let capture = second
+            .manifest
+            .captures
+            .first_mut()
+            .ok_or("missing capture")?;
+        capture.executor = "other-executor".into();
+        capture.tools = "other-tools".into();
+        Ok(second)
+    };
+    assert!(report(&[load()?, other_scope()?]).is_ok());
+
+    let mut second = other_scope()?;
+    second
+        .manifest
+        .captures
+        .first_mut()
+        .ok_or("missing capture")?
+        .work = "w10".into();
+    assert_eq!(
+        report(&[load()?, second]),
+        Err("manifests 1 and 2 assign the same content key to different source works".into())
+    );
+
+    let mut invalid = load()?;
+    invalid.manifest.stage_inputs.push("future_input".into());
+    assert_eq!(
+        report(&[load()?, invalid]),
+        Err("manifest 2: stage inputs do not match the target".into())
+    );
+    Ok(())
+}
