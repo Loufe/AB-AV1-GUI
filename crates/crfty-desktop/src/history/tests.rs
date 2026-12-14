@@ -39,6 +39,12 @@ fn start_engine(directory: &Path) -> Result<EngineRuntime, Box<dyn std::error::E
     })?)
 }
 
+fn filtered_view(outcome: Option<HistoryOutcome>) -> HistoryView {
+    let mut view = HistoryView::default();
+    view.results.outcome = outcome;
+    view
+}
+
 fn harness(engine: EngineRuntime, outcome: Option<HistoryOutcome>) -> Harness<'static, Fixture> {
     Harness::builder()
         .with_size(egui::vec2(900.0, 520.0))
@@ -53,10 +59,7 @@ fn harness(engine: EngineRuntime, outcome: Option<HistoryOutcome>) -> Harness<'s
                 fixture.view.show(ui, &mut fixture.actions, true);
             },
             Fixture {
-                view: HistoryView {
-                    outcome,
-                    ..HistoryView::default()
-                },
+                view: filtered_view(outcome),
                 engine: Some(engine),
                 actions: Actions::default(),
                 changed: false,
@@ -66,7 +69,7 @@ fn harness(engine: EngineRuntime, outcome: Option<HistoryOutcome>) -> Harness<'s
 
 fn wait_for_page(
     harness: &mut Harness<'_, Fixture>,
-    ready: impl Fn(&BrowsePage) -> bool,
+    ready: impl Fn(&results::Page<Entry, Cursor>) -> bool,
 ) -> Result<(), String> {
     let deadline = Instant::now() + TIMEOUT;
     while Instant::now() < deadline {
@@ -75,7 +78,7 @@ fn wait_for_page(
         if let Some(error) = &view.error {
             return Err(error.clone());
         }
-        if view.page.as_ref().is_some_and(&ready) {
+        if view.results.page.as_ref().is_some_and(&ready) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -201,7 +204,7 @@ fn desktop_pages_tied_rows_and_hides_actions_for_pathless_details()
         start_engine(directory.path())?,
         Some(HistoryOutcome::Stopped),
     );
-    let first_page = |page: &BrowsePage| {
+    let first_page = |page: &results::Page<Entry, Cursor>| {
         page.entries.len() == PAGE_SIZE
             && page.matched == last
             && page
@@ -233,7 +236,7 @@ fn desktop_pages_tied_rows_and_hides_actions_for_pathless_details()
     assert!(harness.query_by_label("Open source").is_none());
     assert!(harness.query_by_label("Show source folder").is_none());
 
-    let last_page = |page: &BrowsePage| {
+    let last_page = |page: &results::Page<Entry, Cursor>| {
         page.entries.len() == 1
             && page.matched == last
             && page.entries.first().is_some_and(|entry| entry.seq == 1)
@@ -365,6 +368,7 @@ fn desktop_restarts_a_continuation_read_at_a_new_revision() -> Result<(), Box<dy
     let old_revision = harness
         .state()
         .view
+        .results
         .page
         .as_ref()
         .ok_or("missing first page")?
@@ -388,7 +392,7 @@ fn desktop_restarts_a_continuation_read_at_a_new_revision() -> Result<(), Box<dy
     wait_for_page(&mut harness, |page| {
         page.revision > old_revision && page.entries.len() == PAGE_SIZE && page.matched == last
     })?;
-    assert!(harness.state().view.page_starts.is_empty());
+    assert!(harness.state().view.results.cursor().is_none());
     assert!(
         harness
             .query_by_label(old_path.to_string_lossy().as_ref())
@@ -398,6 +402,7 @@ fn desktop_restarts_a_continuation_read_at_a_new_revision() -> Result<(), Box<dy
     let page = harness
         .state()
         .view
+        .results
         .page
         .as_ref()
         .ok_or("missing refreshed page")?;
@@ -409,7 +414,13 @@ fn desktop_restarts_a_continuation_read_at_a_new_revision() -> Result<(), Box<dy
         Some((last, ObservationId::Native(RunId(last))))
     );
 
-    harness.state_mut().view.table.selection.select(last);
+    harness
+        .state_mut()
+        .view
+        .results
+        .table
+        .selection
+        .select(last);
     harness.run();
     harness.get_by_label("Source path unavailable");
     assert!(harness.query_by_label("Open source").is_none());
@@ -472,7 +483,7 @@ fn desktop_drops_a_pending_page_from_before_scrub_commit() -> Result<(), Box<dyn
     ) {}
     state.changed = true;
     harness.step();
-    assert!(harness.state().view.page.is_none());
+    assert!(harness.state().view.results.page.is_none());
     assert!(
         harness
             .query_by_label(source.to_string_lossy().as_ref())
@@ -531,7 +542,7 @@ fn desktop_discards_a_pending_page_when_search_changes_and_refreshes_after_error
     let (loaded, loaded_page) = mpsc::channel();
     let (release, wait) = mpsc::channel::<()>();
     let view = &mut harness.state_mut().view;
-    view.request_page();
+    view.restart();
     view.requested = true;
     view.task = Some(Task::spawn(
         &context,
@@ -562,10 +573,10 @@ fn desktop_discards_a_pending_page_when_search_changes_and_refreshes_after_error
     harness.event(egui::Event::Text("MOVIE-001".to_owned()));
     harness.step();
     let view = &harness.state().view;
-    assert_eq!(view.search, "MOVIE-001");
-    assert!(view.page.is_none());
+    assert_eq!(view.results.search, "MOVIE-001");
+    assert!(view.results.page.is_none());
     assert!(view.reading());
-    assert_eq!(view.table.selection.cursor(), None);
+    assert_eq!(view.results.table.selection.cursor(), None);
     assert!(
         harness
             .query_by_label(old_path.to_string_lossy().as_ref())
@@ -583,7 +594,7 @@ fn desktop_discards_a_pending_page_when_search_changes_and_refreshes_after_error
     );
 
     let view = &mut harness.state_mut().view;
-    view.page = None;
+    view.results.page = None;
     view.error = Some("Could not read History".to_owned());
     harness.run();
     harness.get_by_label("Could not read History");
@@ -628,6 +639,7 @@ fn history_first_paint() -> Result<(), Box<dyn std::error::Error>> {
         let page = harness
             .state()
             .view
+            .results
             .page
             .as_ref()
             .ok_or("missing History page")?;
@@ -647,18 +659,15 @@ fn shortcut_focuses_search_and_reset_clears_filters() {
         .with_size(egui::vec2(900.0, 480.0))
         .build_ui_state(
             |ui, view: &mut HistoryView| view.show(ui, &mut actions, false),
-            HistoryView {
-                outcome: Some(HistoryOutcome::Failed),
-                ..HistoryView::default()
-            },
+            filtered_view(Some(HistoryOutcome::Failed)),
         );
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
     harness.step();
     harness.event(egui::Event::Text("demo".to_owned()));
     harness.step();
-    assert_eq!(harness.state().search, "demo");
+    assert_eq!(harness.state().results.search, "demo");
     harness.get_by_label("Reset filters").click();
     harness.step();
-    assert!(harness.state().search.is_empty());
-    assert_eq!(harness.state().outcome, None);
+    assert!(harness.state().results.search.is_empty());
+    assert_eq!(harness.state().results.outcome, None);
 }

@@ -3,7 +3,7 @@ use crfty_network::wire::{AnalysisPage, Request};
 use eframe::egui;
 use fastframe_ui::TableState;
 
-use super::{browser::Browser, view::paging};
+use super::browser::Browser;
 use crate::{
     analysis::{self, toolbar::Scope},
     ui::{filter_field, palette, primary, secondary, section},
@@ -170,7 +170,7 @@ impl Analysis {
                 "Filter this page",
                 "Filter this page",
             );
-            if let Some(offset) = paging(ui, page.offset, page.total, can_act) {
+            if let Some(offset) = crate::ui::pager::offset(ui, page.offset, page.total, can_act) {
                 request = Some(Request::Analysis { offset });
             }
         });

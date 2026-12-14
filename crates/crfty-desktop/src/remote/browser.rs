@@ -182,21 +182,10 @@ impl Browser {
         }
         if listing.total > DISPLAY_PAGE_SIZE || listing.offset > 0 {
             ui.horizontal(|ui| {
-                let end = listing
-                    .offset
-                    .saturating_add(DISPLAY_PAGE_SIZE)
-                    .min(listing.total);
-                if secondary(ui, listing.offset > 0, "Previous", "Show previous entries").clicked()
+                if let Some(offset) =
+                    crate::ui::pager::offset(ui, listing.offset, listing.total, true)
                 {
-                    request = Some(self.browse(listing.offset.saturating_sub(DISPLAY_PAGE_SIZE)));
-                }
-                ui.label(format!(
-                    "{}–{end} of {}",
-                    listing.offset.saturating_add(1),
-                    listing.total
-                ));
-                if secondary(ui, end < listing.total, "Next", "Show next entries").clicked() {
-                    request = Some(self.browse(end));
+                    request = Some(self.browse(offset));
                 }
             });
         }

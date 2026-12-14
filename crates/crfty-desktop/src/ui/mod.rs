@@ -1,6 +1,7 @@
 pub(crate) mod controls;
 pub(crate) mod inspector;
 pub(crate) mod keys;
+pub(crate) mod pager;
 pub(crate) mod theme;
 
 use eframe::egui::{self, Button, Response, RichText, Ui};

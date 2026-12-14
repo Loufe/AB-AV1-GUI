@@ -1,5 +1,5 @@
 use crfty_core::{
-    DISPLAY_PAGE_SIZE, Operation, SessionState,
+    Operation, SessionState,
     queue_projection::{QueuePage, Status, Tools},
 };
 use crfty_network::wire::{AddStatus, Health, QueueEdit, Request};
@@ -237,7 +237,7 @@ fn queue(
     } else {
         ui.horizontal_wrapped(|ui| {
             let view = &controller.page.queue;
-            if let Some(offset) = paging(ui, view.offset, view.total, ready) {
+            if let Some(offset) = crate::ui::pager::offset(ui, view.offset, view.total, ready) {
                 request = Some(Request::View { offset });
             }
             if let Some(cancel) = cancel_selected(ui, controller, ready) {
@@ -324,32 +324,6 @@ fn cancel_selected(ui: &mut egui::Ui, controller: &Controller, ready: bool) -> O
         });
     });
     confirmed.then_some(cancel)
-}
-
-pub(super) fn paging(ui: &mut egui::Ui, offset: u64, total: u64, ready: bool) -> Option<u64> {
-    if total <= DISPLAY_PAGE_SIZE && offset == 0 {
-        return None;
-    }
-    let mut page = None;
-    let end = offset.saturating_add(DISPLAY_PAGE_SIZE).min(total);
-    if secondary(
-        ui,
-        ready && offset > 0,
-        "Previous",
-        "Show the previous page",
-    )
-    .clicked()
-    {
-        page = Some(offset.saturating_sub(DISPLAY_PAGE_SIZE));
-    }
-    ui.label(format!(
-        "{}–{end} of {total}",
-        offset.saturating_add(1).min(total)
-    ));
-    if secondary(ui, ready && end < total, "Next", "Show the next page").clicked() {
-        page = Some(end);
-    }
-    page
 }
 
 fn queue_edit(
