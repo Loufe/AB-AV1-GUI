@@ -1,14 +1,9 @@
-use std::{
-    collections::BTreeSet,
-    error::Error,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeSet, error::Error, path::Path};
 
 use crfty_core::{
-    AnalysisIntent, AnalysisResult, AppState, Command, DurableDelta, ExecutionSlotId,
-    HardwareDecoder, ItemOutcome, JobSpec, MediaObservation, Operation, OutputTarget,
-    OverwriteDecision, Preparation, QueueAddRequest, QueueCommand, ReservedJob, ResourceFacts,
-    SessionCommand, SuccessReply, SystemCommand, Telemetry, TimestampReliability, ToolAvailability,
+    AnalysisResult, AppState, Command, DurableDelta, ExecutionSlotId, HardwareDecoder, ItemOutcome,
+    JobSpec, MediaObservation, Preparation, QueueAddRequest, QueueCommand, ReservedJob,
+    ResourceFacts, SessionCommand, SuccessReply, SystemCommand, Telemetry, ToolAvailability,
     ToolRevisions, UnixMillis, WorkerCommand, WorkerPlatform, apply_with_resources,
 };
 use crfty_engine::history_store::HistoryStore;
@@ -163,19 +158,4 @@ pub fn terminal(
         final_telemetry,
         phase_spans: Vec::new(),
     })
-}
-
-pub fn conversion(input: PathBuf, output_target: OutputTarget) -> QueueAddRequest {
-    QueueAddRequest {
-        input,
-        path_hash: None,
-        identity: None,
-        timestamp_reliability: TimestampReliability::Unknown,
-        parameters: crfty_core::JobParameters {
-            operation: Operation::Convert,
-            intent: AnalysisIntent::ReuseIfFresh,
-            output_target,
-            overwrite: OverwriteDecision::FollowSettings,
-        },
-    }
 }

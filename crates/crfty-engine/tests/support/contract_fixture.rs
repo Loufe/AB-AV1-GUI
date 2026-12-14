@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod fixtures;
 mod installed_desktop;
 pub mod native_media;
 use native_media::{encode_request, search_request};
@@ -26,6 +27,7 @@ use crfty_core::{
     VMAF_FALLBACK_STEP,
 };
 
+use fixtures::{queue_request, write_distinct_media};
 use scenario::{Capability, ENCODED_MEDIA, MediaScenario, Probe, Render, Search};
 
 const CONTRACT_PRESET: u8 = 12;
@@ -36,61 +38,34 @@ const CONTRACT_EXPECTED_FINISHED_ITEMS: u8 = 4;
 const CONTRACT_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 const NOISY_STDERR_BYTES: usize = 32 * 1024;
 use crfty_engine::ab_av1::{AbAv1Runtime, FaultInjection, JobTerminal, StartJobError};
-use crfty_engine::coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig};
+use crfty_engine::coordinator::{EngineConfig, EngineRuntime, ToolsConfig};
 use crfty_engine::tools::MediaTools;
 
-/// Content identity hashes the bytes independently of the media scenario.
-fn write_distinct_media(path: &Path, seed: u8) -> io::Result<()> {
-    fs::write(path, vec![seed; 8192])
-}
-
-/// A one-element add batch with no enqueue facts: absent facts fail open, so
-/// enqueue-time filtering is inert and claim-time policy stays the tier
-/// under test.
 fn add_one(
     input: &Path,
     operation: Operation,
     intent: AnalysisIntent,
     output_target: OutputTarget,
 ) -> Vec<QueueAddRequest> {
-    vec![QueueAddRequest {
-        input: input.to_path_buf(),
-        path_hash: None,
-        identity: None,
-        timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-        parameters: crfty_core::JobParameters {
-            operation,
-            intent,
-            output_target,
-            overwrite: OverwriteDecision::FollowSettings,
-        },
-    }]
+    vec![queue_request(
+        input.to_path_buf(),
+        operation,
+        intent,
+        output_target,
+        OverwriteDecision::FollowSettings,
+    )]
 }
 
-fn fixed_tools(tools: MediaTools, hardware_decoders: &[HardwareDecoder]) -> ToolsConfig {
-    ToolsConfig::Fixed(FixedTools {
-        tools: crfty_core::LocatedTools {
-            ab_av1: (crfty_core::LocatedTool {
-                source: crfty_core::ToolSource::Environment,
-                path: tools.ab_av1,
-            })
-            .clone(),
-            ffmpeg: crfty_core::LocatedTool {
-                source: crfty_core::ToolSource::Environment,
-                path: tools.ffmpeg,
-            },
-            ffprobe: crfty_core::LocatedTool {
-                source: crfty_core::ToolSource::Environment,
-                path: tools.ffprobe,
-            },
-        },
-        revisions: crfty_core::ToolRevisions {
-            ab_av1: "contract".to_owned(),
-            ffmpeg: "contract".to_owned(),
-            encoder: "contract".to_owned(),
-        },
-        hardware_decoders: hardware_decoders.iter().copied().collect(),
-    })
+fn contract_tools(
+    media: MediaTools,
+    hardware_decoders: impl IntoIterator<Item = HardwareDecoder>,
+) -> ToolsConfig {
+    fixtures::fixed_tools(
+        media,
+        crfty_core::ToolSource::Environment,
+        "contract",
+        hardware_decoders,
+    )
 }
 
 fn main() {
@@ -391,7 +366,7 @@ fn run_coordinator_contract(
     let engine = EngineRuntime::start(EngineConfig {
         data_dir: output_dir.to_path_buf(),
         config_path: output_dir.join("config.json"),
-        tools: fixed_tools(tools, &[]),
+        tools: contract_tools(tools, []),
         execution: ExecutionSettings {
             fallback: Default::default(),
 
@@ -677,7 +652,7 @@ fn run_ladder_contract(
     let engine = EngineRuntime::start(EngineConfig {
         data_dir: output_dir.to_path_buf(),
         config_path: output_dir.join("ladder-config.json"),
-        tools: fixed_tools(tools, &[HardwareDecoder::H264Cuvid]),
+        tools: contract_tools(tools, [HardwareDecoder::H264Cuvid]),
         execution: ExecutionSettings {
             fallback: Default::default(),
 
@@ -922,13 +897,13 @@ fn media_config(
     Ok(EngineConfig {
         data_dir: directory.to_path_buf(),
         config_path: directory.join("config.json"),
-        tools: fixed_tools(
+        tools: contract_tools(
             MediaTools {
                 ab_av1: env::current_exe()?,
                 ffmpeg,
                 ffprobe,
             },
-            &[HardwareDecoder::H264Cuvid],
+            [HardwareDecoder::H264Cuvid],
         ),
         execution: ExecutionSettings::production(AnalysisProfile::production(), false),
     })
@@ -947,17 +922,14 @@ fn protect_input(config: EngineConfig) -> Result<(), Box<dyn Error>> {
         (original.clone(), Operation::Convert),
         (queued.clone(), Operation::Analyze),
     ]
-    .map(|(input, operation)| QueueAddRequest {
-        input,
-        path_hash: None,
-        identity: None,
-        timestamp_reliability: crfty_core::TimestampReliability::Unknown,
-        parameters: crfty_core::JobParameters {
+    .map(|(input, operation)| {
+        queue_request(
+            input,
             operation,
-            intent: AnalysisIntent::Refresh,
-            output_target: OutputTarget::Replace,
-            overwrite: OverwriteDecision::Allow,
-        },
+            AnalysisIntent::Refresh,
+            OutputTarget::Replace,
+            OverwriteDecision::Allow,
+        )
     });
     engine.commands.queue_add_requests(requests.into())?;
     engine.commands.submit_session(SessionCommand::Start)?;
@@ -2024,7 +1996,7 @@ fn run_cleanup_ladder_contract(
     let engine = EngineRuntime::start(EngineConfig {
         data_dir: output_dir.to_path_buf(),
         config_path: output_dir.join("cleanup-ladder-config.json"),
-        tools: fixed_tools(tools, &[]),
+        tools: contract_tools(tools, []),
         execution: ExecutionSettings {
             fallback: Default::default(),
 

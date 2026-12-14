@@ -12,6 +12,7 @@ use crfty_core::{
 };
 use crfty_engine::history_store::HistoryStore;
 
+pub mod fixtures;
 pub mod journal;
 
 fn availability() -> ToolAvailability {
@@ -92,7 +93,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let mut journal = journal::RunJournal::default();
             journal::begin_session(
                 |command| journal.submit(command),
-                vec![journal::conversion(
+                vec![fixtures::conversion(
                     "synthetic.mkv".into(),
                     OutputTarget::Replace,
                 )],
@@ -133,7 +134,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let mut journal = journal::RunJournal::default();
             journal::begin_session(
                 |command| journal.submit(command),
-                vec![journal::conversion(
+                vec![fixtures::conversion(
                     "first.mkv".into(),
                     OutputTarget::Replace,
                 )],
@@ -145,7 +146,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             store.append_operations(&std::mem::take(&mut journal.operations), true)?;
 
             journal.submit(Command::Queue(QueueCommand::AddMany {
-                requests: vec![journal::conversion(
+                requests: vec![fixtures::conversion(
                     "second.mkv".into(),
                     OutputTarget::Replace,
                 )],
@@ -155,7 +156,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             store.append_operations(&std::mem::take(&mut journal.operations), true)?;
 
             journal.submit(Command::Queue(QueueCommand::AddMany {
-                requests: vec![journal::conversion(
+                requests: vec![fixtures::conversion(
                     "third.mkv".into(),
                     OutputTarget::Replace,
                 )],
