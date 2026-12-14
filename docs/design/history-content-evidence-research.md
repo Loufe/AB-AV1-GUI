@@ -20,13 +20,34 @@ The measurement harness is standalone research tooling that lives outside this r
 
 ## What the pinned adapter already receives and discards
 
-**Available contract.** V3 consumes official ab-av1 NDJSON. `sample-encode-done` provides a completed CRF trial summary, and `crf-search-done` provides the final successful result. A failed search can retain its last completed trial through `crf-search-error`. See [ADR-003](../adr/003-invoke-the-official-ab-av1-cli.md).
+**Read from source and verified on the pinned tools.** The VMAF-mode protocol has three message types. The fixture was FFmpeg's 320×180 `testsrc2` at 24 fps for 6 s, encoded to H.264 with x264 preset ultrafast and CRF 12. Searches used SVT-AV1 preset 11 with `lp=2`, VMAF target 90 without VMAF resizing, three requested 1 s samples, and `--cache false`. Protocol semantics come from the [ab-av1 0.11.7 NDJSON specification](https://github.com/alexheretic/ab-av1/blob/v0.11.7/stdout-format-json.md) and [ADR-003](../adr/003-invoke-the-official-ab-av1-cli.md).
 
-Per-sample scores, sample byte counts, and internal encode timings are not exposed by the current CLI JSON contract. Collecting them would require additional upstream structured events; completed trial summaries can be retained without a dependency patch.
+| Message or outcome | Typed facts | Fixture result |
+| --- | --- | --- |
+| `sample-encode-done` | CRF, mean VMAF, all-samples cache flag, predicted output bytes, predicted percent of input, predicted encode seconds | Four rows with a 1,000% size ceiling and two with a 0.001% ceiling. Both runs reported `from_cache: false`. |
+| `crf-search-done` | Same fields for the selected CRF. It can repeat an earlier trial. | Exit 0. The terminal result repeated the fourth trial, CRF 44.25 at VMAF 90.19. |
+| `crf-search-error` | Failure type and a diagnostic string. The preceding trial supplies the numeric facts. | Exit 1. The event followed the second trial at CRF 57. |
+| Tool error | Nonzero exit and potentially a prefix of completed trials without a terminal message | Missing input exited 1 with empty stdout. |
 
-**Read from source.** Telemetry is explicitly not a durable source in V3: phase spans and outcomes reach the reducer through the lossless terminal command, and completed-trial telemetry feeds only the live view. Retaining attempt evidence therefore means adding durable observations, not re-reading telemetry.
+Upstream also exposes a mean XPSNR field when requested. CRFty selects VMAF. Predicted bytes and seconds are search projections, and the cache flag does not report per-window cache hits. Sample indices, selected frame ranges, per-window scores and byte counts, per-window encode timings, and trial start times are absent from NDJSON. Human stderr remains diagnostic. [Upstream sample aggregation](https://github.com/alexheretic/ab-av1/blob/v0.11.7/src/command/sample_encode.rs#L415-L425)
 
-**Available contract.** Retaining completed trial summaries is an adapter observation change. Per-sample evidence needs an upstream extension; human stderr remains diagnostic only.
+The adapter receives every completed trial and keeps only the last row for live progress and structured no-suitable-CRF fallback, plus the selected success result. Phase spans and outcomes reach History through terminal reports. A typed ladder can be gathered by the search adapter from the existing stream and ordered by run, quality-target fallback index, and trial index. The terminal result selects a trial without adding a second trial row. Admission continues to depend on the producing phase and source assessment. [Adapter protocol](../../crates/crfty-engine/src/ab_av1/protocol.rs), [History](../HISTORY.md)
+
+### Joining a content window to a search
+
+**Read from source.** For a sampled pass, ab-av1 divides the time left after accounting for all requested windows into equal gaps. It rounds the window frame count from nominal duration and probed frame rate. It floors each requested seek to a whole second when the sample duration reaches 2 s. It cuts by stream copy with an input seek and a frame limit. If the requested windows cover at least 85% of the input, it uses the full input as one sample. [Window selection](https://github.com/alexheretic/ab-av1/blob/v0.11.7/src/command/sample_encode.rs#L159-L180), [Window geometry](https://github.com/alexheretic/ab-av1/blob/v0.11.7/src/command/sample_encode.rs#L444-L462), [Stream copy](https://github.com/alexheretic/ab-av1/blob/v0.11.7/src/sample.rs#L12-L49)
+
+**Measured.** A 10 s, 24 fps H.264 clip with a fixed two-second GOP yielded the results below. The probe used `sample-encode --keep --samples 3` with the same encoder and VMAF options as above and mapped the retained sample frames back to source frames using FFmpeg frame checksums. Frame numbers are zero-based.
+
+| Requested duration | Seek positions (s) | Stream-copy first source frames | Direct-decode first source frames | Frames per copied sample |
+| --- | --- | --- | --- | --- |
+| 1 s | 1.75, 4.5, 7.25 | 0, 96, 144 | 42, 108, 174 | 24 |
+| 2 s | 1, 4, 7 | 0, 96, 144 | 24, 96, 168 | 48 |
+| 3 s | Full input | 0 | 0 | 240 in full input |
+
+A window evidence record needs the content identity, stream selection, sample policy and index, requested start and length, actual selection basis, and filter parameters. A directly decoded nominal window can serve as a pre-search feature. An exact join to sample quality requires evidence of the same selected frames and a structured per-window observation. Nominal offsets alone identify neither. Window overlap and full-pass selection follow from the stream and sample policy. The `--keep` fixture files establish seek behaviour only, and their names carry no production contract.
+
+**Read from source.** The upstream cache key includes encode arguments and an SVT-AV1 banner-derived version for `libsvtav1`. The version reader keeps the numeric prefix and falls back to empty on a failed probe. The fixture tool printed `4.3.0-152-g5fdf6b2f3`, which the pinned version parser reduces to `4.3.0`. If two installations have the same prefix or both probes fail, the version part cannot distinguish them. CRFty disables the upstream sample cache. [Cache key](https://github.com/alexheretic/ab-av1/blob/v0.11.7/src/command/sample_encode/cache.rs#L11-L37), [Version extraction](https://github.com/alexheretic/ab-av1/blob/v0.11.7/src/ffmpeg.rs#L248-L295)
 
 ## Where the harness lives
 
@@ -249,31 +270,72 @@ That spread is the headroom a content signal would have to capture. It exists in
 
 The paired source encodes differ in more than frame size, since each was encoded independently and their bitrates differ by about a factor of two. The change columns above therefore mix true resolution sensitivity with encoder differences and should be treated as a first indication only.
 
-## What the corpus does not establish
+## Pinned-toolchain fixture results
 
-**Measured.** All twenty prepared fixtures are collected. What remains unestablished:
+**Measured, one environment.** These checks used ab-av1 0.11.7, FFmpeg and ffprobe `n8.1.4-18-g22b33bc196-20261212`, and libvmaf `cf677ba` on Linux x86-64 6.12.121 with four visible Ryzen 5 5600X CPUs and tmpfs scratch. The historical WSL2 cohort above used ab-av1 0.11.5 and FFmpeg `N-126175-g0056dd32fd-20260816`. Each cohort used different fixtures and pass definitions, so the measurements cannot isolate host or version effects.
 
-- No held-out prediction comparison against the duration, codec, and resolution baseline has been run. The completed corpus admits one under the group-by-film rule, with six source groups.
-- Everything here is one machine, one operating-system environment, and one toolchain, and that toolchain is not the one V3 ships.
-- The spatial slot produced no value on any fixture, so the choice between spatial information and the blur and block detectors is unmeasured.
-- No fixture draws more than one sample window, so multi-window scaling of collector cost on long content stays derived rather than measured.
-- Packet pass cost under controlled cold and warm cache states was observed incidentally, on two fixtures, not measured systematically.
+The 1080p cohort uses frames 0 through 59 of the 50 fps SVT sequences `crowd_run`, `ducks_take_off`, `old_town_cross`, and `park_joy`. The 4K resolution pair uses frames 0 through 19 of the two `crowd_run` renditions. Cuts preserve the decoded luma and 4:2:0 chroma planes in lossless H.264. Filter passes explicitly set `yuv420p` with limited-range metadata. The comparison uses default filter parameters, no cropping, and the source cadence unless specified. [Xiph test media](https://media.xiph.org/video/derf/)
 
-**Unverified.** Earlier investigation claimed that scene-change MAFD subsumes temporal information from the spatial-information filter and tracks the VMAF motion feature at window-aggregate level. It also claimed that spatial information is resolution-dependent and converges at a fixed analysis scale, and it quoted relative costs for the blur, block, and signal-statistics collectors. This run did not reproduce those claims. It also did not verify the ab-av1 sample cache key behaviour, where an empty built-in encoder version may let cached samples survive an encoder upgrade. Each claim supports recording tool-version provenance alongside quality and timing observations, but none is admissible as a measured fact.
+### Spatial detail, scaler choice, and entropy
 
-## Open decisions
+All tested filters emitted per-frame metadata. `siti` exposes `lavfi.siti.si` and `lavfi.siti.ti` independently of the optional stderr summary. Spatial information (SI) summarizes the spread of luma gradients over a frame. Blur and block values are artifact measurements tied to the frame grid. At the same 480×270 analysis size, SI varied 16.5–20.1% between the lowest and highest of bilinear, bicubic, area, and Lanczos on the four unmodified 1080p fixtures. Nearest-neighbour scaling produced the highest SI in every fixture and left the mean absolute frame difference (MAFD) within 0.1% of native. The smoothing kernels changed both measurements. [FFmpeg filters](https://ffmpeg.org/ffmpeg-filters.html), [SI and TI implementation](https://github.com/FFmpeg/FFmpeg/blob/master/libavfilter/vf_siti.c)
 
-- Which discarded attempt and sample facts the adapter retains, and what shape the resulting observation takes.
-- Whether the window feature pass runs automatically or on request, given that its cost is a few percent of the search it informs but is spent before the user has asked for a search.
-- Whether the whole-file packet pass survives at all, given byte-scaled cost on high-bitrate sources, or becomes a bounded-read collector, and what bound it gets.
-- Whether content features become typed fields or versioned payloads. Features that move with analysis parameters have to carry those parameters, and the resolution pairs above are the first measured input to that choice, which the History logical model owns.
-- What fills the spatial slot, once a collector for it actually produces values.
-- The material-improvement threshold and minimum coverage, which must be fixed before results are seen, not after. The evaluation contract they belong to is in `docs/design/estimation.md`.
+For the matched `crowd_run` frames, native SI fell 41.4% from 1080p to 4K. The difference narrowed to 2.6% with area resampling at 480×270. Bicubic and Lanczos narrowed the difference to 2.1% and 2.3%, respectively, while changing the absolute measurements. This pair supports comparing SI only within a fixed scale and kernel. It cannot establish equivalence across resolutions, crops, or source encodes.
 
-## Exit criteria
+For the four unmodified 1080p clips, 480×270 area resampling reduced mean luma entropy by 0.06–0.12 bits and increased the mean `entropy=mode=diff` statistic by 36–61%. The latter sums contributions from differences between adjacent *histogram bins* within one frame. It has no temporal input and remained above zero on an exact static frame repeat. Resizing changes that statistic, so native and resized values define different features. On the strongest grain control, normal entropy rose by 0.29 bits at native resolution and 0.05 bits after resizing. [Entropy implementation](https://github.com/FFmpeg/FFmpeg/blob/master/libavfilter/vf_entropy.c)
 
-- A held-out comparison against the baseline is reported with error, bias, and coverage, split by source film and by machine and tool version.
-- Collection overhead is measured independently of prediction quality, on more than one host, including packet pass runs under controlled cold and warm cache states.
-- Each surviving feature has a stage, a cost, a defined absence behaviour, and its analysis parameters recorded with it.
-- Facts that this note labels unverified are either measured or dropped.
-- The evidence semantics that survive are reconciled with the evidence-quality contract before the History logical model is fixed and any collector is implemented.
+The controlled variants apply `gblur=sigma=4:steps=2`, an area reduction to 240×135 followed by nearest-neighbour expansion to 1080p, or `noise` on luma with seed 12345 and temporal uniform strengths 14 or 35. The static control repeats the first frame. In the table, the fixed-scale path uses `scale=480:270:flags=area+accurate_rnd`. Each cell is a frame mean.
+
+| Old Town Cross variant | SI, native / fixed | Blur, native / fixed | Block, native / fixed | Histogram difference, native / fixed | MAFD, native / fixed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plain | 61.17 / 71.39 | 4.58 / 4.40 | 1.01 / 1.07 | 0.618 / 0.837 | 2.411 / 1.008 |
+| Static | 61.07 / 71.02 | 4.57 / 4.38 | 1.04 / 1.12 | 0.614 / 0.807 | 0 / 0 |
+| Blurred | 13.64 / 40.95 | 9.72 / 5.26 | 1.02 / 1.08 | 0.788 / 0.891 | 0.383 / 0.364 |
+| Pixelated | 36.12 / 55.59 | 4.57 / 4.78 | Nonfinite / 3.06 | 1.090 / 1.090 | 0.575 / 0.575 |
+| Grain 14 | 60.14 / 71.00 | 4.52 / 4.40 | 1.01 / 1.07 | 0.556 / 0.825 | 3.085 / 1.140 |
+| Grain 35 | 59.96 / 69.72 | 3.96 / 4.39 | 1.01 / 1.06 | 0.414 / 0.786 | 5.213 / 1.578 |
+
+Blur responded to the blur control and block detection responded to the pixelation control. The native pixelated block pass emitted infinity, which makes that aggregate unavailable. These metrics report different properties from the luma gradient spread measured by SI. MAFD rose with added grain and fell with blur, so its motion reading also reflects changing texture.
+
+### Motion agreement on real footage
+
+For the four 1080p works, compare MAFD, temporal information (TI), and libvmaf motion over identical 480×270 area-scaled frames at 50 fps. The libvmaf pass supplies the same clip as reference and distorted input and reads the motion feature. Partition each 60-frame prefix into three consecutive 20-frame blocks and omit each block's first and last frames for the window means. The table reports descriptive Pearson correlations. The twelve windows share four source works.
+
+| Metric compared with MAFD | Correlation across 12 window means | Correlation across four work means | Within-work frame correlation range |
+| --- | ---: | ---: | ---: |
+| TI | 0.982 | 0.988 | 0.678–0.959 |
+| libvmaf motion sum of absolute differences | 0.960 | 0.997 | 0.109–0.994 |
+| libvmaf `integer_motion2` | 0.957 | 0.997 | 0.022–0.640 |
+
+On these windows MAFD tracks other aggregate motion signals. The frame correlations vary sharply by content. The measures also differ by construction. On this pixel format, MAFD measures mean absolute luma change, TI measures the spread of the luma differences, and libvmaf motion processes the reference with its own filter. Dropping alternate frames to 25 fps raised mean MAFD to 1.46–1.85 times its 50 fps value and TI to 1.34–1.82 times. The measured agreement is conditional on cadence and scale and supports testing MAFD as a compact window feature. It cannot establish that TI is redundant or that MAFD improves CRF, size, or runtime estimates. [MAFD implementation](https://github.com/FFmpeg/FFmpeg/blob/master/libavfilter/vf_scdet.c)
+
+### Collector overhead
+
+These passes read only the first twenty frames of each `crowd_run` rendition. Each sequential FFmpeg subprocess used two decode threads, one filter thread, a null output, and per-frame metadata printing for the feature under measurement. Rotate pass order each round and omit the first round. The medians cover six rounds on tmpfs. CPU time sums the process user and system time, and wall time includes startup and scheduling.
+
+| Pass | 1080p median wall / CPU (ms) | 4K median wall / CPU (ms) |
+| --- | ---: | ---: |
+| Decode | 394 / 623 | 1,252 / 2,179 |
+| Decode and area resize | 394 / 636 | 1,251 / 2,230 |
+| Resize and MAFD | 403 / 634 | 1,450 / 2,212 |
+| Resize and SI | 412 / 752 | 1,553 / 2,360 |
+| Resize, MAFD, and SI | 411 / 761 | 1,613 / 2,383 |
+
+Against resize alone, the median paired CPU difference was 117 ms at 1080p and 121 ms at 4K for SI, and 126 ms and 152 ms for SI plus MAFD. MAFD alone was within run-to-run variation. The 4K resize-only wall measurements ranged from 1,219 to 2,590 ms, making small wall-time differences inconclusive. On the 60-frame 1080p source, individual SI, blur, and block wall-time ranges also overlapped. These are collector costs on lossless short prefixes. The search-relative budget requires representative requested searches and independently timed candidate passes.
+
+## Evidence selection and qualification
+
+| Evidence | Owning stage and budget | Selection |
+| --- | --- | --- |
+| Completed search trials and typed terminal outcome | Existing quality-search adapter stream, no extra process or read | Available to retain. Carry the search profile, metric, selected tools, source assessment, target and trial order, cache flag, and exact reported projections. Distinguish a missing terminal from a typed no-suitable-CRF outcome. Leave unavailable per-window fields absent. |
+| Fixed-scale SI and MAFD | Opt-in benchmark on requested Analyze or search work. All extra collectors combined must fit the [5% aggregate search budget](history-collection-budgets.md#quality-search-5-percent-aggregate). | SI is the preferred spatial candidate. MAFD is the preferred motion candidate. Neither is qualified for automatic collection or estimator use. |
+| TI, blur, block, and entropy | Opt-in comparator passes under the same search budget | TI overlaps aggregate MAFD on these fixtures. Blur and block describe specific artifacts. Entropy is sensitive to the resampling graph, and histogram-difference entropy can move independently of motion. Keep these as ablation comparators. |
+| Scene cuts, grain, and crop | Opt-in comparators under the same search budget | Scene-change score shifted with rendition. Bit-plane noise responds to both synthetic grain and natural detail. Crop detection depends on the input framing and filter policy. Their independent contribution to prediction remains unknown. |
+| Whole-file packet telemetry | Demux-only research pass. An admitted search collector would need a bounded read inside the same 5% aggregate budget. | Exclude the whole-file pass. Its byte-scaled cost exceeded the aggregate budget on the grain-heavy fixture. |
+| Per-window ab-av1 results and internal timing | Unavailable from the current structured protocol | An upstream structured contract would be required. |
+
+Keep trial and terminal facts typed. The benchmark feature record needs a versioned definition with named values and explicit absent or unsupported states. Carry the window identity and requested versus actual selection basis, scale and aspect policy, scaler and flags, pixel format and range, cadence, filter options, aggregation and frame counts, resolved FFmpeg version, experiment profile, and immutable source identity. A statistic computed with different parameters belongs to a different feature definition. Choose a durable schema after a feature qualifies.
+
+The [preregistered paired ablation](estimation.md#metrics-and-acceptance) already fixes material improvement. The new collector must reduce median absolute log error on the overlap by at least 10% versus the base candidate, the 95% source-work bootstrap interval must exclude zero in the candidate's favour, and coverage must hold. The independent support, coverage, point error, bias, and calibration gates apply separately. Collector timing is a separate test.
+
+The historical corpus has twenty records from six source works, one toolchain, and one window per file. The pinned-toolchain fixture checks compare filter outputs across four short works and controlled derivatives. Both cohorts fall below forty qualified held-out source works with thirty in the candidate and comparator overlap. The earlier corpus records projected sizes, while the production estimator's size evaluation requires measured settled encodes. The prior harness and raw records were unavailable on the fixture host. Held-out error, independent tool-version performance, representative multi-window overhead, and controlled cold-storage packet costs remain unmeasured.
