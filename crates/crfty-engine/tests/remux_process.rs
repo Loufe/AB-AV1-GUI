@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg(feature = "contract-test-fixture")]
 use support::scenario::{self, MediaScenario, Render};
 
 pub mod support;

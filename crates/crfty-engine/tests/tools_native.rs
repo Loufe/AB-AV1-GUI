@@ -7,6 +7,7 @@
 //! the claim.
 
 #![forbid(unsafe_code)]
+#![cfg(feature = "contract-test-fixture")]
 
 pub mod support;
 

@@ -3,6 +3,7 @@
 use support::scenario::{self, MediaScenario, Probe};
 
 pub mod support;
+use support::native_media::{encode_request, search_request};
 
 use std::{env, fs, path::Path, process::Command, thread, time::Duration};
 
@@ -42,9 +43,7 @@ const REAL_FIXTURE_AUDIO_SAMPLE_RATE: u32 = 48_000;
 const REAL_FIXTURE_AV1_PRESET: &str = "12";
 const REAL_FIXTURE_AV1_CRF: &str = "35";
 use crfty_engine::ab_av1::attempt::{EncodeAttempt, MediaRun, RunWorkspace, SearchAttempt};
-use crfty_engine::ab_av1::{
-    AbAv1Runtime, EncodeRequest, FaultInjection, JobTerminal, SearchRequest,
-};
+use crfty_engine::ab_av1::{AbAv1Runtime, FaultInjection, JobTerminal};
 use crfty_engine::coordinator::{EngineConfig, EngineRuntime};
 use crfty_engine::tools::MediaTools;
 
@@ -130,7 +129,7 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
     )
     .expect("install blocking inspector");
     let scratch = tempfile::tempdir_in(directory).expect("search scratch");
-    let mut request = search_request(&blocked);
+    let mut request = search_request(&blocked, 80.0);
     request.scratch = scratch.path().to_owned();
     let job = runtime
         .start_search(stalled, request)
@@ -166,7 +165,7 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
     );
 
     let cancelled_search = runtime
-        .start_search(tools.clone(), search_request(&long))
+        .start_search(tools.clone(), search_request(&long, 80.0))
         .expect("start cancellable search");
     thread::sleep(Duration::from_millis(200));
     cancelled_search.cancel();
@@ -176,7 +175,7 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
     );
 
     let search = runtime
-        .start_search(tools.clone(), search_request(&short))
+        .start_search(tools.clone(), search_request(&short, 80.0))
         .expect("start real search")
         .expect_report();
     let crf = match search.terminal {
@@ -542,29 +541,4 @@ fn probe_output(ffprobe: &Path, input: &Path, arguments: &[&str]) -> Vec<u8> {
         output.status
     );
     output.stdout
-}
-
-fn search_request(input: &Path) -> SearchRequest {
-    SearchRequest {
-        background_cores: None,
-        scratch: input.parent().unwrap_or(input).to_path_buf(),
-        input: input.to_owned(),
-        target_vmaf: 80.0,
-        max_encoded_percent: 500.0,
-        preset: 12,
-        samples: Some(1),
-        sample_duration: Duration::from_secs(1),
-        thorough: false,
-        decode_mode: DecodeMode::Software,
-    }
-}
-
-fn encode_request(input: &Path, output: &Path, crf: f32, preset: u8) -> EncodeRequest {
-    EncodeRequest {
-        input: input.to_owned(),
-        output: output.to_owned(),
-        crf,
-        preset,
-        decode_mode: DecodeMode::Software,
-    }
 }

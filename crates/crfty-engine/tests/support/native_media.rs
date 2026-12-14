@@ -1,4 +1,7 @@
-use std::{error::Error, path::Path, process::Command};
+use std::{error::Error, path::Path, process::Command, time::Duration};
+
+use crfty_core::DecodeMode;
+use crfty_engine::ab_av1::{EncodeRequest, SearchRequest};
 
 pub fn generate_fixture(
     ffmpeg: &Path,
@@ -48,4 +51,29 @@ pub fn probe_codec(ffprobe: &Path, input: &Path) -> Result<String, Box<dyn Error
         return Err(format!("output probe failed: {}", output.status).into());
     }
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+pub fn search_request(input: &Path, target_vmaf: f32) -> SearchRequest {
+    SearchRequest {
+        background_cores: None,
+        scratch: input.parent().unwrap_or(input).to_path_buf(),
+        input: input.to_owned(),
+        target_vmaf,
+        max_encoded_percent: 500.0,
+        preset: 12,
+        samples: Some(1),
+        sample_duration: Duration::from_secs(1),
+        thorough: false,
+        decode_mode: DecodeMode::Software,
+    }
+}
+
+pub fn encode_request(input: &Path, output: &Path, crf: f32, preset: u8) -> EncodeRequest {
+    EncodeRequest {
+        input: input.to_owned(),
+        output: output.to_owned(),
+        crf,
+        preset,
+        decode_mode: DecodeMode::Software,
+    }
 }

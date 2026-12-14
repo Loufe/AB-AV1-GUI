@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg(feature = "contract-test-fixture")]
 
 pub mod support;
 
@@ -1793,7 +1794,6 @@ fn recover_output_success(directory: &tempfile::TempDir, fixture: &OutputRecover
     engine.shutdown().expect("engine shutdown");
 }
 
-#[cfg(feature = "contract-test-fixture")]
 #[test]
 fn startup_recovers_linked_separate_output_once_across_restarts()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1813,7 +1813,7 @@ fn startup_recovers_linked_separate_output_once_across_restarts()
     Ok(())
 }
 
-#[cfg(all(target_os = "linux", feature = "contract-test-fixture"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn restricted_startup_recovers_atomic_separate_output_once_across_restarts()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1836,7 +1836,6 @@ fn restricted_startup_recovers_atomic_separate_output_once_across_restarts()
     Ok(())
 }
 
-#[cfg(feature = "contract-test-fixture")]
 fn verify_repeated_recovery(
     directory: &tempfile::TempDir,
     fixture: &OutputRecoveryFixture,
@@ -1885,7 +1884,6 @@ fn startup_recovery_labels_settled_retired_original_success_converted() {
     assert!(!fixture.input.exists());
 }
 
-#[cfg(feature = "contract-test-fixture")]
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn startup_recovery_completes_replacement_from_each_output_crash_cut() {

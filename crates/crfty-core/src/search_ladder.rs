@@ -24,7 +24,6 @@ impl SearchLadder {
     pub fn new(execution: &ExecutionSettings) -> Self {
         Self {
             fallback: execution.fallback,
-
             target: execution.fallback.requested(),
             profile: execution.profile.clone(),
             failed_attempts: Vec::new(),
@@ -47,7 +46,6 @@ impl SearchLadder {
         AnalysisResult {
             fallback: self.fallback,
             successful_target: self.target,
-
             failed_attempts: self.failed_attempts,
             measurement,
             profile: self.profile,

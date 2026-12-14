@@ -1,3 +1,5 @@
+#![cfg(feature = "contract-test-fixture")]
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,

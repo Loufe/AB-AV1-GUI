@@ -4,7 +4,6 @@ use crfty_core::{
     ClaimId, DurableDelta, Observation, ObservationId, QueueItemId, RunId, SessionState, UnixMillis,
 };
 
-#[path = "../../tests/support/history_facts.rs"]
 mod facts;
 use facts::{prepared, prepared_for, stopped, stopped_for};
 

@@ -2,6 +2,7 @@
 
 mod installed_desktop;
 pub mod native_media;
+use native_media::{encode_request, search_request};
 pub mod scenario;
 pub mod telemetry;
 pub mod wait;
@@ -34,9 +35,7 @@ const CONTRACT_SAMPLE_DURATION_MS: u64 = 1_000;
 const CONTRACT_EXPECTED_FINISHED_ITEMS: u8 = 4;
 const CONTRACT_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 const NOISY_STDERR_BYTES: usize = 32 * 1024;
-use crfty_engine::ab_av1::{
-    AbAv1Runtime, EncodeRequest, FaultInjection, JobTerminal, SearchRequest, StartJobError,
-};
+use crfty_engine::ab_av1::{AbAv1Runtime, FaultInjection, JobTerminal, StartJobError};
 use crfty_engine::coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig};
 use crfty_engine::tools::MediaTools;
 
@@ -112,7 +111,7 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
         if arguments.next().as_deref() == Some(OsString::from("closed").as_os_str()) {
             fs::write(path.with_extension("closed"), b"ready")?;
         }
-        return heartbeat(&path);
+        return Ok(wait::heartbeat(&path, || true)?);
     }
 
     if env::args_os()
@@ -1584,15 +1583,6 @@ fn emit_progress() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn heartbeat(path: &Path) -> Result<(), Box<dyn Error>> {
-    // Termination can land between truncation and a write. Keep every completed beat.
-    let mut marker = fs::File::create(path)?;
-    loop {
-        marker.write_all(b".")?;
-        thread::sleep(Duration::from_millis(20));
-    }
-}
-
 fn run_contract(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
     let input = arguments
         .next()
@@ -1641,7 +1631,7 @@ fn cancel_search_and_reuse(
             ..MediaScenario::default()
         },
     )?;
-    let job = runtime.start_search(tools.clone(), search_request(&cancel_input))?;
+    let job = runtime.start_search(tools.clone(), search_request(&cancel_input, 90.0))?;
     wait::file(
         &cancel_input.with_extension("heartbeat"),
         Duration::from_secs(5),
@@ -1664,7 +1654,7 @@ fn successful_search(
     input: &Path,
 ) -> Result<(), Box<dyn Error>> {
     let report = runtime
-        .start_search(tools.clone(), search_request(input))?
+        .start_search(tools.clone(), search_request(input, 90.0))?
         .wait()?;
     match report.terminal {
         JobTerminal::Completed(outcome) if outcome.vmaf == 95.0 => {}
@@ -1686,7 +1676,7 @@ fn successful_encode(
 ) -> Result<(), Box<dyn Error>> {
     let output = output_dir.join("first.mkv");
     let report = runtime
-        .start_encode(tools.clone(), encode_request(input, &output))?
+        .start_encode(tools.clone(), encode_request(input, &output, 30.0, 12))?
         .wait()?;
     verify_encode(report.terminal, &output)?;
     if report.final_telemetry.is_none() {
@@ -1710,13 +1700,13 @@ fn cancel_descendant_and_reuse(
         },
     )?;
     let heartbeat = cancelled.with_extension("heartbeat");
-    let job = runtime.start_encode(tools.clone(), encode_request(input, &cancelled))?;
+    let job = runtime.start_encode(tools.clone(), encode_request(input, &cancelled, 30.0, 12))?;
     telemetry::wait_for_update(Duration::from_secs(5), &job)?;
     wait::file(&heartbeat, Duration::from_secs(5))?;
     if !matches!(
         runtime.start_encode(
             tools.clone(),
-            encode_request(input, &output_dir.join("busy.mkv")),
+            encode_request(input, &output_dir.join("busy.mkv"), 30.0, 12),
         ),
         Err(StartJobError::Busy)
     ) {
@@ -1739,7 +1729,7 @@ fn cancel_descendant_and_reuse(
     let second = output_dir.join("second.mkv");
     verify_encode(
         runtime
-            .start_encode(tools.clone(), encode_request(input, &second))?
+            .start_encode(tools.clone(), encode_request(input, &second, 30.0, 12))?
             .wait()?
             .terminal,
         &second,
@@ -1763,7 +1753,7 @@ fn panic_and_reuse(
     let report = runtime
         .start_encode_with_fault(
             tools.clone(),
-            encode_request(input, &output),
+            encode_request(input, &output, 30.0, 12),
             FaultInjection::PanicAfterFirstProgress,
         )?
         .wait()?;
@@ -1782,7 +1772,7 @@ fn panic_and_reuse(
     let after = output_dir.join("after-fault.mkv");
     verify_encode(
         runtime
-            .start_encode(tools.clone(), encode_request(input, &after))?
+            .start_encode(tools.clone(), encode_request(input, &after, 30.0, 12))?
             .wait()?
             .terminal,
         &after,
@@ -1803,7 +1793,7 @@ fn shutdown_cancels_active_job(
             ..MediaScenario::default()
         },
     )?;
-    let job = runtime.start_encode(tools.clone(), encode_request(input, &output))?;
+    let job = runtime.start_encode(tools.clone(), encode_request(input, &output, 30.0, 12))?;
     telemetry::wait_for_update(Duration::from_secs(5), &job)?;
     runtime.shutdown()?;
     let report = job.wait()?;
@@ -1826,31 +1816,6 @@ fn verify_encode(terminal: JobTerminal<()>, output: &Path) -> Result<(), Box<dyn
         return Err(format!("encode wrote {output_size} bytes instead of 4096").into());
     }
     Ok(())
-}
-
-fn search_request(input: &Path) -> SearchRequest {
-    SearchRequest {
-        background_cores: None,
-        scratch: input.parent().unwrap_or(input).to_path_buf(),
-        input: input.to_owned(),
-        target_vmaf: 90.0,
-        max_encoded_percent: 500.0,
-        preset: 12,
-        samples: Some(1),
-        sample_duration: Duration::from_secs(1),
-        thorough: false,
-        decode_mode: DecodeMode::Software,
-    }
-}
-
-fn encode_request(input: &Path, output: &Path) -> EncodeRequest {
-    EncodeRequest {
-        input: input.to_owned(),
-        output: output.to_owned(),
-        crf: 30.0,
-        preset: 12,
-        decode_mode: DecodeMode::Software,
-    }
 }
 
 fn probed_before(input: &Path) -> io::Result<bool> {
@@ -1886,7 +1851,8 @@ fn block_search_input(input: &Path, probe: bool) -> Result<(), Box<dyn Error>> {
     }
     // Keep the writer open without supplying bytes, like a stalled input stream.
     let (mut reader, _writer) = io::pipe()?;
-    let _heartbeat = thread::spawn(move || heartbeat(&marker).map_err(|error| error.to_string()));
+    let _heartbeat =
+        thread::spawn(move || wait::heartbeat(&marker, || true).map_err(|error| error.to_string()));
     reader.read_exact(&mut [0])?;
     Err("blocked input read completed".into())
 }
@@ -2182,7 +2148,7 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
         ffprobe,
     };
     let runtime = AbAv1Runtime::start()?;
-    let job = runtime.start_search(tools.clone(), search_request(&input))?;
+    let job = runtime.start_search(tools.clone(), search_request(&input, 90.0))?;
     let blocked = matches!(
         search,
         Search::ProbeBefore | Search::ProbeDuring | Search::ReadBefore | Search::ReadDuring
@@ -2221,7 +2187,9 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
     if blocked {
         let next = base.join("next.mkv");
         fs::write(&next, b"next")?;
-        let report = runtime.start_search(tools, search_request(&next))?.wait()?;
+        let report = runtime
+            .start_search(tools, search_request(&next, 90.0))?
+            .wait()?;
         if !matches!(report.terminal, JobTerminal::Completed(_)) {
             return Err(format!("search after cancellation: {:?}", report.terminal).into());
         }

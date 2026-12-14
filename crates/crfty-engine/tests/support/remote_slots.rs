@@ -85,7 +85,10 @@ impl Peer {
         })
     }
 
-    fn attempt(&self, expected: RunId) -> TestResult<(Step, WorkerOperation, AnalysisProfile)> {
+    fn attempt(
+        &self,
+        expected: RunId,
+    ) -> TestResult<(Step, WorkerOperation, crfty_core::AnalysisProfile)> {
         let deadline = Instant::now() + EVENT_TIMEOUT;
         loop {
             if let Response::Attempt {

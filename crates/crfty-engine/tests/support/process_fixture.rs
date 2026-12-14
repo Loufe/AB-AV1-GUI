@@ -63,7 +63,10 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
         Some(command) if command == "bounded-heartbeat" => {
             let marker = arguments.next().ok_or("heartbeat path is missing")?;
             let release = arguments.next().ok_or("release path is missing")?;
-            heartbeat(Path::new(&marker), Some(Path::new(&release)))?;
+            let deadline = std::time::Instant::now() + FIXTURE_LIFETIME;
+            wait::heartbeat(Path::new(&marker), || {
+                std::time::Instant::now() < deadline && !Path::new(&release).exists()
+            })?;
             Ok(())
         }
         Some(command) if command == "sleep" => {
@@ -147,7 +150,8 @@ fn dispatch() -> Result<(), Box<dyn Error>> {
         }
         Some(command) if command == "heartbeat" => {
             let marker = arguments.next().ok_or("heartbeat path is missing")?;
-            heartbeat(Path::new(&marker), None)?;
+            let deadline = std::time::Instant::now() + FIXTURE_LIFETIME;
+            wait::heartbeat(Path::new(&marker), || std::time::Instant::now() < deadline)?;
             Ok(())
         }
         _ => Err("unknown process fixture command".into()),
@@ -197,15 +201,4 @@ fn write_pattern(writer: &mut impl Write, offset: usize, count: usize, base: u8)
         .map(|position| base + u8::try_from(position % 26).unwrap_or_default())
         .collect();
     writer.write_all(&bytes)
-}
-
-fn heartbeat(path: &Path, release: Option<&Path>) -> io::Result<()> {
-    // Append so concurrent readers never sample the gap between truncate and write.
-    let mut marker = fs::File::create(path)?;
-    let deadline = std::time::Instant::now() + FIXTURE_LIFETIME;
-    while std::time::Instant::now() < deadline && !release.is_some_and(Path::exists) {
-        marker.write_all(b".")?;
-        thread::sleep(Duration::from_millis(20));
-    }
-    Ok(())
 }

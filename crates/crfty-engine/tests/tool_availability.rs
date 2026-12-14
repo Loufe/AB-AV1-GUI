@@ -5,6 +5,7 @@
 //! session-start capability probe gates the first claim, records provenance,
 //! and stays cancellable.
 #![forbid(unsafe_code)]
+#![cfg(feature = "contract-test-fixture")]
 use support::scenario::{self, Capability, ENCODED_MEDIA};
 
 pub mod support;
