@@ -1,7 +1,7 @@
 use crfty_core::{AnalysisGeneration, AnalysisRowEntry, AnalysisRowId, ApplicableLevel};
 use eframe::egui;
 
-use super::{activity, metadata, standing};
+use super::{Row, activity};
 use crate::{display::bytes, ui::palette};
 
 #[derive(Default)]
@@ -28,12 +28,12 @@ impl Summary {
                 continue;
             }
             files += 1;
-            let Some(status) = standing(row) else {
+            let Some(status) = Row::Local(row).standing() else {
                 continue;
             };
             scanned += 1;
             if let ApplicableLevel::Analyzed { prediction } = &status.applicable
-                && let Some(media) = metadata(row)
+                && let Some(media) = Row::Local(row).metadata()
             {
                 predicted += 1;
                 input = input.saturating_add(media.size_bytes);

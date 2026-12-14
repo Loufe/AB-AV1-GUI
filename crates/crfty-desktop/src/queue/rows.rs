@@ -5,7 +5,7 @@ use crate::{
 };
 use crfty_core::{
     DurableState, JobPhase, Operation, QueueItem, SessionState, item_actions,
-    queue_projection::{ActiveRow, QueuePage, Status, queue_row},
+    queue_projection::{ActiveRow, QueuePage, Status, queue_name},
 };
 use eframe::egui;
 use fastframe_ui::{Column, TableCell, TableDelegate, TableRows};
@@ -55,18 +55,14 @@ impl Rows<'_> {
     fn row(&self, index: usize) -> Option<Row<'_>> {
         let (row, id, active) = match self {
             Self::Local {
-                durable,
-                session,
-                active,
-                ..
+                durable, active, ..
             } => {
                 let item = durable.queue.get(index)?;
-                let row = queue_row(durable, session, item);
                 (
                     Row {
-                        name: std::borrow::Cow::Owned(row.name),
-                        operation: row.operation,
-                        status: row.status,
+                        name: std::borrow::Cow::Owned(queue_name(item)),
+                        operation: item.parameters.operation,
+                        status: Status::from(&item.state),
                         phase: None,
                         local: Some(item),
                     },

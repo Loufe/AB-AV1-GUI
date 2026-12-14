@@ -109,21 +109,10 @@ pub(crate) fn plan_analysis_enqueue(
             }
             continue;
         };
-        if matches!(
-            scan,
-            AnalysisFileScan::Failed { .. }
-                | AnalysisFileScan::Scanned {
-                    refresh_failure: Some(_),
-                    ..
-                }
-                | AnalysisFileScan::SettledOutput {
-                    refresh_failure: Some(_),
-                    ..
-                }
-        ) {
+        let Ok(standing) = scan.standing() else {
             summary.exclude(AnalysisQueueExclusion::ScanFailed);
             continue;
-        }
+        };
         let file = files
             .get(&row.id)
             .ok_or("Analysis native path is unavailable")?;
@@ -138,7 +127,7 @@ pub(crate) fn plan_analysis_enqueue(
             summary.exclude(AnalysisQueueExclusion::DuplicateIdentity);
             continue;
         }
-        if let Some(status) = scan.status() {
+        if let Some(status) = standing {
             let eligibility = match request.operation {
                 Operation::Analyze => &status.analyze,
                 Operation::Convert => &status.convert,

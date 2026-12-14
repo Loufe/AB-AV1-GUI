@@ -1,16 +1,19 @@
 #[cfg(test)]
 mod large_folder_tests;
 mod order;
+mod row;
 mod summary;
 pub(crate) mod toolbar;
 use order::visible_rows;
+use row::Row;
 
 use crfty_core::{
-    AnalysisActivity, AnalysisDirectoryFailure, AnalysisFileScan, AnalysisGeneration,
-    AnalysisGenerationId, AnalysisRow, AnalysisRowEntry, AnalysisRowId, AnalysisRowStatus,
-    AnalysisScanFailure, ApplicableLevel, ConversionSummary, ReuseStanding, RowEligibility,
-    VideoMeta, display_file_name,
+    AnalysisActivity, AnalysisDirectoryFailure, AnalysisGeneration, AnalysisGenerationId,
+    AnalysisRow, AnalysisRowEntry, AnalysisRowId, ApplicableLevel, ConversionSummary,
+    ReuseStanding, RowEligibility, display_file_name,
 };
+#[cfg(test)]
+use crfty_core::{AnalysisFileScan, AnalysisRowStatus, AnalysisScanFailure, VideoMeta};
 use eframe::egui;
 use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
 
@@ -42,26 +45,25 @@ pub(crate) enum Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    fn row(self, id: AnalysisRowId) -> Option<&'a AnalysisRow> {
+    fn row(self, id: AnalysisRowId) -> Option<Row<'a>> {
         match self {
-            Self::Local(generation) => generation.rows.get(&id),
+            Self::Local(generation) => generation.rows.get(&id).map(Row::Local),
             Self::Remote(page) => {
                 // File pages preserve the generation's row-ID order.
                 let index = page.rows.binary_search_by_key(&id, |row| row.id).ok()?;
-                page.rows.get(index)
+                page.rows.get(index).map(Row::Remote)
             }
         }
     }
 
     fn is_file(self, id: AnalysisRowId) -> bool {
-        self.row(id)
-            .is_some_and(|row| matches!(row.entry, AnalysisRowEntry::File { .. }))
+        self.row(id).is_some_and(Row::is_file)
     }
 
-    fn folder(self, row: &AnalysisRow) -> String {
-        let Self::Local(generation) = self else {
+    fn folder(self, row: Row<'_>) -> String {
+        let (Self::Local(generation), Row::Local(row)) = (self, row) else {
             return row
-                .display_path
+                .path()
                 .text
                 .rsplit_once('/')
                 .and_then(|(folder, _)| display_file_name(std::path::Path::new(folder)))
@@ -152,11 +154,13 @@ impl AnalysisView {
     fn rebuild(&mut self, source: Source<'_>) {
         self.visible = match source {
             Source::Local(generation) => visible_rows(
-                generation.rows.values(),
+                generation.rows.values().map(Row::Local),
                 &self.filter,
                 self.table.sort.as_ref(),
             ),
-            Source::Remote(page) => visible_rows(page.rows.iter(), &self.filter, None),
+            Source::Remote(page) => {
+                visible_rows(page.rows.iter().map(Row::Remote), &self.filter, None)
+            }
         };
         // An unfiltered page is still a subset of the server generation.
         let partial_page =
@@ -354,7 +358,7 @@ fn columns(sortable: bool) -> [Column<'static>; 8] {
     ]
 }
 
-fn details(ui: &mut egui::Ui, row: &AnalysisRow) {
+fn details(ui: &mut egui::Ui, row: Row<'_>) {
     crate::ui::inspector::show(ui, "analysis", 1060., 4., |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| show_details(ui, row));
     });
@@ -362,7 +366,7 @@ fn details(ui: &mut egui::Ui, row: &AnalysisRow) {
 
 fn reveal_with_inspector(
     ui: &egui::Ui,
-    detail_row: Option<&AnalysisRow>,
+    detail_row: Option<Row<'_>>,
     table: &fastframe_ui::TableResponse,
     cursor: Option<u64>,
     mut keys: impl Iterator<Item = u64>,
@@ -388,50 +392,6 @@ fn activity(activity: &AnalysisActivity) -> &'static str {
     }
 }
 
-fn metadata(row: &AnalysisRow) -> Option<&VideoMeta> {
-    match &row.entry {
-        AnalysisRowEntry::File {
-            scan: AnalysisFileScan::Scanned { metadata, .. },
-        } => Some(metadata),
-        AnalysisRowEntry::File {
-            scan: AnalysisFileScan::SettledOutput { metadata, .. },
-        } => metadata.as_ref(),
-        _ => None,
-    }
-}
-
-fn standing(row: &AnalysisRow) -> Option<&AnalysisRowStatus> {
-    if file_failure(row).is_some() {
-        return None;
-    }
-    match &row.entry {
-        AnalysisRowEntry::File {
-            scan:
-                AnalysisFileScan::Scanned { status, .. }
-                | AnalysisFileScan::SettledOutput { status, .. },
-        } => Some(status),
-        _ => None,
-    }
-}
-
-fn file_failure(row: &AnalysisRow) -> Option<&AnalysisScanFailure> {
-    match &row.entry {
-        AnalysisRowEntry::File {
-            scan: AnalysisFileScan::Failed { failure },
-        } => Some(failure),
-        AnalysisRowEntry::File {
-            scan:
-                AnalysisFileScan::Scanned {
-                    refresh_failure, ..
-                }
-                | AnalysisFileScan::SettledOutput {
-                    refresh_failure, ..
-                },
-        } => refresh_failure.as_deref(),
-        _ => None,
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Level {
     FolderUnreadable,
@@ -444,14 +404,14 @@ enum Level {
 }
 
 impl Level {
-    fn of(row: &AnalysisRow) -> Self {
-        if matches!(row.entry, AnalysisRowEntry::Folder { .. }) {
+    fn of(row: Row<'_>) -> Self {
+        if !row.is_file() {
             return Self::FolderUnreadable;
         }
-        if file_failure(row).is_some() {
+        if row.failure().is_some() {
             return Self::ScanFailed;
         }
-        match standing(row).map(|status| &status.applicable) {
+        match row.standing().map(|status| &status.applicable) {
             None => Self::Discovered,
             Some(ApplicableLevel::Scanned {
                 reuse: ReuseStanding::Inapplicable,
@@ -494,8 +454,8 @@ impl Level {
     }
 }
 
-fn output_bytes(row: &AnalysisRow) -> Option<u64> {
-    match &standing(row)?.applicable {
+fn output_bytes(row: Row<'_>) -> Option<u64> {
+    match &row.standing()?.applicable {
         ApplicableLevel::Analyzed { prediction } => Some(prediction.predicted_size),
         ApplicableLevel::Converted {
             summary:
@@ -506,39 +466,25 @@ fn output_bytes(row: &AnalysisRow) -> Option<u64> {
     }
 }
 
-fn input_bytes(row: &AnalysisRow) -> Option<u64> {
-    match standing(row).map(|status| &status.applicable) {
+fn input_bytes(row: Row<'_>) -> Option<u64> {
+    match row.standing().map(|status| &status.applicable) {
         Some(ApplicableLevel::Converted {
             summary:
                 ConversionSummary::Encoded { input_size, .. }
                 | ConversionSummary::Remuxed { input_size, .. },
         }) => *input_size,
-        _ => metadata(row).map(|media| media.size_bytes),
+        _ => row.metadata().map(|media| media.size_bytes),
     }
 }
 
-fn saved_bytes(row: &AnalysisRow) -> Option<i128> {
+fn saved_bytes(row: Row<'_>) -> Option<i128> {
     Some(i128::from(input_bytes(row)?) - i128::from(output_bytes(row)?))
 }
 
-fn reduction(row: &AnalysisRow) -> Option<f64> {
+fn reduction(row: Row<'_>) -> Option<f64> {
     let input = input_bytes(row)?;
     let output = output_bytes(row)?;
     (input > 0).then(|| 100.0 * (1.0 - output as f64 / input as f64))
-}
-
-fn file_failure_description(failure: &AnalysisScanFailure) -> &str {
-    match failure {
-        AnalysisScanFailure::Missing => "File is missing",
-        AnalysisScanFailure::Unavailable { detail }
-        | AnalysisScanFailure::InvalidOutput { detail, .. }
-        | AnalysisScanFailure::Supervision { detail, .. } => detail,
-        AnalysisScanFailure::TimedOut { .. } => "Media inspection timed out",
-        AnalysisScanFailure::Rejected { .. } => "ffprobe rejected the file",
-        AnalysisScanFailure::ChangedAfterProbe | AnalysisScanFailure::ChangedDuringSampling => {
-            "File changed during inspection"
-        }
-    }
 }
 
 fn directory_failure_description(failure: &AnalysisDirectoryFailure) -> &str {
@@ -552,47 +498,45 @@ fn directory_failure_description(failure: &AnalysisDirectoryFailure) -> &str {
     }
 }
 
-fn show_details(ui: &mut egui::Ui, row: &AnalysisRow) {
+fn show_details(ui: &mut egui::Ui, row: Row<'_>) {
     if matches!(
-        standing(row).map(|s| &s.applicable),
+        row.standing().map(|s| &s.applicable),
         Some(ApplicableLevel::Analyzed { .. })
     ) {
-        ui.strong(format!("{}  ·  Analyzed", row.display_path.text));
+        ui.strong(format!("{}  ·  Analyzed", row.path().text));
     } else {
-        ui.strong(&row.display_path.text);
+        ui.strong(&row.path().text);
     }
-    if row.display_path.lossy {
+    if row.path().lossy {
         ui.colored_label(
             palette(ui).warning,
             "Some characters in this path cannot be displayed.",
         );
     }
-    if let Some(failure) = file_failure(row) {
-        status(ui, file_failure_description(failure), true);
-        if metadata(row).is_some() {
+    if let Some(failure) = row.failure() {
+        status(ui, failure.description(), true);
+        if row.metadata().is_some() {
             ui.colored_label(
                 palette(ui).warning,
                 "Previous metadata shown. Scan again to refresh.",
             );
         }
-        if let AnalysisScanFailure::TimedOut { diagnostic }
-        | AnalysisScanFailure::Rejected { diagnostic }
-        | AnalysisScanFailure::InvalidOutput { diagnostic, .. }
-        | AnalysisScanFailure::Supervision { diagnostic, .. } = failure
-            && !diagnostic.text.is_empty()
-        {
+        if let Some(diagnostic) = failure.diagnostic() {
             ui.collapsing("Diagnostic details", |ui| {
-                ui.label(&diagnostic.text);
+                ui.label(diagnostic);
             });
         }
     }
-    if let AnalysisRowEntry::Folder {
-        failure: Some(failure),
-    } = &row.entry
+    if let Row::Local(AnalysisRow {
+        entry: AnalysisRowEntry::Folder {
+            failure: Some(failure),
+        },
+        ..
+    }) = row
     {
         status(ui, directory_failure_description(failure), true);
     }
-    if let Some(media) = metadata(row) {
+    if let Some(media) = row.metadata() {
         let (width, height) = media.post_rotation_dimensions();
         ui.label(format!(
             "{width} × {height} · {} · {}",
@@ -600,7 +544,7 @@ fn show_details(ui: &mut egui::Ui, row: &AnalysisRow) {
             duration(media.duration_ms)
         ));
     }
-    if let Some(standing) = standing(row) {
+    if let Some(standing) = row.standing() {
         match &standing.applicable {
             ApplicableLevel::Analyzed { prediction } => show_prediction(ui, prediction),
             ApplicableLevel::Scanned {
@@ -646,7 +590,7 @@ struct Rows<'a> {
 }
 
 impl Rows<'_> {
-    fn row(&self, index: usize) -> Option<&AnalysisRow> {
+    fn row(&self, index: usize) -> Option<Row<'_>> {
         self.source.row(*self.ids.get(index)?)
     }
 }
@@ -664,7 +608,7 @@ impl TableDelegate for Rows<'_> {
         self.row(row).map(|row| {
             let mut label = format!(
                 "{}, {}, {}",
-                row.display_path.text,
+                row.path().text,
                 Level::of(row).label(),
                 opt_bytes(output_bytes(row))
             );
@@ -680,9 +624,7 @@ impl TableDelegate for Rows<'_> {
             return;
         };
         match cell.key {
-            "file" => cell
-                .label(ui, &row.display_name.text)
-                .on_hover_text(&row.display_path.text),
+            "file" => cell.label(ui, row.name()).on_hover_text(&row.path().text),
             "folder" => cell.label(ui, self.source.folder(row)),
             "level" => {
                 let level = Level::of(row);
@@ -707,7 +649,7 @@ impl TableDelegate for Rows<'_> {
                 } else if cell.key == "reduction" {
                     colors.muted
                 } else if matches!(
-                    standing(row).map(|status| &status.applicable),
+                    row.standing().map(|status| &status.applicable),
                     Some(ApplicableLevel::Analyzed { .. })
                 ) {
                     colors.active
@@ -718,11 +660,12 @@ impl TableDelegate for Rows<'_> {
             }
             "codec" => cell.label(
                 ui,
-                metadata(row).map_or_else(|| MISSING.to_owned(), |media| codec(&media.codec)),
+                row.metadata()
+                    .map_or_else(|| MISSING.to_owned(), |media| codec(&media.codec)),
             ),
             "input" => {
                 let value = opt_bytes(input_bytes(row));
-                if metadata(row).is_some() && file_failure(row).is_some() {
+                if row.metadata().is_some() && row.failure().is_some() {
                     cell.label(
                         ui,
                         egui::RichText::new(format!("{value} old")).color(palette(ui).warning),
@@ -766,7 +709,17 @@ mod tests {
     #[test]
     fn server_page_limits_visible_commands_without_changing_all_or_disclosing_roots() {
         use crfty_core::AnalysisSelection;
-        use crfty_network::wire::AnalysisPage;
+        use crfty_network::wire::{AnalysisFile, AnalysisPage};
+        let server_file = |id, name| {
+            let row = file(id, name);
+            AnalysisFile {
+                id: row.id,
+                display_name: row.display_name,
+                display_path: row.display_path,
+                metadata: None,
+                standing: Ok(None),
+            }
+        };
         let page = AnalysisPage {
             generation: "server-4".into(),
             activity: AnalysisActivity::Discovered,
@@ -774,7 +727,10 @@ mod tests {
             total: 300,
             unreadable_folders: 0,
             unavailable_entries: 0,
-            rows: vec![file(4, "Films/2026/scene.mkv"), file(8, r"clip\one.mkv")],
+            rows: vec![
+                server_file(4, "Films/2026/scene.mkv"),
+                server_file(8, r"clip\one.mkv"),
+            ],
         };
         let source = Source::Remote(&page);
         assert_eq!(
@@ -935,7 +891,7 @@ mod tests {
                 sort,
             };
             assert_eq!(
-                visible_rows(generation.rows.values(), "", Some(&sort)),
+                visible_rows(generation.rows.values().map(Row::Local), "", Some(&sort)),
                 expected.map(AnalysisRowId)
             );
         }
@@ -945,12 +901,15 @@ mod tests {
     fn reductions_use_source_measurements_and_leave_sparse_facts_last() {
         let small = converted(2, Some(400), Some(100));
         let larger = converted(3, Some(200), Some(300));
-        assert_eq!(input_bytes(&small), Some(400));
-        assert_eq!(input_bytes(&larger), Some(200));
-        assert_eq!(reduction(&small), Some(75.0));
-        assert_eq!(reduction(&larger), Some(-50.0));
-        assert_eq!(reduction(&converted(1, None, Some(20))), None);
-        assert_eq!(reduction(&converted(1, Some(0), Some(20))), None);
+        assert_eq!(input_bytes(Row::Local(&small)), Some(400));
+        assert_eq!(input_bytes(Row::Local(&larger)), Some(200));
+        assert_eq!(reduction(Row::Local(&small)), Some(75.0));
+        assert_eq!(reduction(Row::Local(&larger)), Some(-50.0));
+        assert_eq!(reduction(Row::Local(&converted(1, None, Some(20)))), None);
+        assert_eq!(
+            reduction(Row::Local(&converted(1, Some(0), Some(20)))),
+            None
+        );
         let generation = AnalysisGeneration {
             id: AnalysisGenerationId(1),
             roots: Vec::new(),
@@ -970,7 +929,7 @@ mod tests {
                     sort: direction,
                 };
                 assert_eq!(
-                    visible_rows(generation.rows.values(), "", Some(&sort)),
+                    visible_rows(generation.rows.values().map(Row::Local), "", Some(&sort)),
                     expected.map(AnalysisRowId)
                 );
             }

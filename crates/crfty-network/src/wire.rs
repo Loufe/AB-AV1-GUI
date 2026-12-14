@@ -1,7 +1,8 @@
 //! Display values and the controller commands exposed by the HTTP service.
 
 use crfty_core::{
-    AnalysisSelection, Operation,
+    AnalysisDisplayText, AnalysisRowId, AnalysisRowStatus, AnalysisScanFailure, AnalysisSelection,
+    Operation, VideoMeta,
     queue_projection::{AddSummary, QueuePage},
 };
 use crfty_engine::{
@@ -165,7 +166,7 @@ impl std::fmt::Display for FileError {
     }
 }
 
-/// Display rows with relative paths, redacted diagnostics and a host-scoped generation token.
+/// Display rows with relative paths and a host-scoped generation token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisPage {
     pub unreadable_folders: u64,
@@ -174,7 +175,45 @@ pub struct AnalysisPage {
     pub offset: u64,
     pub total: u64,
     pub activity: crfty_core::AnalysisActivity,
-    pub rows: Vec<crfty_core::AnalysisRow>,
+    pub rows: Vec<AnalysisFile>,
+}
+
+/// The client needs no content identity, native path or diagnostic output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalysisFile {
+    pub id: AnalysisRowId,
+    pub display_name: AnalysisDisplayText,
+    pub display_path: AnalysisDisplayText,
+    pub metadata: Option<VideoMeta>,
+    pub standing: Result<Option<Box<AnalysisRowStatus>>, ScanFailure>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanFailure {
+    Missing,
+    Unavailable,
+    TimedOut,
+    Rejected,
+    InvalidOutput,
+    Supervision,
+    Changed,
+}
+
+impl From<&AnalysisScanFailure> for ScanFailure {
+    fn from(failure: &AnalysisScanFailure) -> Self {
+        match failure {
+            AnalysisScanFailure::Missing => Self::Missing,
+            AnalysisScanFailure::Unavailable { .. } => Self::Unavailable,
+            AnalysisScanFailure::TimedOut { .. } => Self::TimedOut,
+            AnalysisScanFailure::Rejected { .. } => Self::Rejected,
+            AnalysisScanFailure::InvalidOutput { .. } => Self::InvalidOutput,
+            AnalysisScanFailure::Supervision { .. } => Self::Supervision,
+            AnalysisScanFailure::ChangedAfterProbe | AnalysisScanFailure::ChangedDuringSampling => {
+                Self::Changed
+            }
+        }
+    }
 }
 
 /// Queue changes a controller can request without accessing paths or changing output policy.

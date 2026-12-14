@@ -6,9 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnalysisQueueSummary, DISPLAY_PAGE_SIZE, DurableState, ExecutionSlotId, FailureKind,
-    HistoryOutcome, ItemActions, ItemOutcome, JobPhase, JobProgress, Operation, QueueActions,
-    QueueAddSummary, QueueItem, QueueItemState, RunId, SearchTrial, SessionState, SkipKind,
-    Telemetry, ToolAvailability, ToolVerification, display_file_name, item_actions, queue_actions,
+    HistoryOutcome, ItemOutcome, JobPhase, JobProgress, Operation, OutputTarget, OverwriteDecision,
+    QueueActions, QueueAddSummary, QueueItem, QueueItemId, QueueItemState, RunId, SearchTrial,
+    SessionState, SkipKind, Telemetry, ToolAvailability, ToolVerification, display_file_name,
+    item_actions, queue_actions,
+    queue_actions::{can_edit, is_pending},
 };
 
 /// Queue display data containing file names and opaque IDs.
@@ -44,7 +46,25 @@ pub struct QueueRow {
     pub name: String,
     pub operation: Operation,
     pub status: Status,
-    pub actions: ItemActions,
+    pub actions: RowActions,
+}
+
+/// Single-item edits a controller can perform without choosing a destination.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowActions {
+    pub remove: bool,
+    pub retry: bool,
+    pub cancel: bool,
+    pub change_to: Option<Operation>,
+    pub move_up: bool,
+    pub move_down: bool,
+}
+
+impl RowActions {
+    #[must_use]
+    pub fn can_move(self, up: bool) -> bool {
+        if up { self.move_up } else { self.move_down }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,19 +175,28 @@ pub fn queue_page(
     let queue = &durable.queue;
     let total = queue.len() as u64;
     let offset = crate::display_page_offset(offset, total);
-    let rows = queue
+    // The page can start between two pending items or inside a run of finished jobs.
+    let (before, from_page) = queue.split_at(offset as usize);
+    let count = |items: &[QueueItem]| items.iter().filter(|item| is_pending(&item.state)).count();
+    let mut rank = count(before);
+    let pending = rank + count(from_page);
+    let rows = from_page
         .iter()
-        .skip(offset as usize)
         .take(DISPLAY_PAGE_SIZE as usize)
-        .map(|item| queue_row(durable, session, item))
+        .map(|item| {
+            let mut row = queue_row(durable, session, item);
+            if is_pending(&item.state) {
+                row.actions.move_up = neighbor(rank, pending, true).is_some();
+                row.actions.move_down = neighbor(rank, pending, false).is_some();
+                rank += 1;
+            }
+            row
+        })
         .collect();
     QueuePage {
         offset,
         total,
-        pending: queue
-            .iter()
-            .filter(|item| item.state == QueueItemState::Queued)
-            .count() as u64,
+        pending: pending as u64,
         rows,
         active: queue
             .iter()
@@ -224,8 +253,75 @@ fn add_summary(
     }
 }
 
-pub fn queue_row(durable: &DurableState, session: &SessionState, item: &QueueItem) -> QueueRow {
-    let name = display_file_name(&item.input).unwrap_or_else(|| "Video".to_owned());
+fn neighbor(rank: usize, count: usize, up: bool) -> Option<usize> {
+    if up {
+        rank.checked_sub(1)
+    } else {
+        rank.checked_add(1).filter(|next| *next < count)
+    }
+}
+
+/// Selected items in queue order move as one block. A non-contiguous
+/// selection still changes the order when compacted against either edge.
+#[must_use]
+pub fn can_move_selection(queue: &[QueueItem], selected: &[&QueueItem], up: bool) -> bool {
+    if !selected.iter().all(|item| is_pending(&item.state)) {
+        return false;
+    }
+    let pending = queue
+        .iter()
+        .filter(|item| is_pending(&item.state))
+        .map(|item| item.id);
+    let ids = selected.iter().map(|item| item.id);
+    if up {
+        !pending.take(selected.len()).eq(ids)
+    } else {
+        !pending.rev().take(selected.len()).eq(ids.rev())
+    }
+}
+
+/// Resolve a controller move against the entire current pending order.
+#[must_use]
+pub fn moved_pending_order(
+    queue: &[QueueItem],
+    id: QueueItemId,
+    up: bool,
+) -> Option<Vec<QueueItemId>> {
+    let mut order: Vec<_> = queue
+        .iter()
+        .filter(|item| is_pending(&item.state))
+        .map(|item| item.id)
+        .collect();
+    let rank = order.iter().position(|item| *item == id)?;
+    let target = neighbor(rank, order.len(), up)?;
+    order.swap(rank, target);
+    Some(order)
+}
+
+/// A controller cannot authorize replacement or overwriting an existing file.
+#[must_use]
+pub fn operation_change(session: &SessionState, item: &QueueItem) -> Option<Operation> {
+    if !can_edit(session, &item.state) {
+        return None;
+    }
+    match item.parameters.operation {
+        Operation::Convert => Some(Operation::Analyze),
+        Operation::Analyze => (item.parameters.overwrite == OverwriteDecision::Deny
+            && matches!(
+                item.parameters.output_target,
+                OutputTarget::SeparateFolder { .. }
+            ))
+        .then_some(Operation::Convert),
+    }
+}
+
+#[must_use]
+pub fn queue_name(item: &QueueItem) -> String {
+    display_file_name(&item.input).unwrap_or_else(|| "Video".to_owned())
+}
+
+fn queue_row(durable: &DurableState, session: &SessionState, item: &QueueItem) -> QueueRow {
+    let actions = item_actions(durable, session, item);
     let blocked_by = match &item.state {
         QueueItemState::Finished(ItemOutcome::Failed(failure)) => match failure.kind {
             FailureKind::RemoteUnsettled { run_id } => Some(run_id),
@@ -236,10 +332,16 @@ pub fn queue_row(durable: &DurableState, session: &SessionState, item: &QueueIte
     QueueRow {
         blocked_by,
         id: item.id.0,
-        name,
+        name: queue_name(item),
         operation: item.parameters.operation,
         status: Status::from(&item.state),
-        actions: item_actions(durable, session, item),
+        actions: RowActions {
+            remove: actions.remove,
+            retry: actions.retry,
+            cancel: actions.cancel,
+            change_to: operation_change(session, item),
+            ..RowActions::default()
+        },
     }
 }
 
@@ -315,6 +417,94 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn moves_only_disable_a_block_already_at_the_requested_edge() -> Result<(), &'static str> {
+        let mut durable = DurableState::default();
+        for id in 1..=4 {
+            fold(&mut durable, &queue_added_delta(id, "clip.mkv"));
+        }
+        let [_, finished, _, _] = durable.queue.as_mut_slice() else {
+            return Err("missing jobs");
+        };
+        finished.state = QueueItemState::Finished(ItemOutcome::Analyzed);
+        let [a, finished, b, c] = durable.queue.as_slice() else {
+            return Err("missing jobs");
+        };
+        let can_move = |rows: &[&QueueItem], up| can_move_selection(&durable.queue, rows, up);
+        assert!(!can_move(&[a, b], true));
+        assert!(can_move(&[a, b], false));
+        assert!(can_move(&[b, c], true));
+        assert!(!can_move(&[b, c], false));
+        for up in [true, false] {
+            assert!(can_move(&[a, c], up));
+            assert!(!can_move(&[a, b, c], up));
+            assert!(!can_move(&[finished], up));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn controller_moves_skip_finished_jobs_and_stop_at_pending_boundaries()
+    -> Result<(), &'static str> {
+        let mut durable = DurableState::default();
+        for id in 1..=4 {
+            fold(&mut durable, &queue_added_delta(id, "clip.mkv"));
+        }
+        let [first, _, middle, _] = durable.queue.as_mut_slice() else {
+            return Err("missing jobs");
+        };
+        first.state = QueueItemState::Finished(ItemOutcome::Analyzed);
+        middle.state = QueueItemState::Finished(ItemOutcome::Stopped);
+        let page = queue_page(
+            &durable,
+            &SessionState::Idle,
+            &ToolAvailability::default(),
+            &Default::default(),
+            Instant::now(),
+            0,
+        );
+        let [first, second, third, fourth] = page.rows.as_slice() else {
+            return Err("missing page");
+        };
+        for row in [first, third] {
+            assert!(!row.actions.move_up && !row.actions.move_down);
+            assert_eq!(row.actions.change_to, None);
+        }
+        assert!(!second.actions.move_up && second.actions.move_down);
+        assert!(fourth.actions.move_up && !fourth.actions.move_down);
+        let moved = |id, up| moved_pending_order(&durable.queue, QueueItemId(id), up);
+        for (id, up) in [(2, true), (4, false), (3, false), (5, true)] {
+            assert_eq!(moved(id, up), None);
+        }
+        for (id, up) in [(2, false), (4, true)] {
+            assert_eq!(moved(id, up), Some(vec![QueueItemId(4), QueueItemId(2)]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn controller_changes_to_convert_only_with_an_approved_output() -> Result<(), &'static str> {
+        let mut durable = DurableState::default();
+        fold(&mut durable, &queue_added_delta(1, "clip.mkv"));
+        let item = durable.queue.first_mut().ok_or("missing job")?;
+        let idle = SessionState::Idle;
+        assert_eq!(operation_change(&idle, item), Some(Operation::Analyze));
+        item.parameters.operation = Operation::Analyze;
+        item.parameters.overwrite = OverwriteDecision::Deny;
+        assert_eq!(operation_change(&idle, item), None);
+        item.parameters.output_target = OutputTarget::SeparateFolder {
+            directory: "private-output".into(),
+            source_root: None,
+        };
+        assert_eq!(operation_change(&idle, item), Some(Operation::Convert));
+        assert_eq!(operation_change(&SessionState::Running, item), None);
+        for overwrite in [OverwriteDecision::Allow, OverwriteDecision::FollowSettings] {
+            item.parameters.overwrite = overwrite;
+            assert_eq!(operation_change(&idle, item), None);
+        }
+        Ok(())
+    }
 
     #[test]
     fn queue_page_bounds_rows_and_shares_sanitized_active_progress()
@@ -409,7 +599,12 @@ mod tests {
         assert!(page.actions.stop_after_current && !page.actions.clear);
         assert!(a.row.actions.cancel && !a.row.actions.remove);
         let pending = page.rows.first().ok_or("missing pending row")?;
-        assert!(pending.actions.reorder && pending.actions.remove && !pending.actions.edit);
+        assert!(pending.actions.move_up && !pending.actions.move_down);
+        assert!(pending.actions.remove && pending.actions.change_to.is_none());
+        let first_pending = first.rows.get(2).ok_or("missing first pending row")?;
+        assert!(!first_pending.actions.move_up && first_pending.actions.move_down);
+        let before_boundary = first.rows.last().ok_or("missing end of page")?;
+        assert!(before_boundary.actions.move_up && before_boundary.actions.move_down);
 
         let json = serde_json::to_string(&page)?;
         assert!(!json.contains("private-directory"));

@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use crfty_core::{
-    AnalysisActivity, AnalysisFileScan, AnalysisRowEntry, AnalysisSelection, HistoryOutcome,
-    LocatedTool, LocatedTools, Operation, SessionState, ToolRevisions, ToolSource,
+    AnalysisActivity, AnalysisSelection, HistoryOutcome, LocatedTool, LocatedTools, Operation,
+    SessionState, ToolRevisions, ToolSource,
     queue_projection::{AddSummary, Status},
 };
 use crfty_engine::{
@@ -184,6 +184,10 @@ fn selected_analysis_enforces_roles_and_edits_cannot_authorize_replacement() -> 
         return Err("missing queue entries".into());
     };
     let edit = |edit| host.handle(Request::Edit(edit));
+    assert_eq!(first.actions.change_to, None);
+    assert_eq!(second.actions.change_to, Some(Operation::Analyze));
+    assert!(!first.actions.move_up && first.actions.move_down);
+    assert!(second.actions.move_up && !second.actions.move_down);
     assert_eq!(
         edit(QueueEdit::Operation {
             id: first.id,
@@ -197,6 +201,15 @@ fn selected_analysis_enforces_roles_and_edits_cannot_authorize_replacement() -> 
             operation: Operation::Analyze
         }),
         Response::Accepted
+    );
+    let updated = queue(&host)?;
+    assert_eq!(
+        updated
+            .queue
+            .rows
+            .last()
+            .and_then(|row| row.actions.change_to),
+        Some(Operation::Convert)
     );
     assert_eq!(
         edit(QueueEdit::Operation {
@@ -222,6 +235,13 @@ fn selected_analysis_enforces_roles_and_edits_cannot_authorize_replacement() -> 
     assert_eq!(
         queue(&host)?.queue.rows.first().map(|row| row.id),
         Some(second.id)
+    );
+    assert_eq!(
+        edit(QueueEdit::Move {
+            id: second.id,
+            up: true
+        }),
+        Response::Rejected
     );
     assert_eq!(edit(QueueEdit::Retry { id: first.id }), Response::Rejected);
     assert_eq!(edit(QueueEdit::Remove { id: first.id }), Response::Accepted);
@@ -370,15 +390,11 @@ fn failed_scans_hide_diagnostics_and_history_pages_remain_bound_to_the_query() -
         Response::Accepted
     );
     let scanned = wait_for_analysis(&host, AnalysisActivity::Ready)?;
-    assert!(scanned.rows.iter().all(|row| matches!(
-        row.entry,
-        AnalysisRowEntry::File {
-            scan: AnalysisFileScan::Failed { .. }
-        }
-    )));
+    assert!(scanned.rows.iter().all(|row| row.standing.is_err()));
     let json = serde_json::to_string(&scanned)?;
     assert!(!json.contains("/input/"));
     assert!(!json.contains("supervise"));
+    assert!(!json.contains("diagnostic"));
     let generation = discover(&host)?.generation;
     assert!(matches!(
         host.handle(Request::Enqueue {

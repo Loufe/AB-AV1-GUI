@@ -1,10 +1,10 @@
 use super::*;
 use crate::ui::Density;
 use crfty_core::{
-    AnalysisIntent, AnalysisRowId, AnalysisSelection, DurableState, ItemActions, ItemOutcome,
-    LocatedTool, LocatedTools, Operation, OutputTarget, OverwriteDecision, QueueItem, QueueItemId,
+    AnalysisIntent, AnalysisRowId, AnalysisSelection, DurableState, ItemOutcome, LocatedTool,
+    LocatedTools, Operation, OutputTarget, OverwriteDecision, QueueItem, QueueItemId,
     QueueItemState, SessionState, SkipKind, ToolAvailability, ToolSource, ToolVerification,
-    queue_projection::{Status, queue_page},
+    queue_projection::{RowActions, Status, queue_page},
 };
 use crfty_engine::libraries::LibraryRole;
 use egui_kittest::{
@@ -166,15 +166,51 @@ fn cancellation_targets_only_the_current_assignment() -> Result<(), String> {
     active.row.status = Status::Active;
     client.page.queue.active.push(active.clone());
     assert!(!client.allows(&request));
-    active.row.actions = ItemActions {
+    active.row.actions = RowActions {
         cancel: true,
-        ..ItemActions::default()
+        ..RowActions::default()
     };
     client.page.queue.active = vec![active.clone()];
     assert!(client.allows(&request));
     active.run_id = RunId(43);
     client.page.queue.active = vec![active];
     assert!(!client.allows(&request));
+    Ok(())
+}
+
+#[test]
+fn a_single_analysis_job_cannot_move_or_convert_without_an_output() -> Result<(), String> {
+    let client = controller()?;
+    for edit in [
+        QueueEdit::Move { id: 12, up: true },
+        QueueEdit::Move { id: 12, up: false },
+        QueueEdit::Operation {
+            id: 12,
+            operation: Operation::Convert,
+        },
+    ] {
+        assert!(!client.allows(&Request::Edit(edit)));
+    }
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(780., 520.))
+        .build_ui_state(
+            |ui, window: &mut Window| window.render(ui),
+            Window::new(&egui::Context::default(), client, "home".into(), false),
+        );
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::Role::Row, "Episode 01.mkv, Analyze, Pending")
+        .click();
+    harness.run();
+    for label in ["Move up", "Move down", "Change to Convert"] {
+        assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+    }
+    assert!(
+        !harness
+            .get_by_label("Remove selected")
+            .accesskit_node()
+            .is_disabled()
+    );
     Ok(())
 }
 
@@ -416,9 +452,8 @@ fn a_failed_server_read_is_not_reported_as_a_declined_action() {
 }
 
 fn analysis_page(generation: &str) -> crfty_network::wire::AnalysisPage {
-    use crfty_core::{
-        AnalysisActivity, AnalysisDisplayText, AnalysisFileScan, AnalysisRow, AnalysisRowEntry,
-    };
+    use crfty_core::{AnalysisActivity, AnalysisDisplayText};
+    use crfty_network::wire::AnalysisFile;
     let display = |text: &str| AnalysisDisplayText {
         text: text.into(),
         lossy: false,
@@ -430,12 +465,10 @@ fn analysis_page(generation: &str) -> crfty_network::wire::AnalysisPage {
         offset: 0,
         unreadable_folders: 0,
         unavailable_entries: 0,
-        rows: vec![AnalysisRow {
+        rows: vec![AnalysisFile {
             id: AnalysisRowId(12),
-            parent: None,
-            entry: AnalysisRowEntry::File {
-                scan: AnalysisFileScan::Discovered,
-            },
+            metadata: None,
+            standing: Ok(None),
             display_name: display("Clip: 01?.mkv"),
             display_path: display("Films/Clip: 01?.mkv"),
         }],
@@ -479,17 +512,14 @@ fn remote_analysis_preserves_selection_only_within_its_generation() -> Result<()
     );
     let mut failed = analysis_page("server-1");
     failed.activity = crfty_core::AnalysisActivity::Ready;
-    failed.rows.first_mut().ok_or("missing test row")?.entry = crfty_core::AnalysisRowEntry::File {
-        scan: crfty_core::AnalysisFileScan::Failed {
-            failure: crfty_core::AnalysisScanFailure::Missing,
-        },
-    };
+    failed.rows.first_mut().ok_or("missing test row")?.standing =
+        Err(crfty_network::wire::ScanFailure::InvalidOutput);
     harness.state_mut().0.receive(Some(failed));
     harness.run();
     harness.get_by_role_and_label(egui::Role::Row, "Films/Clip: 01?.mkv, Scan failed, —");
     assert!(
         harness
-            .query_all_by_value("File is missing")
+            .query_all_by_value("ffprobe returned invalid media information")
             .next()
             .is_some()
     );
@@ -926,7 +956,7 @@ fn local_and_remote_views_enable_the_same_queue_actions() -> Result<(), Box<dyn 
     ]);
     let labels = ["Start queue", "Remove selected", "Move up", "Retry"];
     for (row, expected) in [
-        ("pending.mkv, Analyze, Pending", [true, true, true, false]),
+        ("pending.mkv, Analyze, Pending", [true, true, false, false]),
         ("failed.mkv, Analyze, Failed", [true, true, false, true]),
     ] {
         let (local, local_clear) = crate::app::stream_tests::local_queue_actions(

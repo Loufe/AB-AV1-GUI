@@ -19,7 +19,7 @@ fn idle_reason_uses_known_server_queue_facts() {
                 name: "Synthetic.mkv".into(),
                 operation: Operation::Analyze,
                 status: Status::Queued,
-                actions: crfty_core::ItemActions::default(),
+                actions: Default::default(),
             }],
             active: Vec::new(),
             session: SessionState::Idle,
