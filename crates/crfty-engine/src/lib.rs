@@ -30,10 +30,10 @@ pub mod tools;
 pub mod worker;
 
 mod clock;
-mod failure;
 mod ffmpeg_progress;
 mod filesystem;
 #[cfg(target_os = "linux")]
 mod linux_desktop;
 mod power;
 mod process;
+mod redaction;

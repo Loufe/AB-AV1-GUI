@@ -312,7 +312,7 @@ fn probe_failures_are_typed_scrubbed_and_do_not_abort_other_files() {
         scan("reject-noisy.mkv"),
         AnalysisFileScan::Failed { failure: AnalysisScanFailure::Rejected { diagnostic } }
             if diagnostic.truncated
-                && diagnostic.text.contains("fixture rejected [input]")
+                && diagnostic.text.contains("fixture rejected <media>")
                 && !diagnostic.text.contains("sensitive-directory")
                 && !diagnostic.text.contains("reject-noisy.mkv")
     ));
@@ -320,13 +320,13 @@ fn probe_failures_are_typed_scrubbed_and_do_not_abort_other_files() {
         scan("invalid-probe.mkv"),
         AnalysisFileScan::Failed {
             failure: AnalysisScanFailure::InvalidOutput { diagnostic, .. },
-        } if !diagnostic.truncated && diagnostic.text.contains("broken metadata for [input]")
+        } if !diagnostic.truncated && diagnostic.text.contains("broken metadata for <input>")
     ));
     assert!(matches!(
         scan("oversized-probe.mkv"),
         AnalysisFileScan::Failed {
             failure: AnalysisScanFailure::InvalidOutput { detail, diagnostic },
-        } if detail.contains("capture limit") && diagnostic.text.contains("oversized metadata for [input]")
+        } if detail.contains("capture limit") && diagnostic.text.contains("oversized metadata for <input>")
     ));
     engine.shutdown().expect("engine shutdown");
 }

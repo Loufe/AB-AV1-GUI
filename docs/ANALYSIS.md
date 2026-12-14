@@ -68,7 +68,7 @@ Output targets come from the reducer's committed Settings at enqueue, with the n
 
 ## Failure and privacy contract
 
-File failures distinguish missing/unavailable input, timeout, tool rejection, invalid or truncated JSON, process-supervision failure, change after probe, and change during sampling. ffprobe diagnostics are bounded before they enter core and the input path and filename are replaced with `[input]`. Starting a new generation or cancelling the current one remains the primary cleanup action; the reducer's generation check is the final correctness gate for any late result.
+File failures distinguish missing/unavailable input, timeout, tool rejection, invalid or truncated JSON, process-supervision failure, change after probe, and change during sampling. ffprobe diagnostics are bounded before they enter core and the probed path is replaced with `<input>` and its file name with `<media>` (ADR-014). Starting a new generation or cancelling the current one remains the primary cleanup action; the reducer's generation check is the final correctness gate for any late result.
 
 ## Implementation references
 

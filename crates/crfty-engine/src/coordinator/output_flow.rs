@@ -12,9 +12,9 @@ use crfty_core::{
 
 use crate::{
     driver::CommandSender,
-    failure::scrub_tail,
     media::Av1Verification,
     output::{MediaArtifactInspector, OutputError, OutputManager},
+    redaction::{Placeholder, scrub_tail},
 };
 
 use super::job::SuccessfulJob;
@@ -319,9 +319,9 @@ fn output_failure(
         Some(diagnostic) => facts.with_diagnostic(scrub_tail(
             String::from_utf8_lossy(diagnostic.as_bytes()).trim(),
             &[
-                (job.spec.input.as_path(), "<input>"),
-                (transaction.staging.as_path(), "<staging>"),
-                (transaction.final_path.as_path(), "<output>"),
+                (job.spec.input.as_path(), Placeholder::Input),
+                (transaction.staging.as_path(), Placeholder::Staging),
+                (transaction.final_path.as_path(), Placeholder::Output),
             ],
         )),
         None => facts,

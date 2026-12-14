@@ -9,6 +9,7 @@ use crate::{
     ffmpeg_progress::{self, ProgressLines},
     job::{Cancellation, JobHandle, Progress},
     process_supervisor::{self, ProcessLimits, ProcessTerminal},
+    redaction::{KnownPaths, Placeholder},
 };
 
 const MAX_STDERR_TAIL_BYTES: usize = 16 * 1024;
@@ -91,7 +92,9 @@ fn run(
         &mut command,
         cancellation,
         ProcessLimits::new(None, 0, MAX_STDERR_TAIL_BYTES),
-        Vec::new(),
+        KnownPaths::default()
+            .source(&request.input)
+            .path(&request.output, Placeholder::Staging),
         move |bytes| {
             let mut progress = reader
                 .lock()

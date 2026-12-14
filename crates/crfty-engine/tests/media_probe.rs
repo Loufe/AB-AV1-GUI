@@ -200,7 +200,7 @@ fn rejected_probe_carries_the_tool_diagnostic() {
         panic!("expected a typed rejection: {error}");
     };
     let text = String::from_utf8_lossy(diagnostic.as_bytes());
-    assert!(text.contains("fixture rejected [input]"));
+    assert!(text.contains("fixture rejected <input>"));
     assert!(!text.contains("reject-secret.mkv"));
     assert!(!diagnostic.was_truncated());
     assert!(error.diagnostic().is_some());

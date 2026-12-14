@@ -15,10 +15,10 @@
 //! Tracing re-enters this sink, so report internal failures directly to
 //! stderr or emit events after releasing all locks.
 
-mod privacy;
 mod rolling;
 
 use std::{
+    borrow::Cow,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -34,7 +34,7 @@ use tracing_subscriber::{
     layer::SubscriberExt,
 };
 
-use privacy::PathScrubber;
+use crate::redaction::PathScrubber;
 use rolling::{FILE_CAP_BYTES, launch_file_name, launch_key, prune_selection, rotation_plan};
 
 static CONTROL: OnceLock<Arc<LogControl>> = OnceLock::new();
@@ -135,11 +135,11 @@ impl LogControl {
 }
 
 impl SinkState {
-    fn render_line(&self, line: &str) -> String {
+    fn render_line<'line>(&self, line: &'line str) -> Cow<'line, str> {
         if self.scrub_enabled {
             self.scrubber.scrub_line(line)
         } else {
-            line.to_owned()
+            Cow::Borrowed(line)
         }
     }
 }
@@ -578,10 +578,12 @@ mod tests {
 
     use tempfile::tempdir;
 
+    use crate::redaction::PathScrubber;
+
     use super::{
         LogControl, ScrubOutcome, Settings, SinkMakeWriter, SinkState, SinkTarget,
-        launch_file_name, open_append, privacy::PathScrubber, rolling::rolled_file_name,
-        scrub_logs, scrub_logs_with, scrub_one_file, scrub_text,
+        launch_file_name, open_append, rolling::rolled_file_name, scrub_logs, scrub_logs_with,
+        scrub_one_file, scrub_text,
     };
 
     fn log_control(directory: &Path) -> std::io::Result<LogControl> {

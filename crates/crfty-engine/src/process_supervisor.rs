@@ -7,7 +7,6 @@
 
 use std::{
     collections::VecDeque,
-    ffi::OsStr,
     io::Read,
     num::NonZeroU16,
     process::{Command, ExitStatus, Stdio},
@@ -18,9 +17,8 @@ use std::{
 use crate::{
     job::{Cancellation, CancellationSource},
     process::ContainedChild,
+    redaction::KnownPaths,
 };
-
-mod redact;
 
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const READ_BUFFER_BYTES: usize = 8 * 1024;
@@ -118,18 +116,6 @@ impl BoundedTail {
     }
 }
 
-pub(crate) fn native_diagnostic_bytes(value: &OsStr) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        value.as_bytes().to_vec()
-    }
-    #[cfg(windows)]
-    {
-        value.to_string_lossy().as_bytes().to_vec()
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessFailureStage {
     Spawn,
@@ -178,7 +164,9 @@ pub fn run(
     cancellation: &Cancellation,
     limits: ProcessLimits,
 ) -> ProcessReport {
-    run_streaming(command, cancellation, limits, Vec::new(), |_| Ok(()))
+    run_streaming(command, cancellation, limits, KnownPaths::default(), |_| {
+        Ok(())
+    })
 }
 
 /// Drains stdout while delivering bounded chunks to a machine-protocol consumer.
@@ -187,7 +175,7 @@ pub(crate) fn run_streaming<F>(
     command: &mut Command,
     cancellation: &Cancellation,
     limits: ProcessLimits,
-    redactions: Vec<(Vec<u8>, Vec<u8>)>,
+    redactions: KnownPaths,
     observer: F,
 ) -> ProcessReport
 where
@@ -471,22 +459,22 @@ fn read_head(
 }
 
 #[cfg(test)]
-pub(crate) fn redact_all(bytes: &[u8], patterns: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<u8> {
-    redact::Redactor::new(patterns).push(bytes, true)
-}
-
-#[cfg(test)]
 fn read_tail(reader: impl Read, limit: usize) -> ReaderResult {
-    read_tail_redacted(reader, limit, Vec::new(), CancellationSource::new())
+    read_tail_redacted(
+        reader,
+        limit,
+        KnownPaths::default(),
+        CancellationSource::new(),
+    )
 }
 
 fn read_tail_redacted(
     mut reader: impl Read,
     limit: usize,
-    redactions: Vec<(Vec<u8>, Vec<u8>)>,
+    redactions: KnownPaths,
     stop: CancellationSource,
 ) -> ReaderResult {
-    let mut redactor = redact::Redactor::new(redactions);
+    let mut redactor = redactions.into_stream();
     let mut output = BoundedTail::new(limit);
     let mut buffer = [0_u8; READ_BUFFER_BYTES];
     loop {
@@ -494,7 +482,7 @@ fn read_tail_redacted(
             Ok(0) => break,
             Ok(count) => {
                 if let Some(chunk) = buffer.get(..count) {
-                    output.extend(&redactor.push(chunk, false));
+                    output.extend(&redactor.push(chunk));
                 }
             }
             Err(error) => {
@@ -506,7 +494,7 @@ fn read_tail_redacted(
             }
         }
     }
-    output.extend(&redactor.push(&[], true));
+    output.extend(&redactor.finish());
     ReaderResult {
         output: output.finish(),
         failure: None,
@@ -532,7 +520,7 @@ fn report(terminal: ProcessTerminal) -> ProcessReport {
 mod tests {
     use std::io::{self, Cursor, Read};
 
-    use super::{ProcessFailureStage, read_head, read_tail};
+    use super::{KnownPaths, ProcessFailureStage, read_head, read_tail};
 
     #[test]
     fn head_retains_prefix_and_counts_discarded_bytes() {
@@ -596,7 +584,7 @@ mod tests {
         let result = super::read_tail_redacted(
             FailingReader::default(),
             8,
-            Vec::new(),
+            KnownPaths::default(),
             cancellation.clone(),
         );
         assert!(cancellation.token().is_cancelled());
