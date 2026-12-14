@@ -3,7 +3,7 @@
 
 pub mod support;
 
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, process::Command};
 
 #[test]
 fn native_runtime_process_contract() -> support::TestResult {
@@ -79,7 +79,8 @@ fn workspace_cleanup_failure_ends_the_quality_ladder() -> support::TestResult {
         .arg(&ffprobe)
         .env("XDG_CACHE_HOME", directory.join("cache"))
         .status()?;
-    let locked = PathBuf::from(fs::read_to_string(directory.join("cleanup-ladder.locked"))?);
+    let locked =
+        std::path::PathBuf::from(fs::read_to_string(directory.join("cleanup-ladder.locked"))?);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700))?;
     let workspace = locked.parent().ok_or("locked residue has a workspace")?;
     fs::remove_dir_all(workspace)?;
