@@ -76,6 +76,30 @@ fn remove_many_is_one_canonical_transition_and_preserves_retained_order() {
 }
 
 #[test]
+fn removal_follows_reordered_queue_not_numeric_ids() {
+    let mut state = admin_fixture(claimed_state(), SessionState::Running);
+    apply_ok(
+        &mut state,
+        Command::Queue(QueueCommand::ReorderPending {
+            pending_order: vec![QueueItemId(5), QueueItemId(4)],
+        }),
+    );
+    let applied = apply_ok(
+        &mut state,
+        Command::Queue(QueueCommand::RemoveMany {
+            item_ids: vec![QueueItemId(4), QueueItemId(1), QueueItemId(5)],
+        }),
+    );
+    assert_eq!(
+        applied.durable,
+        Some(DurableDelta::QueueItemsRemoved {
+            item_ids: vec![QueueItemId(1), QueueItemId(5), QueueItemId(4)],
+        })
+    );
+    assert_queue_shape(&state, &[2, 3]);
+}
+
+#[test]
 fn remove_many_rejects_empty_duplicate_unknown_or_active_sets_atomically() {
     let active_states = [
         QueueItemState::Reserved {

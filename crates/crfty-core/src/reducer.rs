@@ -1035,30 +1035,22 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             Ok(applied)
         }
         QueueCommand::RemoveMany { item_ids } => {
-            if item_ids.is_empty() {
-                return rejected("at least one queue item must be removed");
-            }
             let requested = item_ids.iter().copied().collect::<BTreeSet<_>>();
             if requested.len() != item_ids.len() {
                 return rejected("queue removal contains duplicate item ids");
             }
-            for item_id in &requested {
-                let Some(item) = find_item(state, *item_id) else {
-                    return rejected("queue item does not exist");
-                };
-                if !is_removable(&item.state) {
-                    return rejected("active queue item cannot be removed");
-                }
-            }
-            // Canonical queue order makes the durable set deterministic while
-            // retaining every unselected item's relative position.
-            let item_ids = state
+            // Resolve the set in queue order. The checked fold gates removability
+            // for every removal, including Clear and replay.
+            let item_ids: Vec<_> = state
                 .durable
                 .queue
                 .iter()
                 .filter(|item| requested.contains(&item.id))
                 .map(|item| item.id)
                 .collect();
+            if item_ids.len() != requested.len() {
+                return rejected("queue item does not exist");
+            }
             Ok(Applied::with_durable(DurableDelta::QueueItemsRemoved {
                 item_ids,
             }))

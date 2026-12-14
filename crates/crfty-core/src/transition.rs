@@ -102,17 +102,13 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             if distinct.len() != item_ids.len() {
                 return Err("queue removal set contains duplicate ids");
             }
-            for item_id in item_ids {
-                let removable = state.queue.iter().any(|item| {
-                    item.id == *item_id
-                        && matches!(
-                            item.state,
-                            QueueItemState::Queued | QueueItemState::Finished(_)
-                        )
-                });
-                if !removable {
-                    return Err("removed queue item does not exist or is active");
-                }
+            let removable = state
+                .queue
+                .iter()
+                .filter(|item| distinct.contains(&item.id) && crate::is_removable(&item.state))
+                .count();
+            if removable != distinct.len() {
+                return Err("removed queue item does not exist or is active");
             }
         }
         DurableDelta::QueueReordered { pending_order } => {
