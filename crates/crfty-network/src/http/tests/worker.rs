@@ -15,10 +15,7 @@ use crfty_core::{
 use crfty_engine::{
     driver::{CommandError, DriverHandle},
     job::CancellationSource,
-    worker::{
-        Capabilities, Operation, Outcome, RemoteSlot, Report, Request, Response, Shutdown,
-        WorkerPool,
-    },
+    worker::{Capabilities, Outcome, RemoteSlot, Report, Request, Response, Shutdown, WorkerPool},
 };
 use hyper::{StatusCode, service::service_fn};
 use hyper_util::rt::TokioIo;
@@ -301,7 +298,7 @@ fn stopping_closes_admission_before_revoking_an_unpolled_attempt() -> TestResult
     let cancel = CancellationSource::new();
     prepare(&driver, &mut owner, &cancel)?;
     let target = QualityTarget(95);
-    let step = owner.authorize(Operation::Search { target }, DecodeMode::Software)?;
+    let step = owner.authorize_search(target, DecodeMode::Software)?;
     assert!(
         pool.handle(Request::Shutdown {
             session,
@@ -422,10 +419,7 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
         format!("blake2b:{}", "f".repeat(128))
     );
     assert!(call(Request::Poll { session })? == Response::Idle);
-    let operation = Operation::Search {
-        target: QualityTarget(95),
-    };
-    let step = owner.authorize(operation, DecodeMode::Software)?;
+    let step = owner.authorize_search(QualityTarget(95), DecodeMode::Software)?;
     let assignment = call(Request::Poll { session })?;
     assert!(matches!(&assignment, Response::Attempt { step: id, .. } if *id == step));
     assert!(
@@ -493,12 +487,7 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     }
     assert!(call(Request::Report { session, report })? == Response::Accepted);
     assert_eq!(owner.take_report()?, Some(report));
-    let retry = owner.authorize(
-        Operation::Search {
-            target: QualityTarget(94),
-        },
-        DecodeMode::Software,
-    )?;
+    let retry = owner.authorize_search(QualityTarget(94), DecodeMode::Software)?;
     assert_ne!(retry, step);
     assert!(call(Request::Report { session, report })? == Response::Accepted);
     assert!(owner.take_report()?.is_none());
@@ -540,7 +529,7 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     assert_eq!(owner.take_report()?, Some(cancelled));
     assert!(
         owner
-            .authorize(Operation::Encode { crf: Crf(30000) }, DecodeMode::Software)
+            .authorize_search(QualityTarget(94), DecodeMode::Software)
             .is_err()
     );
     owner.settle()?;
@@ -620,14 +609,9 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
         DecodeMode::Hardware(HardwareDecoder::H264Cuvid)
     );
     let crf = Crf(30_000);
-    let encode = Operation::Encode { crf };
     let software = DecodeMode::Software;
-    assert!(owner.authorize(encode, software).is_err());
-    let search = |target| Operation::Search {
-        target: QualityTarget(target),
-    };
     let first = Report {
-        step: owner.authorize(search(95), software)?,
+        step: owner.authorize_search(QualityTarget(95), software)?,
         outcome: Outcome::NoMatch { last: None },
         elapsed_ms: 100,
     };
@@ -639,7 +623,7 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
     );
     assert_eq!(owner.take_report()?, Some(first));
     let success = Report {
-        step: owner.authorize(search(94), software)?,
+        step: owner.authorize_search(QualityTarget(94), software)?,
         outcome: Outcome::Searched(crfty_core::SearchMeasurement {
             crf,
             score: QualityScore(9_540),
@@ -674,7 +658,10 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
         owner.record_analysis(vec![]),
         Err(CommandError::Rejected { .. })
     ));
-    assert_eq!(owner.authorize(encode, software), Err("worker expired"));
+    assert_eq!(
+        owner.authorize_search(QualityTarget(95), software),
+        Err("worker expired")
+    );
     owner.settle()?;
     interrupt(driver, &claim)?;
 
@@ -709,24 +696,16 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
             assert_eq!(found.failed_attempts, std::slice::from_ref(&failed));
             assert_eq!(found.measurement.crf, crf);
             assert!(found.measurement.from_cache);
-            assert!(owner.authorize(search(95), software).is_err());
-            assert!(
-                owner
-                    .authorize(Operation::Encode { crf: Crf(1) }, software)
-                    .is_err()
-            );
-            // A reusable measurement alone cannot authorize an encode.
-            // Only the output ledger can supply a verified stage.
-            assert!(owner.authorize(encode, software).is_err());
+            assert!(owner.authorize_search(QualityTarget(95), software).is_err());
         } else {
             assert!(selected.is_none());
             let report = Report {
-                step: owner.authorize(search(95), software)?,
+                step: owner.authorize_search(QualityTarget(95), software)?,
                 ..success
             };
             assert!(pool.handle(Request::Report { session, report }) == Response::Accepted);
             assert_eq!(owner.take_report()?, Some(report));
-            assert!(owner.authorize(encode, software).is_err());
+            assert!(owner.authorize_search(QualityTarget(95), software).is_err());
         }
         owner.settle()?;
         interrupt(driver, &retry)?;

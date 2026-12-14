@@ -201,14 +201,16 @@ enum Work {
     Encode { crf: Crf, upload: Upload },
 }
 
-impl Attempt {
+impl Work {
     fn operation(&self) -> Operation {
-        match &self.work {
+        match self {
             Work::Search { target } => Operation::Search { target: *target },
             Work::Encode { crf, .. } => Operation::Encode { crf: *crf },
         }
     }
+}
 
+impl Attempt {
     fn upload(&self) -> Option<&Upload> {
         match &self.work {
             Work::Search { .. } => None,
@@ -218,7 +220,7 @@ impl Attempt {
 
     fn accepts(&self, report: Report) -> bool {
         self.step == report.step
-            && match (self.operation(), report.outcome) {
+            && match (self.work.operation(), report.outcome) {
                 (Operation::Search { .. }, Outcome::Searched(measurement)) => {
                     measurement.predicted_size > 0 && self.valid_measurement(measurement)
                 }
@@ -273,11 +275,8 @@ enum Offer {
 }
 
 impl Offer {
-    fn after(self) -> Option<Option<RunId>> {
-        match self {
-            Self::Unoffered => None,
-            Self::Open { after } | Self::Taken { after } => Some(after),
-        }
+    fn matches_retry(self, requested: Option<RunId>) -> bool {
+        matches!(self, Self::Open { after } | Self::Taken { after } if after == requested)
     }
 
     fn take(&mut self) {
@@ -396,7 +395,7 @@ impl Worker {
         }
         Response::Attempt {
             step: attempt.step,
-            operation: attempt.operation(),
+            operation: attempt.work.operation(),
             profile: attempt.profile.clone(),
         }
     }
@@ -484,7 +483,7 @@ impl Registry {
                 if worker.shutdown.is_some() {
                     return None;
                 }
-                if worker.offer.after() == Some(after) {
+                if worker.offer.matches_retry(after) {
                     worker.expires = now + LEASE;
                     return Some(Response::Accepted);
                 }
@@ -791,12 +790,12 @@ impl RemoteSlot {
         registry.sessions.contains_key(&self.session)
     }
 
-    pub fn authorize(
+    pub fn authorize_search(
         &mut self,
-        operation: Operation,
+        target: QualityTarget,
         decoder: DecodeMode,
     ) -> Result<Step, &'static str> {
-        self.authorize_step(operation, decoder, None)
+        self.authorize_step(Work::Search { target }, decoder)
     }
 
     pub(crate) fn authorize_encode(
@@ -805,15 +804,16 @@ impl RemoteSlot {
         decoder: DecodeMode,
         stage: VerifiedStage,
     ) -> Result<Step, &'static str> {
-        self.authorize_step(Operation::Encode { crf }, decoder, Some(stage))
+        self.authorize_step(
+            Work::Encode {
+                crf,
+                upload: Upload::new(stage),
+            },
+            decoder,
+        )
     }
 
-    fn authorize_step(
-        &mut self,
-        operation: Operation,
-        decoder: DecodeMode,
-        stage: Option<VerifiedStage>,
-    ) -> Result<Step, &'static str> {
+    fn authorize_step(&mut self, work: Work, decoder: DecodeMode) -> Result<Step, &'static str> {
         let Binding {
             step,
             execution,
@@ -832,18 +832,10 @@ impl RemoteSlot {
             .ok_or("worker expired")?;
         if self.awaiting.is_some()
             || cancellation.is_cancelled()
-            || !analysis.permits(operation, decoder, execution)
+            || !analysis.permits(work.operation(), decoder, execution)
         {
             return Err("attempt is not authorized");
         }
-        let work = match (operation, stage) {
-            (Operation::Search { target }, None) => Work::Search { target },
-            (Operation::Encode { crf }, Some(stage)) => Work::Encode {
-                crf,
-                upload: Upload::new(stage),
-            },
-            _ => return Err("attempt is not authorized"),
-        };
         step.number = step
             .number
             .checked_add(1)
@@ -886,7 +878,7 @@ impl RemoteSlot {
             return connected.then_some(None).ok_or("worker expired");
         };
         if let (Operation::Search { target }, Outcome::Searched(measurement)) =
-            (attempt.operation(), report.outcome)
+            (attempt.work.operation(), report.outcome)
         {
             let binding = self
                 .binding
@@ -993,16 +985,38 @@ impl Drop for RemoteSlot {
 
 #[cfg(test)]
 mod tests {
-    use crfty_core::RunId;
+    use crfty_core::{Crf, DecodeMode, ExecutionSettings, HardwareDecoder, RunId};
 
-    use super::Offer;
+    use super::{Analysis, Offer, Operation};
+
+    #[test]
+    fn encode_requires_the_recorded_crf_and_an_eligible_decoder() {
+        let settings = ExecutionSettings::default();
+        let encoder = |crf| Operation::Encode { crf: Crf(crf) };
+        let decoder = DecodeMode::Hardware(HardwareDecoder::H264Cuvid);
+        let measured = Analysis::Recorded {
+            crf: Crf(30_000),
+            decoder,
+        };
+        assert!(measured.permits(encoder(30_000), decoder, &settings));
+        assert!(measured.permits(encoder(30_000), DecodeMode::Software, &settings));
+        assert!(!measured.permits(encoder(30_001), decoder, &settings));
+        assert!(!measured.permits(
+            encoder(30_000),
+            DecodeMode::Hardware(HardwareDecoder::H264Qsv),
+            &settings
+        ));
+        assert!(!Analysis::Searching.permits(encoder(30_000), decoder, &settings));
+        assert!(!Analysis::Rejected.permits(encoder(30_000), decoder, &settings));
+    }
 
     #[test]
     fn a_taken_offer_still_matches_its_retry_but_is_no_longer_open() {
         let mut never = Offer::Unoffered;
         never.take();
         assert!(matches!(never, Offer::Unoffered));
-        assert_eq!(never.after(), None);
+        assert!(!never.matches_retry(None));
+        assert!(Offer::Open { after: None }.matches_retry(None));
 
         let mut offer = Offer::Open {
             after: Some(RunId(3)),
@@ -1014,6 +1028,7 @@ mod tests {
                 after: Some(RunId(3))
             }
         ));
-        assert_eq!(offer.after(), Some(Some(RunId(3))));
+        assert!(offer.matches_retry(Some(RunId(3))));
+        assert!(!offer.matches_retry(None));
     }
 }

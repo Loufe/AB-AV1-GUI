@@ -14,7 +14,7 @@ use crate::{
     media::ExpectedAv1,
     output::OutputManager,
     tools::MediaTools,
-    worker::{Operation, Outcome, RemoteSlot, Source},
+    worker::{Outcome, RemoteSlot, Source},
 };
 
 use super::{
@@ -140,7 +140,7 @@ impl RemoteRun<'_> {
             let target = ladder.target();
             if let Err(reason) = self
                 .owner
-                .authorize(Operation::Search { target }, ladder.profile().decode_mode)
+                .authorize_search(target, ladder.profile().decode_mode)
             {
                 return Ok(Err(self.failure(FailureKind::SearchStart, reason)));
             }
