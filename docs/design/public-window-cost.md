@@ -1,6 +1,6 @@
 # Public video collection cost
 
-This benchmark compares the independent cost of collecting spatial information (SI) and mean absolute frame difference (MAFD) with the ab-av1 searches the features would inform. It uses three public source works at their downloaded resolutions and frame rates. It also checks whether direct decoding at the requested seeks gives the frames that ab-av1 receives from its stream copies. The earlier generated inputs use regular keyframes. [Generated multi-window fixture](history-content-window-fixture.md)
+This benchmark compares the independent cost of collecting spatial information (SI) and mean absolute frame difference (MAFD) with the ab-av1 searches the features would inform. It uses three public source works at their downloaded resolutions and frame rates. It also checks whether direct decoding at the requested seeks gives the frames that ab-av1 receives from its stream copies. The [generated multi-window fixture](history-content-window-fixture.md) uses regular keyframes.
 
 ## Measured cost
 
@@ -14,7 +14,7 @@ Collector columns report median wall and child CPU time in milliseconds over fiv
 | Caminandes | 670 / 981 | 706 / 1,042 | 1,194 / 1,901 | 1,181–1,288 | 1,239 / 2,101 |
 | FourPeople | 910 / 1,150 | 952 / 1,219 | 2,435 / 3,387 | 2,382–3,133 | 3,591 / 5,100 |
 
-Each search ran four trials in every repetition. Search medians and ranges cover all three repetitions per work, including the typed no-suitable-CRF result. The share compares the median copy-and-combined pass with the median search. Search wall times varied across repeats, while child CPU times were steadier on each work. Commands ran serially with competing builds held.
+Each search ran four trials in every repetition. Search medians and ranges cover all three repetitions per work, including the typed no-suitable-CRF result. The share compares the median copy-and-combined pass with the median search. Search wall times varied across repeats, while child CPU times were steadier on each work. Commands ran serially without concurrent local builds.
 
 | Work | Search wall / CPU (s) | Search wall range (s) | Terminal outcome | Collector share |
 | --- | ---: | ---: | --- | ---: |
@@ -22,17 +22,17 @@ Each search ran four trials in every repetition. Search medians and ranges cover
 | Caminandes | 62.76 / 130.21 | 53.15–68.06 | CRF 30 | 1.90% |
 | FourPeople | 93.19 / 198.36 | 87.68–105.94 | CRF 28.75 | 2.61% |
 
-This workload covers short software-decoded windows on one Linux host and one toolchain. VMAF auto-scaling scores the 540p and 720p sources at 1080p and affects the search denominator. The benchmark leaves 20 s windows, faster search profiles, 4K compressed media, hardware decoding, cold storage, and network storage unmeasured. It provides collection cost evidence. Predictive value and estimator eligibility depend on the separate held-out ablation. [Estimation acceptance gates](estimation.md#metrics-and-acceptance)
+This workload covers short software-decoded windows on one Linux host and one toolchain. VMAF auto-scaling scores the 540p and 720p sources at 1080p and affects the search denominator. The benchmark leaves 20 s windows, faster search profiles, 4K compressed media, hardware decoding, cold storage, and network storage unmeasured. Predictive value and estimator eligibility depend on a separate [held-out comparison](estimation.md#metrics-and-acceptance).
 
 ## Window identity
 
 All nine reproduced stream copies matched the ordered decoded frame hashes from ab-av1's kept source samples and produced identical per-frame SI and MAFD values. The direct decodes matched zero of the nine frame sequences. These checks compare decoded pictures before VMAF scaling or cadence conversion. Requested seek times alone did not establish window identity on these sources.
 
-FourPeople had one packet marked as a keyframe, at 0 s. Its three copied windows each contained the first 120 decoded frames, even though the requested seeks were 1, 4, and 7 s. The nine requests therefore yielded seven distinct frame sequences across the workload. The measured pass paid for all nine copies and decodes. [Per-round timings, terminal messages, hashes, and window means](public-window-cost.json)
+FourPeople had one packet marked as a keyframe, at 0 s. Its three copied windows each contained the first 120 decoded frames, even though the requested seeks were 1, 4, and 7 s. The nine requests therefore yielded seven distinct frame sequences across the workload. The [measurement records](public-window-cost.json) include the cost of all nine copies and decodes, along with terminal messages, frame hashes and window means.
 
 ## Sources and search profile
 
-Download Elephants Dream, Caminandes, and FourPeople and verify their checksums. Extract the MP4 files from their archives and use all three downloaded videos as-is. This preserves the original keyframe placement. The four-second pilot transcodes used a one-second keyframe grid. [Pilot checksums](estimation-size-pilot.md#sources-and-grouping)
+Download Elephants Dream, Caminandes and FourPeople and verify the [pilot checksums](estimation-size-pilot.md#sources-and-grouping). Extract the MP4 files from their archives and use all three downloaded videos as-is. This preserves the original keyframe placement. The four-second pilot transcodes used a one-second keyframe grid.
 
 | Work | Video stream | Source duration (s) | Requested start times (s) | Requested frames per window |
 | --- | --- | ---: | --- | ---: |
@@ -80,4 +80,4 @@ For the copy-and-decode and copy-and-resize baselines, replace the graph with `$
 
 Run one collector warm-up and five retained collector rounds. The warm-up work order is Elephants Dream, Caminandes, FourPeople. The warm-up mode order is direct, copy and combined, copy and decode, copy and resize. Rotate each starting position by one each round. In rounds 1 through 3 run a fresh search after the four collectors for the current file. Read source media and create sample artifacts on tmpfs throughout. Divide the sum of per-work collector medians by the sum of per-work search medians for the workload share, using the full cost of the matching collector pass.
 
-For window verification outside timing, run `sample-encode` with the same profile, `--crf 35` and `--keep` in a fresh temporary directory. Replay the three stream copies independently. Compare the decoded frames of each reproduced copy with its kept source sample and the directly decoded window using the [frame-hash procedure](history-content-window-fixture.md#search-encode-and-verify). Keep the frame hash order and exclude timestamps, which can change during remuxing. Compare the complete per-frame SI and MAFD output from each reproduced copy with its kept source sample before aggregating those values.
+For window verification outside timing, run `sample-encode` with the same profile, `--crf 35` and `--keep` in a fresh temporary directory. Replay the three stream copies independently. Compare the decoded frames of each reproduced copy with its kept source sample and the directly decoded window using the [frame-hash procedure](history-content-window-fixture.md#search-encode-and-verify). Substitute the frame counts and seek times in the table above for the generated fixture’s values. Expect the direct comparison to differ. Keep the frame hash order and exclude timestamps, which can change during remuxing. Compare the complete per-frame SI and MAFD output from each reproduced copy with its kept source sample before aggregating those values.
