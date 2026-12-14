@@ -1,7 +1,7 @@
 pub(crate) mod controls;
 pub(crate) mod inspector;
 pub(crate) mod keys;
-mod theme;
+pub(crate) mod theme;
 
 use eframe::egui::{self, Button, Response, RichText, Ui};
 use fastframe_ui::Table;
@@ -189,7 +189,7 @@ pub(crate) fn empty(ui: &mut Ui, symbol: fastframe_ui::Icon, title: &str, detail
     let p = palette(ui);
     ui.add_space((ui.available_height() * 0.5 - 96.).max(0.));
     ui.vertical_centered(|ui| {
-        ui.add(symbol.size(44.).color(p.accent));
+        ui.add(symbol.size(theme::EMPTY_ICON_SIZE).color(p.accent));
         ui.add_space(ui.spacing().item_spacing.y);
         ui.heading(title);
         ui.colored_label(p.muted, detail);

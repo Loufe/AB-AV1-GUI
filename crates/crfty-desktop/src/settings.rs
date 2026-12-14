@@ -125,11 +125,46 @@ impl SettingsView {
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
+        self.sync_settings(model);
+        let writable = model.writable() && actions.can_control();
+        let settings = &model.read.snapshot.settings;
+        if &self.draft != settings {
+            self.pending_changes(ui, actions, settings, writable);
+        }
+        self.categories(ui, actions);
+        egui::ScrollArea::vertical()
+            .id_salt(("settings", self.category))
+            .show(ui, |ui| match self.category {
+                Category::Files => {
+                    ui.add_enabled_ui(writable, |ui| {
+                        input_and_output(ui, actions, &mut self.draft)
+                    });
+                }
+                Category::Tools => self.tools(ui, model, actions, writable),
+                Category::Privacy => {
+                    ui.add_enabled_ui(writable, |ui| self.privacy(ui, actions));
+                }
+                Category::About => about(ui, actions),
+            });
+
+        if let Some(target) = self.confirm_scrub
+            && target
+                .show_confirmation(ui, actions, writable)
+                .should_close()
+        {
+            self.confirm_scrub = None;
+        }
+    }
+
+    fn sync_settings(&mut self, model: &Model) {
         let settings = &model.read.snapshot.settings;
         if self.committed.is_none() && model.read.tools.blocks_media_work() {
             self.category = Category::Tools;
         }
-        if let Some(committed) = &mut self.committed {
+        // Tool paths commit independently while edits in other categories stay pending.
+        if let Some(committed) = &mut self.committed
+            && committed.tools != settings.tools
+        {
             committed.tools.clone_from(&settings.tools);
             self.draft.tools.clone_from(&settings.tools);
         }
@@ -137,46 +172,55 @@ impl SettingsView {
             self.committed = Some(settings.clone());
             self.draft = settings.clone();
         }
+    }
 
-        let writable = model.writable() && actions.can_control();
-        if &self.draft != settings {
-            egui::Panel::bottom("settings-actions").show(ui, |ui| {
-                let validation = self.draft.validate();
-                if let Err(reason) = validation {
-                    status(ui, reason, true);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong("Unsaved changes");
-                    if primary(
-                        ui,
-                        writable && validation.is_ok(),
-                        "Save settings",
-                        "Apply all edits across categories.",
-                    )
-                    .clicked()
-                    {
-                        let saved = self.draft.clone();
-                        actions.command(ui.ctx(), View::Settings, "save settings", move |sender| {
-                            accepted(sender.submit_settings(SettingsCommand::SetPreferences {
+    fn pending_changes(
+        &mut self,
+        ui: &mut egui::Ui,
+        actions: &mut Actions,
+        settings: &Settings,
+        writable: bool,
+    ) {
+        egui::Panel::bottom("settings-actions").show(ui, |ui| {
+            let validation = self.draft.validate();
+            if let Err(reason) = validation {
+                status(ui, reason, true);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Unsaved changes");
+                if primary(
+                    ui,
+                    writable && validation.is_ok(),
+                    "Save settings",
+                    "Apply all edits across categories.",
+                )
+                .clicked()
+                {
+                    let saved = self.draft.clone();
+                    actions.command(ui.ctx(), View::Settings, "save settings", move |sender| {
+                        accepted(
+                            sender.submit_settings(SettingsCommand::SetPreferences {
                                 settings: saved,
-                            }))?;
-                            Ok(Completion::Message("Settings saved".to_owned()))
-                        });
-                    }
-                    if secondary(
-                        ui,
-                        writable,
-                        "Discard edits",
-                        "Restore saved preferences in all categories.",
-                    )
-                    .clicked()
-                    {
-                        self.draft.clone_from(settings);
-                    }
-                });
+                            }),
+                        )?;
+                        Ok(Completion::Message("Settings saved".to_owned()))
+                    });
+                }
+                if secondary(
+                    ui,
+                    writable,
+                    "Discard edits",
+                    "Restore saved preferences in all categories.",
+                )
+                .clicked()
+                {
+                    self.draft.clone_from(settings);
+                }
             });
-        }
+        });
+    }
 
+    fn categories(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         let previous = self.category;
         ui.horizontal_wrapped(|ui| {
             ui.heading("Settings");
@@ -194,114 +238,41 @@ impl SettingsView {
             self.finish_tool_edit(ui.ctx(), actions);
         }
         ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt(("settings", self.category))
-            .show(ui, |ui| match self.category {
-                Category::Files => {
-                    ui.add_enabled_ui(writable, |ui| {
-                        input_and_output(ui, actions, &mut self.draft)
-                    });
-                }
-                Category::Tools => self.tools(ui, model, actions, writable),
-                Category::Privacy => {
-                    ui.add_enabled_ui(writable, |ui| {
-                        let draft = &mut self.draft;
-                        path_field(ui, actions, PathField::Logs, &mut draft.log_folder);
-                        privacy_controls(ui, &mut draft.privacy);
-                        ui.separator();
-                        setting(ui, "Existing logs", |ui, _| {
-                            if secondary(
-                                ui,
-                                actions.can_use_files(),
-                                "Scrub existing logs…",
-                                "Review the change before rewriting files.",
-                            )
-                            .clicked()
-                            {
-                                self.confirm_scrub = Some(ScrubTarget::Logs);
-                            }
-                            ui.colored_label(
-                                palette(ui).muted,
-                                "Applies to CRFty logs in the active log folder.",
-                            );
-                        });
-                        setting(ui, "Existing History", |ui, _| {
-                            if secondary(
-                                ui,
-                                actions.can_use_files(),
-                                "Scrub existing History…",
-                                "Review permanently removing paths from History.",
-                            )
-                            .clicked()
-                            {
-                                self.confirm_scrub = Some(ScrubTarget::History);
-                            }
-                        });
-                    });
-                }
-                Category::About => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(format!("CRFty {}", env!("CARGO_PKG_VERSION")));
-                        ui.separator();
-                        open_link(ui, actions, "GitHub releases", RELEASES_URL);
-                    });
-                    ui.colored_label(
-                        palette(ui).muted,
-                        "Quality-targeted AV1 analysis and conversion",
-                    );
-                }
-            });
+    }
 
-        if let Some(target) = self.confirm_scrub {
-            let (title, detail, action) = match target {
-                ScrubTarget::Logs => (
-                    "Mask recognized paths in existing logs?",
-                    "This rewrites CRFty logs in the active log folder. Unrecognized paths can remain. You cannot undo the rewrite.",
-                    "Scrub logs",
-                ),
-                ScrubTarget::History => (
-                    "Remove paths from existing History?",
-                    "This removes source and output paths from History records and keeps the results. Paths can remain in queue data and backups.",
-                    "Scrub History",
-                ),
-            };
-            let response =
-                egui::Modal::new(egui::Id::unique("confirm-scrub")).show(ui.ctx(), |ui| {
-                    ui.heading(title);
-                    ui.label(detail);
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() {
-                            ui.close();
-                        }
-                        if ui
-                            .add_enabled(
-                                writable && actions.can_use_files(),
-                                egui::Button::new(
-                                    egui::RichText::new(action).color(palette(ui).danger),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            match target {
-                                ScrubTarget::Logs => {
-                                    actions.files(ui.ctx(), View::Settings, "scrub logs", |_| {
-                                        let result = crfty_engine::logging::scrub_log_files()?;
-                                        Ok(Completion::Message(format!(
-                                            "{} examined · {} rewritten · {} failed",
-                                            result.total, result.modified, result.failed
-                                        )))
-                                    });
-                                }
-                                ScrubTarget::History => actions.scrub_history(ui.ctx()),
-                            }
-                            ui.close();
-                        }
-                    });
-                });
-            if response.should_close() {
-                self.confirm_scrub = None;
+    fn privacy(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+        let draft = &mut self.draft;
+        path_field(ui, actions, PathField::Logs, &mut draft.log_folder);
+        privacy_controls(ui, &mut draft.privacy);
+        ui.separator();
+        setting(ui, "Existing logs", |ui, _| {
+            if secondary(
+                ui,
+                actions.can_use_files(),
+                "Scrub existing logs…",
+                "Review the change before rewriting files.",
+            )
+            .clicked()
+            {
+                self.confirm_scrub = Some(ScrubTarget::Logs);
             }
-        }
+            ui.colored_label(
+                palette(ui).muted,
+                "Applies to CRFty logs in the active log folder.",
+            );
+        });
+        setting(ui, "Existing History", |ui, _| {
+            if secondary(
+                ui,
+                actions.can_use_files(),
+                "Scrub existing History…",
+                "Review permanently removing paths from History.",
+            )
+            .clicked()
+            {
+                self.confirm_scrub = Some(ScrubTarget::History);
+            }
+        });
     }
 
     fn tools(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions, writable: bool) {
@@ -362,6 +333,74 @@ impl SettingsView {
         ui.separator();
         tools_status(ui, &model.read.tools);
     }
+}
+
+impl ScrubTarget {
+    fn show_confirmation(
+        self,
+        ui: &mut egui::Ui,
+        actions: &mut Actions,
+        writable: bool,
+    ) -> egui::ModalResponse<()> {
+        let (title, detail, action) = match self {
+            ScrubTarget::Logs => (
+                "Mask recognized paths in existing logs?",
+                "This rewrites CRFty logs in the active log folder. Unrecognized paths can remain. You cannot undo the rewrite.",
+                "Scrub logs",
+            ),
+            ScrubTarget::History => (
+                "Remove paths from existing History?",
+                "This removes source and output paths from History records and keeps the results. Paths can remain in queue data and backups.",
+                "Scrub History",
+            ),
+        };
+        egui::Modal::new(egui::Id::unique("confirm-scrub")).show(ui.ctx(), |ui| {
+            ui.heading(title);
+            ui.label(detail);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        writable && actions.can_use_files(),
+                        egui::Button::new(egui::RichText::new(action).color(palette(ui).danger)),
+                    )
+                    .clicked()
+                {
+                    self.submit(ui.ctx(), actions);
+                    ui.close();
+                }
+            });
+        })
+    }
+
+    fn submit(self, context: &egui::Context, actions: &mut Actions) {
+        match self {
+            ScrubTarget::Logs => {
+                actions.files(context, View::Settings, "scrub logs", |_| {
+                    let result = crfty_engine::logging::scrub_log_files()?;
+                    Ok(Completion::Message(format!(
+                        "{} examined · {} rewritten · {} failed",
+                        result.total, result.modified, result.failed
+                    )))
+                });
+            }
+            ScrubTarget::History => actions.scrub_history(context),
+        }
+    }
+}
+
+fn about(ui: &mut egui::Ui, actions: &mut Actions) {
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(format!("CRFty {}", env!("CARGO_PKG_VERSION")));
+        ui.separator();
+        open_link(ui, actions, "GitHub releases", RELEASES_URL);
+    });
+    ui.colored_label(
+        palette(ui).muted,
+        "Quality-targeted AV1 analysis and conversion",
+    );
 }
 
 fn open_link(
@@ -717,6 +756,20 @@ mod tests {
                 assert_eq!(*harness.state(), None);
             }
         }
+    }
+
+    #[test]
+    fn tool_path_updates_preserve_unsaved_preferences() {
+        let mut model = Model::default();
+        let mut view = SettingsView::default();
+        view.sync_settings(&model);
+        let folder = PathBuf::from("fixture-input");
+        view.choose_path(PathField::Input, Some(folder.clone()));
+        model.read.snapshot.settings.tools.ffprobe = Some(PathBuf::from("fixture-ffprobe"));
+        view.sync_settings(&model);
+        assert_eq!(view.draft.tools, model.read.snapshot.settings.tools);
+        assert_eq!(view.draft.last_input_folder, Some(folder));
+        assert_eq!(view.committed.as_ref(), Some(&model.read.snapshot.settings));
     }
 
     #[test]
