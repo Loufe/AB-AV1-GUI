@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod installed_desktop;
-mod native_media;
+pub mod native_media;
 
 use std::{
     env,

@@ -5,29 +5,24 @@ pub mod support;
 use std::{fs, path::Path, time::Duration};
 
 use crfty_core::{
-    AnalysisActivity, AnalysisDelta, AnalysisQueueRequest, AnalysisRowEntry, AnalysisSelection,
-    AnalysisSnapshot, DefaultOutputMode, DurableDelta, EphemeralDelta, ExecutionSettings,
-    Operation, OutputTarget, QueueCommand, Settings, SettingsCommand, ToolSource, fold_analysis,
+    AnalysisActivity, AnalysisQueueRequest, AnalysisRowEntry, AnalysisSelection, AnalysisSnapshot,
+    DefaultOutputMode, DurableDelta, Operation, OutputTarget, QueueCommand, Settings,
+    SettingsCommand,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime},
     driver::DriverEvent,
 };
 
-fn config(root: &Path) -> Result<EngineConfig, Box<dyn std::error::Error>> {
+const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn analysis_config(root: &Path) -> support::TestResult<EngineConfig> {
     let executable = std::env::current_exe()?;
-    Ok(support::engine_config(
+    Ok(support::probe_config(
         root,
-        support::fixed_tools(
-            crfty_engine::tools::MediaTools {
-                ab_av1: executable.clone(),
-                ffmpeg: executable.clone(),
-                ffprobe: executable,
-            },
-            ToolSource::Environment,
-            support::revisions("fixture"),
-        ),
-        ExecutionSettings::default(),
+        executable.clone(),
+        executable,
+        "fixture",
     ))
 }
 
@@ -39,32 +34,14 @@ fn discover(
         .commands
         .begin_analysis_discovery(vec![root.to_path_buf()])?;
     let mut snapshot = AnalysisSnapshot::default();
-    wait_for_activity(
-        engine,
+    support::wait_for_activity(
+        &engine.events,
         &mut snapshot,
         generation,
         AnalysisActivity::Discovered,
+        EVENT_TIMEOUT,
     )?;
     Ok(snapshot)
-}
-
-fn wait_for_activity(
-    engine: &EngineRuntime,
-    snapshot: &mut AnalysisSnapshot,
-    generation: crfty_core::AnalysisGenerationId,
-    expected: AnalysisActivity,
-) -> Result<(), Box<dyn std::error::Error>> {
-    loop {
-        if let DriverEvent::Ephemeral(EphemeralDelta::Analysis(delta)) =
-            engine.events.recv_timeout(Duration::from_secs(5))?
-        {
-            fold_analysis(snapshot, &delta);
-            if matches!(delta, AnalysisDelta::ActivityChanged { generation: id, activity } if id == generation && activity == expected)
-            {
-                return Ok(());
-            }
-        }
-    }
 }
 
 #[test]
@@ -72,7 +49,7 @@ fn missing_root_keeps_its_identity_through_empty_basic_scan()
 -> Result<(), Box<dyn std::error::Error>> {
     use crfty_core::AnalysisDirectoryFailure;
     let fixture = tempfile::tempdir()?;
-    let engine = EngineRuntime::start(config(fixture.path())?)?;
+    let engine = EngineRuntime::start(analysis_config(fixture.path())?)?;
     let mut snapshot = discover(&engine, &fixture.path().join("missing"))?;
     let current = snapshot.current.as_ref().ok_or("missing generation")?;
     let generation = current.id;
@@ -89,7 +66,13 @@ fn missing_root_keeps_its_identity_through_empty_basic_scan()
     engine
         .commands
         .begin_analysis_basic_scan(generation, AnalysisSelection::AllFiles)?;
-    wait_for_activity(&engine, &mut snapshot, generation, AnalysisActivity::Ready)?;
+    support::wait_for_activity(
+        &engine.events,
+        &mut snapshot,
+        generation,
+        AnalysisActivity::Ready,
+        EVENT_TIMEOUT,
+    )?;
     let ready = snapshot.current.ok_or("missing scan")?;
     assert_eq!(ready.rows.len(), 1);
     assert_eq!(ready.rows.get(&root.id), Some(&root));
@@ -106,7 +89,7 @@ fn captured_native_paths_committed_settings_and_concurrent_ids_survive_restart()
     for id in 1..=4 {
         fs::write(media.join(format!("movie-{id}.mkv")), b"fixture")?;
     }
-    let engine = EngineRuntime::start(config(fixture.path())?)?;
+    let engine = EngineRuntime::start(analysis_config(fixture.path())?)?;
     let snapshot = discover(&engine, &media)?;
     let generation = snapshot.current.ok_or("missing generation")?;
     let files: Vec<_> = generation
@@ -192,7 +175,7 @@ fn captured_native_paths_committed_settings_and_concurrent_ids_survive_restart()
     engine.commands.submit_queue(QueueCommand::Clear)?;
     engine.shutdown().map_err(|_| "engine shutdown failed")?;
 
-    let engine = EngineRuntime::start(config(fixture.path())?)?;
+    let engine = EngineRuntime::start(analysis_config(fixture.path())?)?;
     let DriverEvent::Snapshot(restored) = engine.events.recv_timeout(Duration::from_secs(5))?
     else {
         return Err("startup snapshot is missing".into());

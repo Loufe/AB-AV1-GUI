@@ -16,10 +16,10 @@ use std::{
 
 use crfty_core::{
     Command, DurableDelta, EphemeralDelta, ExecutionSettings, MediaTool, OutputDelta, OutputTarget,
-    ProbeFailure, QueueAddRequest, QueueCommand, QueueItemId, QueueItemState, Replacement,
-    ResourceFacts, RunId, SearchMeasurement, SessionCommand, SessionState, Settings,
-    SettingsCommand, SuccessReply, ToolAvailability, ToolCapability, ToolLocationFailure,
-    ToolPathSettings, ToolSource, ToolVerification, ToolsCommand, WorkerCommand,
+    ProbeFailure, QueueAddRequest, QueueCommand, QueueItemId, QueueItemState, Replacement, RunId,
+    SessionCommand, SessionState, Settings, SettingsCommand, SuccessReply, ToolAvailability,
+    ToolCapability, ToolLocationFailure, ToolPathSettings, ToolSource, ToolVerification,
+    ToolsCommand, WorkerCommand,
 };
 
 use support::journal::{self, Placement, RunJournal};
@@ -28,7 +28,7 @@ use support::{fixture_available, located, tool_file_name};
 const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn add_one(input: PathBuf) -> Vec<QueueAddRequest> {
-    vec![support::conversion(input, OutputTarget::Replace)]
+    vec![support::journal::conversion(input, OutputTarget::Replace)]
 }
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
@@ -282,7 +282,10 @@ fn fixture_path_directory(directory: &tempfile::TempDir) -> std::io::Result<Path
     let path_dir = directory.path().join("bin");
     fs::create_dir(&path_dir)?;
     for tool in ["ffmpeg", "ffprobe", "ab-av1"] {
-        support::install_contract_tool(&path_dir, tool)?;
+        fs::copy(
+            support::contract_fixture(),
+            path_dir.join(tool_file_name(tool)),
+        )?;
     }
     Ok(path_dir)
 }
@@ -335,9 +338,9 @@ fn discovery_reports_every_tool_missing_when_no_tier_provides_one() {
 }
 
 #[test]
-fn discovery_locates_search_path_tools_without_verifying_them() {
-    let directory = support::temp_dir("discovery-search-path").expect("temporary directory");
-    let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
+fn discovery_locates_search_path_tools_without_verifying_them() -> support::TestResult {
+    let directory = support::temp_dir("discovery-search-path")?;
+    let path_dir = fixture_path_directory(&directory)?;
     let availability = discovery::discover(
         &search_path_environment(&path_dir),
         &ToolPathSettings::default(),
@@ -349,11 +352,11 @@ fn discovery_locates_search_path_tools_without_verifying_them() {
             verification: ToolVerification::Pending,
         }
     );
+    Ok(())
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn relative_environment_overrides_locate_absolute_paths() {
+fn relative_environment_overrides_locate_absolute_paths() -> support::TestResult {
     let relative = Path::new("Cargo.toml");
     let environment = DiscoveryEnvironment {
         ab_av1_override: Some(relative.as_os_str().to_owned()),
@@ -366,19 +369,18 @@ fn relative_environment_overrides_locate_absolute_paths() {
     else {
         panic!("relative overrides naming files must be located");
     };
-    let expected = std::env::current_dir()
-        .expect("current directory")
-        .join(relative);
+    let expected = std::env::current_dir()?.join(relative);
     for tool in [tools.ab_av1, tools.ffmpeg, tools.ffprobe] {
         assert_eq!(tool.source, ToolSource::Environment);
         assert_eq!(tool.path, expected);
     }
+    Ok(())
 }
 
 #[test]
-fn settings_paths_win_over_the_search_path_and_fail_closed() {
-    let directory = support::temp_dir("discovery-settings").expect("temporary directory");
-    let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
+fn settings_paths_win_over_the_search_path_and_fail_closed() -> support::TestResult {
+    let directory = support::temp_dir("discovery-settings")?;
+    let path_dir = fixture_path_directory(&directory)?;
     let media = fixture_media(&path_dir);
 
     let configured = ToolPathSettings {
@@ -411,12 +413,13 @@ fn settings_paths_win_over_the_search_path_and_fail_closed() {
             }],
         }
     );
+    Ok(())
 }
 
 #[test]
-fn environment_overrides_win_over_settings_and_fail_closed() {
-    let directory = support::temp_dir("discovery-environment").expect("temporary directory");
-    let path_dir = fixture_path_directory(&directory).expect("fixture PATH");
+fn environment_overrides_win_over_settings_and_fail_closed() -> support::TestResult {
+    let directory = support::temp_dir("discovery-environment")?;
+    let path_dir = fixture_path_directory(&directory)?;
     let media = fixture_media(&path_dir);
     let dangling = directory.path().join("missing-ffprobe");
 
@@ -455,6 +458,7 @@ fn environment_overrides_win_over_settings_and_fail_closed() {
             }],
         }
     );
+    Ok(())
 }
 
 fn wait_for_session(
@@ -829,14 +833,12 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
 fn force_stop_cancels_the_session_probe_before_a_run_exists_and_allows_restart() {
     let _serial = support::lock_engine();
     assert_session_probe_settles("hang", true);
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
 fn synthetic_search_deadline_settles_internal_probe_and_allows_restart() {
     let _serial = support::lock_engine();
     assert_session_probe_settles("hang-search", false);

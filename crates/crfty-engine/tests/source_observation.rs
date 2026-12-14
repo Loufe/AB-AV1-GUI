@@ -17,22 +17,15 @@ fn set_old_modified_time(file: &File) -> io::Result<()> {
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "filesystem fixture assertions")]
-fn same_size_write_changes_the_observed_source() {
-    let directory = tempfile::tempdir().expect("temporary directory");
+fn same_size_write_changes_the_observed_source() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
     let path = directory.path().join("source.mkv");
-    fs::write(&path, b"before").expect("original source");
-    set_old_modified_time(
-        &OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .expect("source handle"),
-    )
-    .expect("set initial modification time");
-    let before = source_observation(&path).expect("initial observation");
+    fs::write(&path, b"before")?;
+    set_old_modified_time(&OpenOptions::new().write(true).open(&path)?)?;
+    let before = source_observation(&path)?;
 
-    fs::write(&path, b"after!").expect("same-size rewrite");
-    let after = source_observation(&path).expect("observation after rewrite");
+    fs::write(&path, b"after!")?;
+    let after = source_observation(&path)?;
 
     assert_eq!(before.destructive.size, after.destructive.size);
     assert_eq!(before.destructive.file_id, after.destructive.file_id);
@@ -40,34 +33,23 @@ fn same_size_write_changes_the_observed_source() {
         before.destructive.modified_ns,
         after.destructive.modified_ns
     );
+    Ok(())
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "filesystem fixture assertions")]
-fn restored_modification_time_hides_a_same_size_write_from_destructive_identity() {
-    let directory = tempfile::tempdir().expect("temporary directory");
+fn restored_modification_time_hides_a_same_size_write_from_destructive_identity()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
     let path = directory.path().join("source.mkv");
-    fs::write(&path, b"before").expect("original source");
-    set_old_modified_time(
-        &OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .expect("source handle"),
-    )
-    .expect("set initial modification time");
-    let before = source_observation(&path).expect("initial observation");
+    fs::write(&path, b"before")?;
+    set_old_modified_time(&OpenOptions::new().write(true).open(&path)?)?;
+    let before = source_observation(&path)?;
     #[cfg(unix)]
-    wait_for_change_time_tick(directory.path(), &before);
+    wait_for_change_time_tick(directory.path(), &before)?;
 
-    fs::write(&path, b"after!").expect("same-size rewrite");
-    set_old_modified_time(
-        &OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .expect("restoring handle"),
-    )
-    .expect("restore modification time");
-    let after = source_observation(&path).expect("observation after restoration");
+    fs::write(&path, b"after!")?;
+    set_old_modified_time(&OpenOptions::new().write(true).open(&path)?)?;
+    let after = source_observation(&path)?;
 
     assert_eq!(before.destructive, after.destructive);
     #[cfg(unix)]
@@ -80,23 +62,23 @@ fn restored_modification_time_hides_a_same_size_write_from_destructive_identity(
         assert_eq!(before.changed_ns, None);
         assert_eq!(before, after);
     }
+    Ok(())
 }
 
 /// Coarse kernel clocks can stamp consecutive operations with one change
 /// time; wait until a fresh write lands on a later tick than `before`.
 #[cfg(unix)]
-#[expect(clippy::expect_used, reason = "filesystem fixture assertions")]
 fn wait_for_change_time_tick(
     directory: &std::path::Path,
     before: &crfty_engine::media::SourceObservation,
-) {
+) -> Result<(), Box<dyn std::error::Error>> {
     let clock = directory.join("clock.probe");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
-        fs::write(&clock, b"tick").expect("clock probe");
-        let probe = source_observation(&clock).expect("clock observation");
+        fs::write(&clock, b"tick")?;
+        let probe = source_observation(&clock)?;
         if probe.changed_ns > before.changed_ns {
-            return;
+            return Ok(());
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -107,49 +89,43 @@ fn wait_for_change_time_tick(
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "filesystem fixture assertions")]
-fn replacement_and_restoration_return_the_original_destructive_identity() {
-    let directory = tempfile::tempdir().expect("temporary directory");
+fn replacement_and_restoration_return_the_original_destructive_identity()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
     let path = directory.path().join("source.mkv");
     let parked = directory.path().join("parked.mkv");
     let replacement = directory.path().join("replacement.mkv");
-    fs::write(&path, b"original").expect("original source");
-    fs::write(&replacement, b"new file").expect("replacement source");
-    let before = source_observation(&path).expect("initial observation");
+    fs::write(&path, b"original")?;
+    fs::write(&replacement, b"new file")?;
+    let before = source_observation(&path)?;
 
-    fs::rename(&path, &parked).expect("park original source");
-    fs::rename(&replacement, &path).expect("replace source");
-    let during = source_observation(&path).expect("replacement observation");
+    fs::rename(&path, &parked)?;
+    fs::rename(&replacement, &path)?;
+    let during = source_observation(&path)?;
     assert_ne!(before.destructive.file_id, during.destructive.file_id);
 
-    fs::rename(&path, &replacement).expect("remove replacement from source path");
-    fs::rename(&parked, &path).expect("restore original source");
-    let restored = source_observation(&path).expect("restored observation");
+    fs::rename(&path, &replacement)?;
+    fs::rename(&parked, &path)?;
+    let restored = source_observation(&path)?;
 
     // Destructive identity can miss a temporary replacement when the original
     // object returns with the same ID, size, and modification time.
     assert_eq!(before.destructive, restored.destructive);
+    Ok(())
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "filesystem fixture assertions")]
-fn hardlink_write_is_visible_from_the_original_path() {
-    let directory = tempfile::tempdir().expect("temporary directory");
+fn hardlink_write_is_visible_from_the_original_path() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
     let path = directory.path().join("source.mkv");
     let link = directory.path().join("linked.mkv");
-    fs::write(&path, b"before").expect("original source");
-    set_old_modified_time(
-        &OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .expect("source handle"),
-    )
-    .expect("set initial modification time");
-    fs::hard_link(&path, &link).expect("hardlink source");
-    let before = source_observation(&path).expect("initial observation");
+    fs::write(&path, b"before")?;
+    set_old_modified_time(&OpenOptions::new().write(true).open(&path)?)?;
+    fs::hard_link(&path, &link)?;
+    let before = source_observation(&path)?;
 
-    fs::write(&link, b"after!").expect("write through hardlink");
-    let after = source_observation(&path).expect("observation after hardlink write");
+    fs::write(&link, b"after!")?;
+    let after = source_observation(&path)?;
 
     assert_eq!(before.destructive.file_id, after.destructive.file_id);
     assert_eq!(before.destructive.size, after.destructive.size);
@@ -157,61 +133,60 @@ fn hardlink_write_is_visible_from_the_original_path() {
         before.destructive.modified_ns,
         after.destructive.modified_ns
     );
+    Ok(())
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "filesystem fixture assertions")]
-fn lexical_path_alias_observes_the_same_file() {
-    let directory = tempfile::tempdir().expect("temporary directory");
+fn lexical_path_alias_observes_the_same_file() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
     let path = directory.path().join("source.mkv");
     let child = directory.path().join("child");
-    fs::create_dir(&child).expect("alias directory");
-    fs::write(&path, b"source").expect("source fixture");
+    fs::create_dir(&child)?;
+    fs::write(&path, b"source")?;
     let alias = child.join("..").join("source.mkv");
 
-    let direct = source_observation(&path).expect("direct observation");
-    let through_alias = source_observation(&alias).expect("alias observation");
+    let direct = source_observation(&path)?;
+    let through_alias = source_observation(&alias)?;
 
     assert_eq!(direct, through_alias);
+    Ok(())
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "filesystem fixture assertions")]
-fn missing_source_reports_inspection_failure() {
-    let directory = tempfile::tempdir().expect("temporary directory");
+fn missing_source_reports_inspection_failure() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
     let missing = directory.path().join("missing.mkv");
 
-    let error = source_observation(&missing).expect_err("missing source must fail inspection");
+    let Err(error) = source_observation(&missing) else {
+        return Err("missing source must fail inspection".into());
+    };
 
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-#[expect(clippy::expect_used, reason = "filesystem fixture assertions")]
-fn unreadable_file_remains_observable_on_unix() {
+fn unreadable_file_remains_observable_on_unix() -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let directory = tempfile::tempdir().expect("temporary directory");
+    let directory = tempfile::tempdir()?;
     let path = directory.path().join("output.mkv");
-    fs::write(&path, b"output").expect("output fixture");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("remove permissions");
+    fs::write(&path, b"output")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
 
-    let observation = source_observation(&path).expect("stat needs no read permission");
+    let observation = source_observation(&path)?;
 
     assert_eq!(observation.destructive.size, 6);
+    Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-#[expect(clippy::expect_used, reason = "filesystem fixture assertions")]
-fn fifo_observation_returns_without_a_writer() {
-    let directory = tempfile::tempdir().expect("temporary directory");
+fn fifo_observation_returns_without_a_writer() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
     let path = directory.path().join("pipe.mkv");
-    let status = std::process::Command::new("mkfifo")
-        .arg(&path)
-        .status()
-        .expect("run mkfifo");
+    let status = std::process::Command::new("mkfifo").arg(&path).status()?;
     assert!(status.success(), "mkfifo failed");
 
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -219,8 +194,6 @@ fn fifo_observation_returns_without_a_writer() {
         let _ = sender.send(source_observation(&path).map(|_| ()));
     });
 
-    receiver
-        .recv_timeout(Duration::from_secs(5))
-        .expect("observing a FIFO must not wait for a writer")
-        .expect("FIFO observation");
+    receiver.recv_timeout(Duration::from_secs(5))??;
+    Ok(())
 }

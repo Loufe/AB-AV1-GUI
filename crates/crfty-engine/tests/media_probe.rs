@@ -11,12 +11,11 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisIntent, AnalysisProfile, DurableDelta, EphemeralDelta, ExecutionSettings, ItemOutcome,
-    Operation, OutputTarget, OverwriteDecision, QueueAddRequest, QueueCommand, SessionCommand,
-    SessionState, SuccessReply, ToolRevisions, ToolSource, VideoCodec,
+    AnalysisIntent, DurableDelta, EphemeralDelta, ItemOutcome, Operation, OutputTarget,
+    OverwriteDecision, QueueAddRequest, QueueCommand, SessionCommand, SessionState, VideoCodec,
 };
 use crfty_engine::{
-    coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
+    coordinator::{EngineRuntime, ToolsConfig},
     driver::DriverEvent,
     job::CancellationSource,
     media::{MediaError, MediaInspector},
@@ -34,9 +33,7 @@ fn container_follows_the_probe_even_when_the_suffix_disagrees()
 -> Result<(), Box<dyn std::error::Error>> {
     use crfty_core::MediaContainer;
     let fixture = tempfile::tempdir()?;
-    let inspector = MediaInspector::new(
-        support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture"),
-    );
+    let inspector = MediaInspector::new(support::install_contract_tool(fixture.path(), "ffprobe")?);
     for (name, expected) in [
         ("matroska-in-mp4.mp4", MediaContainer::Matroska),
         ("descriptor", MediaContainer::Matroska),
@@ -56,9 +53,7 @@ fn container_follows_the_probe_even_when_the_suffix_disagrees()
 #[test]
 fn a_size_change_during_probe_rejects_the_observation() -> std::io::Result<()> {
     let fixture = tempfile::tempdir()?;
-    let inspector = MediaInspector::new(
-        support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture"),
-    );
+    let inspector = MediaInspector::new(support::install_contract_tool(fixture.path(), "ffprobe")?);
     let input = fixture.path().join("grow-during-probe.mkv");
     fs::write(&input, b"video")?;
     assert!(matches!(
@@ -73,9 +68,7 @@ fn a_size_change_during_probe_rejects_the_observation() -> std::io::Result<()> {
 fn a_new_hard_link_during_probe_preserves_the_observation() -> Result<(), Box<dyn std::error::Error>>
 {
     let fixture = tempfile::tempdir()?;
-    let inspector = MediaInspector::new(
-        support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture"),
-    );
+    let inspector = MediaInspector::new(support::install_contract_tool(fixture.path(), "ffprobe")?);
     let input = fixture.path().join("link-during-probe.mkv");
     fs::write(&input, b"video")?;
     let observed = inspector.observe(&input, &CancellationSource::new().token())?;
@@ -350,7 +343,13 @@ fn add_one(input: &Path) -> Vec<QueueAddRequest> {
 fn start_engine(directory: &Path) -> EngineRuntime {
     let ffprobe = support::install_contract_tool(directory, "ffprobe").expect("tool fixture");
     let ffmpeg = support::install_contract_tool(directory, "ffmpeg").expect("tool fixture");
-    let engine = EngineRuntime::start(config(directory, ffmpeg, ffprobe)).expect("engine");
+    let engine = EngineRuntime::start(support::probe_config(
+        directory,
+        ffmpeg,
+        ffprobe,
+        "probe-test",
+    ))
+    .expect("engine");
     let DriverEvent::Snapshot(_) = engine.events.recv().expect("startup snapshot") else {
         panic!("expected the startup snapshot first");
     };
@@ -422,22 +421,6 @@ fn assert_heartbeat_stopped(heartbeat: &Path) {
     assert_eq!(before, after, "the heartbeat descendant outlived its tool");
 }
 
-fn config(directory: &Path, ffmpeg: PathBuf, ffprobe: PathBuf) -> EngineConfig {
-    support::engine_config(
-        directory,
-        support::fixed_tools(
-            crfty_engine::tools::MediaTools {
-                ab_av1: ffmpeg.clone(),
-                ffmpeg,
-                ffprobe,
-            },
-            ToolSource::Environment,
-            support::revisions("probe-test"),
-        ),
-        ExecutionSettings::production(AnalysisProfile::production(), false),
-    )
-}
-
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn finalization_cancellation_preserves_the_correct_files_across_restart() {
@@ -457,7 +440,7 @@ fn finalization_cancellation_preserves_the_correct_files_across_restart() {
             support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
         let ffmpeg =
             support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
-        let configuration = config(fixture.path(), ffmpeg, ffprobe);
+        let configuration = support::probe_config(fixture.path(), ffmpeg, ffprobe, "probe-test");
         let engine = EngineRuntime::start(configuration.clone()).expect("engine");
         let DriverEvent::Snapshot(mut snapshot) = engine.events.recv().expect("snapshot") else {
             panic!("snapshot");
@@ -589,7 +572,7 @@ fn shutdown_releases_reservations_and_records_prepared_work_as_stopped() {
             support::install_contract_tool(fixture.path(), "ffprobe").expect("tool fixture");
         let ffmpeg =
             support::install_contract_tool(fixture.path(), "ffmpeg").expect("tool fixture");
-        let configuration = config(fixture.path(), ffmpeg, ffprobe);
+        let configuration = support::probe_config(fixture.path(), ffmpeg, ffprobe, "probe-test");
         let engine = EngineRuntime::start(configuration.clone()).expect("engine");
         let _snapshot = engine.events.recv().expect("snapshot");
         assert_eq!(

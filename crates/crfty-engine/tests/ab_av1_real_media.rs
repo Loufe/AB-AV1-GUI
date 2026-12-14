@@ -55,7 +55,7 @@ fn real_isolated_attempts_reuse_one_input_and_clean_only_their_workspace()
     let unrelated = root.path().join("input.mkv");
     fs::write(&unrelated, b"unrelated")?;
     let workspace = RunWorkspace::create(root.path(), crfty_core::VideoExtension::Mkv)?;
-    generate_fixture(&tools.ffmpeg, workspace.input(), "3", "256x144");
+    support::native_media::generate_fixture(&tools.ffmpeg, workspace.input(), "3", "256x144")?;
     let input = fs::read(workspace.input())?;
     let runtime = AbAv1Runtime::start()?;
     let run = MediaRun::isolated(&runtime, &tools, &workspace);
@@ -77,7 +77,10 @@ fn real_isolated_attempts_reuse_one_input_and_clean_only_their_workspace()
     };
     let report = run.encode(workspace.candidate(), attempt)?.wait()?;
     assert_eq!(report.terminal, JobTerminal::Completed(()));
-    assert_eq!(probe_codec(&tools.ffprobe, workspace.candidate()), "av1");
+    assert_eq!(
+        support::native_media::probe_codec(&tools.ffprobe, workspace.candidate())?,
+        "av1"
+    );
     assert_eq!(fs::read(workspace.input())?, input);
     assert_eq!(
         fs::read_dir(workspace.input().parent().ok_or("missing workspace")?)?.count(),
@@ -98,11 +101,10 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
     let tools = tools_from_environment()?;
     let fixture_dir = support::temp_dir("real-media")?;
     let directory = fixture_dir.path();
-    fs::create_dir_all(&directory).expect("create real-media directory");
     let short = directory.join("short.mkv");
     let long = directory.join("long.mkv");
-    generate_fixture(&tools.ffmpeg, &short, "3", "256x144");
-    generate_fixture(&tools.ffmpeg, &long, "20", "480x270");
+    support::native_media::generate_fixture(&tools.ffmpeg, &short, "3", "256x144")?;
+    support::native_media::generate_fixture(&tools.ffmpeg, &long, "20", "480x270")?;
 
     let runtime = AbAv1Runtime::start().expect("start adapter runtime");
 
@@ -116,7 +118,7 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
         &stalled.ffprobe,
     )
     .expect("install blocking inspector");
-    let scratch = tempfile::tempdir_in(&directory).expect("search scratch");
+    let scratch = tempfile::tempdir_in(directory).expect("search scratch");
     let mut request = search_request(&blocked);
     request.scratch = scratch.path().to_owned();
     let job = runtime
@@ -180,7 +182,10 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
         .expect("start real encode")
         .expect_report();
     assert!(matches!(report.terminal, JobTerminal::Completed(_)));
-    assert_eq!(probe_codec(&tools.ffprobe, &encoded), "av1");
+    assert_eq!(
+        support::native_media::probe_codec(&tools.ffprobe, &encoded)?,
+        "av1"
+    );
 
     let cancelled_output = directory.join("cancelled.mkv");
     let cancelled = runtime
@@ -217,7 +222,10 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
         .expect("start encode after panic")
         .expect_report();
     assert!(matches!(report.terminal, JobTerminal::Completed(_)));
-    assert_eq!(probe_codec(&tools.ffprobe, &reused), "av1");
+    assert_eq!(
+        support::native_media::probe_codec(&tools.ffprobe, &reused)?,
+        "av1"
+    );
 
     runtime.shutdown().expect("shutdown adapter runtime");
     Ok(())
@@ -231,16 +239,15 @@ fn real_coordinator_analyzes_encodes_verifies_and_promotes() -> support::TestRes
     let tools = tools_from_environment()?;
     let fixture_dir = support::temp_dir("real-coordinator")?;
     let directory = fixture_dir.path();
-    fs::create_dir_all(&directory).expect("create coordinator directory");
     let input = directory.join("input.mkv");
-    generate_fixture(
+    support::native_media::generate_fixture(
         &tools.ffmpeg,
         &input,
         REAL_COORDINATOR_FIXTURE_DURATION,
         REAL_COORDINATOR_FIXTURE_SIZE,
-    );
+    )?;
     let engine =
-        EngineRuntime::start(real_engine_config(&directory, &tools)).expect("start coordinator");
+        EngineRuntime::start(real_engine_config(directory, &tools)).expect("start coordinator");
     let _snapshot = engine.events.recv().expect("startup snapshot");
     engine
         .commands
@@ -277,11 +284,14 @@ fn real_coordinator_analyzes_encodes_verifies_and_promotes() -> support::TestRes
         }
     };
     let output = directory.join("input_av1.mkv");
-    assert_eq!(probe_codec(&tools.ffprobe, &output), "av1");
+    assert_eq!(
+        support::native_media::probe_codec(&tools.ffprobe, &output)?,
+        "av1"
+    );
     engine.shutdown().expect("coordinator shutdown");
 
     let restarted =
-        EngineRuntime::start(real_engine_config(&directory, &tools)).expect("restart coordinator");
+        EngineRuntime::start(real_engine_config(directory, &tools)).expect("restart coordinator");
     let crfty_engine::driver::DriverEvent::Snapshot(snapshot) =
         restarted.events.recv().expect("restart snapshot")
     else {
@@ -300,7 +310,7 @@ fn real_coordinator_analyzes_encodes_verifies_and_promotes() -> support::TestRes
         .expect("shutdown restarted coordinator");
 
     let mut store =
-        crfty_engine::history_store::HistoryStore::open(&directory).expect("open stored History");
+        crfty_engine::history_store::HistoryStore::open(directory).expect("open stored History");
     let entry = store
         .detail(&crfty_core::ObservationId::Native(run_id))
         .expect("read History")
@@ -325,10 +335,9 @@ fn real_coordinator_remuxes_av1_mp4_without_reencoding() -> support::TestResult 
     let tools = tools_from_environment()?;
     let fixture_dir = support::temp_dir("real-remux")?;
     let directory = fixture_dir.path();
-    fs::create_dir_all(&directory).expect("create real-remux directory");
     let input = directory.join("input.mp4");
     generate_av1_mp4_fixture(&tools.ffmpeg, &input);
-    let engine = EngineRuntime::start(real_engine_config(&directory, &tools))
+    let engine = EngineRuntime::start(real_engine_config(directory, &tools))
         .expect("start remux coordinator");
     let _snapshot = engine.events.recv().expect("startup snapshot");
     engine
@@ -356,7 +365,10 @@ fn real_coordinator_remuxes_av1_mp4_without_reencoding() -> support::TestResult 
         }
     }
     let output = directory.join("input_remuxed.mkv");
-    assert_eq!(probe_codec(&tools.ffprobe, &output), "av1");
+    assert_eq!(
+        support::native_media::probe_codec(&tools.ffprobe, &output)?,
+        "av1"
+    );
     assert_eq!(
         probe_video_packet_hashes(&tools.ffprobe, &input),
         probe_video_packet_hashes(&tools.ffprobe, &output)
@@ -396,25 +408,6 @@ fn tools_from_environment() -> support::TestResult<MediaTools> {
         ffmpeg: support::absolute_environment_path("CRFTY_FFMPEG")?,
         ffprobe: support::absolute_environment_path("CRFTY_FFPROBE")?,
     })
-}
-
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn generate_fixture(ffmpeg: &Path, output: &Path, duration: &str, size: &str) {
-    let status = Command::new(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi"])
-        .arg("-i")
-        .arg(format!(
-            "testsrc2=size={size}:rate={REAL_FIXTURE_FRAME_RATE}:duration={duration}"
-        ))
-        .args(["-f", "lavfi", "-i"])
-        .arg(format!(
-            "sine=frequency={REAL_FIXTURE_AUDIO_FREQUENCY}:sample_rate={REAL_FIXTURE_AUDIO_SAMPLE_RATE}:duration={duration}"
-        ))
-        .args(["-c:v", "ffv1", "-c:a", "pcm_s16le"])
-        .arg(output)
-        .status()
-        .expect("run fixture-generation ffmpeg");
-    assert!(status.success(), "fixture generation failed: {status}");
 }
 
 #[expect(clippy::expect_used, reason = "fixture setup")]
@@ -578,31 +571,4 @@ fn wait_for_telemetry<T: Send + 'static, P: Clone + Send + 'static>(
         thread::sleep(Duration::from_millis(10));
     }
     panic!("real encode produced no telemetry");
-}
-
-#[expect(clippy::expect_used, reason = "fixture setup")]
-fn probe_codec(ffprobe: &Path, input: &Path) -> String {
-    let output = Command::new(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=codec_name",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-        ])
-        .arg(input)
-        .output()
-        .expect("run output ffprobe");
-    assert!(
-        output.status.success(),
-        "output probe failed: {}",
-        output.status
-    );
-    String::from_utf8(output.stdout)
-        .expect("ffprobe returned UTF-8")
-        .trim()
-        .to_owned()
 }

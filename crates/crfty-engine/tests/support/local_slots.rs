@@ -282,7 +282,7 @@ impl Trace {
         let ffprobe = support::install_contract_tool(directory, "ffprobe")?;
         let ffmpeg = support::install_contract_tool(directory, "ffmpeg")?;
         let engine = EngineRuntime::start_with_options(
-            config(directory, ffmpeg, ffprobe),
+            support::probe_config(directory, ffmpeg, ffprobe, "probe-test"),
             None,
             SleepPolicy::Allow,
             options,
@@ -445,10 +445,11 @@ fn interrupt_remote_encode(directory: &Path, input: &Path) -> TestResult<RunId> 
     let ffprobe = support::install_contract_tool(directory, "ffprobe")?;
     let observed =
         MediaInspector::new(ffprobe.clone()).observe(input, &CancellationSource::new().token())?;
-    let config = config(
+    let config = support::probe_config(
         directory,
         support::install_contract_tool(directory, "ffmpeg")?,
         ffprobe,
+        "probe-test",
     );
     let ToolsConfig::Fixed(tools) = config.tools else {
         return Err("missing fixture tools".into());

@@ -1,4 +1,5 @@
 pub mod journal;
+pub mod native_media;
 
 use std::{
     collections::BTreeSet,
@@ -10,10 +11,9 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisIntent, AnalysisResult, Crf, EphemeralDelta, ExecutionSettings, LocatedTool,
-    LocatedTools, Operation, OutputTarget, OverwriteDecision, QualityScore, QueueAddRequest,
-    SearchMeasurement, TimestampReliability, ToolAvailability, ToolRevisions, ToolSource,
-    ToolVerification,
+    AnalysisActivity, AnalysisGenerationId, AnalysisResult, AnalysisSnapshot, Crf, EphemeralDelta,
+    ExecutionSettings, LocatedTool, LocatedTools, QualityScore, SearchMeasurement,
+    ToolAvailability, ToolRevisions, ToolSource, ToolVerification, fold_analysis,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, FixedTools, ToolsConfig},
@@ -132,17 +132,49 @@ pub fn engine_config(
     }
 }
 
-pub fn conversion(input: PathBuf, output_target: OutputTarget) -> QueueAddRequest {
-    QueueAddRequest {
-        input,
-        path_hash: None,
-        identity: None,
-        timestamp_reliability: TimestampReliability::Unknown,
-        operation: Operation::Convert,
-        intent: AnalysisIntent::ReuseIfFresh,
-        output_target,
-        overwrite: OverwriteDecision::FollowSettings,
-    }
+pub fn probe_config(
+    directory: &Path,
+    ffmpeg: PathBuf,
+    ffprobe: PathBuf,
+    revision: &str,
+) -> EngineConfig {
+    engine_config(
+        directory,
+        fixed_tools(
+            MediaTools {
+                ab_av1: ffmpeg.clone(),
+                ffmpeg,
+                ffprobe,
+            },
+            ToolSource::Environment,
+            revisions(revision),
+        ),
+        ExecutionSettings::default(),
+    )
+}
+
+pub fn wait_for_activity(
+    events: &mpsc::Receiver<DriverEvent>,
+    snapshot: &mut AnalysisSnapshot,
+    generation: AnalysisGenerationId,
+    activity: AnalysisActivity,
+    timeout: Duration,
+) -> TestResult {
+    drain_until(
+        events,
+        timeout,
+        |event| {
+            if let DriverEvent::Ephemeral(EphemeralDelta::Analysis(delta)) = event {
+                fold_analysis(snapshot, delta);
+            }
+            snapshot
+                .current
+                .as_ref()
+                .is_some_and(|current| current.id == generation && current.activity == activity)
+        },
+        &format!("analysis activity {activity:?} for {generation:?}"),
+    )?;
+    Ok(())
 }
 
 pub fn fixture_analysis(settings: &ExecutionSettings) -> AnalysisResult {

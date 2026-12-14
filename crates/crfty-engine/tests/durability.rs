@@ -50,7 +50,7 @@ fn add(name: &str) -> Command {
 
 fn add_input(input: PathBuf) -> Command {
     Command::Queue(QueueCommand::AddMany {
-        requests: vec![support::conversion(input, OutputTarget::Replace)],
+        requests: vec![support::journal::conversion(input, OutputTarget::Replace)],
     })
 }
 
@@ -772,7 +772,7 @@ fn restart_after_committed_terminal_folds_to_finished_snapshot() -> support::Tes
     let mut journal = RunJournal::default();
     journal::begin_session(
         |command| journal.submit(command),
-        vec![support::conversion(
+        vec![support::journal::conversion(
             "video-1.mkv".into(),
             OutputTarget::Replace,
         )],
@@ -1019,7 +1019,7 @@ fn startup_releases_reserved_ids_and_keeps_the_next_pair_after_compaction()
     let mut journal = RunJournal::default();
     journal::begin_session(
         |command| journal.submit(command),
-        vec![support::conversion(
+        vec![support::journal::conversion(
             "synthetic-reservation.mkv".into(),
             OutputTarget::Replace,
         )],
@@ -1106,7 +1106,7 @@ fn seed_active_output_run(
     let mut journal = RunJournal::default();
     journal::begin_session(
         |command| journal.submit(command),
-        vec![support::conversion(
+        vec![support::journal::conversion(
             input.to_path_buf(),
             OutputTarget::Replace,
         )],
@@ -1593,7 +1593,7 @@ fn seed_output_recovery(
     let mut journal = RunJournal::default();
     journal::begin_session(
         |command| journal.submit(command),
-        vec![support::conversion(input.clone(), output_target)],
+        vec![support::journal::conversion(input.clone(), output_target)],
         fixture_available(),
     )
     .expect("queue fixture run");
@@ -2963,8 +2963,8 @@ fn resources_protect_late_adds_and_retries_until_settlement()
     journal::begin_session(
         submit,
         vec![
-            support::conversion(alias.clone(), OutputTarget::Replace),
-            support::conversion(input, OutputTarget::Replace),
+            support::journal::conversion(alias.clone(), OutputTarget::Replace),
+            support::journal::conversion(input, OutputTarget::Replace),
         ],
         fixture_available(),
     )?;
