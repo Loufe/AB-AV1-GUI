@@ -560,6 +560,7 @@ mod tests {
             fold(
                 &mut model.durable,
                 &DurableDelta::ItemPrepared {
+                    observation: None,
                     spec: Box::new(spec),
                 },
             );
@@ -641,6 +642,7 @@ mod tests {
             run_id: RunId(4),
         }));
         model.apply(DriverEvent::Durable(DurableDelta::ItemFinished {
+            stage: crfty_core::TerminalStage::Prepared,
             item_id: QueueItemId(2),
             claim_id: ClaimId(3),
             run_id: RunId(4),

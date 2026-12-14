@@ -1022,6 +1022,7 @@ mod tests {
             run_id: b_run,
         }))?;
         send.send(DriverEvent::Durable(DurableDelta::ItemFinished {
+            stage: crfty_core::TerminalStage::Prepared,
             item_id: b,
             claim_id: ClaimId(3),
             run_id: b_run,

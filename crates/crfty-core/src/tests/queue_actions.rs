@@ -166,7 +166,7 @@ fn clear_completed_is_offered_only_when_it_removes_an_item() {
             &mut state.clone(),
             Command::Queue(QueueCommand::ClearCompleted),
         )
-        .is_ok_and(|applied| !applied.durable.is_empty())
+        .is_ok_and(|applied| applied.durable.is_some())
     };
     let offered = |state: &AppState| {
         queue_actions(&state.durable, &state.session, &state.tools).clear_completed

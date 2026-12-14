@@ -129,15 +129,14 @@ fn media(rotation: i16) -> crfty_core::MediaObservation {
 fn prepared_source() -> Vec<DurableDelta> {
     let mut deltas = prepared();
     let observation = media(0);
-    if let Some(DurableDelta::ItemPrepared { spec }) = deltas.last_mut() {
+    if let Some(DurableDelta::ItemPrepared {
+        spec,
+        observation: stored,
+    }) = deltas.last_mut()
+    {
         spec.source = Some(crfty_core::PreparedSource::from(&observation));
+        *stored = Some(Box::new(observation));
     }
-    deltas.insert(
-        2,
-        DurableDelta::MediaObserved {
-            observation: Box::new(observation),
-        },
-    );
     deltas
 }
 
@@ -403,7 +402,7 @@ fn terminal_batch_and_history_are_atomic_and_survive_compaction()
     assert!(store.detail(&ObservationId::Native(RunId(2)))?.is_none());
     assert_eq!(
         store::metadata(&store.database, "operation_next_sequence")?,
-        1
+        u64::try_from(prepared().len())?
     );
     assert_eq!(store::metadata(&store.database, "recording_high_water")?, 0);
     assert_eq!(store::metadata(&store.database, "revision")?, 0);

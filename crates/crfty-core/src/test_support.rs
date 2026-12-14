@@ -542,7 +542,7 @@ pub(crate) fn assert_live_and_replay_agree(
     let mut bytes = encode_snapshot("test", UnixMillis(0), JournalSequence(0), &before.durable)?;
     bytes.extend(encode_record(&JournalEnvelope {
         sequence: JournalSequence(0),
-        deltas: vec![delta],
+        delta: &delta,
     })?);
     let restored = replay(&bytes);
     assert_eq!(restored.corruption.is_none(), accepted);
@@ -551,7 +551,7 @@ pub(crate) fn assert_live_and_replay_agree(
             panic!("valid transition was rejected");
         };
         assert_eq!(applied.reply, SuccessReply::Accepted);
-        assert_eq!(applied.durable.len(), 1);
+        assert_eq!(applied.durable, Some(delta));
         assert_eq!(restored.state, state.durable);
         let compacted = replay(&encode_snapshot(
             "test",
@@ -680,13 +680,26 @@ pub(crate) fn journal_applied(
     sequence: &mut u64,
     applied: crate::Applied,
 ) -> crate::Applied {
-    if !applied.durable.is_empty() {
+    if let Some(delta) = &applied.durable {
         let envelope = JournalEnvelope {
             sequence: JournalSequence(*sequence),
-            deltas: applied.durable.clone(),
+            delta,
         };
         bytes.extend(encode_record(&envelope).expect("journal delta"));
         *sequence = sequence.saturating_add(1);
     }
     applied
+}
+
+pub(crate) fn encode_transitions(
+    start: JournalSequence,
+    transitions: &[DurableDelta],
+) -> Result<Vec<u8>, serde_json::Error> {
+    let mut bytes = Vec::new();
+    let mut sequence = start;
+    for delta in transitions {
+        bytes.extend(encode_record(&JournalEnvelope { sequence, delta })?);
+        sequence.0 = sequence.0.saturating_add(1);
+    }
+    Ok(bytes)
 }

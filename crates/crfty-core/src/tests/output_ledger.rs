@@ -430,7 +430,7 @@ fn ready_abandonment_checks_identity_at_live_and_replay_boundaries() {
         bytes.extend(
             encode_record(&JournalEnvelope {
                 sequence: JournalSequence(0),
-                deltas: vec![DurableDelta::Output(delta.clone())],
+                delta: DurableDelta::Output(delta.clone()),
             })
             .expect("record"),
         );

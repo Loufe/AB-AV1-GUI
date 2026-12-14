@@ -387,7 +387,7 @@ mod tests {
                 applied.reply,
                 SuccessReply::AnalysisQueued(AnalysisQueueSummary::default())
             );
-            assert!(applied.durable.is_empty());
+            assert!(applied.durable.is_none());
             assert_eq!(state.durable.queue_item_id_high_water, 0);
         }
     }
@@ -683,11 +683,11 @@ mod tests {
         let removed = apply_ok(&mut state, Command::Queue(QueueCommand::Clear));
         let mut bytes = encode_record(&crate::JournalEnvelope {
             sequence: JournalSequence(0),
-            deltas: added.durable,
+            delta: added.durable.ok_or("expected an added item")?,
         })?;
         bytes.extend(encode_record(&crate::JournalEnvelope {
             sequence: JournalSequence(1),
-            deltas: removed.durable,
+            delta: removed.durable.ok_or("expected a removed item")?,
         })?);
         let journal = replay(&bytes);
         assert!(journal.corruption.is_none());
@@ -732,7 +732,7 @@ mod tests {
         let mut state = state(vec![row(1, AnalysisFileScan::Discovered)]);
         let added = enqueue(&mut state, AnalysisSelection::AllFiles, vec![file(1)]);
         apply_ok(&mut state, Command::Queue(QueueCommand::Clear));
-        let Some(crate::DurableDelta::QueueAdded { items }) = added.durable.first() else {
+        let Some(crate::DurableDelta::QueueAdded { items }) = added.durable.as_ref() else {
             return Err("expected an added item".into());
         };
         let snapshot = encode_snapshot("test", UnixMillis(0), JournalSequence(0), &state.durable)?;
@@ -742,7 +742,7 @@ mod tests {
             let mut bytes = snapshot.clone();
             bytes.extend(encode_record(&crate::JournalEnvelope {
                 sequence: JournalSequence(0),
-                deltas: vec![crate::DurableDelta::QueueAdded { items: vec![item] }],
+                delta: crate::DurableDelta::QueueAdded { items: vec![item] },
             })?);
             let recovered = replay(&bytes);
             assert!(recovered.corruption.is_some(), "accepted invalid ID {id}");
@@ -780,7 +780,7 @@ mod tests {
                 )],
             })
         );
-        assert!(applied.durable.is_empty());
+        assert!(applied.durable.is_none());
     }
 
     #[test]

@@ -28,6 +28,7 @@ const PREDICTED_DURATION: u64 = 950;
 
 fn terminal(outcome: ItemOutcome) -> DurableDelta {
     DurableDelta::ItemFinished {
+        stage: crfty_core::TerminalStage::Prepared,
         item_id: QueueItemId(1),
         claim_id: ClaimId(1),
         run_id: RUN_ID,
@@ -44,7 +45,7 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
     let mut deltas = prepared_source();
     let mut observation = media(0);
     let mut analysis = None;
-    if let Some(DurableDelta::ItemPrepared { spec }) = deltas.last_mut() {
+    if let Some(DurableDelta::ItemPrepared { spec, .. }) = deltas.last_mut() {
         if matches!(outcome, ItemOutcome::Analyzed) {
             spec.operation = Operation::Analyze;
             spec.action = JobAction::Analyze {
@@ -90,8 +91,9 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
             DurableDelta::ItemReserved { job } if matches!(outcome, ItemOutcome::Analyzed) => {
                 job.operation = Operation::Analyze;
             }
-            DurableDelta::MediaObserved {
-                observation: stored,
+            DurableDelta::ItemPrepared {
+                observation: Some(stored),
+                ..
             } => {
                 stored.as_mut().clone_from(&observation);
             }
@@ -107,6 +109,8 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
     if let Some(result) = analysis {
         deltas.push(DurableDelta::AnalysisRecorded {
             at: crfty_core::UnixMillis(20),
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
             run_id: RUN_ID,
             result: Box::new(result),
         });
@@ -373,8 +377,10 @@ fn invalid_media_and_verdicts_preserve_the_committed_generation_and_history() ->
     let mut mismatched = deltas.clone();
     for delta in &mut mismatched {
         match delta {
-            DurableDelta::MediaObserved { observation } => observation.metadata.size_bytes += 1,
-            DurableDelta::ItemPrepared { spec } => {
+            DurableDelta::ItemPrepared { spec, observation } => {
+                if let Some(observation) = observation {
+                    observation.metadata.size_bytes += 1;
+                }
                 if let Some(source) = &mut spec.source {
                     source.facts.size_bytes += 1;
                 }

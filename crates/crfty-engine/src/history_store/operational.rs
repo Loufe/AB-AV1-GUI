@@ -1,6 +1,7 @@
 use crfty_core::{
     AppState, DurableDelta, JOURNAL_SCHEMA_VERSION, JournalEnvelope, JournalReplay, Observation,
-    UnixMillis, apply_durable_batch, compaction_quiescent, encode_record, encode_snapshot, replay,
+    UnixMillis, apply_durable_transition, compaction_quiescent, encode_record, encode_snapshot,
+    replay,
 };
 
 use super::{
@@ -86,36 +87,39 @@ impl HistoryStore {
             self.operations = Some(previous);
             return Ok(());
         }
-        let record = encode_record(&JournalEnvelope {
-            sequence: previous.next_sequence,
-            deltas,
-        })
-        .map_err(|error| StoreError::context("encode operational batch", error))?;
-        let next_sequence = previous
-            .next_sequence
-            .0
-            .checked_add(1)
-            .ok_or_else(|| StoreError("operational sequence exhausted".to_owned()))?;
-        let recordings = apply_durable_batch(&mut previous.state, deltas, record_paths)
-            .map_err(|reason| StoreError::context("invalid operational batch", reason))?;
-        let record_len = record.len();
-        transaction.database.execute(
-            "INSERT INTO operational_log(seq,record) VALUES(?,?)",
-            &[
-                Value::Blob(number::unsigned(previous.next_sequence.0)),
-                Value::Blob(record),
-            ],
-        )?;
-        let inserted = !recordings.is_empty();
-        for recording in recordings {
-            let observation = Observation::Native(Box::new(recording.observation));
-            let packed = mapping::pack(&observation)?;
-            store::insert(
-                transaction.database,
-                &observation,
-                recording.paths.as_ref(),
-                packed,
+        let mut inserted = false;
+        for delta in deltas {
+            let sequence = previous.next_sequence;
+            let next_sequence = sequence
+                .0
+                .checked_add(1)
+                .ok_or_else(|| StoreError("operational sequence exhausted".to_owned()))?;
+            let record = encode_record(&JournalEnvelope { sequence, delta })
+                .map_err(|error| StoreError::context("encode operational transition", error))?;
+            let recording = apply_durable_transition(&mut previous.state, delta, record_paths)
+                .map_err(|reason| StoreError::context("invalid operational transition", reason))?;
+            let record_len = record.len();
+            transaction.database.execute(
+                "INSERT INTO operational_log(seq,record) VALUES(?,?)",
+                &[
+                    Value::Blob(number::unsigned(sequence.0)),
+                    Value::Blob(record),
+                ],
             )?;
+            if let Some(recording) = recording {
+                let observation = Observation::Native(Box::new(recording.observation));
+                let packed = mapping::pack(&observation)?;
+                store::insert(
+                    transaction.database,
+                    &observation,
+                    recording.paths.as_ref(),
+                    packed,
+                )?;
+                inserted = true;
+            }
+            previous.next_sequence = crfty_core::JournalSequence(next_sequence);
+            previous.valid_prefix_len = previous.valid_prefix_len.saturating_add(record_len);
+            previous.delta_bytes = previous.delta_bytes.saturating_add(record_len);
         }
         if inserted {
             store::advance_revision(transaction.database)?;
@@ -124,14 +128,11 @@ impl HistoryStore {
             "UPDATE history_meta SET runtime_high_water=?, operation_next_sequence=? WHERE singleton=1",
             &[
                 Value::Blob(number::unsigned(previous.state.runtime_id_high_water)),
-                Value::Blob(number::unsigned(next_sequence)),
+                Value::Blob(number::unsigned(previous.next_sequence.0)),
             ],
         )?;
         before_commit(transaction.database)?;
         transaction.commit()?;
-        previous.next_sequence = crfty_core::JournalSequence(next_sequence);
-        previous.valid_prefix_len = previous.valid_prefix_len.saturating_add(record_len);
-        previous.delta_bytes = previous.delta_bytes.saturating_add(record_len);
         self.operations = Some(previous);
         Ok(())
     }
@@ -287,7 +288,7 @@ fn read_records(database: &Database) -> Result<Vec<u8>> {
         let json = record_body(record)?;
         let payload_sequence = json
             .get("record")
-            .and_then(|body| body.get("Deltas"))
+            .and_then(|body| body.get("Delta"))
             .and_then(|body| body.get("sequence"))
             .and_then(serde_json::Value::as_u64);
         if payload_sequence != Some(sequence) {
@@ -301,7 +302,7 @@ fn read_records(database: &Database) -> Result<Vec<u8>> {
 }
 
 // SQL row boundaries are authoritative: concatenation must not repair a
-// partial row or admit several records as one committed batch.
+// partial row or admit several records as one committed transition.
 fn record_body(record: &[u8]) -> Result<serde_json::Value> {
     let line = record
         .strip_suffix(b"\n")

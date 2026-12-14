@@ -59,6 +59,7 @@ pub(crate) fn prepared_for(
             job: Box::new(reserved),
         },
         DurableDelta::ItemPrepared {
+            observation: None,
             spec: Box::new(spec),
         },
     ]
@@ -70,6 +71,7 @@ pub(crate) fn stopped() -> DurableDelta {
 
 pub(crate) fn stopped_for(item_id: QueueItemId, claim_id: ClaimId, run_id: RunId) -> DurableDelta {
     DurableDelta::ItemFinished {
+        stage: crfty_core::TerminalStage::Prepared,
         item_id,
         claim_id,
         run_id,

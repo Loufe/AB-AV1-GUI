@@ -77,6 +77,7 @@ fn verdict_fixture(
             observation: Box::new(media_observation("verdict-content")),
         }),
         Some(DurableDelta::ItemPrepared {
+            observation: None,
             spec: Box::new(crate::JobSpec {
                 slot: crate::ExecutionSlotId::LOCAL,
                 remote_platform: None,
@@ -113,6 +114,7 @@ fn fold_finished(state: &mut crate::DurableState, run: u64, outcome: ItemOutcome
     crate::fold(
         state,
         &DurableDelta::ItemFinished {
+            stage: crate::TerminalStage::Prepared,
             item_id: QueueItemId(1),
             claim_id: ClaimId(2),
             run_id: RunId(run),
@@ -248,6 +250,7 @@ fn latest_decisive_run_wins_the_verdict() {
     crate::fold(
         &mut state,
         &DurableDelta::ItemPrepared {
+            observation: None,
             spec: Box::new(crate::JobSpec {
                 slot: crate::ExecutionSlotId::LOCAL,
                 remote_platform: None,
@@ -270,6 +273,7 @@ fn latest_decisive_run_wins_the_verdict() {
     crate::fold(
         &mut state,
         &DurableDelta::ItemFinished {
+            stage: crate::TerminalStage::Prepared,
             item_id: QueueItemId(2),
             claim_id: ClaimId(8),
             run_id: RunId(9),
@@ -544,6 +548,8 @@ fn finished_verdict_absorbs_the_measured_summary() {
         &mut state,
         &DurableDelta::AnalysisRecorded {
             at: crate::UnixMillis(20),
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(2),
             run_id: RunId(3),
             result: Box::new(verified_analysis()),
         },
@@ -551,6 +557,7 @@ fn finished_verdict_absorbs_the_measured_summary() {
     crate::fold(
         &mut state,
         &DurableDelta::ItemFinished {
+            stage: crate::TerminalStage::Prepared,
             item_id: QueueItemId(1),
             claim_id: ClaimId(2),
             run_id: RunId(3),
@@ -612,6 +619,7 @@ fn finished_verdict_absorbs_the_measured_summary() {
     crate::fold(
         &mut remuxed,
         &DurableDelta::ItemFinished {
+            stage: crate::TerminalStage::Prepared,
             item_id: QueueItemId(1),
             claim_id: ClaimId(2),
             run_id: RunId(3),

@@ -386,6 +386,12 @@ impl ConversionRun {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerminalStage {
+    Reservation,
+    Prepared,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DurableDelta {
     QueueAdded {
@@ -433,6 +439,7 @@ pub enum DurableDelta {
     },
     ItemPrepared {
         spec: Box<JobSpec>,
+        observation: Option<Box<MediaObservation>>,
     },
     RemoteSettled {
         run_id: RunId,
@@ -445,10 +452,13 @@ pub enum DurableDelta {
     },
     AnalysisRecorded {
         at: UnixMillis,
+        item_id: QueueItemId,
+        claim_id: ClaimId,
         run_id: RunId,
         result: Box<AnalysisResult>,
     },
     ItemFinished {
+        stage: TerminalStage,
         item_id: QueueItemId,
         claim_id: ClaimId,
         run_id: RunId,
@@ -967,26 +977,15 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
             set_item_state(&mut state.queue, *item_id, QueueItemState::Queued);
         }
         DurableDelta::MediaObserved { observation } => {
-            state
-                .paths
-                .insert(observation.path_hash.clone(), observation.binding.clone());
-            state
-                .records
-                .entry(observation.binding.content_key.clone())
-                .and_modify(|record| {
-                    if record.metadata != observation.metadata {
-                        record.metadata = observation.metadata.clone();
-                        record.last_updated = observation.observed_at;
-                    }
-                })
-                .or_insert_with(|| {
-                    FileRecord::new(observation.metadata.clone(), observation.observed_at)
-                });
+            fold_media_observation(state, observation);
         }
         DurableDelta::RemoteSettled { run_id } => {
             state.remote_holds.remove(run_id);
         }
-        DurableDelta::ItemPrepared { spec } => {
+        DurableDelta::ItemPrepared { spec, observation } => {
+            if let Some(observation) = observation {
+                fold_media_observation(state, observation);
+            }
             if spec.slot.is_remote() {
                 state.remote_holds.insert(spec.run_id);
             }
@@ -1025,7 +1024,9 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
                 run.stage = RunStage::Running { started_at: *at };
             }
         }
-        DurableDelta::AnalysisRecorded { at, run_id, result } => {
+        DurableDelta::AnalysisRecorded {
+            at, run_id, result, ..
+        } => {
             if let Some(run) = state.conversion_runs.get_mut(run_id) {
                 run.analysis = Some(result.as_ref().clone());
                 if let Some(content_key) = run.spec.content_key()
@@ -1062,6 +1063,22 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
         }
         DurableDelta::Output(delta) => delta.fold_into(&mut state.outputs),
     }
+}
+
+fn fold_media_observation(state: &mut DurableState, observation: &MediaObservation) {
+    state
+        .paths
+        .insert(observation.path_hash.clone(), observation.binding.clone());
+    state
+        .records
+        .entry(observation.binding.content_key.clone())
+        .and_modify(|record| {
+            if record.metadata != observation.metadata {
+                record.metadata = observation.metadata.clone();
+                record.last_updated = observation.observed_at;
+            }
+        })
+        .or_insert_with(|| FileRecord::new(observation.metadata.clone(), observation.observed_at));
 }
 
 fn set_item_state(queue: &mut [QueueItem], item_id: QueueItemId, item_state: QueueItemState) {

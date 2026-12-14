@@ -123,7 +123,7 @@ fn incomplete_media_and_content_size_changes_fail_live_replay_and_snapshots()
     let mut state = basic_scan_state();
     let observed = media_observation("synthetic-content");
     let valid = observe_row(&mut state, 2, &observed);
-    assert_eq!(valid.durable.len(), 1);
+    assert!(valid.durable.is_some());
     let invalid_cases: [fn(&mut MediaObservation); 4] = [
         |observed| observed.metadata.width = 0,
         |observed| observed.metadata.duration_ms = 0,

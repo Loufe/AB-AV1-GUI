@@ -496,17 +496,15 @@ fn run_coordinator_contract(
     while finished < CONTRACT_EXPECTED_FINISHED_ITEMS {
         match engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)? {
             crfty_engine::driver::DriverEvent::Durable(
-                crfty_core::DurableDelta::MediaObserved { observation },
+                crfty_core::DurableDelta::ItemPrepared { spec, observation },
             ) => {
-                if let Some(first) = &first_content {
-                    content_changed |= first != &observation.binding.content_key;
-                } else {
-                    first_content = Some(observation.binding.content_key.clone());
+                if let Some(observation) = observation {
+                    if let Some(first) = &first_content {
+                        content_changed |= first != &observation.binding.content_key;
+                    } else {
+                        first_content = Some(observation.binding.content_key.clone());
+                    }
                 }
-            }
-            crfty_engine::driver::DriverEvent::Durable(
-                crfty_core::DurableDelta::ItemPrepared { spec },
-            ) => {
                 if let Some(first) = &first_profile {
                     profile_changed |= first != &spec.execution.profile;
                 } else {
@@ -759,7 +757,7 @@ fn run_ladder_contract(
     while finished < 3 {
         match engine.events.recv_timeout(CONTRACT_EVENT_TIMEOUT)? {
             crfty_engine::driver::DriverEvent::Durable(
-                crfty_core::DurableDelta::ItemPrepared { spec },
+                crfty_core::DurableDelta::ItemPrepared { spec, .. },
             ) => {
                 prepared_decodes.push(spec.execution.profile.decode_mode);
                 if spec.action.selected_analysis().is_some() {

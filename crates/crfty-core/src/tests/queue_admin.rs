@@ -68,9 +68,9 @@ fn remove_many_is_one_canonical_transition_and_preserves_retained_order() {
     assert_eq!(applied.reply, SuccessReply::Accepted);
     assert_eq!(
         applied.durable,
-        vec![DurableDelta::QueueItemsRemoved {
+        Some(DurableDelta::QueueItemsRemoved {
             item_ids: vec![QueueItemId(2), QueueItemId(4), QueueItemId(5)]
-        }]
+        })
     );
     assert_queue_shape(&state, &[1, 3]);
 }
@@ -127,28 +127,28 @@ fn clear_removes_pending_and_finished_items_but_never_an_active_one() {
     let mut state = admin_fixture(claimed_state(), SessionState::Idle);
     let applied = apply_ok(&mut state, Command::Queue(QueueCommand::Clear));
     assert_eq!(applied.reply, SuccessReply::Accepted);
-    assert_eq!(applied.durable.len(), 1);
+    assert!(applied.durable.is_some());
     assert_eq!(
         applied.durable,
-        vec![DurableDelta::QueueItemsRemoved {
+        Some(DurableDelta::QueueItemsRemoved {
             item_ids: vec![
                 QueueItemId(1),
                 QueueItemId(2),
                 QueueItemId(4),
                 QueueItemId(5)
             ]
-        }]
+        })
     );
     assert_eq!(queue_order(&state), vec![3]);
     // A settled queue clears to empty, and an empty clear is an accepted no-op.
     let mut state = admin_fixture(QueueItemState::Queued, SessionState::Idle);
     let applied = apply_ok(&mut state, Command::Queue(QueueCommand::Clear));
     assert_eq!(applied.reply, SuccessReply::Accepted);
-    assert_eq!(applied.durable.len(), 1);
+    assert!(applied.durable.is_some());
     assert!(state.durable.queue.is_empty());
     let empty = apply_ok(&mut state, Command::Queue(QueueCommand::Clear));
     assert_eq!(empty.reply, SuccessReply::Accepted);
-    assert!(empty.durable.is_empty());
+    assert!(empty.durable.is_none());
 }
 
 #[test]
@@ -164,9 +164,9 @@ fn clear_completed_keeps_failed_items_and_runs_in_any_session_state() {
         assert_eq!(applied.reply, SuccessReply::Accepted, "{session:?}");
         assert_eq!(
             applied.durable,
-            vec![DurableDelta::QueueItemsRemoved {
+            Some(DurableDelta::QueueItemsRemoved {
                 item_ids: vec![QueueItemId(2)]
-            }],
+            }),
             "{session:?}"
         );
         assert_eq!(queue_order(&state), vec![1, 3, 4, 5], "{session:?}");
@@ -204,12 +204,12 @@ fn clear_completed_removes_every_terminal_outcome_except_failed_and_incomplete()
     }
     let applied = apply_ok(&mut state, Command::Queue(QueueCommand::ClearCompleted));
     assert_eq!(applied.reply, SuccessReply::Accepted);
-    assert_eq!(applied.durable.len(), 1);
+    assert!(applied.durable.is_some());
     assert_eq!(
         applied.durable,
-        vec![DurableDelta::QueueItemsRemoved {
+        Some(DurableDelta::QueueItemsRemoved {
             item_ids: (1..=6).map(QueueItemId).collect()
-        }]
+        })
     );
     assert_eq!(queue_order(&state), vec![7, 8]);
 }
@@ -234,13 +234,13 @@ fn retry_requeues_a_finished_item_to_the_end_in_any_session_state() {
         assert_eq!(applied.reply, SuccessReply::Accepted, "{session:?}");
         assert_eq!(
             applied.durable,
-            vec![DurableDelta::QueueRetried {
+            Some(DurableDelta::QueueRetried {
                 item_id: QueueItemId(1),
                 operation: Operation::Convert,
                 intent: AnalysisIntent::ReuseIfFresh,
                 output_target: OutputTarget::Replace,
                 overwrite: OverwriteDecision::FollowSettings,
-            }],
+            }),
             "{session:?}"
         );
         assert_queue_shape(&state, &[2, 3, 4, 5, 1]);
@@ -274,7 +274,7 @@ fn patched_retry_resolves_every_field_and_requeues_in_one_transition() {
         assert_eq!(applied.reply, SuccessReply::Accepted);
         assert_eq!(
             applied.durable,
-            vec![DurableDelta::QueueRetried {
+            Some(DurableDelta::QueueRetried {
                 item_id: QueueItemId(1),
                 operation,
                 intent: expected_intent,
@@ -282,7 +282,7 @@ fn patched_retry_resolves_every_field_and_requeues_in_one_transition() {
                     suffix: "_recovered".to_owned()
                 },
                 overwrite: OverwriteDecision::Allow,
-            }]
+            })
         );
         let retried = state.durable.queue.last().expect("retried item");
         assert_eq!(retried.id, QueueItemId(1));
@@ -321,7 +321,7 @@ fn patched_retry_is_idle_only_even_for_an_identity_patch() {
         }),
     );
     assert_eq!(identity.reply, SuccessReply::Accepted);
-    assert_eq!(identity.durable.len(), 1);
+    assert!(identity.durable.is_some());
     assert_queue_shape(&idle, &[2, 3, 4, 5, 1]);
 }
 
@@ -470,13 +470,13 @@ fn edit_resolves_partial_patches_against_the_current_tuple() {
     // item's unchanged intent and output target.
     assert_eq!(
         applied.durable,
-        vec![DurableDelta::QueueEdited {
+        Some(DurableDelta::QueueEdited {
             item_id: QueueItemId(1),
             operation: Operation::Analyze,
             intent: AnalysisIntent::ReuseIfFresh,
             output_target: OutputTarget::Replace,
             overwrite: OverwriteDecision::Deny,
-        }]
+        })
     );
     let edited_item = state.durable.queue.first().expect("edited queue item");
     assert_eq!(edited_item.operation, Operation::Analyze);
@@ -499,7 +499,7 @@ fn edit_resolves_partial_patches_against_the_current_tuple() {
             }),
         );
         assert_eq!(noop.reply, SuccessReply::Accepted);
-        assert!(noop.durable.is_empty());
+        assert!(noop.durable.is_none());
     }
     let replayed = replay(&bytes);
     assert!(replayed.corruption.is_none());
@@ -674,13 +674,13 @@ fn replay_rejects_invalid_atomic_removal_sets() {
     ] {
         let mut bytes = encode_record(&JournalEnvelope {
             sequence: JournalSequence(0),
-            deltas: vec![queue_added_delta(1, "one.mkv")],
+            delta: queue_added_delta(1, "one.mkv"),
         })
         .expect("head record");
         bytes.extend(
             encode_record(&JournalEnvelope {
                 sequence: JournalSequence(1),
-                deltas: vec![DurableDelta::QueueItemsRemoved { item_ids }],
+                delta: DurableDelta::QueueItemsRemoved { item_ids },
             })
             .expect("removal record"),
         );
@@ -690,9 +690,9 @@ fn replay_rejects_invalid_atomic_removal_sets() {
         assert_eq!(replayed.state.queue.len(), 1);
     }
 
-    let mut bytes = encode_record(&JournalEnvelope {
-        sequence: JournalSequence(0),
-        deltas: vec![
+    let mut bytes = crate::test_support::encode_transitions(
+        JournalSequence(0),
+        &[
             queue_added_delta(1, "one.mkv"),
             DurableDelta::ItemReserved {
                 job: Box::new(crate::ReservedJob {
@@ -706,14 +706,14 @@ fn replay_rejects_invalid_atomic_removal_sets() {
                 }),
             },
         ],
-    })
+    )
     .expect("active head record");
     bytes.extend(
         encode_record(&JournalEnvelope {
-            sequence: JournalSequence(1),
-            deltas: vec![DurableDelta::QueueItemsRemoved {
+            sequence: JournalSequence(2),
+            delta: DurableDelta::QueueItemsRemoved {
                 item_ids: vec![QueueItemId(1)],
-            }],
+            },
         })
         .expect("active removal record"),
     );
@@ -729,19 +729,19 @@ fn replay_rejects_retries_of_pending_and_edits_of_finished_items() {
     // A queued item cannot be requeued.
     let mut bytes = encode_record(&JournalEnvelope {
         sequence: JournalSequence(0),
-        deltas: vec![queue_added_delta(1, "one.mkv")],
+        delta: queue_added_delta(1, "one.mkv"),
     })
     .expect("head record");
     bytes.extend(
         encode_record(&JournalEnvelope {
             sequence: JournalSequence(1),
-            deltas: vec![DurableDelta::QueueRetried {
+            delta: DurableDelta::QueueRetried {
                 item_id: QueueItemId(1),
                 operation: Operation::Convert,
                 intent: AnalysisIntent::ReuseIfFresh,
                 output_target: OutputTarget::Replace,
                 overwrite: OverwriteDecision::FollowSettings,
-            }],
+            },
         })
         .expect("requeue record"),
     );
@@ -750,9 +750,9 @@ fn replay_rejects_retries_of_pending_and_edits_of_finished_items() {
     assert!(corruption.reason.contains("retried item"));
 
     // A finished item cannot be edited.
-    let mut bytes = encode_record(&JournalEnvelope {
-        sequence: JournalSequence(0),
-        deltas: vec![
+    let mut bytes = crate::test_support::encode_transitions(
+        JournalSequence(0),
+        &[
             queue_added_delta(1, "one.mkv"),
             DurableDelta::ItemReserved {
                 job: Box::new(crate::ReservedJob {
@@ -766,6 +766,7 @@ fn replay_rejects_retries_of_pending_and_edits_of_finished_items() {
                 }),
             },
             DurableDelta::ItemFinished {
+                stage: crate::TerminalStage::Reservation,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(1),
                 run_id: RunId(2),
@@ -774,18 +775,18 @@ fn replay_rejects_retries_of_pending_and_edits_of_finished_items() {
                 phase_spans: Vec::new(),
             },
         ],
-    })
+    )
     .expect("head record");
     bytes.extend(
         encode_record(&JournalEnvelope {
-            sequence: JournalSequence(1),
-            deltas: vec![DurableDelta::QueueEdited {
+            sequence: JournalSequence(3),
+            delta: DurableDelta::QueueEdited {
                 item_id: QueueItemId(1),
                 operation: Operation::Analyze,
                 intent: AnalysisIntent::ReuseIfFresh,
                 output_target: OutputTarget::Replace,
                 overwrite: OverwriteDecision::FollowSettings,
-            }],
+            },
         })
         .expect("edit record"),
     );
@@ -881,7 +882,7 @@ fn incomplete_is_retained_and_retry_preserves_its_previous_run() {
     assert_eq!(state.aggregates.incomplete, 1);
     let _finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
     let clear = apply_ok(&mut state, Command::Queue(QueueCommand::ClearCompleted));
-    assert!(clear.durable.is_empty());
+    assert!(clear.durable.is_none());
     let retry = apply_ok(
         &mut state,
         Command::Queue(QueueCommand::Retry {

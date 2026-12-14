@@ -4,64 +4,46 @@
 
 use crate::{
     AnalysisResult, ClaimId, ConversionRun, DurableDelta, DurableState, ItemOutcome, JobAction,
-    MeasuredSizes, NativeObservation, NativeRecording, PhaseSpan, QueueItemId, QueueItemState,
-    RunId, UnixMillis, fold, media::validate_media_size, observation::checked_terminal_observation,
+    JobSpec, MeasuredSizes, MediaObservation, NativeObservation, NativeRecording, PhaseSpan,
+    QueueItemId, QueueItemState, RunId, TerminalStage, UnixMillis, fold,
+    media::validate_media_size, observation::checked_terminal_observation,
     output::validate_output_delta,
 };
 
-/// Recordings are captured after their terminal fold, before later deltas can
-/// change related facts. A rejected batch leaves `state` unchanged.
-pub fn apply_durable_batch(
+/// Applies one durable transition in place after all checks pass. A terminal
+/// recording captures the facts at this transition, before later folds.
+pub fn apply_durable_transition(
     state: &mut DurableState,
-    deltas: &[DurableDelta],
+    delta: &DurableDelta,
     capture_paths: bool,
-) -> Result<Vec<NativeRecording>, &'static str> {
-    let mut recordings = Vec::new();
-    fold_batch(state, deltas, |state, run, observation| {
-        recordings.push(NativeRecording::from_terminal(
+) -> Result<Option<NativeRecording>, &'static str> {
+    let observation = fold_checked(state, delta)?;
+    Ok(observation.and_then(|observation| {
+        let run = state.conversion_runs.get(&observation.run_id)?;
+        Some(NativeRecording::from_terminal(
             state,
             run,
             observation,
             capture_paths,
-        ));
-    })?;
-    Ok(recordings)
+        ))
+    }))
 }
 
-pub(crate) fn fold_durable_batch(
+pub(crate) fn fold_durable_transition(
     state: &mut DurableState,
-    deltas: &[DurableDelta],
+    delta: &DurableDelta,
 ) -> Result<(), &'static str> {
-    fold_batch(state, deltas, |_, _, _| {})
-}
-
-/// Every check on a delta runs before it folds, so a lone delta folds in
-/// place. Each later delta validates against the state its predecessors
-/// left, so a longer batch stages on a copy to stay all-or-nothing.
-fn fold_batch(
-    state: &mut DurableState,
-    deltas: &[DurableDelta],
-    mut record: impl FnMut(&DurableState, &ConversionRun, NativeObservation),
-) -> Result<(), &'static str> {
-    if let [delta] = deltas {
-        return fold_checked(state, delta, &mut record);
-    }
-    let mut staged = state.clone();
-    for delta in deltas {
-        fold_checked(&mut staged, delta, &mut record)?;
-    }
-    *state = staged;
-    Ok(())
+    fold_checked(state, delta).map(|_| ())
 }
 
 fn fold_checked(
     state: &mut DurableState,
     delta: &DurableDelta,
-    record: &mut impl FnMut(&DurableState, &ConversionRun, NativeObservation),
-) -> Result<(), &'static str> {
+) -> Result<Option<NativeObservation>, &'static str> {
     validate_durable_delta(state, delta)?;
     let observation = match delta {
         DurableDelta::ItemFinished {
+            stage: TerminalStage::Prepared,
             run_id,
             outcome,
             at,
@@ -71,16 +53,10 @@ fn fold_checked(
         _ => None,
     };
     fold(state, delta);
-    if let Some(observation) = observation
-        && let Some(run) = state.conversion_runs.get(&observation.run_id)
-    {
-        record(state, run, observation);
-    }
-    Ok(())
+    Ok(observation)
 }
 
-/// The observation a prepared run's terminal reports, checked against the
-/// run as the fold will leave it. A reservation-only terminal has no run.
+/// Checks the terminal observation against the run as the fold will leave it.
 fn finished_observation(
     state: &DurableState,
     run_id: RunId,
@@ -88,9 +64,10 @@ fn finished_observation(
     at: UnixMillis,
     phase_spans: &[PhaseSpan],
 ) -> Result<Option<NativeObservation>, &'static str> {
-    let Some(run) = state.conversion_runs.get(&run_id) else {
-        return Ok(None);
-    };
+    let run = state
+        .conversion_runs
+        .get(&run_id)
+        .ok_or("terminal transition references a missing run")?;
     let mut finished = run.clone();
     finished.finish(outcome, at, phase_spans);
     checked_terminal_observation(state, &finished)
@@ -176,70 +153,14 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
                 return Err("reservation does not match an available queue item");
             }
         }
-        DurableDelta::MediaObserved { observation } => {
-            observation.validate()?;
-            if let Some(previous) = state.records.get(&observation.binding.content_key) {
-                validate_media_size(
-                    previous.metadata.size_bytes,
-                    observation.metadata.size_bytes,
-                )?;
-            }
-        }
+        DurableDelta::MediaObserved { observation } => validate_observation(state, observation)?,
         DurableDelta::RemoteSettled { run_id } => {
             if !state.remote_holds.contains(run_id) {
                 return Err("no remote process awaiting settlement for this run");
             }
         }
-        DurableDelta::ItemPrepared { spec } => {
-            if state.held_source(spec).is_some() {
-                return Err("assignment conflicts with an unsettled remote process");
-            }
-            spec.validate_prepared(spec.run_id)?;
-            for id in state.active_run_ids() {
-                if let Some(run) = state.conversion_runs.get(&id) {
-                    spec.validate_distinct_assignment(&run.spec)?;
-                }
-            }
-            let matches_item = state.queue.iter().any(|item| {
-                spec.matches_queue_item(item)
-                    && matches!(
-                        item.state,
-                        QueueItemState::Reserved {
-                            claim_id,
-                            run_id,
-                        } if claim_id == spec.claim_id && run_id == spec.run_id
-                    )
-            });
-            let record = spec.content_key().and_then(|key| state.records.get(key));
-            let source_matches = match (&spec.source, record) {
-                (Some(source), Some(record)) => {
-                    source.facts
-                        == crate::SourceFacts::from_media(
-                            source.facts.content_key.clone(),
-                            &record.metadata,
-                        )
-                        && state.paths.get(&source.path_hash).is_some_and(|binding| {
-                            binding.identity == source.identity
-                                && binding.content_key == source.facts.content_key
-                        })
-                }
-                (None, None) => true,
-                _ => false,
-            };
-            let expected_action = crate::select_job_action(
-                record.map(|known| &known.metadata),
-                record,
-                spec.operation,
-                spec.intent,
-                &spec.execution,
-            );
-            if !matches_item
-                || !source_matches
-                || spec.action != expected_action
-                || state.conversion_runs.contains_key(&spec.run_id)
-            {
-                return Err("prepared job does not match its reservation or media record");
-            }
+        DurableDelta::ItemPrepared { spec, observation } => {
+            validate_preparation(state, spec, observation.as_deref())?;
         }
         DurableDelta::ItemRunning {
             item_id,
@@ -250,21 +171,12 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             validate_started(state, *item_id, *claim_id, *run_id)?;
         }
         DurableDelta::AnalysisRecorded {
-            at: _,
+            item_id,
+            claim_id,
             run_id,
             result,
-        } => {
-            let Some(run) = state.conversion_runs.get(run_id) else {
-                return Err("analysis references a missing run");
-            };
-            validate_analysis_recorded(
-                state,
-                run.spec.item_id,
-                run.spec.claim_id,
-                *run_id,
-                result,
-            )?;
-        }
+            ..
+        } => validate_analysis_recorded(state, *item_id, *claim_id, *run_id, result)?,
         DurableDelta::ReservationReleased {
             item_id,
             claim_id,
@@ -273,32 +185,107 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             validate_reservation(state, *item_id, *claim_id, *run_id)?;
         }
         DurableDelta::ItemFinished {
+            stage,
             item_id,
             claim_id,
             run_id,
             outcome,
+            phase_spans,
             ..
-        } => {
-            let reserved = state.queue.iter().any(|item| {
-                item.id == *item_id
-                    && matches!(
-                        item.state,
-                        QueueItemState::Reserved {
-                            claim_id: current_claim,
-                            run_id: current_run,
-                        } if current_claim == *claim_id && current_run == *run_id
-                    )
-            });
-            if reserved {
+        } => match stage {
+            TerminalStage::Reservation => {
                 validate_reservation(state, *item_id, *claim_id, *run_id)?;
+                if !phase_spans.is_empty() {
+                    return Err("reservation terminal cannot have phase spans");
+                }
                 validate_reservation_outcome(outcome)?;
-                return Ok(());
             }
-            validate_prepared_terminal(state, *item_id, *claim_id, *run_id, outcome)?;
-        }
+            TerminalStage::Prepared => {
+                validate_prepared_terminal(state, *item_id, *claim_id, *run_id, outcome)?;
+            }
+        },
         DurableDelta::Output(output) => {
             validate_output_delta(state, output)?;
         }
+    }
+    Ok(())
+}
+
+fn validate_observation(
+    state: &DurableState,
+    observation: &MediaObservation,
+) -> Result<(), &'static str> {
+    observation.validate()?;
+    if let Some(previous) = state.records.get(&observation.binding.content_key) {
+        validate_media_size(
+            previous.metadata.size_bytes,
+            observation.metadata.size_bytes,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_preparation(
+    state: &DurableState,
+    spec: &JobSpec,
+    observation: Option<&MediaObservation>,
+) -> Result<(), &'static str> {
+    if state.held_source(spec).is_some() {
+        return Err("assignment conflicts with an unsettled remote process");
+    }
+    spec.validate_prepared(spec.run_id)?;
+    for id in state.active_run_ids() {
+        if let Some(run) = state.conversion_runs.get(&id) {
+            spec.validate_distinct_assignment(&run.spec)?;
+        }
+    }
+    let matches_item = state.queue.iter().any(|item| {
+        spec.matches_queue_item(item)
+            && matches!(
+                item.state,
+                QueueItemState::Reserved { claim_id, run_id }
+                    if claim_id == spec.claim_id && run_id == spec.run_id
+            )
+    });
+    let record = spec.content_key().and_then(|key| state.records.get(key));
+    let (source_matches, metadata) = match (observation, &spec.source) {
+        (Some(observation), Some(source)) => {
+            validate_observation(state, observation)?;
+            (
+                *source == crate::PreparedSource::from(observation),
+                Some(&observation.metadata),
+            )
+        }
+        (Some(_), None) => (false, None),
+        (None, Some(source)) => (
+            record.is_some_and(|record| {
+                source.facts
+                    == crate::SourceFacts::from_media(
+                        source.facts.content_key.clone(),
+                        &record.metadata,
+                    )
+                    && state.paths.get(&source.path_hash).is_some_and(|binding| {
+                        binding.identity == source.identity
+                            && binding.content_key == source.facts.content_key
+                    })
+            }),
+            record.map(|record| &record.metadata),
+        ),
+        (None, None) => (true, None),
+    };
+    let expected_action = crate::select_job_action(
+        metadata,
+        record,
+        spec.operation,
+        spec.intent,
+        &spec.execution,
+    );
+    if !matches_item
+        || !source_matches
+        || spec.action != expected_action
+        || state.conversion_runs.contains_key(&spec.run_id)
+    {
+        return Err("prepared job does not match its reservation or media record");
     }
     Ok(())
 }
@@ -462,7 +449,7 @@ fn validate_started(
     Ok(())
 }
 
-pub(crate) fn validate_analysis_recorded(
+fn validate_analysis_recorded(
     state: &DurableState,
     item_id: QueueItemId,
     claim_id: ClaimId,
@@ -546,7 +533,7 @@ fn validate_reservation_outcome(outcome: &ItemOutcome) -> Result<(), &'static st
     }
 }
 
-pub(crate) fn validate_prepared_terminal(
+fn validate_prepared_terminal(
     state: &DurableState,
     item_id: QueueItemId,
     claim_id: ClaimId,

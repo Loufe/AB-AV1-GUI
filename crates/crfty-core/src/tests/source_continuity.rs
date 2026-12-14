@@ -157,6 +157,8 @@ fn record_search(state: &mut AppState) -> Result<(), serde_json::Error> {
         }),
         DurableDelta::AnalysisRecorded {
             at: crate::UnixMillis(20),
+            item_id: ITEM,
+            claim_id: CLAIM,
             run_id: RUN,
             result,
         },
@@ -195,6 +197,7 @@ fn terminal(
             final_telemetry: None,
         }),
         DurableDelta::ItemFinished {
+            stage: crate::TerminalStage::Prepared,
             item_id: ITEM,
             claim_id: CLAIM,
             run_id: RUN,

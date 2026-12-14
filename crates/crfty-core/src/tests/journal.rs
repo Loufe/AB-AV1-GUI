@@ -28,11 +28,11 @@ fn journal_ignores_only_an_unterminated_final_record() {
     };
     let first = JournalEnvelope {
         sequence: JournalSequence(0),
-        deltas: vec![delta.clone()],
+        delta: &delta,
     };
     let second = JournalEnvelope {
         sequence: JournalSequence(1),
-        deltas: vec![delta],
+        delta: &delta,
     };
     let mut bytes = encode_record(&first).expect("first record");
     let intact_len = bytes.len();
@@ -52,7 +52,7 @@ fn journal_ignores_only_an_unterminated_final_record() {
 fn journal_degrades_on_nonfinal_corruption() {
     let first = JournalEnvelope {
         sequence: JournalSequence(0),
-        deltas: vec![DurableDelta::QueueAdded {
+        delta: DurableDelta::QueueAdded {
             items: vec![crate::QueueItem {
                 id: QueueItemId(1),
                 input: PathBuf::from("one.mkv"),
@@ -62,7 +62,7 @@ fn journal_degrades_on_nonfinal_corruption() {
                 overwrite: OverwriteDecision::FollowSettings,
                 state: QueueItemState::Queued,
             }],
-        }],
+        },
     };
     let mut bytes = encode_record(&first).expect("first record");
     let intact_len = bytes.len();
@@ -85,7 +85,7 @@ fn snapshot_head_seeds_state_and_continues_sequence_numbering() {
     bytes.extend(
         encode_record(&JournalEnvelope {
             sequence: JournalSequence(7),
-            deltas: vec![queue_added_delta(2, "two.mkv")],
+            delta: queue_added_delta(2, "two.mkv"),
         })
         .expect("tail record"),
     );
@@ -102,7 +102,7 @@ fn snapshot_head_seeds_state_and_continues_sequence_numbering() {
 fn replay_rejects_a_snapshot_after_the_journal_head() {
     let mut bytes = encode_record(&JournalEnvelope {
         sequence: JournalSequence(0),
-        deltas: vec![queue_added_delta(1, "one.mkv")],
+        delta: queue_added_delta(1, "one.mkv"),
     })
     .expect("head record");
     let intact_len = bytes.len();
@@ -137,7 +137,7 @@ fn replay_rejects_a_mismatched_sequence_after_a_snapshot() {
     bytes.extend(
         encode_record(&JournalEnvelope {
             sequence: JournalSequence(0),
-            deltas: vec![queue_added_delta(1, "one.mkv")],
+            delta: queue_added_delta(1, "one.mkv"),
         })
         .expect("stale record"),
     );
@@ -172,7 +172,7 @@ fn torn_tail_after_a_snapshot_still_seeds_the_snapshot_state() {
     let intact_len = bytes.len();
     let mut torn = encode_record(&JournalEnvelope {
         sequence: JournalSequence(3),
-        deltas: vec![queue_added_delta(2, "two.mkv")],
+        delta: queue_added_delta(2, "two.mkv"),
     })
     .expect("torn record");
     assert_eq!(torn.pop(), Some(b'\n'));
@@ -193,7 +193,7 @@ fn compacting_a_replayed_journal_preserves_state_and_sequence() {
         bytes.extend(
             encode_record(&JournalEnvelope {
                 sequence: JournalSequence(sequence),
-                deltas: vec![queue_added_delta(sequence + 1, &format!("{sequence}.mkv"))],
+                delta: queue_added_delta(sequence + 1, &format!("{sequence}.mkv")),
             })
             .expect("journal record"),
         );
@@ -209,7 +209,7 @@ fn compacting_a_replayed_journal_preserves_state_and_sequence() {
     .expect("snapshot");
     let tail = encode_record(&JournalEnvelope {
         sequence: original.next_sequence,
-        deltas: vec![queue_added_delta(4, "after.mkv")],
+        delta: queue_added_delta(4, "after.mkv"),
     })
     .expect("tail record");
     bytes.extend(tail.clone());
@@ -252,12 +252,12 @@ fn compaction_waits_for_an_idle_session_and_settled_queue() {
 fn replay_rejects_semantically_impossible_durable_transition() {
     let envelope = JournalEnvelope {
         sequence: JournalSequence(0),
-        deltas: vec![DurableDelta::ItemRunning {
+        delta: DurableDelta::ItemRunning {
             item_id: QueueItemId(1),
             claim_id: ClaimId(2),
             run_id: RunId(3),
             at: UnixMillis(1_000),
-        }],
+        },
     };
     let replayed = replay(&encode_record(&envelope).expect("journal record"));
     assert!(replayed.corruption.is_some());
@@ -266,32 +266,33 @@ fn replay_rejects_semantically_impossible_durable_transition() {
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn replay_rejects_an_entire_semantically_invalid_batch() {
-    let envelope = JournalEnvelope {
+fn replay_retains_valid_prefix_before_an_invalid_transition() {
+    let mut bytes = encode_record(&JournalEnvelope {
         sequence: JournalSequence(0),
-        deltas: vec![
-            DurableDelta::QueueAdded {
-                items: vec![crate::QueueItem {
-                    id: QueueItemId(1),
-                    input: PathBuf::from("video.mkv"),
-                    operation: Operation::Convert,
-                    intent: AnalysisIntent::ReuseIfFresh,
-                    output_target: OutputTarget::Replace,
-                    overwrite: OverwriteDecision::FollowSettings,
-                    state: QueueItemState::Queued,
-                }],
-            },
-            DurableDelta::ItemRunning {
+        delta: queue_added_delta(1, "video.mkv"),
+    })
+    .expect("valid prefix");
+    let prefix_len = bytes.len();
+    bytes.extend(
+        encode_record(&JournalEnvelope {
+            sequence: JournalSequence(1),
+            delta: DurableDelta::ItemRunning {
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(2),
                 run_id: RunId(3),
                 at: UnixMillis(1_000),
             },
-        ],
-    };
-    let replayed = replay(&encode_record(&envelope).expect("journal record"));
+        })
+        .expect("invalid transition"),
+    );
+    let replayed = replay(&bytes);
     assert!(replayed.corruption.is_some());
-    assert!(replayed.state.queue.is_empty());
+    assert_eq!(replayed.valid_prefix_len, prefix_len);
+    assert_eq!(replayed.next_sequence, JournalSequence(1));
+    assert_eq!(
+        replayed.state.queue.first().map(|item| &item.state),
+        Some(&QueueItemState::Queued)
+    );
 }
 
 #[test]
@@ -309,7 +310,7 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
     let replayed = replay(
         &encode_record(&JournalEnvelope {
             sequence: JournalSequence(0),
-            deltas: vec![invalid_add],
+            delta: invalid_add,
         })
         .expect("invalid add record"),
     );
@@ -317,9 +318,9 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
     assert!(replayed.state.queue.is_empty());
 
     let replayed = replay(
-        &encode_record(&JournalEnvelope {
-            sequence: JournalSequence(0),
-            deltas: vec![
+        &crate::test_support::encode_transitions(
+            JournalSequence(0),
+            &[
                 queue_added_delta(1, "one.mkv"),
                 DurableDelta::QueueEdited {
                     item_id: QueueItemId(1),
@@ -329,15 +330,18 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
                     overwrite: OverwriteDecision::FollowSettings,
                 },
             ],
-        })
+        )
         .expect("invalid edit record"),
     );
     assert!(replayed.corruption.is_some());
-    assert!(replayed.state.queue.is_empty());
+    assert_eq!(
+        replayed.state.queue.first().map(|item| &item.output_target),
+        Some(&OutputTarget::Replace)
+    );
 
-    let mut bytes = encode_record(&JournalEnvelope {
-        sequence: JournalSequence(0),
-        deltas: vec![
+    let mut bytes = crate::test_support::encode_transitions(
+        JournalSequence(0),
+        &[
             queue_added_delta(1, "one.mkv"),
             DurableDelta::ItemReserved {
                 job: Box::new(crate::ReservedJob {
@@ -351,6 +355,7 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
                 }),
             },
             DurableDelta::ItemFinished {
+                stage: crate::TerminalStage::Reservation,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(1),
                 run_id: RunId(2),
@@ -359,18 +364,18 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
                 phase_spans: Vec::new(),
             },
         ],
-    })
+    )
     .expect("finished item record");
     bytes.extend(
         encode_record(&JournalEnvelope {
-            sequence: JournalSequence(1),
-            deltas: vec![DurableDelta::QueueRetried {
+            sequence: JournalSequence(3),
+            delta: DurableDelta::QueueRetried {
                 item_id: QueueItemId(1),
                 operation: Operation::Convert,
                 intent: AnalysisIntent::ReuseIfFresh,
                 output_target: invalid_target(),
                 overwrite: OverwriteDecision::FollowSettings,
-            }],
+            },
         })
         .expect("invalid retry record"),
     );
@@ -396,7 +401,7 @@ proptest! {
                 &mut live,
                 add_command(PathBuf::from(format!("video-{index}.mkv"))),
             );
-            let item_id = match added.durable.first() {
+            let item_id = match added.durable.as_ref() {
                 Some(DurableDelta::QueueAdded { items }) => items.first().expect("queue fixture item").id,
                 _ => panic!("expected an added item"),
             };
@@ -416,7 +421,7 @@ proptest! {
         for (sequence, delta) in emitted.into_iter().enumerate() {
             let envelope = JournalEnvelope {
                 sequence: JournalSequence(u64::try_from(sequence).expect("small sequence")),
-                deltas: vec![delta],
+                delta,
             };
             bytes.extend(encode_record(&envelope).expect("serializable delta"));
         }

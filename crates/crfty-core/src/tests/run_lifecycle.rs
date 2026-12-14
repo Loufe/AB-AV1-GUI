@@ -194,7 +194,7 @@ fn run_facts_fold_start_finish_instants_and_phase_spans() {
 }
 
 #[test]
-fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partitions()
+fn checked_transitions_preserve_prepared_facts_across_clock_changes()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut app = AppState::default();
     assert_eq!(
@@ -227,6 +227,7 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
             observation: Box::new(rotated),
         },
         DurableDelta::ItemFinished {
+            stage: crate::TerminalStage::Prepared,
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
             run_id: RunId(2),
@@ -238,8 +239,18 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
             observation: Box::new(later),
         },
     ];
-    let mut batch = before.clone();
-    let recordings = crate::apply_durable_batch(&mut batch, &deltas, true)?;
+    let mut checked = before.clone();
+    let mut anonymized = before.clone();
+    let mut recordings = Vec::new();
+    let mut anonymized_recordings = Vec::new();
+    for delta in &deltas {
+        recordings.extend(crate::apply_durable_transition(&mut checked, delta, true)?);
+        anonymized_recordings.extend(crate::apply_durable_transition(
+            &mut anonymized,
+            delta,
+            false,
+        )?);
+    }
     let [recording] = recordings.as_slice() else {
         return Err("expected one recording".into());
     };
@@ -257,46 +268,33 @@ fn checked_batch_preserves_prepared_facts_across_clock_changes_and_batch_partiti
         Some(std::path::Path::new("synthetic.mkv"))
     );
     assert_eq!(recording.observation.validate(), Ok(()));
-    let mut anonymized = before.clone();
-    let anonymized_recordings = crate::apply_durable_batch(&mut anonymized, &deltas, false)?;
-    assert_eq!(anonymized, batch);
+    assert_eq!(anonymized, checked);
     let [anonymized_recording] = anonymized_recordings.as_slice() else {
         return Err("expected one anonymized recording".into());
     };
     assert_eq!(anonymized_recording.observation, recording.observation);
     assert_eq!(anonymized_recording.paths, None);
     assert_eq!(
-        batch
+        checked
             .conversion_runs
             .get(&RunId(2))
             .and_then(ConversionRun::finished)
             .map(|finished| &finished.phase_spans),
         Some(&spans)
     );
-    let mut partitioned = before.clone();
-    let mut partitioned_recordings = Vec::new();
-    for delta in &deltas {
-        partitioned_recordings.extend(crate::apply_durable_batch(
-            &mut partitioned,
-            std::slice::from_ref(delta),
-            true,
-        )?);
-    }
-    assert_eq!(partitioned, batch);
-    assert_eq!(partitioned_recordings, recordings);
     let mut bytes = encode_snapshot("fixture", UnixMillis(0), JournalSequence(0), &before)?;
-    bytes.extend(encode_record(&JournalEnvelope {
-        sequence: JournalSequence(0),
-        deltas: deltas.as_slice(),
-    })?);
+    bytes.extend(crate::test_support::encode_transitions(
+        JournalSequence(0),
+        &deltas,
+    )?);
     let restored = replay(&bytes);
     assert_eq!(restored.corruption, None);
-    assert_eq!(restored.state, batch);
+    assert_eq!(restored.state, checked);
     Ok(())
 }
 
 #[test]
-fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recordings()
+fn invalid_preparation_leaves_the_observation_and_reservation_unchanged()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut app = AppState::default();
     assert_eq!(
@@ -324,8 +322,8 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
         prepared.reply,
         SuccessReply::Prepared(Preparation::Claimed(Some(_)))
     ));
-    let mut malformed = prepared.durable;
-    let Some(DurableDelta::ItemPrepared { spec }) = malformed.last_mut() else {
+    let mut malformed = prepared.durable.ok_or("missing preparation")?;
+    let DurableDelta::ItemPrepared { spec, .. } = &mut malformed else {
         return Err("missing preparation".into());
     };
     let Some(source) = &mut spec.source else {
@@ -333,27 +331,22 @@ fn checked_batch_rejects_inconsistent_preparation_and_discards_partial_recording
     };
     source.facts.width = 1;
     let mut rejected = reserved.clone();
-    assert!(crate::apply_durable_batch(&mut rejected, &malformed, true).is_err());
+    assert!(crate::apply_durable_transition(&mut rejected, &malformed, true).is_err());
     assert_eq!(rejected, reserved);
-    let before = app.durable.clone();
-    let terminal = DurableDelta::ItemFinished {
-        item_id: QueueItemId(1),
-        claim_id: ClaimId(1),
-        run_id: RunId(2),
-        outcome: ItemOutcome::Incomplete,
-        at: UnixMillis(100),
-        phase_spans: Vec::new(),
-    };
-    let mut rejected = before.clone();
-    assert!(
-        crate::apply_durable_batch(&mut rejected, &[terminal.clone(), terminal], true).is_err()
-    );
-    assert_eq!(rejected, before);
+
+    let mut bytes = encode_snapshot("fixture", UnixMillis(0), JournalSequence(0), &reserved)?;
+    bytes.extend(encode_record(&JournalEnvelope {
+        sequence: JournalSequence(0),
+        delta: &malformed,
+    })?);
+    let replayed = replay(&bytes);
+    assert!(replayed.corruption.is_some());
+    assert_eq!(replayed.state, reserved);
     Ok(())
 }
 
 #[test]
-fn checked_batch_excludes_skips_and_reservation_only_terminals()
+fn checked_transitions_exclude_skips_and_reservation_only_terminals()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut app = AppState::default();
     assert_eq!(
@@ -366,6 +359,7 @@ fn checked_batch_excludes_skips_and_reservation_only_terminals()
         SuccessReply::Reserved(Some(_))
     ));
     let terminal = DurableDelta::ItemFinished {
+        stage: crate::TerminalStage::Reservation,
         item_id: QueueItemId(1),
         claim_id: ClaimId(1),
         run_id: RunId(2),
@@ -377,10 +371,11 @@ fn checked_batch_excludes_skips_and_reservation_only_terminals()
         phase_spans: Vec::new(),
     };
     let mut reservation = app.durable.clone();
-    assert!(crate::apply_durable_batch(&mut reservation, &[terminal], true)?.is_empty());
+    assert!(crate::apply_durable_transition(&mut reservation, &terminal, true)?.is_none());
     assert!(reservation.conversion_runs.is_empty());
     let mut app = active_state();
     let terminal = DurableDelta::ItemFinished {
+        stage: crate::TerminalStage::Prepared,
         item_id: QueueItemId(1),
         claim_id: ClaimId(1),
         run_id: RunId(2),
@@ -390,7 +385,7 @@ fn checked_batch_excludes_skips_and_reservation_only_terminals()
         at: UnixMillis(100),
         phase_spans: Vec::new(),
     };
-    assert!(crate::apply_durable_batch(&mut app.durable, &[terminal], true)?.is_empty());
+    assert!(crate::apply_durable_transition(&mut app.durable, &terminal, true)?.is_none());
     assert!(observations(&app.durable).is_empty());
     Ok(())
 }
@@ -479,6 +474,8 @@ fn assert_analysis_at_live_and_replay_boundaries(
         }),
         DurableDelta::AnalysisRecorded {
             at: crate::UnixMillis(20),
+            item_id,
+            claim_id,
             run_id,
             result,
         },
@@ -522,22 +519,14 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
         RunId(99),
         false,
     )?;
-    // The durable delta names only the run, so a command whose item or claim
-    // disagrees with that run's spec has no replay counterpart.
     for (item, claim) in [(99, 1), (1, 99)] {
-        let before = state.clone();
-        let _mismatched = apply_rejected(
+        assert_analysis_at_live_and_replay_boundaries(
             &mut state,
-            Command::Worker(WorkerCommand::RecordAnalysis {
-                at: crate::UnixMillis(20),
-                item_id: QueueItemId(item),
-                claim_id: ClaimId(claim),
-                run_id: RunId(2),
-                result: Box::new(verified_analysis()),
-            }),
-        );
-
-        assert_eq!(state, before);
+            QueueItemId(item),
+            ClaimId(claim),
+            RunId(2),
+            false,
+        )?;
     }
     assert_analysis_at_live_and_replay_boundaries(
         &mut state,

@@ -137,6 +137,7 @@ fn an_unreportable_terminal_rejects_without_mutating_live_or_replayed_state()
                 final_telemetry: None,
             }),
             DurableDelta::ItemFinished {
+                stage: crate::TerminalStage::Prepared,
                 item_id: QueueItemId(1),
                 claim_id: ClaimId(1),
                 run_id: RunId(2),
@@ -561,6 +562,7 @@ fn interrupted_terminals_reject_output_evidence_and_replay_rejects_unsettled_fai
     let snapshot =
         encode_snapshot("test", UnixMillis(0), JournalSequence(1), &unfinished).expect("snapshot");
     let terminal = DurableDelta::ItemFinished {
+        stage: crate::TerminalStage::Prepared,
         item_id: run.spec.item_id,
         claim_id: run.spec.claim_id,
         run_id: run.spec.run_id,
@@ -570,7 +572,7 @@ fn interrupted_terminals_reject_output_evidence_and_replay_rejects_unsettled_fai
     };
     let record = encode_record(&JournalEnvelope {
         sequence: JournalSequence(1),
-        deltas: vec![terminal],
+        delta: terminal,
     })
     .expect("record");
     let restored = replay(&[snapshot, record].concat());

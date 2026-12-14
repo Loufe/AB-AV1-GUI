@@ -768,7 +768,7 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
         },
         "prepared claim",
     );
-    let Some(DriverEvent::Durable(DurableDelta::ItemPrepared { spec })) = seen.last() else {
+    let Some(DriverEvent::Durable(DurableDelta::ItemPrepared { spec, .. })) = seen.last() else {
         unreachable!();
     };
     assert_eq!(

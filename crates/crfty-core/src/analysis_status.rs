@@ -387,9 +387,13 @@ pub(crate) fn refresh_scope(state: &AppState, applied: &Applied, everything: boo
         return RefreshScope::Everything;
     }
     let mut keys = BTreeSet::new();
-    for delta in &applied.durable {
+    if let Some(delta) = &applied.durable {
         match delta {
-            DurableDelta::MediaObserved { observation } => {
+            DurableDelta::MediaObserved { observation }
+            | DurableDelta::ItemPrepared {
+                observation: Some(observation),
+                ..
+            } => {
                 keys.insert(observation.binding.content_key.clone());
             }
             DurableDelta::AnalysisRecorded { run_id, .. }
@@ -1051,7 +1055,8 @@ mod tests {
     fn refresh_scope_names_the_content_each_durable_fact_touches() {
         let state = AppState::default();
         let mut applied = Applied {
-            durable: Vec::new(),
+            durable: None,
+            recording: None,
             config: Vec::new(),
             ephemeral: Vec::new(),
             effects: Vec::new(),
@@ -1074,7 +1079,7 @@ mod tests {
         );
         applied.ephemeral.clear();
         let metadata = hd();
-        applied.durable.push(DurableDelta::MediaObserved {
+        applied.durable = Some(DurableDelta::MediaObserved {
             observation: Box::new(crate::MediaObservation {
                 observed_at: crate::UnixMillis(10),
                 changed_ns: None,
