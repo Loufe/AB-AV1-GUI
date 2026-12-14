@@ -4,7 +4,7 @@ use crate::{
     ui::{controls::SplitButton, palette, primary, secondary},
 };
 use crfty_core::{
-    AnalysisActivity, AnalysisGeneration, AnalysisQueueRequest, AnalysisRowId, AnalysisSelection,
+    AnalysisActivity, AnalysisGenerationId, AnalysisQueueRequest, AnalysisRowId, AnalysisSelection,
     Operation, queue_projection::analysis_add_summary,
 };
 use eframe::egui;
@@ -46,7 +46,7 @@ pub(super) fn choose(ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
     }
 }
 
-pub(crate) struct Scope<'a> {
+pub(super) struct Scope<'a> {
     pub selected_count: usize,
     pub selected_files: &'a dyn Fn() -> Vec<AnalysisRowId>,
     pub filtered_files: Option<&'a [AnalysisRowId]>,
@@ -55,7 +55,49 @@ pub(crate) struct Scope<'a> {
 }
 
 impl Scope<'_> {
-    pub(crate) fn action(
+    pub(super) fn status(&self, ui: &mut egui::Ui, table: &fastframe_ui::TableState, remote: bool) {
+        if let Some(visible) = self.filtered_files {
+            ui.end_row();
+            let hidden = if self.selected_count == 0 {
+                0
+            } else {
+                self.selected_count
+                    - visible
+                        .iter()
+                        .filter(|id| table.selection.contains(id.0))
+                        .count()
+            };
+            let selected_count = self.selected_count;
+            let mut count = format!("{selected_count} selected · {} visible", visible.len());
+            if remote {
+                count.push_str(" on this page");
+            }
+            if hidden > 0 {
+                count.push_str(&format!(" · {hidden} selected hidden by filter"));
+            }
+            let colors = palette(ui);
+            ui.colored_label(
+                if hidden > 0 {
+                    colors.warning
+                } else {
+                    colors.muted
+                },
+                count,
+            );
+            if self.total > visible.len() && !self.has_selection {
+                ui.colored_label(
+                    colors.warning,
+                    if remote {
+                        "All includes files outside this view"
+                    } else {
+                        "All includes filtered files"
+                    },
+                );
+            }
+        }
+    }
+
+    fn action(
         &self,
         ui: &mut egui::Ui,
         verb: &str,
@@ -114,59 +156,60 @@ impl Scope<'_> {
     }
 }
 
+pub(crate) enum Command {
+    Cancel,
+    Scan(AnalysisSelection),
+    Enqueue(Operation, AnalysisSelection),
+}
+
+pub(crate) struct Access<'a> {
+    pub can_cancel: bool,
+    pub can_control: bool,
+    pub scan_blocked: Option<&'a str>,
+}
+
+pub(crate) fn busy(activity: &AnalysisActivity) -> bool {
+    matches!(
+        activity,
+        AnalysisActivity::Discovering | AnalysisActivity::BasicScanning
+    )
+}
+
 pub(super) fn commands(
     ui: &mut egui::Ui,
-    model: &Model,
-    current: &AnalysisGeneration,
-    actions: &mut Actions,
+    activity: &AnalysisActivity,
+    access: Access<'_>,
     scope: &Scope<'_>,
-) {
-    let generation = current.id;
-    let can_control = model.writable() && actions.can_control();
-    let busy = matches!(
-        current.activity,
-        AnalysisActivity::Discovering | AnalysisActivity::BasicScanning
-    );
-    let colors = palette(ui);
-    choose(ui, model, actions);
-    if busy {
+    remote: bool,
+) -> Option<Command> {
+    let mut command = None;
+    if busy(activity) {
         if secondary(
             ui,
-            actions.can_control(),
+            access.can_cancel,
             "Cancel scan",
             "Stop discovery or scanning. Choose folders again to start a new scan.",
         )
         .clicked()
         {
-            actions.analysis_command(ui.ctx(), generation, "cancel scan", move |sender| {
-                sender
-                    .cancel_analysis(generation)
-                    .map_err(|error| error.to_string())?;
-                Ok(Completion::Done)
-            });
+            command = Some(Command::Cancel);
         }
         ui.spinner();
-    } else if current.activity.is_live() {
-        let blocking = model.read.tools.blocking_summary();
-        if let Some(selection) = scope.action(
+    } else if activity.is_live()
+        && let Some(selection) = scope.action(
             ui,
             "Scan",
-            matches!(current.activity, AnalysisActivity::Discovered),
-            can_control && blocking.is_none(),
-            blocking.as_deref().unwrap_or(
+            matches!(activity, AnalysisActivity::Discovered),
+            access.can_control && access.scan_blocked.is_none(),
+            access.scan_blocked.unwrap_or(
                 "Read media metadata without encoding. Reuse applicable results when possible.",
             ),
-        ) {
-            actions.analysis_command(ui.ctx(), generation, "basic scan", move |sender| {
-                sender
-                    .begin_analysis_basic_scan(generation, selection)
-                    .map_err(|error| error.to_string())?;
-                Ok(Completion::Done)
-            });
-        }
+        )
+    {
+        command = Some(Command::Scan(selection));
     }
     ui.separator();
-    ui.colored_label(colors.muted, "Add to queue");
+    ui.colored_label(palette(ui).muted, "Add to queue");
     for (operation, label, tip) in [
         (
             Operation::Analyze,
@@ -176,41 +219,61 @@ pub(super) fn commands(
         (
             Operation::Convert,
             "Convert",
-            "Queue AV1 encoding. Start the queue to run pending work.",
+            if remote {
+                "Choose an output folder and add conversions to the server queue"
+            } else {
+                "Queue AV1 encoding. Start the queue to run pending work."
+            },
         ),
     ] {
         if let Some(selection) = scope.action(
             ui,
             label,
-            operation == Operation::Convert && matches!(current.activity, AnalysisActivity::Ready),
-            can_control && current.activity.is_live(),
+            operation == Operation::Convert && matches!(activity, AnalysisActivity::Ready),
+            access.can_control && activity.is_live(),
             tip,
         ) {
-            enqueue(
-                ui,
-                actions,
-                AnalysisQueueRequest {
+            command = Some(Command::Enqueue(operation, selection));
+        }
+    }
+    command
+}
+
+pub(super) fn submit(
+    ui: &egui::Ui,
+    actions: &mut Actions,
+    generation: AnalysisGenerationId,
+    command: Command,
+) {
+    let label = match command {
+        Command::Cancel => "cancel scan",
+        Command::Scan(_) => "basic scan",
+        Command::Enqueue(..) => "queue Analysis files",
+    };
+    actions.analysis_command(ui.ctx(), generation, label, move |sender| match command {
+        Command::Cancel => {
+            sender
+                .cancel_analysis(generation)
+                .map_err(|error| error.to_string())?;
+            Ok(Completion::Done)
+        }
+        Command::Scan(selection) => {
+            sender
+                .begin_analysis_basic_scan(generation, selection)
+                .map_err(|error| error.to_string())?;
+            Ok(Completion::Done)
+        }
+        Command::Enqueue(operation, selection) => {
+            let summary = sender
+                .enqueue_analysis(AnalysisQueueRequest {
                     generation,
                     selection,
                     operation,
-                },
-            );
-        }
-    }
-}
-
-fn enqueue(ui: &egui::Ui, actions: &mut Actions, request: AnalysisQueueRequest) {
-    actions.analysis_command(
-        ui.ctx(),
-        request.generation,
-        "queue Analysis files",
-        move |sender| {
-            let summary = sender
-                .enqueue_analysis(request)
+                })
                 .map_err(|error| error.to_string())?;
             Ok(Completion::Queued(analysis_add_summary(&summary)))
-        },
-    );
+        }
+    });
 }
 
 #[cfg(test)]
