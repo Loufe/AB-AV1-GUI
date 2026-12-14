@@ -107,6 +107,10 @@ pub(crate) const fn is_pending(state: &QueueItemState) -> bool {
     matches!(state, QueueItemState::Queued)
 }
 
+pub(crate) const fn can_edit(session: &SessionState, state: &QueueItemState) -> bool {
+    rewrites_pending_work(session) && is_pending(state)
+}
+
 pub(crate) const fn is_retryable(state: &QueueItemState) -> bool {
     matches!(state, QueueItemState::Finished(_))
 }
@@ -164,7 +168,7 @@ pub fn item_actions(
         remove: is_removable(state),
         reorder: is_pending(state),
         retry: is_retryable(state),
-        edit: rewrites && is_pending(state),
+        edit: can_edit(session, state),
         edit_and_retry: rewrites && is_retryable(state),
         cancel: state
             .active_run_id()

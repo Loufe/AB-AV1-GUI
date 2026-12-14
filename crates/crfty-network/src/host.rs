@@ -15,7 +15,8 @@ use std::{
 };
 
 use crfty_core::{
-    QueueCommand, QueueItemId, QueueItemState, SessionCommand, queue_projection::queue_page,
+    QueueCommand, QueueItemId, SessionCommand,
+    queue_projection::{moved_pending_order, operation_change, queue_page},
 };
 use crfty_engine::{
     coordinator::EngineConnection,
@@ -384,14 +385,7 @@ impl HostModel {
                     .queue
                     .iter()
                     .find(|item| item.id.0 == id)?;
-                // An analysis-only submission may have no approved output.
-                if operation == crfty_core::Operation::Convert
-                    && !(item.parameters.overwrite == crfty_core::OverwriteDecision::Deny
-                        && matches!(
-                            item.parameters.output_target,
-                            crfty_core::OutputTarget::SeparateFolder { .. }
-                        ))
-                {
+                if operation_change(&self.read.session, item) != Some(operation) {
                     return None;
                 }
                 QueueCommand::Edit {
@@ -402,26 +396,13 @@ impl HostModel {
                     },
                 }
             }
-            QueueEdit::Move { id, up } => {
-                let mut pending_order: Vec<_> = self
-                    .read
-                    .snapshot
-                    .durable
-                    .queue
-                    .iter()
-                    .filter(|item| item.state == QueueItemState::Queued)
-                    .map(|item| item.id)
-                    .collect();
-                let current = pending_order.iter().position(|item| item.0 == id)?;
-                let target = if up {
-                    current.checked_sub(1)?
-                } else {
-                    current.checked_add(1)?
-                };
-                pending_order.get(target)?;
-                pending_order.swap(current, target);
-                QueueCommand::ReorderPending { pending_order }
-            }
+            QueueEdit::Move { id, up } => QueueCommand::ReorderPending {
+                pending_order: moved_pending_order(
+                    &self.read.snapshot.durable.queue,
+                    QueueItemId(id),
+                    up,
+                )?,
+            },
         })
     }
 

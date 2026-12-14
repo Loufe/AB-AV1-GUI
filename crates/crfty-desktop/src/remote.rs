@@ -237,8 +237,10 @@ impl Controller {
                         QueueEdit::ClearCompleted => actions.clear_completed,
                         QueueEdit::Remove { id } => row(id).remove,
                         QueueEdit::Retry { id } => row(id).retry,
-                        QueueEdit::Operation { id, .. } => row(id).edit,
-                        QueueEdit::Move { id, .. } => row(id).reorder,
+                        QueueEdit::Operation { id, operation } => {
+                            row(id).change_to == Some(*operation)
+                        }
+                        QueueEdit::Move { id, up } => row(id).can_move(*up),
                     }
             }
             Request::View { .. } => true,

@@ -386,7 +386,7 @@ fn queue_edit(
             ("Move up", keys::UP, true),
             ("Move down", keys::DOWN, false),
         ] {
-            let movable = ready && actions.reorder;
+            let movable = ready && actions.can_move(up);
             if secondary(
                 ui,
                 movable,
@@ -405,9 +405,9 @@ fn queue_edit(
         };
         if secondary(
             ui,
-            ready && actions.edit,
+            ready && actions.change_to == Some(operation),
             label,
-            "Change this job while idle. Conversion requires a server output folder.",
+            "Change this job while idle. To choose an output folder, select Convert in Analysis.",
         )
         .clicked()
         {

@@ -9,7 +9,7 @@ use crfty_core::{
     AnalysisIntent, ItemActions, ItemOutcome, JobParameters, Operation, OutputTarget,
     OverwriteDecision, QueueActions, QueueCommand, QueueItem, QueueItemId, QueueItemState,
     SessionCommand, SessionState,
-    queue_projection::{ActiveRow, Activity, active_row},
+    queue_projection::{ActiveRow, Activity, active_row, can_move_selection},
 };
 use crfty_engine::os_actions::{open_path, reveal_path};
 use eframe::egui;
@@ -461,11 +461,12 @@ fn selection_controls(
     table_id: Option<egui::Id>,
 ) {
     let focused = table_id.is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
-    let movable = control && allowed.reorder;
     for (label, key, tip) in [
         ("Move up", keys::UP, "Move pending items up"),
         ("Move down", keys::DOWN, "Move pending items down"),
     ] {
+        let movable =
+            control && allowed.reorder && can_move_selection(queue, rows, key == keys::UP);
         let symbol = if key == keys::UP {
             fastframe_ui::Icon::ArrowUp
         } else {

@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use super::{input_bytes, output_bytes, reduction, saved_bytes};
+use super::{Row, input_bytes, output_bytes, reduction, saved_bytes};
 use crfty_core::{AnalysisRow, AnalysisRowEntry, AnalysisRowId};
 use eframe::egui;
 use fastframe_ui::{ColumnSort, TableSort};
@@ -96,40 +96,43 @@ pub(super) fn controls(
 }
 
 pub(super) fn visible_rows<'a>(
-    rows: impl Iterator<Item = &'a AnalysisRow>,
+    rows: impl Iterator<Item = Row<'a>>,
     filter: &str,
     sort: Option<&TableSort>,
 ) -> Vec<AnalysisRowId> {
     let filter = filter.trim().to_lowercase();
     let rows = rows
-        .filter(|row| !matches!(row.entry, AnalysisRowEntry::Folder { failure: None }))
-        .filter(|row| filter.is_empty() || row.display_path.text.to_lowercase().contains(&filter));
+        .filter(|row| {
+            !matches!(
+                row,
+                Row::Local(AnalysisRow {
+                    entry: AnalysisRowEntry::Folder { failure: None },
+                    ..
+                })
+            )
+        })
+        .filter(|row| filter.is_empty() || row.path().text.to_lowercase().contains(&filter));
     let Some(sort) = sort else {
-        return rows.map(|row| row.id).collect();
+        return rows.map(|row| row.id()).collect();
     };
     let direction = sort.sort;
     match sort.column.as_str() {
-        "file" => sorted(
-            rows,
-            |row| Some(&row.display_name.text),
-            direction,
-            Ord::cmp,
-        ),
+        "file" => sorted(rows, |row| Some(row.name()), direction, Ord::cmp),
         "input" => sorted(rows, input_bytes, direction, Ord::cmp),
         "output" => sorted(rows, output_bytes, direction, Ord::cmp),
         "saved" => sorted(rows, saved_bytes, direction, Ord::cmp),
         "reduction" => sorted(rows, reduction, direction, f64::total_cmp),
-        _ => rows.map(|row| row.id).collect(),
+        _ => rows.map(|row| row.id()).collect(),
     }
 }
 
 fn sorted<'a, T>(
-    rows: impl Iterator<Item = &'a AnalysisRow>,
-    sort_key: impl Fn(&'a AnalysisRow) -> Option<T>,
+    rows: impl Iterator<Item = Row<'a>>,
+    sort_key: impl Fn(Row<'a>) -> Option<T>,
     direction: ColumnSort,
     cmp: impl Fn(&T, &T) -> Ordering,
 ) -> Vec<AnalysisRowId> {
-    let mut keyed_rows: Vec<_> = rows.map(|row| (row.id, sort_key(row))).collect();
+    let mut keyed_rows: Vec<_> = rows.map(|row| (row.id(), sort_key(row))).collect();
     keyed_rows.sort_unstable_by(|(left_id, left), (right_id, right)| {
         compare(left.as_ref(), right.as_ref(), direction, &cmp).then_with(|| left_id.cmp(right_id))
     });

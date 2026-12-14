@@ -137,6 +137,36 @@ pub enum AnalysisFileScan {
     },
 }
 
+impl AnalysisFileScan {
+    /// A failed refresh leaves the earlier metadata visible, but invalidates
+    /// the earlier prediction and eligibility for display and queueing.
+    pub fn standing(&self) -> Result<Option<&AnalysisRowStatus>, &AnalysisScanFailure> {
+        match self {
+            Self::Failed { failure } => Err(failure),
+            Self::Scanned {
+                refresh_failure: Some(failure),
+                ..
+            }
+            | Self::SettledOutput {
+                refresh_failure: Some(failure),
+                ..
+            } => Err(failure),
+            Self::Discovered | Self::Scanned { .. } | Self::SettledOutput { .. } => {
+                Ok(self.status())
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn metadata(&self) -> Option<&VideoMeta> {
+        match self {
+            Self::Scanned { metadata, .. } => Some(metadata),
+            Self::SettledOutput { metadata, .. } => metadata.as_ref(),
+            Self::Discovered | Self::Failed { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnalysisRowEntry {
     Folder {
