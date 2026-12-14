@@ -10,6 +10,7 @@ Rust stable (Edition 2024); native egui desktop with eframe and Fastframe; exter
 
 - `crfty-core`: pure domain logic (state, reducer, fold, policy); no I/O.
 - `crfty-engine`: external processes and filesystem I/O; no GUI dependencies.
+- `crfty-network`: authenticated HTTP for remote control and worker contribution; no GUI dependencies.
 - `crfty-desktop`: native desktop presentation; uses the engine command and event surface.
 - Mutable application state has one owner: the synchronous driver/reducer.
 

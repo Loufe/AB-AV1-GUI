@@ -12,6 +12,7 @@ The Python application held its invariants together with documentation and disci
 
 - `crfty-core`: pure domain. State, reducer, fold, policy, projections, and the journal codec, with no filesystem, process, clock, or async runtime.
 - `crfty-engine`: external processes and filesystem I/O. Driver, ab-av1 adapter, scanning, output settlement, media tool discovery and verification, logging. No GUI dependencies.
+- `crfty-network`: authenticated HTTP between a controller or worker and the coordinator. Wire types, the Linux host, and the worker client, with no GUI dependencies.
 - `crfty-desktop`: the native desktop shell. It calls the engine and renders the shared Rust read model.
 
 Crates split by dependency boundary under ADR-001. The synchronous driver and reducer own mutation under ADR-002. Each crate carries subsystem rules in its AGENTS.md.
@@ -28,6 +29,7 @@ Crates split by dependency boundary under ADR-001. The synchronous driver and re
 | Queue and job coordination | [Queue contract](QUEUE.md); ADR-002 (centralize mutation in a driver reducer), ADR-013 (filter queue adds at enqueue) |
 | Job lifecycle, cancellation, and output settlement | [App lifecycle](design/lifecycle.md); [Supervision contract](SUPERVISION.md); ADR-018 (unify job cancellation and completion), ADR-020 (own output promotion as a journaled transaction) |
 | ab-av1 adapter | ADR-003 (official CLI JSON search and direct FFmpeg encoding); ADR-021 (owned media processes) |
+| Remote control and distributed execution | [Remote guide](REMOTE.md); [distributed execution](design/distributed-execution.md) |
 | Desktop commands and events | [Desktop commands and events](design/event-stream.md); ADR-006 (use a native desktop frontend) |
 | History and statistics | `docs/HISTORY.md`; `docs/design/history-storage.md`; ADR-004 (persist state in an append-only journal) |
 | V2 history import | `docs/HISTORY_IMPORT.md`; ADR-025 (import history as keyed translated observations) |
