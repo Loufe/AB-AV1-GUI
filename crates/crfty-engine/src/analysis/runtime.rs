@@ -412,7 +412,6 @@ mod tests {
         AnalysisActivity, AnalysisDelta, AnalysisSnapshot, EphemeralDelta, fold_analysis,
     };
 
-    use super::super::test_support::test_directory;
     use super::*;
     use crate::driver::{DriverEvent, DriverHandle};
 
@@ -420,8 +419,10 @@ mod tests {
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn superseding_generation_is_the_only_one_that_can_finish_and_retain_paths() {
         let data = tempfile::tempdir().expect("data directory");
-        let first_root = test_directory("generation-first");
-        let second_root = test_directory("generation-second");
+        let first_root_dir = tempfile::tempdir().expect("fixture directory");
+        let first_root = first_root_dir.path().to_path_buf();
+        let second_root_dir = tempfile::tempdir().expect("fixture directory");
+        let second_root = second_root_dir.path().to_path_buf();
         for index in 0..200 {
             let directory = first_root.join(format!("directory-{index:03}"));
             fs::create_dir(&directory).expect("first directory");
@@ -514,7 +515,5 @@ mod tests {
 
         runtime.shutdown().expect("runtime shutdown");
         driver.shutdown().expect("driver shutdown");
-        fs::remove_dir_all(first_root).expect("remove first root");
-        fs::remove_dir_all(second_root).expect("remove second root");
     }
 }

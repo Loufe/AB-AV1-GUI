@@ -13,9 +13,7 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchLadder {
-    requested_target: QualityTarget,
-    fallback_floor: QualityTarget,
-    fallback_step: u8,
+    fallback: crate::FallbackRange,
     target: QualityTarget,
     profile: AnalysisProfile,
     failed_attempts: Vec<AnalysisAttempt>,
@@ -25,10 +23,9 @@ impl SearchLadder {
     #[must_use]
     pub fn new(execution: &ExecutionSettings) -> Self {
         Self {
-            requested_target: execution.requested_target,
-            fallback_floor: execution.fallback_floor,
-            fallback_step: execution.fallback_step,
-            target: execution.requested_target,
+            fallback: execution.fallback,
+
+            target: execution.fallback.requested(),
             profile: execution.profile.clone(),
             failed_attempts: Vec::new(),
         }
@@ -48,10 +45,9 @@ impl SearchLadder {
     #[must_use]
     pub fn select(self, measurement: SearchMeasurement) -> AnalysisResult {
         AnalysisResult {
-            requested_target: self.requested_target,
+            fallback: self.fallback,
             successful_target: self.target,
-            fallback_floor: self.fallback_floor,
-            fallback_step: self.fallback_step,
+
             failed_attempts: self.failed_attempts,
             measurement,
             profile: self.profile,
@@ -67,11 +63,7 @@ impl SearchLadder {
             target: self.target,
             last_measurement: last,
         });
-        let next = QualityTarget(self.target.0.saturating_sub(self.fallback_step));
-        if self.target > self.fallback_floor
-            && self.fallback_step > 0
-            && next >= self.fallback_floor
-        {
+        if let Some(next) = self.fallback.next(self.target) {
             self.target = next;
             Ok(self)
         } else {
@@ -94,7 +86,7 @@ impl SearchLadder {
             return None;
         }
         self.profile.decode_mode = DecodeMode::Software;
-        self.target = self.requested_target;
+        self.target = self.fallback.requested();
         self.failed_attempts.clear();
         Some(self)
     }
@@ -142,9 +134,7 @@ mod tests {
         let mut profile = AnalysisProfile::production();
         profile.decode_mode = decode_mode;
         SearchLadder::new(&ExecutionSettings {
-            requested_target: QualityTarget(requested),
-            fallback_floor: QualityTarget(floor),
-            fallback_step: step,
+            fallback: crate::test_support::range(requested, floor, step),
             ..ExecutionSettings::production(profile, false)
         })
     }
@@ -205,10 +195,9 @@ mod tests {
         assert_eq!(
             result,
             AnalysisResult {
-                requested_target: QualityTarget(95),
+                fallback: Default::default(),
                 successful_target: QualityTarget(95),
-                fallback_floor: QualityTarget(90),
-                fallback_step: 1,
+
                 failed_attempts: Vec::new(),
                 measurement: measured(95),
                 profile,
@@ -244,11 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_step_or_a_target_at_the_floor_allows_one_attempt() {
-        assert_eq!(
-            miss(ladder(95, 90, 0, DecodeMode::Software), &[95]),
-            not_worthwhile(&[95])
-        );
+    fn a_target_at_the_floor_allows_one_attempt() {
         assert_eq!(
             miss(ladder(90, 90, 1, DecodeMode::Software), &[90]),
             not_worthwhile(&[90])

@@ -66,38 +66,3 @@ pub(crate) struct AnalysisNativeRow {
     pub(crate) source_root: PathBuf,
     pub(crate) kind: DiscoveredKind,
 }
-
-/// Fixture helpers shared by the discovery and runtime test modules.
-#[cfg(test)]
-pub(super) mod test_support {
-    use std::collections::BTreeSet;
-    use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    use crfty_core::VideoExtension;
-
-    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-    #[expect(clippy::expect_used, reason = "fixture setup")]
-    pub(super) fn test_directory(label: &str) -> PathBuf {
-        let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "crfty-analysis-{label}-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).expect("fixture directory");
-        path
-    }
-
-    pub(super) fn extensions() -> BTreeSet<VideoExtension> {
-        [
-            VideoExtension::Mp4,
-            VideoExtension::Mkv,
-            VideoExtension::Avi,
-            VideoExtension::Wmv,
-        ]
-        .into_iter()
-        .collect()
-    }
-}

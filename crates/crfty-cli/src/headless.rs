@@ -9,8 +9,7 @@ use std::{
 };
 
 use crfty_core::{
-    QueueItemState, SessionAggregates, SessionCommand, SessionState, ToolAvailability,
-    ToolVerification,
+    QueueItemState, RunTotals, SessionCommand, SessionState, ToolAvailability, ToolVerification,
 };
 use crfty_engine::{
     coordinator::{EngineConnection, EngineOptions, SleepPolicy},
@@ -179,7 +178,7 @@ fn run_queue(engine: &mut EngineConnection, stop: &AtomicUsize) -> Result<ExitCo
             check_tools(&model.tools)?;
         }
         if changes.session && model.session == SessionState::Idle {
-            return outcome(model.aggregates);
+            return outcome(model.aggregates.runs);
         }
     }
 }
@@ -198,7 +197,7 @@ fn check_tools(tools: &ToolAvailability) -> Result<(), String> {
     Ok(())
 }
 
-fn outcome(totals: SessionAggregates) -> Result<ExitCode, String> {
+fn outcome(totals: RunTotals) -> Result<ExitCode, String> {
     if totals.failed != 0 || totals.incomplete != 0 || totals.stopped != 0 {
         return Err(format!(
             "Queue finished with {} failed, {} incomplete and {} stopped",
@@ -214,28 +213,28 @@ mod tests {
 
     #[test]
     fn skipped_and_not_worthwhile_are_successful_but_interrupted_jobs_are_not() {
-        let success = SessionAggregates {
+        let success = RunTotals {
             skipped: 1,
             not_worthwhile: 1,
             ..Default::default()
         };
         assert!(outcome(success).is_ok());
         assert!(
-            outcome(SessionAggregates {
+            outcome(RunTotals {
                 failed: 1,
                 ..success
             })
             .is_err()
         );
         assert!(
-            outcome(SessionAggregates {
+            outcome(RunTotals {
                 stopped: 1,
                 ..success
             })
             .is_err()
         );
         assert!(
-            outcome(SessionAggregates {
+            outcome(RunTotals {
                 incomplete: 1,
                 ..success
             })

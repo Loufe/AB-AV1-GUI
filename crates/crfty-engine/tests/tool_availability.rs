@@ -56,9 +56,9 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn execution() -> ExecutionSettings {
     let mut profile = AnalysisProfile::production();
-    profile.ab_av1_revision = "fixture".to_owned();
-    profile.ffmpeg_revision = "fixture".to_owned();
-    profile.encoder_revision = "fixture".to_owned();
+    profile.revisions.ab_av1 = "fixture".to_owned();
+    profile.revisions.ffmpeg = "fixture".to_owned();
+    profile.revisions.encoder = "fixture".to_owned();
     ExecutionSettings::production(profile, false)
 }
 
@@ -325,10 +325,9 @@ fn restoring_ffprobe_settles_deferred_output_without_a_restart() {
             claim_id: ClaimId(1),
             run_id: RunId(2),
             result: Box::new(AnalysisResult {
-                requested_target: settings.requested_target,
-                successful_target: settings.requested_target,
-                fallback_floor: settings.fallback_floor,
-                fallback_step: settings.fallback_step,
+                fallback: settings.fallback,
+                successful_target: settings.fallback.requested(),
+
                 failed_attempts: Vec::new(),
                 measurement: SearchMeasurement {
                     crf: Crf(30_000),
@@ -772,14 +771,14 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
         unreachable!();
     };
     assert_eq!(
-        spec.execution.profile.ab_av1_revision,
+        spec.execution.profile.revisions.ab_av1,
         crfty_engine::tools::executable_revision(&PathBuf::from(env!(
             "CARGO_BIN_EXE_crfty-contract-fixture"
         )))
         .expect("fixture revision")
     );
-    assert_eq!(spec.execution.profile.ffmpeg_revision, "fixture-8.1.2");
-    assert_eq!(spec.execution.profile.encoder_revision, "fixture-8.1.2");
+    assert_eq!(spec.execution.profile.revisions.ffmpeg, "fixture-8.1.2");
+    assert_eq!(spec.execution.profile.revisions.encoder, "fixture-8.1.2");
     engine.shutdown().expect("engine shutdown");
 }
 

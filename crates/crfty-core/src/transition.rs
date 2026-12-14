@@ -336,8 +336,7 @@ pub(crate) fn validate_terminal_evidence(
             let execution = &run.spec.execution;
             if attempts.is_empty()
                 || attempts.iter().any(|attempt| {
-                    attempt.target > execution.requested_target
-                        || attempt.target < execution.fallback_floor
+                    !execution.fallback.contains(attempt.target)
                         || attempt
                             .last_measurement
                             .as_ref()

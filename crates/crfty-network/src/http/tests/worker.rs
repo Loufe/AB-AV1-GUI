@@ -416,7 +416,7 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     let claim = prepare(&driver, &mut owner, &cancel)?;
     assert_eq!(claim.spec.slot, slot);
     assert_eq!(
-        claim.spec.execution.profile.ffmpeg_revision,
+        claim.spec.execution.profile.revisions.ffmpeg,
         format!("blake2b:{}", "f".repeat(128))
     );
     assert!(call(Request::Poll { session })? == Response::Idle);

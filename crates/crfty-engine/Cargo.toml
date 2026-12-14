@@ -63,3 +63,31 @@ workspace = true
 [[example]]
 name = "estimation"
 test = true
+
+[[test]]
+name = "durability"
+required-features = ["contract-test-fixture"]
+
+[[test]]
+name = "tool_availability"
+required-features = ["contract-test-fixture"]
+
+[[test]]
+name = "history_storage"
+required-features = ["contract-test-fixture"]
+
+[[test]]
+name = "ab_av1_real_media"
+required-features = ["contract-test-fixture"]
+
+[[test]]
+name = "analysis_basic_scan"
+required-features = ["contract-test-fixture"]
+
+[[test]]
+name = "analysis_enqueue"
+required-features = ["contract-test-fixture"]
+
+[[test]]
+name = "media_probe"
+required-features = ["contract-test-fixture"]

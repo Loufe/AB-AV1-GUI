@@ -222,7 +222,7 @@ fn only_a_matched_search_publishes_analysis_or_a_not_worthwhile_verdict()
     let source = prepared_video();
     let result = verified_analysis();
     let attempts = vec![AnalysisAttempt {
-        target: result.requested_target,
+        target: result.fallback.requested(),
         last_measurement: Some(result.measurement),
     }];
     let reusable = |state: &AppState| {
@@ -455,9 +455,9 @@ fn assert_unmeasured(state: &AppState, observed_size: u64) {
     assert_eq!(HistoryOutcome::of(&observation), HistoryOutcome::Failed);
     assert_eq!(
         (
-            state.aggregates.completed,
-            state.aggregates.remuxed,
-            state.aggregates.failed
+            state.aggregates.runs.converted,
+            state.aggregates.runs.remuxed,
+            state.aggregates.runs.failed
         ),
         (0, 0, 1)
     );

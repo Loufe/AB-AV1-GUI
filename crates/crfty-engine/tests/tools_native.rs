@@ -168,9 +168,9 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     else {
         unreachable!();
     };
-    assert_eq!(spec.execution.profile.ab_av1_revision, revisions.ab_av1);
-    assert_eq!(spec.execution.profile.ffmpeg_revision, revisions.ffmpeg);
-    assert_eq!(spec.execution.profile.encoder_revision, revisions.encoder);
+    assert_eq!(spec.execution.profile.revisions.ab_av1, revisions.ab_av1);
+    assert_eq!(spec.execution.profile.revisions.ffmpeg, revisions.ffmpeg);
+    assert_eq!(spec.execution.profile.revisions.encoder, revisions.encoder);
 
     let finished = drain_until(
         &engine.events,
@@ -226,9 +226,7 @@ fn assert_real_revisions(revisions: &ToolRevisions) {
 
 fn execution() -> ExecutionSettings {
     ExecutionSettings {
-        requested_target: CONTRACT_TARGET,
-        fallback_floor: CONTRACT_TARGET,
-        fallback_step: crfty_core::VMAF_FALLBACK_STEP,
+        fallback: crfty_core::FallbackRange::fixed(CONTRACT_TARGET),
         overwrite_existing: false,
         decode_preference: DecodePreference::SoftwareOnly,
         profile: AnalysisProfile {
@@ -239,9 +237,7 @@ fn execution() -> ExecutionSettings {
             sample_duration_ms: 1_000,
             thorough: false,
             decode_mode: DecodeMode::Software,
-            ab_av1_revision: String::new(),
-            ffmpeg_revision: String::new(),
-            encoder_revision: String::new(),
+            revisions: Default::default(),
         },
     }
 }

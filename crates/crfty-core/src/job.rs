@@ -134,6 +134,89 @@ pub enum QualityMetric {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct QualityTarget(pub u8);
 
+/// A descending search request. The enclosing metric sets the maximum target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RangeFields")]
+pub struct FallbackRange(RangeFields);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RangeFields {
+    requested: QualityTarget,
+    floor: QualityTarget,
+    step: u8,
+}
+
+impl TryFrom<RangeFields> for FallbackRange {
+    type Error = &'static str;
+
+    fn try_from(fields: RangeFields) -> Result<Self, Self::Error> {
+        Self::new(fields.requested, fields.floor, fields.step)
+    }
+}
+
+impl Default for FallbackRange {
+    fn default() -> Self {
+        Self(RangeFields {
+            requested: DEFAULT_VMAF_TARGET,
+            floor: MIN_VMAF_FALLBACK_TARGET,
+            step: VMAF_FALLBACK_STEP,
+        })
+    }
+}
+
+impl FallbackRange {
+    pub fn new(
+        requested: QualityTarget,
+        floor: QualityTarget,
+        step: u8,
+    ) -> Result<Self, &'static str> {
+        if floor > requested {
+            return Err("quality fallback floor exceeds the requested target");
+        }
+        if step == 0 {
+            return Err("quality fallback step must be positive");
+        }
+        Ok(Self(RangeFields {
+            requested,
+            floor,
+            step,
+        }))
+    }
+
+    pub fn fixed(target: QualityTarget) -> Self {
+        Self(RangeFields {
+            requested: target,
+            floor: target,
+            step: 1,
+        })
+    }
+
+    pub fn requested(self) -> QualityTarget {
+        self.0.requested
+    }
+
+    pub fn floor(self) -> QualityTarget {
+        self.0.floor
+    }
+
+    pub fn step(self) -> u8 {
+        self.0.step
+    }
+
+    pub fn contains(self, target: QualityTarget) -> bool {
+        (self.floor()..=self.requested()).contains(&target)
+    }
+
+    pub(crate) fn next(self, current: QualityTarget) -> Option<QualityTarget> {
+        current
+            .0
+            .checked_sub(self.step())
+            .map(QualityTarget)
+            .filter(|&target| self.contains(target))
+    }
+}
+
 /// A measured quality in the enclosing metric's fixed-point scale: VMAF
 /// scores are hundredths of a point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,11 +256,7 @@ impl QualityMetric {
         floor: QualityTarget,
     ) -> Result<(), &'static str> {
         self.validate_target(requested)?;
-        self.validate_target(floor)?;
-        if floor > requested {
-            return Err("quality fallback floor exceeds the requested target");
-        }
-        Ok(())
+        FallbackRange::new(requested, floor, 1).map(|_| ())
     }
 
     /// The score on the metric's human scale.
@@ -211,16 +290,23 @@ pub struct AnalysisProfile {
     /// Requested-vs-actual provenance lives on the run (`decode_preference`,
     /// this field, and the terminal evidence's `encode_decode`).
     pub decode_mode: DecodeMode,
-    pub ab_av1_revision: String,
-    pub ffmpeg_revision: String,
-    pub encoder_revision: String,
+    pub revisions: ToolRevisions,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ToolRevisions {
     pub ab_av1: String,
     pub ffmpeg: String,
     pub encoder: String,
+}
+
+impl ToolRevisions {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.ab_av1.is_empty() || self.ffmpeg.is_empty() || self.encoder.is_empty() {
+            return Err("tool revisions must not be empty");
+        }
+        Ok(())
+    }
 }
 
 impl AnalysisProfile {
@@ -238,9 +324,7 @@ impl AnalysisProfile {
             thorough: false,
             metric: QualityMetric::Vmaf,
             decode_mode: DecodeMode::Software,
-            ab_av1_revision: String::new(),
-            ffmpeg_revision: String::new(),
-            encoder_revision: String::new(),
+            revisions: Default::default(),
         }
     }
 
@@ -249,10 +333,7 @@ impl AnalysisProfile {
     /// facts: revisions come from the probe and the decode mode from the
     /// probed decoders, so a base that already names them is a caller bug.
     pub fn validate_base(&self) -> Result<(), &'static str> {
-        if !self.ab_av1_revision.is_empty()
-            || !self.ffmpeg_revision.is_empty()
-            || !self.encoder_revision.is_empty()
-        {
+        if self.revisions != ToolRevisions::default() {
             return Err("base profile must not carry tool revisions");
         }
         if self.decode_mode != DecodeMode::Software {
@@ -279,21 +360,13 @@ impl AnalysisProfile {
 
     pub fn validate(&self) -> Result<(), &'static str> {
         self.validate_structure()?;
-        if self.ab_av1_revision.is_empty()
-            || self.ffmpeg_revision.is_empty()
-            || self.encoder_revision.is_empty()
-        {
-            return Err("tool revisions must not be empty");
-        }
-        Ok(())
+        self.revisions.validate()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionSettings {
-    pub requested_target: QualityTarget,
-    pub fallback_floor: QualityTarget,
-    pub fallback_step: u8,
+    pub fallback: FallbackRange,
     pub overwrite_existing: bool,
     pub decode_preference: DecodePreference,
     pub profile: AnalysisProfile,
@@ -311,9 +384,7 @@ impl ExecutionSettings {
     #[must_use]
     pub fn production(profile: AnalysisProfile, overwrite_existing: bool) -> Self {
         Self {
-            requested_target: DEFAULT_VMAF_TARGET,
-            fallback_floor: MIN_VMAF_FALLBACK_TARGET,
-            fallback_step: VMAF_FALLBACK_STEP,
+            fallback: FallbackRange::default(),
             overwrite_existing,
             decode_preference: DecodePreference::HardwarePreferred,
             profile,
@@ -323,24 +394,18 @@ impl ExecutionSettings {
     /// Validates a base: the targets, plus a profile that carries no
     /// claim-time tool facts (`AnalysisProfile::validate_base`).
     pub fn validate_base(&self) -> Result<(), &'static str> {
-        self.validate_targets()?;
+        self.profile
+            .metric
+            .validate_target(self.fallback.requested())?;
         self.profile.validate_base()
     }
 
     /// Validates a composed claim execution.
     pub fn validate(&self) -> Result<(), &'static str> {
-        self.validate_targets()?;
-        self.profile.validate()
-    }
-
-    fn validate_targets(&self) -> Result<(), &'static str> {
         self.profile
             .metric
-            .validate_range(self.requested_target, self.fallback_floor)?;
-        if self.fallback_step == 0 {
-            return Err("quality fallback step must be positive");
-        }
-        Ok(())
+            .validate_target(self.fallback.requested())?;
+        self.profile.validate()
     }
 }
 
@@ -388,10 +453,9 @@ pub struct AnalysisAttempt {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisResult {
-    pub requested_target: QualityTarget,
+    pub fallback: FallbackRange,
     pub successful_target: QualityTarget,
-    pub fallback_floor: QualityTarget,
-    pub fallback_step: u8,
+
     pub failed_attempts: Vec<AnalysisAttempt>,
     pub measurement: SearchMeasurement,
     pub profile: AnalysisProfile,
@@ -404,15 +468,10 @@ impl AnalysisResult {
     /// measurement is in range.
     pub fn validate_consistent(&self) -> Result<(), &'static str> {
         let metric = self.profile.metric;
-        metric.validate_range(self.requested_target, self.fallback_floor)?;
+        metric.validate_target(self.fallback.requested())?;
         metric.validate_target(self.successful_target)?;
-        if self.successful_target > self.requested_target
-            || self.successful_target < self.fallback_floor
-        {
+        if !self.fallback.contains(self.successful_target) {
             return Err("successful quality target is outside the requested fallback range");
-        }
-        if self.fallback_step == 0 {
-            return Err("quality fallback step must be positive");
         }
         if self
             .failed_attempts
@@ -424,7 +483,7 @@ impl AnalysisResult {
         if self
             .failed_attempts
             .iter()
-            .any(|attempt| attempt.target > self.requested_target)
+            .any(|attempt| attempt.target > self.fallback.requested())
         {
             return Err("failed analysis attempts are outside the requested fallback range");
         }
@@ -439,9 +498,7 @@ impl AnalysisResult {
     }
 
     pub fn validate_for(&self, execution: &ExecutionSettings) -> Result<(), &'static str> {
-        if self.requested_target != execution.requested_target
-            || self.fallback_floor != execution.fallback_floor
-            || self.fallback_step != execution.fallback_step
+        if self.fallback != execution.fallback
             || !crate::permitted_profiles(execution).contains(&self.profile)
         {
             return Err("analysis provenance does not match the claimed job");
@@ -453,10 +510,8 @@ impl AnalysisResult {
         if self.profile != execution.profile {
             return Err("analysis profile does not match the claimed job");
         }
-        let satisfies_requested_target = self.successful_target >= execution.requested_target;
-        let repeats_same_fallback_request = self.requested_target == execution.requested_target
-            && self.fallback_floor == execution.fallback_floor
-            && self.fallback_step == execution.fallback_step;
+        let satisfies_requested_target = self.successful_target >= execution.fallback.requested();
+        let repeats_same_fallback_request = self.fallback == execution.fallback;
         if !satisfies_requested_target && !repeats_same_fallback_request {
             return Err("analysis target and fallback provenance do not satisfy the claimed job");
         }

@@ -17,7 +17,7 @@ use crate::{
     tools::discovery,
 };
 
-use super::{EngineConfig, ToolsConfig, dispatch::Event, located_tools};
+use super::{EngineConfig, dispatch::Event, located_tools};
 use super::{recovery::RecoveryWorker, session::run_session};
 
 /// Drain cancels admission only. Each assigned run keeps its own signal
@@ -330,7 +330,7 @@ pub(super) fn supervise(
             // The slot is replaced before the reducer hears of the result, so
             // a session starting on the new report finds the new tools.
             SupervisorEffect::DiscoverTools { configured } => {
-                let ToolsConfig::Discover(environment) = &config.tools else {
+                let Some(environment) = config.tools.discovery() else {
                     continue;
                 };
                 let (availability, ffprobe) =

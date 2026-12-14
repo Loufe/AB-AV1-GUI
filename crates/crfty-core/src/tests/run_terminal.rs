@@ -513,7 +513,7 @@ fn claimed_policy_skip_requires_the_prepared_reason_in_live_and_replayed_state()
             accepted,
         )?;
     }
-    assert_eq!(state.aggregates.skipped, 1);
+    assert_eq!(state.aggregates.runs.skipped, 1);
     assert!(crate::observations(&state.durable).is_empty());
     Ok(())
 }

@@ -157,8 +157,7 @@ pub enum ObservedOutcome {
     NotWorthwhile {
         duration: Option<DurationMs>,
         metric: QualityMetric,
-        requested: QualityTarget,
-        floor: QualityTarget,
+        fallback: crate::FallbackRange,
         attempts: Vec<AnalysisAttempt>,
     },
     Failed {
@@ -261,8 +260,7 @@ pub enum DecisiveKind {
     Remuxed,
     NotWorthwhile {
         metric: QualityMetric,
-        requested: QualityTarget,
-        floor: QualityTarget,
+        fallback: crate::FallbackRange,
     },
 }
 
@@ -470,6 +468,7 @@ impl NativeObservation {
     /// from folded state satisfies this; deserialized fixtures prove which
     /// shapes the contract rejects.
     pub fn validate(&self) -> Result<(), &'static str> {
+        self.revisions.validate()?;
         if let Some(source) = &self.source {
             source
                 .audio
@@ -511,18 +510,17 @@ impl NativeObservation {
             | ObservedOutcome::Incomplete => Ok(()),
             ObservedOutcome::NotWorthwhile {
                 metric,
-                requested,
-                floor,
+                fallback,
                 attempts,
                 ..
             } => {
-                metric.validate_range(*requested, *floor)?;
+                metric.validate_target(fallback.requested())?;
                 if attempts.is_empty() {
                     return Err("not-worthwhile observation carries no attempts");
                 }
                 if attempts
                     .iter()
-                    .any(|attempt| attempt.target > *requested || attempt.target < *floor)
+                    .any(|attempt| !fallback.contains(attempt.target))
                 {
                     return Err("not-worthwhile attempt targets outside the fallback range");
                 }
@@ -548,14 +546,10 @@ impl NativeObservation {
             ObservedOutcome::Converted { .. } => DecisiveKind::Converted,
             ObservedOutcome::Remuxed { .. } => DecisiveKind::Remuxed,
             ObservedOutcome::NotWorthwhile {
-                metric,
-                requested,
-                floor,
-                ..
+                metric, fallback, ..
             } => DecisiveKind::NotWorthwhile {
                 metric: *metric,
-                requested: *requested,
-                floor: *floor,
+                fallback: *fallback,
             },
             ObservedOutcome::Analyzed { .. }
             | ObservedOutcome::Failed { .. }
@@ -714,7 +708,7 @@ impl RemuxMeasurement {
 
 /// Terminal run outcomes counted across every conversion run, independent of
 /// the per-content current verdicts.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct RunTotals {
     pub analyzed: u32,
     pub converted: u32,
@@ -726,21 +720,27 @@ pub struct RunTotals {
     pub failed: u32,
 }
 
+impl RunTotals {
+    pub(crate) fn count(&mut self, outcome: &ItemOutcome) {
+        let counter = match outcome {
+            ItemOutcome::Analyzed => &mut self.analyzed,
+            ItemOutcome::Converted(_) => &mut self.converted,
+            ItemOutcome::Remuxed(_) => &mut self.remuxed,
+            ItemOutcome::NotWorthwhile { .. } => &mut self.not_worthwhile,
+            ItemOutcome::Stopped => &mut self.stopped,
+            ItemOutcome::Incomplete => &mut self.incomplete,
+            ItemOutcome::Skipped { .. } => &mut self.skipped,
+            ItemOutcome::Failed(_) => &mut self.failed,
+        };
+        *counter = counter.saturating_add(1);
+    }
+}
+
 pub(crate) fn run_totals(state: &DurableState) -> RunTotals {
     let mut runs = RunTotals::default();
     for run in state.conversion_runs.values() {
-        match run.outcome() {
-            Some(ItemOutcome::Analyzed) => runs.analyzed = runs.analyzed.saturating_add(1),
-            Some(ItemOutcome::Converted(_)) => runs.converted = runs.converted.saturating_add(1),
-            Some(ItemOutcome::Remuxed(_)) => runs.remuxed = runs.remuxed.saturating_add(1),
-            Some(ItemOutcome::NotWorthwhile { .. }) => {
-                runs.not_worthwhile = runs.not_worthwhile.saturating_add(1);
-            }
-            Some(ItemOutcome::Stopped) => runs.stopped = runs.stopped.saturating_add(1),
-            Some(ItemOutcome::Incomplete) => runs.incomplete = runs.incomplete.saturating_add(1),
-            Some(ItemOutcome::Skipped { .. }) => runs.skipped = runs.skipped.saturating_add(1),
-            Some(ItemOutcome::Failed(_)) => runs.failed = runs.failed.saturating_add(1),
-            None => {}
+        if let Some(outcome) = run.outcome() {
+            runs.count(outcome);
         }
     }
 
@@ -869,8 +869,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
         ItemOutcome::NotWorthwhile { attempts } => ObservedOutcome::NotWorthwhile {
             duration: phase_duration(&finished.phase_spans, JobPhase::Analyzing),
             metric: run.spec.execution.profile.metric,
-            requested: run.spec.execution.requested_target,
-            floor: run.spec.execution.fallback_floor,
+            fallback: run.spec.execution.fallback,
             attempts: attempts.clone(),
         },
         ItemOutcome::Failed(facts) => ObservedOutcome::Failed {
@@ -890,11 +889,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
         operation: run.spec.operation,
         throttled: run.spec.background_cores.is_some(),
         source: run.spec.source.as_ref().map(|source| source.facts.clone()),
-        revisions: ToolRevisions {
-            ab_av1: profile.ab_av1_revision.clone(),
-            ffmpeg: profile.ffmpeg_revision.clone(),
-            encoder: profile.encoder_revision.clone(),
-        },
+        revisions: profile.revisions.clone(),
         outcome,
         started_at: finished.started_at,
         finished_at: Some(finished.finished_at),
@@ -1096,11 +1091,7 @@ mod tests {
         assert!(matches!(remuxed, ObservedOutcome::Remuxed { .. }));
         assert!(matches!(
             not_worthwhile,
-            ObservedOutcome::NotWorthwhile {
-                requested: QualityTarget(95),
-                floor: QualityTarget(90),
-                ..
-            }
+            ObservedOutcome::NotWorthwhile { fallback, .. } if *fallback == crate::FallbackRange::default()
         ));
         assert_eq!(
             *failed,
@@ -1776,15 +1767,6 @@ mod tests {
         assert_eq!(
             below_floor.validate(),
             Err("not-worthwhile attempt targets outside the fallback range")
-        );
-
-        let mut inverted = declined.clone();
-        if let ObservedOutcome::NotWorthwhile { floor, .. } = &mut inverted.outcome {
-            *floor = QualityTarget(99);
-        }
-        assert_eq!(
-            inverted.validate(),
-            Err("quality fallback floor exceeds the requested target")
         );
     }
 

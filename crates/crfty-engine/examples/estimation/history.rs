@@ -199,9 +199,7 @@ impl Run {
         if verified.executor != capture.executor
             || verified.executed != group.executed
             || verified.executed.ab_av1 != native.revisions.ab_av1
-            || native.revisions.ab_av1 != profile.ab_av1_revision
-            || native.revisions.ffmpeg != profile.ffmpeg_revision
-            || native.revisions.encoder != profile.encoder_revision
+            || native.revisions != profile.revisions
             || !search_matches_claim(native, search, &group.claim)
             || (target != Target::OutputBytes && (verified.constrained || native.throttled))
         {
@@ -300,5 +298,5 @@ fn search_matches_claim(
         || search.analysis.validate_reusable_for(claim).is_ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "contract-test-fixture"))]
 mod tests;

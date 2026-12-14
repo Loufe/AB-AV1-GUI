@@ -277,7 +277,6 @@ fn failure_for(error: io::Error) -> AnalysisDirectoryFailure {
 mod tests {
     use std::fs;
 
-    use super::super::test_support::{extensions, test_directory};
     use super::*;
 
     fn request(roots: Vec<PathBuf>) -> DiscoveryRequest {
@@ -286,7 +285,7 @@ mod tests {
             libraries: Default::default(),
             generation: AnalysisGenerationId(1),
             roots,
-            extensions: extensions(),
+            extensions: crfty_core::Settings::default().scan_extensions,
             registry: Arc::new(Mutex::new(AnalysisGenerationRegistry::new(
                 AnalysisGenerationId(1),
             ))),
@@ -317,7 +316,8 @@ mod tests {
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn streams_deterministic_breadth_first_rows_and_filters_extensions() {
-        let root = test_directory("bfs");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         fs::write(root.join("b.mkv"), b"b").expect("b.mkv");
         fs::write(root.join("a.MP4"), b"a").expect("a.MP4");
         fs::write(root.join("notes.txt"), b"n").expect("notes.txt");
@@ -351,13 +351,13 @@ mod tests {
                 "c.avi".into(),
             ]
         );
-        fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn deep_and_wide_trees_keep_parents_before_children_and_batches_bounded() {
-        let root = test_directory("deep-wide");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         let mut current = root.clone();
         for depth in 0..20 {
             let next = current.join(format!("depth-{depth:02}"));
@@ -386,22 +386,22 @@ mod tests {
                     .map(|entry| entry.id),
             );
         }
-        fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn duplicate_roots_are_removed_without_normalizing_native_spelling() {
-        let root = test_directory("duplicates");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         let roots = deduplicate_roots(vec![root.clone(), root.clone(), PathBuf::new()]);
         assert_eq!(roots, vec![root.clone()]);
-        fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn disappearing_directory_is_a_typed_row_failure_and_does_not_abort() {
-        let root = test_directory("disappearing");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         let doomed = root.join("a-doomed");
         fs::create_dir(&doomed).expect("doomed directory");
         let kept = root.join("z-kept");
@@ -439,13 +439,13 @@ mod tests {
         let rows: Vec<_> = batches.into_iter().flatten().collect();
         assert_eq!(failures, vec![AnalysisDirectoryFailure::Missing]);
         assert!(rows.iter().any(|row| row.display_name.text == "movie.mkv"));
-        fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn cancellation_is_checked_before_the_next_batch() {
-        let root = test_directory("cancel");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         for index in 0..10 {
             fs::write(root.join(format!("video-{index:02}.mkv")), b"v").expect("video");
         }
@@ -460,7 +460,6 @@ mod tests {
             DiscoveryOutcome::Cancelled
         );
         assert_eq!(batches.len(), 1);
-        fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[cfg(unix)]
@@ -469,7 +468,8 @@ mod tests {
     fn non_unicode_paths_remain_native_and_display_is_marked_lossy() {
         use std::os::unix::ffi::OsStringExt;
 
-        let root = test_directory("non-unicode");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         let name = std::ffi::OsString::from_vec(b"movie-\x80.mkv".to_vec());
         let path = root.join(&name);
         fs::write(&path, b"v").expect("non-unicode video");
@@ -487,7 +487,6 @@ mod tests {
             .path
             .clone();
         assert_eq!(native, path);
-        fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[cfg(windows)]
@@ -523,8 +522,10 @@ mod tests {
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn symlinked_directories_are_not_traversed() {
-        let root = test_directory("symlink");
-        let target = test_directory("symlink-target");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
+        let target_dir = tempfile::tempdir().expect("fixture directory");
+        let target = target_dir.path().to_path_buf();
         fs::write(target.join("hidden.mkv"), b"v").expect("hidden video");
         std::os::unix::fs::symlink(&target, root.join("linked")).expect("directory symlink");
         fs::write(root.join("visible.mkv"), b"v").expect("visible video");
@@ -537,8 +538,6 @@ mod tests {
         assert!(names.contains(&"visible.mkv".to_owned()));
         assert!(!names.contains(&"hidden.mkv".to_owned()));
         assert!(!names.contains(&"linked".to_owned()));
-        fs::remove_dir_all(root).expect("remove fixture");
-        fs::remove_dir_all(target).expect("remove target");
     }
 
     #[cfg(unix)]
@@ -547,13 +546,14 @@ mod tests {
     fn inaccessible_directory_is_typed_when_permissions_are_enforced() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = test_directory("permission");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         let secret = root.join("secret");
         fs::create_dir(&secret).expect("secret");
         fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).expect("chmod");
         if fs::read_dir(&secret).is_ok() {
             fs::set_permissions(&secret, fs::Permissions::from_mode(0o755)).expect("restore");
-            fs::remove_dir_all(root).expect("remove fixture");
+
             return;
         }
         let request = request(vec![root.clone()]);
@@ -585,6 +585,5 @@ mod tests {
             )]
         );
         fs::set_permissions(&secret, fs::Permissions::from_mode(0o755)).expect("restore");
-        fs::remove_dir_all(root).expect("remove fixture");
     }
 }

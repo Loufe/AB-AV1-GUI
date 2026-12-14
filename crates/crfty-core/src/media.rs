@@ -224,8 +224,7 @@ pub enum VerdictKind {
     NotWorthwhile {
         best_prediction: Option<crate::SearchMeasurement>,
         metric: QualityMetric,
-        requested: QualityTarget,
-        floor: QualityTarget,
+        fallback: crate::FallbackRange,
     },
 }
 

@@ -469,14 +469,12 @@ fn show_detail(ui: &mut egui::Ui, entry: &impl Record, actions: Option<&mut Acti
         Observation::Native(native) => match &native.outcome {
             ObservedOutcome::Failed { kind, .. } => status(ui, failure_label(*kind), true),
             ObservedOutcome::NotWorthwhile {
-                requested,
-                floor,
-                attempts,
-                ..
+                fallback, attempts, ..
             } => {
                 ui.label(format!(
                     "No worthwhile result between VMAF {} and {}",
-                    requested.0, floor.0
+                    fallback.requested().0,
+                    fallback.floor().0
                 ));
                 if let Some(best) = crfty_core::AnalysisAttempt::best_prediction(attempts) {
                     ui.label(format!(

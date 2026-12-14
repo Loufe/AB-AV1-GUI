@@ -860,7 +860,6 @@ where
 mod tests {
     use std::{
         fs,
-        sync::atomic::{AtomicU64, Ordering},
         time::{Duration, UNIX_EPOCH},
     };
 
@@ -873,8 +872,6 @@ mod tests {
     use super::path_hash;
     use super::{hash_native_path, sampled_identity, timestamp_reliability};
     use crate::job::CancellationSource;
-
-    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
     fn timestamped_identity(modified_ns: Option<u64>) -> DestructiveIdentity {
         DestructiveIdentity {
@@ -933,7 +930,8 @@ mod tests {
     fn path_hash_preserves_non_unicode_identity_and_canonicalizes_symlinks() {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt as _, os::unix::fs::symlink};
 
-        let directory = test_directory("ph2-native");
+        let directory_dir = tempfile::tempdir().expect("fixture directory");
+        let directory = directory_dir.path().to_path_buf();
         let first = directory.join(OsString::from_vec(b"movie-\x80.mkv".to_vec()));
         let second = directory.join(OsString::from_vec(b"movie-\x81.mkv".to_vec()));
         fs::write(&first, b"first").expect("first non-Unicode file");
@@ -944,7 +942,6 @@ mod tests {
         let first_hash = path_hash(&first).expect("first path hash");
         assert_ne!(first_hash, path_hash(&second).expect("second path hash"));
         assert_eq!(first_hash, path_hash(&link).expect("symlink path hash"));
-        fs::remove_dir_all(directory).expect("remove fixture directory");
     }
 
     #[cfg(windows)]
@@ -1037,7 +1034,8 @@ mod tests {
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn ck1_matches_independent_golden_fixtures() {
-        let directory = test_directory("ck1-golden");
+        let directory_dir = tempfile::tempdir().expect("fixture directory");
+        let directory = directory_dir.path().to_path_buf();
         let small = directory.join("small.bin");
         fs::write(&small, b"test").expect("small fixture");
         let (small_identity, _) = sampled_identity(
@@ -1088,15 +1086,5 @@ mod tests {
             large_identity.content_key.0,
             "ck1:58736d4906c208fb16d7e4e3febba397"
         );
-        fs::remove_dir_all(directory).expect("remove fixture directory");
-    }
-
-    #[expect(clippy::expect_used, reason = "fixture setup")]
-    fn test_directory(label: &str) -> std::path::PathBuf {
-        let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("crfty-{label}-{}-{sequence}", std::process::id()));
-        fs::create_dir(&path).expect("fixture directory");
-        path
     }
 }

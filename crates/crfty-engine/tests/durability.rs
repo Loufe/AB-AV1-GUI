@@ -49,9 +49,9 @@ static ENGINE_GUARD: Mutex<()> = Mutex::new(());
 
 fn execution() -> ExecutionSettings {
     let mut profile = AnalysisProfile::production();
-    profile.ab_av1_revision = "fixture".to_owned();
-    profile.ffmpeg_revision = "fixture".to_owned();
-    profile.encoder_revision = "fixture".to_owned();
+    profile.revisions.ab_av1 = "fixture".to_owned();
+    profile.revisions.ffmpeg = "fixture".to_owned();
+    profile.revisions.encoder = "fixture".to_owned();
     ExecutionSettings::production(profile, false)
 }
 
@@ -2151,10 +2151,9 @@ fn startup_abandons_partial_remote_candidate_and_waits_for_explicit_retry()
 
 fn fixture_analysis(settings: &ExecutionSettings) -> AnalysisResult {
     AnalysisResult {
-        requested_target: settings.requested_target,
-        successful_target: settings.requested_target,
-        fallback_floor: settings.fallback_floor,
-        fallback_step: settings.fallback_step,
+        fallback: settings.fallback,
+        successful_target: settings.fallback.requested(),
+
         failed_attempts: Vec::new(),
         measurement: SearchMeasurement {
             crf: Crf(30_000),

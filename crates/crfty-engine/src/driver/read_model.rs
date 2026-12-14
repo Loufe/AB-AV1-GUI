@@ -202,7 +202,10 @@ mod tests {
             tools: missing_tools(),
             session: SessionState::Running,
             aggregates: SessionAggregates {
-                completed: 1,
+                runs: crfty_core::RunTotals {
+                    converted: 1,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             telemetry: [(run_id, telemetry)].into(),
@@ -317,7 +320,10 @@ mod tests {
         assert!(changes.session);
         assert_eq!(model.session, SessionState::Running);
         let totals = SessionAggregates {
-            completed: 2,
+            runs: crfty_core::RunTotals {
+                converted: 2,
+                ..Default::default()
+            },
             ..Default::default()
         };
         model.apply(DriverEvent::Ephemeral(EphemeralDelta::SessionAggregates(

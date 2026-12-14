@@ -17,9 +17,9 @@ use std::{
 
 use crfty_core::{
     AnalysisIntent, AnalysisProfile, DEFAULT_VMAF_TARGET, DecodeMode, DecodePreference,
-    EncodeCompletion, ExecutionSettings, HardwareDecoder, ItemOutcome, MIN_VMAF_FALLBACK_TARGET,
-    Operation, OutputTarget, OverwriteDecision, QualityMetric, QueueAddRequest, QueueItemId,
-    SessionCommand, VMAF_FALLBACK_STEP,
+    EncodeCompletion, ExecutionSettings, HardwareDecoder, ItemOutcome, Operation, OutputTarget,
+    OverwriteDecision, QualityMetric, QueueAddRequest, QueueItemId, SessionCommand,
+    VMAF_FALLBACK_STEP,
 };
 
 const CONTRACT_PRESET: u8 = 12;
@@ -422,9 +422,8 @@ fn run_coordinator_contract(
         config_path: output_dir.join("config.json"),
         tools: fixed_tools(tools, &[]),
         execution: ExecutionSettings {
-            requested_target: DEFAULT_VMAF_TARGET,
-            fallback_floor: MIN_VMAF_FALLBACK_TARGET,
-            fallback_step: VMAF_FALLBACK_STEP,
+            fallback: Default::default(),
+
             overwrite_existing: false,
             decode_preference: DecodePreference::SoftwareOnly,
             profile: AnalysisProfile {
@@ -435,9 +434,7 @@ fn run_coordinator_contract(
                 thorough: false,
                 metric: QualityMetric::Vmaf,
                 decode_mode: DecodeMode::Software,
-                ab_av1_revision: String::new(),
-                ffmpeg_revision: String::new(),
-                encoder_revision: String::new(),
+                revisions: Default::default(),
             },
         },
     })?;
@@ -682,9 +679,8 @@ fn run_ladder_contract(
         config_path: output_dir.join("ladder-config.json"),
         tools: fixed_tools(tools, &[HardwareDecoder::H264Cuvid]),
         execution: ExecutionSettings {
-            requested_target: DEFAULT_VMAF_TARGET,
-            fallback_floor: MIN_VMAF_FALLBACK_TARGET,
-            fallback_step: VMAF_FALLBACK_STEP,
+            fallback: Default::default(),
+
             overwrite_existing: false,
             decode_preference: DecodePreference::HardwarePreferred,
             profile: AnalysisProfile {
@@ -695,9 +691,7 @@ fn run_ladder_contract(
                 thorough: false,
                 metric: QualityMetric::Vmaf,
                 decode_mode: DecodeMode::Software,
-                ab_av1_revision: String::new(),
-                ffmpeg_revision: String::new(),
-                encoder_revision: String::new(),
+                revisions: Default::default(),
             },
         },
     })?;
@@ -2012,9 +2006,8 @@ fn run_cleanup_ladder_contract(
         config_path: output_dir.join("cleanup-ladder-config.json"),
         tools: fixed_tools(tools, &[]),
         execution: ExecutionSettings {
-            requested_target: DEFAULT_VMAF_TARGET,
-            fallback_floor: MIN_VMAF_FALLBACK_TARGET,
-            fallback_step: VMAF_FALLBACK_STEP,
+            fallback: Default::default(),
+
             overwrite_existing: false,
             decode_preference: DecodePreference::SoftwareOnly,
             profile: AnalysisProfile {
@@ -2025,9 +2018,7 @@ fn run_cleanup_ladder_contract(
                 thorough: false,
                 metric: QualityMetric::Vmaf,
                 decode_mode: DecodeMode::Software,
-                ab_av1_revision: String::new(),
-                ffmpeg_revision: String::new(),
-                encoder_revision: String::new(),
+                revisions: Default::default(),
             },
         },
     })?;
@@ -2180,16 +2171,16 @@ fn worker_attempt(config: EngineConfig) -> Result<(), Box<dyn Error>> {
     let source = CancellationSource::new();
     let facts = executor::capabilities(&tools, &source.token())?;
     let mut profile = config.execution.profile;
-    profile.ab_av1_revision = executable_revision(&tools.ab_av1)?;
-    profile.ffmpeg_revision = executable_revision(&tools.ffmpeg)?;
-    profile.encoder_revision = profile.ffmpeg_revision.clone();
+    profile.revisions.ab_av1 = executable_revision(&tools.ab_av1)?;
+    profile.revisions.ffmpeg = executable_revision(&tools.ffmpeg)?;
+    profile.revisions.encoder = profile.revisions.ffmpeg.clone();
     assert!(facts.supports(&profile));
     profile.decode_mode = DecodeMode::Hardware(HardwareDecoder::H264Qsv);
     assert!(!facts.supports(&profile));
     profile.decode_mode = DecodeMode::Hardware(HardwareDecoder::H264Cuvid);
     assert!(facts.supports(&profile));
     let mut changed = profile.clone();
-    changed.ffmpeg_revision.push('0');
+    changed.revisions.ffmpeg.push('0');
     assert!(!facts.supports(&changed));
 
     let runtime = AbAv1Runtime::start()?;

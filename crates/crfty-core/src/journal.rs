@@ -14,7 +14,7 @@ use crate::{
     },
 };
 
-pub const JOURNAL_SCHEMA_VERSION: u32 = 32;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 33;
 
 /// Compaction fires at an idle writer barrier when the journal is both large
 /// in absolute terms and dominated by dead upserts. The floor keeps

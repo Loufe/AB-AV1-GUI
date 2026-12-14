@@ -2350,10 +2350,9 @@ mod tests {
         let key = ContentKey("fixture".into());
         let mut record = FileRecord::new(metadata.clone(), crfty_core::UnixMillis(10));
         let result = AnalysisResult {
-            requested_target: execution.requested_target,
-            successful_target: execution.requested_target,
-            fallback_floor: execution.fallback_floor,
-            fallback_step: execution.fallback_step,
+            fallback: execution.fallback,
+            successful_target: execution.fallback.requested(),
+
             failed_attempts: Vec::new(),
             measurement: SearchMeasurement {
                 crf: Crf(30_000),

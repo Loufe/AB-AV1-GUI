@@ -33,9 +33,9 @@ pub(crate) fn prepared_for(
         output_target: item.output_target.clone(),
     };
     let mut execution = ExecutionSettings::default();
-    execution.profile.ab_av1_revision = "synthetic-ab-av1".to_owned();
-    execution.profile.ffmpeg_revision = "synthetic-ffmpeg".to_owned();
-    execution.profile.encoder_revision = "synthetic-encoder".to_owned();
+    execution.profile.revisions.ab_av1 = "synthetic-ab-av1".to_owned();
+    execution.profile.revisions.ffmpeg = "synthetic-ffmpeg".to_owned();
+    execution.profile.revisions.encoder = "synthetic-encoder".to_owned();
     let spec = JobSpec {
         slot: crfty_core::ExecutionSlotId::LOCAL,
         remote_platform: None,

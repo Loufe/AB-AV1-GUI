@@ -41,8 +41,8 @@ pub(crate) fn select_analysis(
 ) -> Option<AnalysisResult> {
     let analyses = record.analyses.get(&execution.profile)?;
     analyses
-        .range(execution.requested_target..)
-        .chain(analyses.range(..execution.requested_target).rev())
+        .range(execution.fallback.requested()..)
+        .chain(analyses.range(..execution.fallback.requested()).rev())
         .map(|(_, result)| result)
         .find(|result| result.validate_reusable_for(execution).is_ok())
         .cloned()
@@ -246,12 +246,16 @@ pub(crate) fn select_job_action(
                     },
                 };
             }
-            VerdictKind::NotWorthwhile { metric, floor, .. } => {
+            VerdictKind::NotWorthwhile {
+                metric, fallback, ..
+            } => {
                 // Failure at the floor implies failure at every higher
                 // target (higher VMAF → larger file), so the verdict decides
                 // any request whose ladder stops at or above it. A lower
                 // floor is untried ground and proceeds.
-                if execution.profile.metric == *metric && execution.fallback_floor >= *floor {
+                if execution.profile.metric == *metric
+                    && execution.fallback.floor() >= fallback.floor()
+                {
                     return JobAction::Skip {
                         reason: PolicySkipReason::NotWorthwhile {
                             source_run: verdict.source_run,

@@ -7,9 +7,9 @@ use std::{
 };
 
 use crfty_core::{
-    ArtifactIdentity, ConflictKind, ContentKey, DestructiveIdentity, DestructiveObservation,
-    FileSystemFacts, OutputDelta, OutputRecoveryAction, OutputState, OutputTransaction,
-    Replacement, RetainedArtifact, RetainedLocation, RunId, SourceAssessment, recover_output,
+    ArtifactIdentity, ConflictKind, DestructiveIdentity, DestructiveObservation, FileSystemFacts,
+    OutputDelta, OutputRecoveryAction, OutputState, OutputTransaction, Replacement,
+    RetainedArtifact, RetainedLocation, RunId, SourceAssessment, recover_output,
 };
 
 const MIN_VERIFIED_OUTPUT_SIZE: u64 = 1024;
@@ -807,10 +807,12 @@ fn sync_parent(path: &Path) -> Result<(), OutputError> {
         .map_err(|error| OutputError::new("failed to synchronize parent directory", error))
 }
 
+#[cfg(any(test, feature = "contract-test-fixture"))]
 /// Deterministic byte inspector for tests; not a production media verifier.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FixtureByteInspector;
 
+#[cfg(any(test, feature = "contract-test-fixture"))]
 impl ArtifactInspector for FixtureByteInspector {
     fn inspect_file(&self, path: &Path) -> io::Result<DestructiveIdentity> {
         destructive_identity(path)
@@ -832,6 +834,7 @@ impl ArtifactInspector for FixtureByteInspector {
     }
 }
 
+#[cfg(any(test, feature = "contract-test-fixture"))]
 fn byte_artifact_identity(path: &Path) -> io::Result<ArtifactIdentity> {
     let bytes = std::fs::read(path)?;
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
@@ -840,7 +843,7 @@ fn byte_artifact_identity(path: &Path) -> io::Result<ArtifactIdentity> {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     Ok(ArtifactIdentity {
-        content_key: ContentKey(format!("fnv1a64:{hash:016x}")),
+        content_key: crfty_core::ContentKey(format!("fnv1a64:{hash:016x}")),
         destructive: destructive_identity(path)?,
     })
 }

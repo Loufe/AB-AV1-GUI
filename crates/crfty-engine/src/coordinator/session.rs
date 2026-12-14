@@ -26,7 +26,7 @@ use crate::{
 use super::job::{run_encode, run_remux, search_with_fallback};
 use super::output_flow::{OutputRun, resolve_output_destination};
 use super::supervision::{ActiveCancellation, RunScope};
-use super::{EngineConfig, ToolsConfig, require_accepted};
+use super::{EngineConfig, require_accepted};
 use crate::clock::now_millis;
 
 #[derive(Clone, Copy)]
@@ -116,7 +116,7 @@ pub(super) fn run_session(
     // The probe is the gate before the first claim (ADR-023): binaries that
     // cannot encode or score never reserve an item. The reducer composes the
     // reported revisions and decoders into every claim this session prepares.
-    if let ToolsConfig::Discover(_) = &config.tools {
+    if config.tools.discovery().is_some() {
         let probe_cancellation = CancellationSource::new();
         let outcome = {
             let _registration = cancellation.register_probe(&probe_cancellation);

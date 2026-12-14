@@ -20,10 +20,8 @@
     "Converted": {
       "search": {
         "analysis": {
-          "requested_target": 95,
+          "fallback": { "requested": 95, "floor": 90, "step": 1 },
           "successful_target": 95,
-          "fallback_floor": 90,
-          "fallback_step": 1,
           "failed_attempts": [],
           "measurement": {
             "crf": 24000,
@@ -41,9 +39,11 @@
             "thorough": false,
             "metric": "Vmaf",
             "decode_mode": "Software",
-            "ab_av1_revision": "ab-av1 0.10.0",
-            "ffmpeg_revision": "ffmpeg 7.1",
-            "encoder_revision": "SVT-AV1 3.0.0"
+            "revisions": {
+              "ab_av1": "ab-av1 0.10.0",
+              "ffmpeg": "ffmpeg 7.1",
+              "encoder": "SVT-AV1 3.0.0"
+            }
           }
         },
         "duration": 61000

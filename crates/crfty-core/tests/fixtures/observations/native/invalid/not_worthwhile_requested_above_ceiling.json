@@ -16,8 +16,7 @@
     "outcome": {
       "NotWorthwhile": {
         "metric": "Vmaf",
-        "requested": 101,
-        "floor": 100,
+        "fallback": { "requested": 101, "floor": 100, "step": 1 },
         "attempts": [
           { "target": 101, "last_measurement": null },
           { "target": 100, "last_measurement": null }

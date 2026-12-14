@@ -108,7 +108,7 @@ pub(crate) fn spec(run: u64, content_key: &ContentKey, operation: Operation) -> 
         output_target: OutputTarget::Suffix {
             suffix: "-av1".to_owned(),
         },
-        execution: ExecutionSettings::production(AnalysisProfile::production(), false),
+        execution: verified_execution(),
         action: JobAction::Encode {
             selected_analysis: None,
         },
@@ -117,10 +117,9 @@ pub(crate) fn spec(run: u64, content_key: &ContentKey, operation: Operation) -> 
 
 pub(crate) fn analysis(crf_milli: u32, score_centi: u16) -> AnalysisResult {
     AnalysisResult {
-        requested_target: QualityTarget(95),
+        fallback: Default::default(),
         successful_target: QualityTarget(95),
-        fallback_floor: QualityTarget(90),
-        fallback_step: 1,
+
         failed_attempts: Vec::new(),
         measurement: SearchMeasurement {
             crf: Crf(crf_milli),
@@ -131,7 +130,7 @@ pub(crate) fn analysis(crf_milli: u32, score_centi: u16) -> AnalysisResult {
             background_cores: None,
             from_cache: false,
         },
-        profile: AnalysisProfile::production(),
+        profile: verified_execution().profile,
     }
 }
 
@@ -208,20 +207,16 @@ pub(crate) fn verified_tools_with_decoders(
 
 pub(crate) fn verified_execution() -> ExecutionSettings {
     let mut profile = AnalysisProfile::production();
-    let revisions = tool_revisions();
-    profile.ab_av1_revision = revisions.ab_av1;
-    profile.ffmpeg_revision = revisions.ffmpeg;
-    profile.encoder_revision = revisions.encoder;
+    profile.revisions = tool_revisions();
     ExecutionSettings::production(profile, false)
 }
 
 pub(crate) fn verified_analysis() -> AnalysisResult {
     let execution = verified_execution();
     AnalysisResult {
-        requested_target: execution.requested_target,
-        successful_target: execution.requested_target,
-        fallback_floor: execution.fallback_floor,
-        fallback_step: execution.fallback_step,
+        fallback: execution.fallback,
+        successful_target: execution.fallback.requested(),
+
         failed_attempts: Vec::new(),
         measurement: SearchMeasurement {
             crf: Crf(30_000),
@@ -377,8 +372,7 @@ pub(crate) fn not_worthwhile_verdict(source_run: RunId) -> crate::Verdict {
         kind: crate::VerdictKind::NotWorthwhile {
             best_prediction: None,
             metric: QualityMetric::Vmaf,
-            requested: execution.requested_target,
-            floor: execution.fallback_floor,
+            fallback: execution.fallback,
         },
         source_run,
         decided_at: UnixMillis(5_000),
@@ -702,4 +696,9 @@ pub(crate) fn encode_transitions(
         sequence.0 = sequence.0.saturating_add(1);
     }
     Ok(bytes)
+}
+
+pub(crate) fn range(requested: u8, floor: u8, step: u8) -> crate::FallbackRange {
+    crate::FallbackRange::new(QualityTarget(requested), QualityTarget(floor), step)
+        .unwrap_or_else(|error| panic!("invalid test range: {error}"))
 }

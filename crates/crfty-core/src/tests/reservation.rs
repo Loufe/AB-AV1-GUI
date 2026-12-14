@@ -389,8 +389,8 @@ fn reservation_failure_records_reason_and_replays_without_a_prepared_run() {
         state.durable.queue.first().expect("item").state,
         QueueItemState::Finished(ItemOutcome::Failed(facts))
     );
-    assert_eq!(state.aggregates.failed, 1);
-    assert_eq!(state.aggregates.stopped, 0);
+    assert_eq!(state.aggregates.runs.failed, 1);
+    assert_eq!(state.aggregates.runs.stopped, 0);
     assert!(state.durable.conversion_runs.is_empty());
     let restored = replay(&bytes);
     assert!(restored.corruption.is_none());

@@ -155,13 +155,11 @@ impl Corpus {
                 true
             }
             ObservedOutcome::NotWorthwhile {
-                attempts,
-                requested,
-                floor,
-                ..
+                attempts, fallback, ..
             } => {
-                *requested = QualityTarget(100);
-                *floor = QualityTarget(90);
+                *fallback =
+                    crfty_core::FallbackRange::new(QualityTarget(100), QualityTarget(90), 1)
+                        .unwrap_or_else(|error| panic!("invalid workload range: {error}"));
                 let measurement = attempts.first().and_then(|a| a.last_measurement);
                 *attempts = (0..=(index % 11) as u8)
                     .map(|offset| AnalysisAttempt {

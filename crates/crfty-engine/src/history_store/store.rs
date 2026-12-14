@@ -192,6 +192,7 @@ impl HistoryStore {
         })
     }
 
+    #[cfg(any(test, feature = "contract-test-fixture"))]
     /// Storage-only recording for the workload. Operational terminal batches
     /// use the same insert inside their larger transaction.
     pub fn record(

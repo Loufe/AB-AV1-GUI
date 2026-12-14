@@ -186,14 +186,7 @@ pub struct PhaseSpan {
 /// excluded from the app snapshot. The desktop reads the latest event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct SessionAggregates {
-    pub completed: u32,
-    pub failed: u32,
-    pub skipped: u32,
-    pub stopped: u32,
-    pub incomplete: u32,
-    pub not_worthwhile: u32,
-    pub analyzed: u32,
-    pub remuxed: u32,
+    pub runs: crate::RunTotals,
     pub input_bytes: u64,
     pub output_bytes: u64,
     pub encode_duration_ms: u64,
@@ -204,17 +197,7 @@ impl SessionAggregates {
     /// a crash-recovered success measured nothing — and the encode duration
     /// sums the `Encoding` phase spans.
     pub fn absorb(&mut self, outcome: &ItemOutcome, phase_spans: &[PhaseSpan]) {
-        let counter = match outcome {
-            ItemOutcome::Analyzed => &mut self.analyzed,
-            ItemOutcome::Converted(_) => &mut self.completed,
-            ItemOutcome::Remuxed(_) => &mut self.remuxed,
-            ItemOutcome::NotWorthwhile { .. } => &mut self.not_worthwhile,
-            ItemOutcome::Stopped => &mut self.stopped,
-            ItemOutcome::Incomplete => &mut self.incomplete,
-            ItemOutcome::Skipped { .. } => &mut self.skipped,
-            ItemOutcome::Failed(_) => &mut self.failed,
-        };
-        *counter = counter.saturating_add(1);
+        self.runs.count(outcome);
         if let Some(sizes) = outcome.live_sizes() {
             self.input_bytes = self.input_bytes.saturating_add(sizes.input);
             self.output_bytes = self.output_bytes.saturating_add(sizes.output);
@@ -369,8 +352,7 @@ impl ConversionRun {
             ItemOutcome::NotWorthwhile { attempts } => VerdictKind::NotWorthwhile {
                 best_prediction: crate::AnalysisAttempt::best_prediction(attempts),
                 metric: self.spec.execution.profile.metric,
-                requested: self.spec.execution.requested_target,
-                floor: self.spec.execution.fallback_floor,
+                fallback: self.spec.execution.fallback,
             },
             ItemOutcome::Analyzed
             | ItemOutcome::Stopped

@@ -88,9 +88,7 @@ pub fn compose_execution(
         hardware_decoders,
     } = tools;
     let mut execution = base.clone();
-    execution.profile.ab_av1_revision = revisions.ab_av1.clone();
-    execution.profile.ffmpeg_revision = revisions.ffmpeg.clone();
-    execution.profile.encoder_revision = revisions.encoder.clone();
+    execution.profile.revisions = revisions.clone();
     execution.overwrite_existing = match overwrite {
         OverwriteDecision::FollowSettings => settings.output.overwrite_existing,
         OverwriteDecision::Allow => true,
@@ -178,9 +176,9 @@ mod tests {
             OverwriteDecision::FollowSettings,
             None,
         );
-        assert_eq!(composed.profile.ab_av1_revision, "ab");
-        assert_eq!(composed.profile.ffmpeg_revision, "ff");
-        assert_eq!(composed.profile.encoder_revision, "enc");
+        assert_eq!(composed.profile.revisions.ab_av1, "ab");
+        assert_eq!(composed.profile.revisions.ffmpeg, "ff");
+        assert_eq!(composed.profile.revisions.encoder, "enc");
         assert_eq!(composed.validate(), Ok(()));
     }
 

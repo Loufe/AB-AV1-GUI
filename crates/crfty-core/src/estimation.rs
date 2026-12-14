@@ -274,8 +274,7 @@ mod tests {
             kind: VerdictKind::NotWorthwhile {
                 best_prediction: None,
                 metric: crate::QualityMetric::Vmaf,
-                requested: QualityTarget(95),
-                floor: QualityTarget(90),
+                fallback: Default::default(),
             },
             source_run: RunId(run),
             decided_at: UnixMillis(1_000_000),
@@ -296,10 +295,9 @@ mod tests {
 
     fn analysis_with_prediction(predicted_duration_ms: u64) -> crate::AnalysisResult {
         crate::AnalysisResult {
-            requested_target: QualityTarget(95),
+            fallback: Default::default(),
             successful_target: QualityTarget(95),
-            fallback_floor: QualityTarget(90),
-            fallback_step: 1,
+
             failed_attempts: Vec::new(),
             measurement: SearchMeasurement {
                 crf: Crf(24_000),

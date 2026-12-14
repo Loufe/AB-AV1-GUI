@@ -105,25 +105,16 @@ fn settings_control_job_overwrite_and_hardware_decode_policy() {
         assert!(job.spec.execution.overwrite_existing);
         assert_eq!(job.spec.execution.decode_preference, preference);
         assert_eq!(job.spec.execution.profile.decode_mode, decode_mode);
-        assert_eq!(job.spec.execution.profile.ab_av1_revision, "test-ab-av1");
+        assert_eq!(job.spec.execution.profile.revisions.ab_av1, "test-ab-av1");
     }
 }
 
 #[test]
 fn base_execution_is_configured_before_claims_compose_from_it() {
     let mut state = AppState::default();
-    let invalid = ExecutionSettings {
-        fallback_step: 0,
-        ..ExecutionSettings::default()
-    };
-    let _rejected = apply_rejected(
-        &mut state,
-        Command::System(SystemCommand::ConfigureExecution { base: invalid }),
-    );
-
     // A base already naming tool facts would let two sources disagree.
     let mut claim_time = ExecutionSettings::default();
-    claim_time.profile.ffmpeg_revision = "stale".to_owned();
+    claim_time.profile.revisions.ffmpeg = "stale".to_owned();
     let _rejected = apply_rejected(
         &mut state,
         Command::System(SystemCommand::ConfigureExecution { base: claim_time }),
@@ -132,8 +123,7 @@ fn base_execution_is_configured_before_claims_compose_from_it() {
     assert_eq!(state.execution, ExecutionSettings::default());
 
     let mut configured = ExecutionSettings {
-        requested_target: QualityTarget(90),
-        fallback_floor: QualityTarget(80),
+        fallback: crate::test_support::range(90, 80, 1),
         ..ExecutionSettings::default()
     };
     configured.profile.preset = 4;
@@ -152,12 +142,11 @@ fn base_execution_is_configured_before_claims_compose_from_it() {
     let SuccessReply::Prepared(Preparation::Claimed(Some(job))) = prepared.reply else {
         panic!("expected claimed job");
     };
-    assert_eq!(job.spec.execution.requested_target, QualityTarget(90));
-    assert_eq!(job.spec.execution.fallback_floor, QualityTarget(80));
+    assert_eq!(job.spec.execution.fallback.requested(), QualityTarget(90));
+    assert_eq!(job.spec.execution.fallback.floor(), QualityTarget(80));
     assert_eq!(job.spec.execution.profile.preset, 4);
     let mut expected = verified_execution();
-    expected.requested_target = QualityTarget(90);
-    expected.fallback_floor = QualityTarget(80);
+    expected.fallback = crate::test_support::range(90, 80, 1);
     expected.profile.preset = 4;
     assert_eq!(job.spec.execution, expected);
 }
@@ -222,4 +211,24 @@ fn prepare_resolves_overwrite_from_the_item_not_the_settings() {
             "{decision:?} under overwrite_existing={settings_overwrite}"
         );
     }
+}
+
+#[test]
+fn fallback_order_and_step_are_checked_on_construction_and_decode()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::FallbackRange;
+    for (requested, floor, step) in [(90, 95, 1), (95, 90, 0)] {
+        assert!(FallbackRange::new(QualityTarget(requested), QualityTarget(floor), step).is_err());
+        let mut settings = serde_json::to_value(ExecutionSettings::default())?;
+        *settings.get_mut("fallback").ok_or("missing fallback")? =
+            serde_json::json!({ "requested": requested, "floor": floor, "step": step });
+        assert!(serde_json::from_value::<ExecutionSettings>(settings).is_err());
+    }
+    let valid = FallbackRange::new(QualityTarget(1), QualityTarget(0), 2)?;
+    assert_eq!(valid.next(valid.requested()), None);
+    assert_eq!(
+        serde_json::from_value::<FallbackRange>(serde_json::to_value(valid)?)?,
+        valid
+    );
+    Ok(())
 }

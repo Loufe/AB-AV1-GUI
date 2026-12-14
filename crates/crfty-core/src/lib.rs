@@ -66,10 +66,10 @@ pub use failure::{
 pub use history_browse::{HistoryBrowseFacts, HistoryOutcome};
 pub use job::{
     AnalysisAttempt, AnalysisIntent, AnalysisProfile, AnalysisResult, ClaimedJob, Crf, DecodeMode,
-    DecodePreference, ExecutionSettings, HardwareDecoder, JobAction, JobPhase, JobSpec,
-    MetricScore, Operation, OutputTarget, OverwriteDecision, PreparedSource, QualityMetric,
-    QualityScore, QualityTarget, ReservedJob, SearchMeasurement, ToolRevisions, WorkerArchitecture,
-    WorkerOs, WorkerPlatform,
+    DecodePreference, ExecutionSettings, FallbackRange, HardwareDecoder, JobAction, JobPhase,
+    JobSpec, MetricScore, Operation, OutputTarget, OverwriteDecision, PreparedSource,
+    QualityMetric, QualityScore, QualityTarget, ReservedJob, SearchMeasurement, ToolRevisions,
+    WorkerArchitecture, WorkerOs, WorkerPlatform,
 };
 pub use journal::{
     COMPACTION_IDLE_MIN_JOURNAL_BYTES, JOURNAL_SCHEMA_VERSION, JournalEnvelope, JournalReplay,

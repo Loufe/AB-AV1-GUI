@@ -20,7 +20,6 @@ mod telemetry;
 mod active_run_tests;
 
 use std::{
-    collections::BTreeSet,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
@@ -29,9 +28,8 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisGenerationId, AnalysisSelection, Command, ExecutionSettings, HardwareDecoder,
-    LocatedTools, QueueCommand, SessionCommand, SettingsCommand, SystemCommand, ToolAvailability,
-    ToolRevisions, ToolVerification, ToolsCommand,
+    AnalysisGenerationId, AnalysisSelection, Command, ExecutionSettings, LocatedTools,
+    QueueCommand, SessionCommand, SettingsCommand, SystemCommand, ToolAvailability, ToolsCommand,
 };
 
 use crate::{
@@ -69,14 +67,26 @@ pub enum ToolsConfig {
     /// Injected, already-verified tools. Tests and the contract fixture pin
     /// binaries, revisions, and decoder availability without touching the
     /// process environment, and no probe runs.
+    #[cfg(any(test, feature = "contract-test-fixture"))]
     Fixed(FixedTools),
 }
 
+impl ToolsConfig {
+    fn discovery(&self) -> Option<&DiscoveryEnvironment> {
+        match self {
+            Self::Discover(environment) => Some(environment),
+            #[cfg(any(test, feature = "contract-test-fixture"))]
+            Self::Fixed(_) => None,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "contract-test-fixture"))]
 #[derive(Debug, Clone)]
 pub struct FixedTools {
     pub tools: LocatedTools,
-    pub revisions: ToolRevisions,
-    pub hardware_decoders: BTreeSet<HardwareDecoder>,
+    pub revisions: crfty_core::ToolRevisions,
+    pub hardware_decoders: std::collections::BTreeSet<crfty_core::HardwareDecoder>,
 }
 
 #[derive(Debug)]
@@ -234,10 +244,11 @@ impl EngineRuntime {
             ToolsConfig::Discover(environment) => {
                 discovery::discover_with_probe(environment, &initial_settings.tools)
             }
+            #[cfg(any(test, feature = "contract-test-fixture"))]
             ToolsConfig::Fixed(fixed) => (
                 ToolAvailability::Located {
                     tools: fixed.tools.clone(),
-                    verification: ToolVerification::Verified {
+                    verification: crfty_core::ToolVerification::Verified {
                         revisions: fixed.revisions.clone(),
                         hardware_decoders: fixed.hardware_decoders.clone(),
                     },

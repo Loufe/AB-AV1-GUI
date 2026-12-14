@@ -92,7 +92,6 @@ fn analysis_selection_prefers_exact_then_lowest_qualifying_target() {
     );
     let mut fallback = verified_analysis();
     fallback.successful_target = QualityTarget(93);
-    fallback.requested_target = QualityTarget(95);
     fallback.failed_attempts = vec![crate::AnalysisAttempt {
         target: QualityTarget(95),
         last_measurement: None,
@@ -101,7 +100,7 @@ fn analysis_selection_prefers_exact_then_lowest_qualifying_target() {
     exact.successful_target = QualityTarget(95);
     let mut higher = verified_analysis();
     higher.successful_target = QualityTarget(96);
-    higher.requested_target = QualityTarget(96);
+    higher.fallback = crate::test_support::range(96, 90, 1);
     record.record_analysis(fallback);
     record.record_analysis(higher);
     record.record_analysis(exact.clone());
@@ -111,7 +110,7 @@ fn analysis_selection_prefers_exact_then_lowest_qualifying_target() {
     );
 
     let mut lower_request = settings;
-    lower_request.requested_target = QualityTarget(94);
+    lower_request.fallback = crate::test_support::range(94, 90, 1);
     let selected =
         crate::policy::select_analysis(&record, &lower_request).expect("qualifying analysis");
     assert_eq!(selected.successful_target, QualityTarget(95));
@@ -133,7 +132,7 @@ fn analysis_selection_chooses_the_highest_reusable_fallback() {
 
     let mut different_request = fallback.clone();
     different_request.successful_target = QualityTarget(94);
-    different_request.fallback_step = settings.fallback_step.saturating_add(1);
+    different_request.fallback = crate::test_support::range(95, 90, 2);
     record.record_analysis(different_request);
 
     assert_eq!(

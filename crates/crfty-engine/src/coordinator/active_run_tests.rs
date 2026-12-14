@@ -6,6 +6,8 @@ use crfty_core::{
     Preparation, QueueAddRequest, QueueItemState, RunId, SessionFinish, Telemetry,
     TimestampReliability, ToolSource, UnixMillis, VideoCodec, VideoMeta, WorkerCommand,
 };
+use crfty_core::{ToolRevisions, ToolVerification};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;

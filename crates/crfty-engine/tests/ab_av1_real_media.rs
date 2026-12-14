@@ -501,9 +501,7 @@ fn real_engine_config(directory: &Path, tools: &MediaTools) -> EngineConfig {
             },
         ),
         execution: ExecutionSettings {
-            requested_target: REAL_CONTRACT_TARGET,
-            fallback_floor: REAL_CONTRACT_TARGET,
-            fallback_step: crfty_core::VMAF_FALLBACK_STEP,
+            fallback: crfty_core::FallbackRange::fixed(REAL_CONTRACT_TARGET),
             overwrite_existing: false,
             decode_preference: DecodePreference::SoftwareOnly,
             profile: AnalysisProfile {
@@ -514,9 +512,7 @@ fn real_engine_config(directory: &Path, tools: &MediaTools) -> EngineConfig {
                 thorough: false,
                 metric: QualityMetric::Vmaf,
                 decode_mode: DecodeMode::Software,
-                ab_av1_revision: String::new(),
-                ffmpeg_revision: String::new(),
-                encoder_revision: String::new(),
+                revisions: Default::default(),
             },
         },
     }

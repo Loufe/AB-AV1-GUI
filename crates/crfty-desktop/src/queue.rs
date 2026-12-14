@@ -593,12 +593,12 @@ fn reordered(
 }
 
 fn session_totals(ui: &mut egui::Ui, model: &Model) {
-    let totals = &model.read.aggregates;
+    let totals = &model.read.aggregates.runs;
     ui.colored_label(
         palette(ui).muted,
         format!(
             "{} converted · {} remuxed · {} analyzed · {} failed · {} skipped",
-            totals.completed, totals.remuxed, totals.analyzed, totals.failed, totals.skipped
+            totals.converted, totals.remuxed, totals.analyzed, totals.failed, totals.skipped
         ),
     );
 }

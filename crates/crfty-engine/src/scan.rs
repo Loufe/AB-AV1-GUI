@@ -236,43 +236,21 @@ fn scanned(path: PathBuf, source_root: Option<PathBuf>) -> ScannedFile {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        cell::Cell,
-        fs,
-        path::PathBuf,
-        sync::atomic::{AtomicU64, Ordering},
-    };
+    use std::{cell::Cell, fs};
 
     use crfty_core::VideoExtension;
 
     use super::{expand_inputs, read_video_directory};
 
-    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-    #[expect(clippy::expect_used, reason = "fixture setup")]
-    fn test_directory(label: &str) -> PathBuf {
-        let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("crfty-{label}-{}-{sequence}", std::process::id()));
-        fs::create_dir(&path).expect("fixture directory");
-        path
-    }
-
     fn all_extensions() -> std::collections::BTreeSet<VideoExtension> {
-        [
-            VideoExtension::Mp4,
-            VideoExtension::Mkv,
-            VideoExtension::Avi,
-            VideoExtension::Wmv,
-        ]
-        .into_iter()
-        .collect()
+        crfty_core::Settings::default().scan_extensions
     }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn folders_expand_breadth_first_in_sorted_order_with_facts() {
-        let root = test_directory("scan-bfs");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         fs::write(root.join("b.mkv"), b"b").expect("b.mkv");
         fs::write(root.join("a.mp4"), b"aa").expect("a.mp4");
         fs::write(root.join("notes.txt"), b"skip").expect("notes.txt");
@@ -305,13 +283,13 @@ mod tests {
             .map(|file| file.identity.as_ref().expect("identity").size)
             .collect();
         assert_eq!(sizes, vec![2, 1, 4, 3]);
-        fs::remove_dir_all(root).expect("remove fixture directory");
     }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn extension_filter_is_case_insensitive_and_honors_the_configured_set() {
-        let root = test_directory("scan-case");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         fs::write(root.join("upper.MKV"), b"u").expect("upper.MKV");
         fs::write(root.join("mixed.Mp4"), b"m").expect("mixed.Mp4");
         fs::write(root.join("plain.avi"), b"p").expect("plain.avi");
@@ -321,13 +299,13 @@ mod tests {
         let files = expand_inputs(std::slice::from_ref(&root), &only_mkv);
         let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
         assert_eq!(paths, vec![root.join("upper.MKV")]);
-        fs::remove_dir_all(root).expect("remove fixture directory");
     }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn direct_file_inputs_bypass_the_filter_and_carry_no_source_root() {
-        let root = test_directory("scan-direct");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         let file = root.join("explicit.webm");
         fs::write(&file, b"webm").expect("explicit.webm");
 
@@ -338,7 +316,6 @@ mod tests {
         assert_eq!(scanned.source_root, None);
         assert!(scanned.path_hash.is_some());
         assert_eq!(scanned.identity.as_ref().expect("identity").size, 4);
-        fs::remove_dir_all(root).expect("remove fixture directory");
     }
 
     #[test]
@@ -379,21 +356,23 @@ mod tests {
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn empty_folders_and_missing_inputs_yield_nothing() {
-        let root = test_directory("scan-empty");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         let missing = root.join("does-not-exist");
         assert_eq!(
             expand_inputs(&[root.clone(), missing], &all_extensions()),
             Vec::new()
         );
-        fs::remove_dir_all(root).expect("remove fixture directory");
     }
 
     #[cfg(unix)]
     #[test]
     #[expect(clippy::expect_used, reason = "test assertion")]
     fn symlinked_directories_and_files_are_not_followed() {
-        let root = test_directory("scan-symlink");
-        let real = test_directory("scan-symlink-target");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
+        let real_dir = tempfile::tempdir().expect("fixture directory");
+        let real = real_dir.path().to_path_buf();
         fs::write(real.join("real.mkv"), b"r").expect("real.mkv");
         fs::write(root.join("kept.mkv"), b"k").expect("kept.mkv");
         std::os::unix::fs::symlink(&real, root.join("loop")).expect("dir symlink");
@@ -405,8 +384,6 @@ mod tests {
         assert_eq!(paths, vec![root.join("kept.mkv")]);
         assert!(expand_inputs(&[root.join("alias.mkv")], &all_extensions()).is_empty());
         assert!(expand_inputs(&[root.join("loop")], &all_extensions()).is_empty());
-        fs::remove_dir_all(root).expect("remove fixture directory");
-        fs::remove_dir_all(real).expect("remove target directory");
     }
 
     #[cfg(unix)]
@@ -415,7 +392,8 @@ mod tests {
     fn unreadable_directories_are_skipped_without_aborting_the_scan() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = test_directory("scan-unreadable");
+        let root_dir = tempfile::tempdir().expect("fixture directory");
+        let root = root_dir.path().to_path_buf();
         fs::write(root.join("visible.mkv"), b"v").expect("visible.mkv");
         let secret = root.join("secret");
         fs::create_dir(&secret).expect("secret directory");
@@ -424,7 +402,7 @@ mod tests {
         if fs::read_dir(&secret).is_ok() {
             // Running privileged: an unreadable directory is unrepresentable.
             fs::set_permissions(&secret, fs::Permissions::from_mode(0o755)).expect("chmod back");
-            fs::remove_dir_all(root).expect("remove fixture directory");
+
             return;
         }
 
@@ -433,6 +411,5 @@ mod tests {
         assert_eq!(paths, vec![root.join("visible.mkv")]);
 
         fs::set_permissions(&secret, fs::Permissions::from_mode(0o755)).expect("chmod back");
-        fs::remove_dir_all(root).expect("remove fixture directory");
     }
 }

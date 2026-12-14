@@ -883,7 +883,7 @@ fn incomplete_is_retained_and_retry_preserves_its_previous_run() {
         }),
     );
     assert_eq!(incomplete.reply, SuccessReply::Accepted);
-    assert_eq!(state.aggregates.incomplete, 1);
+    assert_eq!(state.aggregates.runs.incomplete, 1);
     let _finished = apply_ok(&mut state, Command::Worker(WorkerCommand::Finished));
     let clear = apply_ok(&mut state, Command::Queue(QueueCommand::ClearCompleted));
     assert!(clear.durable.is_none());

@@ -196,8 +196,7 @@ fn decisive_outcomes_upsert_the_record_verdict() {
             kind: crate::VerdictKind::NotWorthwhile {
                 best_prediction: None,
                 metric: QualityMetric::Vmaf,
-                requested: verified_execution().requested_target,
-                floor: verified_execution().fallback_floor,
+                fallback: verified_execution().fallback,
             },
             source_run: RunId(3),
             decided_at: UnixMillis(6_000),
@@ -386,8 +385,7 @@ fn verdict_freshness_is_a_full_identity_match_against_the_settled_output() {
         kind: crate::VerdictKind::NotWorthwhile {
             best_prediction: None,
             metric: QualityMetric::Vmaf,
-            requested: QualityTarget(95),
-            floor: QualityTarget(90),
+            fallback: Default::default(),
         },
         source_run: RunId(3),
         decided_at: UnixMillis(5_000),
@@ -518,7 +516,7 @@ fn claim_not_worthwhile_skip_respects_the_fallback_floor() {
     );
     // A ladder reaching below the decided floor is untried ground.
     let mut deeper = execution.clone();
-    deeper.fallback_floor = QualityTarget(execution.fallback_floor.0 - 1);
+    deeper.fallback = crate::test_support::range(95, 89, 1);
     assert_eq!(
         select_job_action(
             Some(&metadata),

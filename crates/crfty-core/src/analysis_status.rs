@@ -88,7 +88,7 @@ impl SearchPrediction {
             predicted_size: result.measurement.predicted_size,
             predicted_percent_basis_points: result.measurement.predicted_percent_basis_points,
             predicted_duration_ms: result.measurement.foreground_duration_ms(),
-            requested_target: result.requested_target,
+            requested_target: result.fallback.requested(),
             successful_target: result.successful_target,
         }
     }
@@ -579,10 +579,9 @@ mod tests {
 
     fn result_for(execution: &ExecutionSettings) -> AnalysisResult {
         AnalysisResult {
-            requested_target: execution.requested_target,
-            successful_target: execution.requested_target,
-            fallback_floor: execution.fallback_floor,
-            fallback_step: execution.fallback_step,
+            fallback: execution.fallback,
+            successful_target: execution.fallback.requested(),
+
             failed_attempts: Vec::new(),
             measurement: crate::SearchMeasurement {
                 crf: Crf(30_000),
@@ -697,8 +696,8 @@ mod tests {
                     predicted_size: 500,
                     predicted_percent_basis_points: 5_000,
                     predicted_duration_ms: Some(30_000),
-                    requested_target: execution.requested_target,
-                    successful_target: execution.requested_target,
+                    requested_target: execution.fallback.requested(),
+                    successful_target: execution.fallback.requested(),
                 }
             }
         );
@@ -731,13 +730,13 @@ mod tests {
         changed.decode_mode = DecodeMode::Hardware(HardwareDecoder::H264Cuvid);
         recorded.push(changed);
         let mut changed = execution.profile.clone();
-        changed.ab_av1_revision.push_str("-new");
+        changed.revisions.ab_av1.push_str("-new");
         recorded.push(changed);
         let mut changed = execution.profile.clone();
-        changed.ffmpeg_revision.push_str("-new");
+        changed.revisions.ffmpeg.push_str("-new");
         recorded.push(changed);
         let mut changed = execution.profile.clone();
-        changed.encoder_revision.push_str("-new");
+        changed.revisions.encoder.push_str("-new");
         recorded.push(changed);
 
         for profile in recorded {
@@ -764,13 +763,13 @@ mod tests {
         let execution = composed(&state, &VideoCodec::H264);
         record_result(&mut state, &content_key, result_for(&execution));
 
-        state.execution.requested_target = QualityTarget(execution.requested_target.0 - 1);
+        state.execution.fallback = crate::test_support::range(94, 90, 1);
         assert!(matches!(
             scanned_status(&state, &content_key, &hd()).applicable,
             ApplicableLevel::Analyzed { .. }
         ));
 
-        state.execution.requested_target = QualityTarget(execution.requested_target.0 + 1);
+        state.execution.fallback = crate::test_support::range(96, 90, 1);
         assert_eq!(
             scanned_status(&state, &content_key, &hd()).applicable,
             ApplicableLevel::Scanned {
@@ -781,13 +780,13 @@ mod tests {
         let mut fallback_state = state_with(verified(&[]));
         let fallback_key = insert_record(&mut fallback_state, "fallback", hd());
         let mut fallback = result_for(&execution);
-        fallback.successful_target = QualityTarget(execution.requested_target.0 - 1);
+        fallback.successful_target = QualityTarget(execution.fallback.requested().0 - 1);
         record_result(&mut fallback_state, &fallback_key, fallback);
         assert!(matches!(
             scanned_status(&fallback_state, &fallback_key, &hd()).applicable,
             ApplicableLevel::Analyzed { .. }
         ));
-        fallback_state.execution.fallback_step += 1;
+        fallback_state.execution.fallback = crate::test_support::range(95, 90, 2);
         assert_eq!(
             scanned_status(&fallback_state, &fallback_key, &hd()).applicable,
             ApplicableLevel::Scanned {
@@ -894,8 +893,7 @@ mod tests {
             VerdictKind::NotWorthwhile {
                 best_prediction: None,
                 metric: crate::QualityMetric::Vmaf,
-                requested: QualityTarget(95),
-                floor: QualityTarget(90),
+                fallback: Default::default(),
             },
         );
         let status = scanned_status(&state, &content_key, &hd());
@@ -918,7 +916,7 @@ mod tests {
 
         // A lower floor is untried ground, decided from the base execution
         // even before the tools are verified.
-        state.execution.fallback_floor = QualityTarget(85);
+        state.execution.fallback = crate::test_support::range(95, 85, 1);
         state.tools = located(ToolVerification::Pending);
         let status = scanned_status(&state, &content_key, &hd());
         assert_eq!(status.convert, RowEligibility::Eligible);
@@ -1020,8 +1018,7 @@ mod tests {
             Some(VerdictKind::NotWorthwhile {
                 best_prediction: None,
                 metric: crate::QualityMetric::Vmaf,
-                requested: QualityTarget(95),
-                floor: QualityTarget(90),
+                fallback: Default::default(),
             }),
         ];
         let toolchains = [verified(&[]), located(ToolVerification::Pending)];
@@ -1109,7 +1106,7 @@ mod tests {
     #[test]
     fn a_default_profile_without_revisions_never_matches_a_verified_claim() {
         let profile = AnalysisProfile::production();
-        assert!(profile.ab_av1_revision.is_empty());
+        assert!(profile.revisions.ab_av1.is_empty());
         let mut state = state_with(verified(&[]));
         let content_key = insert_record(&mut state, "movie", hd());
         record_result(

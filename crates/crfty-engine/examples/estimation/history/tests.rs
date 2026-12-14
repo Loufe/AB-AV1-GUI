@@ -144,7 +144,7 @@ fn search_and_encode_use_their_own_phase_and_only_foreground_predictions() -> Te
         .first_mut()
         .ok_or("missing tools")?
         .claim
-        .requested_target = QualityTarget(94);
+        .fallback = crfty_core::FallbackRange::new(QualityTarget(94), QualityTarget(90), 1)?;
     let (search, _) = conversion(&mut native)?;
     restrict_search(search);
     search.duration = None;
@@ -159,8 +159,7 @@ fn an_applicable_reused_search_can_label_size_and_encode_for_a_different_request
     for target in [Target::OutputBytes, Target::EncodeMs] {
         let (benchmark, mut bindings, mut native) = fixture(target)?;
         let claim = &mut bindings.tools.first_mut().ok_or("missing tools")?.claim;
-        claim.requested_target = QualityTarget(94);
-        claim.fallback_step = 2;
+        claim.fallback = crfty_core::FallbackRange::new(QualityTarget(94), QualityTarget(90), 2)?;
         let (search, _) = conversion(&mut native)?;
         search.duration = None;
         let outcome = replay(&benchmark, bindings, native)?;
@@ -185,7 +184,8 @@ fn a_fresh_search_must_match_the_claim_and_reuse_must_satisfy_it() -> TestResult
     for (request, duration) in [(94, Some(DurationMs(61000))), (96, None)] {
         let (benchmark, mut bindings, mut native) = fixture(Target::EncodeMs)?;
         let claim = &mut bindings.tools.first_mut().ok_or("missing tools")?.claim;
-        claim.requested_target = QualityTarget(request);
+        claim.fallback =
+            crfty_core::FallbackRange::new(QualityTarget(request), QualityTarget(90), 1)?;
         let (search, _) = conversion(&mut native)?;
         search.duration = duration;
         let outcome = replay(&benchmark, bindings, native)?;

@@ -47,9 +47,7 @@ impl Capabilities {
     pub fn supports(&self, profile: &AnalysisProfile) -> bool {
         let revisions = self.revisions();
         profile.validate().is_ok()
-            && profile.ab_av1_revision == revisions.ab_av1
-            && profile.ffmpeg_revision == revisions.ffmpeg
-            && profile.encoder_revision == revisions.encoder
+            && profile.revisions == revisions
             && match profile.decode_mode {
                 DecodeMode::Software => true,
                 DecodeMode::Hardware(decoder) => self.hardware_decoders.contains(&decoder),
@@ -669,7 +667,7 @@ impl Analysis {
     ) -> bool {
         match (self, operation) {
             (Self::Searching, Operation::Search { target }) => {
-                (execution.fallback_floor..=execution.requested_target).contains(&target)
+                execution.fallback.contains(target)
                     && (decoder == execution.profile.decode_mode || decoder == DecodeMode::Software)
             }
             (
@@ -895,10 +893,9 @@ impl RemoteSlot {
                 .as_mut()
                 .ok_or("no committed remote assignment")?;
             binding.analysis = Analysis::Pending(Box::new(AnalysisResult {
-                requested_target: binding.execution.requested_target,
+                fallback: binding.execution.fallback,
                 successful_target: target,
-                fallback_floor: binding.execution.fallback_floor,
-                fallback_step: binding.execution.fallback_step,
+
                 failed_attempts: Vec::new(),
                 measurement,
                 profile: attempt.profile.clone(),

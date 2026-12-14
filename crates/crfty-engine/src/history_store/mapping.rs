@@ -62,17 +62,23 @@ fn measurement() -> Shape {
         "background_cores": optional(Shape::Number), "from_cache": Shape::Bool)
 }
 
+fn revisions() -> Shape {
+    object!("ab_av1": Shape::Text, "ffmpeg": Shape::Text, "encoder": Shape::Text)
+}
+
+fn fallback() -> Shape {
+    object!("requested": Shape::Number, "floor": Shape::Number, "step": Shape::Number)
+}
+
 fn profile() -> Shape {
     object!("preset": Shape::Number, "max_encoded_percent_basis_points": Shape::Number,
         "samples": optional(Shape::Number), "sample_duration_ms": Shape::Number,
-        "thorough": Shape::Bool, "metric": metric(), "decode_mode": decode(), "ab_av1_revision": Shape::Text,
-        "ffmpeg_revision": Shape::Text, "encoder_revision": Shape::Text)
+        "thorough": Shape::Bool, "metric": metric(), "decode_mode": decode(), "revisions": revisions())
 }
 
 fn search() -> Shape {
     object!("analysis": object!(
-        "requested_target": Shape::Number, "successful_target": Shape::Number,
-        "fallback_floor": Shape::Number, "fallback_step": Shape::Number,
+        "fallback": fallback(), "successful_target": Shape::Number,
         "failed_attempts": Shape::List("attempt", &ATTEMPT), "measurement": measurement(), "profile": profile()
     ), "duration": optional(Shape::Number))
 }
@@ -113,7 +119,7 @@ static OBSERVATION: LazyLock<Shape> = LazyLock::new(|| {
             "source": optional(object!("audio": Shape::List("audio", &AUDIO),
                 "content_key": Shape::Text, "codec": codec(), "width": Shape::Number,
                 "height": Shape::Number, "duration_ms": Shape::Number, "size_bytes": Shape::Number)),
-            "revisions": object!("ab_av1": Shape::Text, "ffmpeg": Shape::Text, "encoder": Shape::Text),
+            "revisions": revisions(),
             "outcome": variants!(
                 "Analyzed": object!("search": search()),
                 "Converted": object!("search": search(), "encode": object!(
@@ -123,7 +129,7 @@ static OBSERVATION: LazyLock<Shape> = LazyLock::new(|| {
                 "Remuxed": object!("remux": object!(
                     "measurement": variants!("Live": object!("sizes": sizes()), "Recovered": object!("sizes": optional(sizes()))),
                     "output_content_key": optional(Shape::Text))),
-                "NotWorthwhile": object!("duration": optional(Shape::Number), "metric": metric(), "requested": Shape::Number, "floor": Shape::Number, "attempts": Shape::List("attempt", &ATTEMPT)),
+                "NotWorthwhile": object!("duration": optional(Shape::Number), "metric": metric(), "fallback": fallback(), "attempts": Shape::List("attempt", &ATTEMPT)),
                 "Failed": object!("kind": variants!(
                     "SearchStart": Shape::Unit, "SearchRun": Shape::Unit, "EncodeStart": Shape::Unit,
                     "EncodeRun": Shape::Unit, "RemuxStart": Shape::Unit, "RemuxRun": Shape::Unit,

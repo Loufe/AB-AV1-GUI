@@ -3,9 +3,7 @@
   "tools": [{
     "id": "t1",
     "claim": {
-      "requested_target": 95,
-      "fallback_floor": 90,
-      "fallback_step": 1,
+      "fallback": { "requested": 95, "floor": 90, "step": 1 },
       "overwrite_existing": false,
       "decode_preference": "HardwarePreferred",
       "profile": {
@@ -16,9 +14,11 @@
         "thorough": false,
         "metric": "Vmaf",
         "decode_mode": {"Hardware": "H264Cuvid"},
-        "ab_av1_revision": "ab-av1 0.10.0",
-        "ffmpeg_revision": "ffmpeg 7.1",
-        "encoder_revision": "SVT-AV1 3.0.0"
+        "revisions": {
+          "ab_av1": "ab-av1 0.10.0",
+          "ffmpeg": "ffmpeg 7.1",
+          "encoder": "SVT-AV1 3.0.0"
+        }
       }
     },
     "executed": {"ab_av1": "ab-av1 0.10.0", "ffmpeg": "build-A", "encoder": "svt-build-A"}

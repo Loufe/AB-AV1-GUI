@@ -162,7 +162,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
         "Synthetic reconnect notice".to_owned(),
     );
     desktop.model.read.session = SessionState::StopAfterCurrent;
-    desktop.model.read.aggregates.failed = 1;
+    desktop.model.read.aggregates.runs.failed = 1;
     desktop.model.read.telemetry.insert(
         RunId(7),
         Telemetry {

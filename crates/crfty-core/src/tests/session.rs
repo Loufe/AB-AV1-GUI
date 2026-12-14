@@ -73,14 +73,16 @@ fn session_aggregates_absorb_counts_every_outcome_and_live_evidence() {
     assert_eq!(
         aggregates,
         SessionAggregates {
-            completed: 2,
-            failed: 1,
-            skipped: 1,
-            stopped: 1,
-            incomplete: 1,
-            not_worthwhile: 1,
-            analyzed: 1,
-            remuxed: 1,
+            runs: crate::RunTotals {
+                converted: 2,
+                failed: 1,
+                skipped: 1,
+                stopped: 1,
+                incomplete: 1,
+                not_worthwhile: 1,
+                analyzed: 1,
+                remuxed: 1,
+            },
             input_bytes: 1_500,
             output_bytes: 880,
             encode_duration_ms: 90_000,
@@ -93,7 +95,7 @@ fn session_start_zeroes_the_aggregates_for_the_new_run() {
     let mut state = AppState::default();
     let _added = apply_ok(&mut state, add_command("video.mkv"));
     // Leftover totals from a previous session are display state, not history.
-    state.aggregates.completed = 5;
+    state.aggregates.runs.converted = 5;
     let started = start_session(&mut state);
     assert_eq!(started.reply, SuccessReply::Accepted);
     assert_eq!(
@@ -126,7 +128,10 @@ fn terminal_and_abandonment_emit_the_updated_aggregates() {
     );
     assert_eq!(terminal.reply, SuccessReply::Accepted);
     let expected = SessionAggregates {
-        failed: 1,
+        runs: crate::RunTotals {
+            failed: 1,
+            ..Default::default()
+        },
         encode_duration_ms: 1_500,
         ..SessionAggregates::default()
     };
@@ -135,6 +140,10 @@ fn terminal_and_abandonment_emit_the_updated_aggregates() {
         Some(&EphemeralDelta::SessionAggregates(expected))
     );
     assert_eq!(state.aggregates, expected);
+    assert_eq!(
+        state.aggregates.runs,
+        crate::observation::run_totals(&state.durable)
+    );
 
     // An abandoned reservation finishes as Stopped and counts as one.
     let mut state = AppState::default();
@@ -154,7 +163,10 @@ fn terminal_and_abandonment_emit_the_updated_aggregates() {
     );
     assert_eq!(stopped.reply, SuccessReply::Accepted);
     let expected = SessionAggregates {
-        stopped: 1,
+        runs: crate::RunTotals {
+            stopped: 1,
+            ..Default::default()
+        },
         ..SessionAggregates::default()
     };
     assert_eq!(
@@ -162,6 +174,8 @@ fn terminal_and_abandonment_emit_the_updated_aggregates() {
         vec![EphemeralDelta::SessionAggregates(expected)]
     );
     assert_eq!(state.aggregates, expected);
+    // An abandoned reservation never became a prepared run.
+    assert!(state.durable.conversion_runs.is_empty());
 }
 
 #[test]

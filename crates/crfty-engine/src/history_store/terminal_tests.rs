@@ -62,10 +62,9 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
             let execution = &spec.execution;
             analysis = Some(AnalysisResult {
                 profile: execution.profile.clone(),
-                requested_target: execution.requested_target,
-                fallback_floor: execution.fallback_floor,
-                fallback_step: execution.fallback_step,
-                successful_target: execution.requested_target,
+                fallback: execution.fallback,
+
+                successful_target: execution.fallback.requested(),
                 failed_attempts: Vec::new(),
                 measurement: SearchMeasurement {
                     crf: Crf(30_000),

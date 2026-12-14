@@ -174,7 +174,7 @@ fn targeted_stop_follows_one_assignment_through_settlement() {
     assert!(state.cancelled_runs.is_empty());
     apply_rejected(&mut state, cancel(job.run_id));
     assert_eq!(state.session, SessionState::Running);
-    assert_eq!(state.aggregates.stopped, 1);
+    assert_eq!(state.aggregates.runs.stopped, 1);
     let retried = apply_ok(
         &mut state,
         Command::Queue(QueueCommand::Retry {
@@ -454,9 +454,9 @@ fn remote_preparation_binds_the_worker_profile_and_holds_the_source_until_settle
         panic!("no remote claim")
     };
     let profile = &claimed.spec.execution.profile;
-    assert_eq!(profile.ab_av1_revision, "worker-ab-av1");
-    assert_eq!(profile.ffmpeg_revision, "worker-ffmpeg");
-    assert_eq!(profile.encoder_revision, "worker-encoder");
+    assert_eq!(profile.revisions.ab_av1, "worker-ab-av1");
+    assert_eq!(profile.revisions.ffmpeg, "worker-ffmpeg");
+    assert_eq!(profile.revisions.encoder, "worker-encoder");
     assert_eq!(
         profile.decode_mode,
         DecodeMode::Hardware(crate::HardwareDecoder::H264Qsv)

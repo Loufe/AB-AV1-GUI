@@ -530,8 +530,8 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
                 predicted_size: 1_000,
                 predicted_percent_basis_points: 5_000,
                 predicted_duration_ms: Some(60_000),
-                requested_target: verified_execution().requested_target,
-                successful_target: verified_execution().requested_target,
+                requested_target: verified_execution().fallback.requested(),
+                successful_target: verified_execution().fallback.requested(),
             },
         }
     );
