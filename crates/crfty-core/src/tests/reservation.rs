@@ -336,8 +336,19 @@ fn reservation_release_preserves_order_and_replays_without_an_outcome() {
 }
 
 #[test]
-#[expect(clippy::expect_used, reason = "fixture setup and journal assertions")]
 fn reservation_failure_records_reason_and_replays_without_a_prepared_run() {
+    for facts in [
+        FailureFacts::new(
+            FailureKind::Internal,
+            "preparation rejected invalid execution settings",
+        ),
+        FailureFacts::new(FailureKind::LibraryAccess, "server library unavailable"),
+    ] {
+        assert_reservation_failure(facts);
+    }
+}
+
+fn assert_reservation_failure(facts: FailureFacts) {
     let mut state = AppState::default();
     let mut bytes = Vec::new();
     let mut sequence = 0;
@@ -368,10 +379,6 @@ fn reservation_failure_records_reason_and_replays_without_a_prepared_run() {
         }),
     );
 
-    let facts = FailureFacts::new(
-        FailureKind::Internal,
-        "preparation rejected invalid execution settings",
-    );
     let failed = apply_and_journal(
         &mut state,
         &mut bytes,
@@ -386,8 +393,8 @@ fn reservation_failure_records_reason_and_replays_without_a_prepared_run() {
     );
     assert_eq!(failed.reply, SuccessReply::Accepted);
     assert_eq!(
-        state.durable.queue.first().expect("item").state,
-        QueueItemState::Finished(ItemOutcome::Failed(facts))
+        state.durable.queue.first().map(|item| &item.state),
+        Some(&QueueItemState::Finished(ItemOutcome::Failed(facts)))
     );
     assert_eq!(state.aggregates.runs.failed, 1);
     assert_eq!(state.aggregates.runs.stopped, 0);

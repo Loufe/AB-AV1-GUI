@@ -221,7 +221,7 @@ fn drain_releases_unassigned_work_even_if_the_probe_failed() {
             run_id: job.run_id,
             at: UnixMillis(2_000),
             disposition: crate::ReservationDisposition::Failed(FailureFacts::new(
-                FailureKind::OutputPrepare,
+                FailureKind::LibraryAccess,
                 "unavailable",
             )),
         }),
@@ -1011,4 +1011,41 @@ fn replay_rejects_a_contributor_requeue_for_a_local_run() {
         *stage = crate::TerminalStage::WorkerRequeued;
     }
     assert!(apply_durable_transition(&mut original, &delta, false).is_err());
+}
+
+#[test]
+fn contributor_requeue_preserves_the_position_of_a_concurrent_reservation() {
+    let (mut state, remote) = reserve_remote(remote_request());
+    apply_ok(
+        &mut state,
+        prepare_remote(&remote, ExecutionSlotId::FIRST_REMOTE),
+    );
+    apply_ok(&mut state, add_command("deferred.mkv"));
+    apply_ok(&mut state, add_command("eligible.mkv"));
+    let reserved = apply_ok(
+        &mut state,
+        Command::ReserveNext(crate::ReservationFilter {
+            remote_only: false,
+            deferred: [QueueItemId(2)].into(),
+        }),
+    );
+    let SuccessReply::Reserved(Some(job)) = reserved.reply else {
+        panic!("expected a reservation after the deferred row")
+    };
+    assert_queue_shape(&state, &[1, 3, 2]);
+    apply_ok(&mut state, withdraw(&remote));
+    apply_ok(
+        &mut state,
+        stopped(remote.item_id, remote.claim_id, remote.run_id),
+    );
+    assert_queue_shape(&state, &[3, 2, 1]);
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::ReleaseReservation {
+            item_id: job.item_id,
+            claim_id: job.claim_id,
+            run_id: job.run_id,
+        }),
+    );
+    assert_queue_shape(&state, &[2, 3, 1]);
 }

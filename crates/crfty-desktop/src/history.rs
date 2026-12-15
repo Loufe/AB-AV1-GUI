@@ -434,6 +434,7 @@ fn failure_label(kind: FailureKind) -> &'static str {
         FailureKind::RemuxStart => "Could not start remuxing.",
         FailureKind::RemuxRun => "Remuxing failed.",
         FailureKind::AdapterPanicked { .. } => "The media worker stopped unexpectedly.",
+        FailureKind::LibraryAccess => "Could not access the server library.",
         FailureKind::OutputPrepare => "Could not prepare the output.",
         FailureKind::OutputPromote => "Could not move the output into place.",
         FailureKind::OutputConflict => {

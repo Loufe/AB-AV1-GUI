@@ -497,10 +497,9 @@ impl NativeObservation {
                 }
                 Ok(())
             }
-            ObservedOutcome::Failed {
-                kind: crate::FailureKind::RemoteUnsettled { .. },
-                ..
-            } => Err("a remote hold blocks preparation before a run exists"),
+            ObservedOutcome::Failed { kind, .. } if kind.is_reservation_only() => {
+                Err("a reservation failure cannot produce a run observation")
+            }
             ObservedOutcome::Failed {
                 kind,
                 unqualified_search,

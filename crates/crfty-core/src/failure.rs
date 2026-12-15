@@ -64,6 +64,7 @@ pub enum FailureKind {
     RemuxStart,
     RemuxRun,
     AdapterPanicked { cleanup_failed: bool },
+    LibraryAccess,
     OutputPrepare,
     OutputPromote,
     OutputConflict,
@@ -73,6 +74,10 @@ pub enum FailureKind {
 }
 
 impl FailureKind {
+    pub(crate) const fn is_reservation_only(self) -> bool {
+        matches!(self, Self::LibraryAccess | Self::RemoteUnsettled { .. })
+    }
+
     pub(crate) fn validate_search(
         self,
         unqualified_search: Option<&UnqualifiedSearch>,

@@ -16,6 +16,45 @@ type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 const DISPATCH_QUIET_WINDOW: Duration = Duration::from_millis(500);
 
+#[cfg(target_os = "linux")]
+#[test]
+fn unavailable_library_input_fails_one_row_and_continues_dispatch() -> TestResult<()> {
+    let _gate = support::lock_engine();
+    let fixture = tempfile::tempdir()?;
+    let input = fixture.path().join("source");
+    let output = fixture.path().join("output");
+    fs::create_dir(&input)?;
+    fs::create_dir(&output)?;
+    let missing = media(&input, "removed.mkv", 1)?;
+    let next = media(&input, "next.mkv", 2)?;
+    let libraries = crfty_engine::libraries::Libraries::restricted(
+        [("source".into(), input)].into(),
+        [("output".into(), output)].into(),
+    )?;
+    let mut trace = Trace::start_with(
+        fixture.path(),
+        EngineOptions {
+            libraries,
+            ..Default::default()
+        },
+    )?;
+    trace.add(&[(&missing, Operation::Analyze), (&next, Operation::Analyze)])?;
+    fs::remove_file(missing)?;
+    trace.command(SessionCommand::Start)?;
+    trace.idle()?;
+    assert!(matches!(
+        trace.item_state(QueueItemId(1)),
+        Some(QueueItemState::Finished(ItemOutcome::Failed(facts)))
+            if facts.kind == crfty_core::FailureKind::LibraryAccess
+    ));
+    assert_eq!(
+        trace.item_state(QueueItemId(2)),
+        Some(&QueueItemState::Finished(ItemOutcome::Analyzed))
+    );
+    trace.engine.shutdown()?;
+    Ok(())
+}
+
 #[test]
 fn cancelling_one_run_frees_its_slot_while_the_other_run_finishes() -> TestResult<()> {
     let _gate = support::lock_engine();

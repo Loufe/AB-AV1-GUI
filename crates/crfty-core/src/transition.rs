@@ -364,8 +364,8 @@ pub(crate) fn validate_terminal_evidence(
             }
         },
         ItemOutcome::Failed(facts) => {
-            if matches!(facts.kind, crate::FailureKind::RemoteUnsettled { .. }) {
-                return Err("a remote hold blocks preparation before a run exists");
+            if facts.kind.is_reservation_only() {
+                return Err("a reservation failure cannot finish a prepared run");
             }
             facts.validate()?;
             if facts.unqualified_search.is_some() && (run.analysis.is_some() || output.is_some()) {
@@ -512,10 +512,7 @@ fn validate_reservation_outcome(outcome: &ItemOutcome) -> Result<(), &'static st
     match outcome {
         ItemOutcome::Stopped => Ok(()),
         ItemOutcome::Failed(facts) => {
-            if !matches!(
-                facts.kind,
-                crate::FailureKind::Internal | crate::FailureKind::RemoteUnsettled { .. }
-            ) {
+            if facts.kind != crate::FailureKind::Internal && !facts.kind.is_reservation_only() {
                 return Err("reservation failure requires preparation failure facts");
             }
             facts.validate()

@@ -244,7 +244,7 @@ impl<'a> Dispatcher<'a> {
                         commands,
                         reserved,
                         ReservationDisposition::Failed(FailureFacts::new(
-                            FailureKind::OutputPrepare,
+                            FailureKind::LibraryAccess,
                             "Check the server library paths and permissions.",
                         )),
                     )?;
