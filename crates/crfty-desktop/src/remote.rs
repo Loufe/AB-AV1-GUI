@@ -236,7 +236,9 @@ impl Controller {
                     && match edit {
                         QueueEdit::ClearCompleted => actions.clear_completed,
                         QueueEdit::Remove { id } => row(id).remove,
-                        QueueEdit::Retry { id } => row(id).retry,
+                        QueueEdit::Retry { id } => {
+                            row(id).retry == crfty_core::RetryAction::Available
+                        }
                         QueueEdit::Operation { id, operation } => {
                             row(id).change_to == Some(*operation)
                         }
@@ -356,6 +358,14 @@ impl Controller {
         }
         if self.page.queue.rows != page.queue.rows || self.page.queue.total != page.queue.total {
             self.workspace.confirm_clear = false;
+        }
+        if let Some(id) = self.workspace.reveal
+            && !page.queue.rows.iter().any(|row| row.id == id)
+        {
+            self.workspace.reveal = None;
+            self.notice = Some(Notice::Warning(
+                "The queue changed. Select the finished job again.".into(),
+            ));
         }
         self.page = page;
         self.disconnected = None;

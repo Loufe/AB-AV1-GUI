@@ -64,7 +64,7 @@ One desktop function words every summary, both for local Notices and for a contr
 | Command | Shipped rule |
 |---|---|
 | `Edit` | Idle session and queued item only. Resolves a per-item patch for operation, intent, output target, and overwrite. An unchanged patch emits no durable change. |
-| `Retry` | Finished item only. Preserves its item ID, resets it to `Queued`, and moves it to the end. An unpatched retry is allowed during a session; any supplied patch requires idle, even if its values are unchanged. Previous runs remain intact. |
+| `Retry` | Finished item only. If another job for the same input is pending, reserved or running, both views offer **Show existing job** and the reducer rejects the retry. Otherwise, retry preserves its item ID, resets it to `Queued`, and moves it to the end. An unpatched retry is allowed during a session; any supplied patch requires idle, even if its values are unchanged. Previous runs remain intact. |
 | `RemoveMany` | Requires a nonempty, unique set of existing queued or finished item IDs. Validates the complete set, then removes it atomically in queue order. Active items cannot be removed. |
 | `Clear` | Idle only. Removes queued and finished items. |
 | `ClearCompleted` | Removes finished items except `Failed` and `Incomplete`, including stopped and skipped items. Allowed during a session. |
@@ -74,7 +74,7 @@ Add, remove, unpatched retry, and reorder remain available during a session with
 
 ## Action eligibility
 
-Core's `queue_actions`, `item_actions` and `selection_actions` decide which queue commands a view offers. The reducer gates each command on the same rule its verdict reads, and it still validates every submission. Local buttons, menus, keyboard shortcuts, dragging and the edit dialog read these verdicts. The server computes them from its whole queue and ships them with each queue page and row. A controller therefore enables the same actions without reading other pages. Connection readiness, an outstanding request or an open dialog can still disable an action, but never enable one.
+Core's `queue_actions`, `item_actions` and selection predicates decide which queue commands a view offers. The reducer gates each command on the same rule its verdict reads, and it still validates every submission. Local buttons, menus, keyboard shortcuts, dragging and the edit dialog read these verdicts. The server computes them from its whole queue and ships them with each queue page and row. A controller therefore enables the same actions without reading other pages. Connection readiness, an outstanding request or an open dialog can still disable an action, but never enable one.
 
 | Action | Offered when |
 |---|---|
@@ -85,9 +85,9 @@ Core's `queue_actions`, `item_actions` and `selection_actions` decide which queu
 | Clear completed | A finished item is neither failed nor interrupted, so the command removes something. |
 | Remove | Every selected item is pending or finished. |
 | Move or drag | Every selected item is pending. |
-| Retry | The item is finished. Any session state allows it. |
+| Retry | The item is finished and no unfinished job has the same input. Any session state allows it. |
 | Edit item | The item is pending and the session is idle. |
-| Edit and retry | The item is finished and the session is idle. |
+| Edit and retry | Retry is available and the session is idle. |
 | Cancel this file | The item has a prepared run and the session is running or finishing assigned jobs. |
 
 An action applies to a selection when it applies to every selected item. An empty selection allows nothing. Showing details is presentation and needs no verdict.

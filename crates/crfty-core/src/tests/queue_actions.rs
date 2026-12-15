@@ -1,8 +1,9 @@
 use crate::test_support::{active_state, add_command, apply_ok, located, verified_tools};
 use crate::{
     AppState, ClaimId, Command, FailureFacts, FailureKind, ItemActions, ItemOutcome, Operation,
-    QueueCommand, QueueItemEdit, QueueItemId, QueueItemState, RunId, SessionCommand, SessionState,
-    StartBlocker, ToolVerification, item_actions, queue_actions, selection_actions,
+    QueueCommand, QueueItemEdit, QueueItemId, QueueItemState, RetryAction, RunId, SessionCommand,
+    SessionState, StartBlocker, ToolVerification, can_remove_selection, item_actions,
+    queue_actions,
 };
 
 const SESSIONS: [SessionState; 4] = [
@@ -80,13 +81,17 @@ fn reducer_verdicts(state: &AppState, item_id: QueueItemId) -> ItemActions {
                 pending_order: std::iter::once(item_id).chain(pending).collect(),
             }),
         ),
-        retry: accepts(
+        retry: if accepts(
             state,
             queue(QueueCommand::Retry {
                 item_id,
                 patch: None,
             }),
-        ),
+        ) {
+            RetryAction::Available
+        } else {
+            RetryAction::Unavailable
+        },
         edit: accepts(
             state,
             queue(QueueCommand::Edit {
@@ -199,24 +204,19 @@ fn start_reports_the_first_blocker_a_person_must_resolve() {
 }
 
 #[test]
-fn a_selection_allows_only_what_every_selected_item_allows() {
+fn remove_selection_requires_inactive_rows() {
     let state = mixed_queue();
-    let verdicts = |ids: &[u64]| {
-        selection_actions(
-            state
-                .durable
-                .queue
-                .iter()
-                .filter(|item| ids.contains(&item.id.0))
-                .map(|item| item_actions(&state.durable, &state.session, item)),
-        )
+    let removable = |ids: &[u64]| {
+        let rows = state
+            .durable
+            .queue
+            .iter()
+            .filter(|item| ids.contains(&item.id.0))
+            .collect::<Vec<_>>();
+        can_remove_selection(&rows)
     };
-    assert_eq!(verdicts(&[]), ItemActions::default());
-    let pending = verdicts(&[5, 6]);
-    assert!(pending.remove && pending.reorder && !pending.retry);
-    let mixed = verdicts(&[4, 5]);
-    assert!(mixed.remove && !mixed.reorder && !mixed.retry);
-    let with_active = verdicts(&[1, 5]);
-    assert_eq!(with_active, ItemActions::default());
-    assert!(verdicts(&[1]).cancel);
+    assert!(!removable(&[]));
+    assert!(removable(&[5, 6]));
+    assert!(removable(&[4, 5]));
+    assert!(!removable(&[1, 5]));
 }

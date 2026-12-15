@@ -118,11 +118,13 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             item_id,
             parameters,
         } => {
-            let finished = state.queue.iter().any(|item| {
-                item.id == *item_id && matches!(item.state, QueueItemState::Finished(_))
-            });
-            if !finished {
-                return Err("retried item does not exist or is not finished");
+            let item = state
+                .queue
+                .iter()
+                .find(|item| item.id == *item_id)
+                .ok_or("retried item does not exist")?;
+            if crate::retry_action(&state.queue, item) != crate::RetryAction::Available {
+                return Err("retried item is unfinished or its input is already queued");
             }
             parameters.validate()?;
         }

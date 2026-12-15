@@ -16,6 +16,7 @@ pub(super) struct Workspace {
     pub(super) refresh: bool,
     pub(super) queue: TableState,
     pub(super) queue_id: Option<egui::Id>,
+    pub(super) reveal: Option<u64>,
     pub(super) analysis: Analysis,
     pub(super) history: History,
     pub(super) confirm_clear: bool,
@@ -47,6 +48,7 @@ impl Workspace {
     pub(super) fn invalidate(&mut self) {
         self.refresh = false;
         self.queue.selection.clear();
+        self.reveal = None;
         self.confirm_clear = false;
         self.analysis.suspend();
         self.history.invalidate();

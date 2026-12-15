@@ -383,3 +383,31 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
     }
     Ok(())
 }
+
+#[test]
+fn retry_conflict_selects_the_existing_job() -> Result<(), &'static str> {
+    let mut model = converted();
+    let queue = &mut model.read.snapshot.durable.queue;
+    let mut pending = queue.first().ok_or("missing finished item")?.clone();
+    pending.id = QueueItemId(2);
+    pending.state = QueueItemState::Queued;
+    queue.push(pending);
+    let mut view = QueueView::default();
+    view.table.selection.set([1]);
+    let mut actions = Actions::default();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(780., 520.))
+        .build_ui_state(
+            |ui, (view, model): &mut (QueueView, Model)| {
+                let summary = view.summary(model);
+                view.show(ui, model, &summary, &mut actions);
+            },
+            (view, model),
+        );
+    harness.run();
+    assert!(harness.query_by_label("Edit and retry…").is_none());
+    harness.get_by_label("Show existing job").click();
+    harness.run();
+    assert_eq!(harness.state().0.table.selection.cursor(), Some(2));
+    Ok(())
+}

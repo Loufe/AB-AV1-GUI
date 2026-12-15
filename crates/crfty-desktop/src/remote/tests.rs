@@ -990,3 +990,65 @@ fn local_and_remote_views_enable_the_same_queue_actions() -> Result<(), Box<dyn 
     }
     Ok(())
 }
+
+#[test]
+fn retry_conflict_selects_the_existing_job_on_another_page() -> Result<(), String> {
+    let offset = crfty_core::DISPLAY_PAGE_SIZE;
+    let mut durable = queue(&[(
+        1,
+        "same.mkv",
+        QueueItemState::Finished(ItemOutcome::Incomplete),
+    )]);
+    for id in 2..=offset {
+        durable
+            .queue
+            .extend(queue(&[(id, &format!("{id}.mkv"), QueueItemState::Queued)]).queue);
+    }
+    durable
+        .queue
+        .extend(queue(&[(offset + 1, "same.mkv", QueueItemState::Queued)]).queue);
+    let mut client = controller()?;
+    client.page = served(&durable, &SessionState::Idle);
+    let mut next = client.page.clone();
+    next.queue = queue_page(
+        &durable,
+        &SessionState::Idle,
+        &located_tools(),
+        &Default::default(),
+        Instant::now(),
+        offset,
+    );
+    client.requests = Requests::start(move |request| {
+        assert_eq!(request, Request::View { offset });
+        Ok(Response::View(next.clone()))
+    })?;
+    client.workspace.queue.selection.set([1]);
+    assert!(!client.allows(&Request::Edit(QueueEdit::Retry { id: 1 })));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(900., 520.))
+        .build_ui_state(
+            |ui, window: &mut Window| {
+                window.poll(ui.ctx());
+                window.render(ui);
+            },
+            Window::new(&egui::Context::default(), client, "home".into(), false),
+        );
+    harness.run_steps(3);
+    harness.get_by_label("Show existing job").click();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while harness.state().controller.page.queue.offset != offset {
+        assert!(Instant::now() < deadline);
+        harness.run_steps(1);
+    }
+    assert_eq!(
+        harness
+            .state()
+            .controller
+            .workspace
+            .queue
+            .selection
+            .cursor(),
+        Some(offset + 1)
+    );
+    Ok(())
+}

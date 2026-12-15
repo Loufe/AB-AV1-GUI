@@ -5,7 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DurableState, ItemOutcome, QueueItem, QueueItemState, SessionState, ToolAvailability};
+use crate::{
+    DurableState, ItemOutcome, QueueItem, QueueItemId, QueueItemState, SessionState,
+    ToolAvailability,
+};
 
 /// Why Start is unavailable, in the order a person would resolve them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,15 +36,27 @@ pub struct QueueActions {
     pub clear_completed: bool,
 }
 
-/// Verdicts for one item, or for every item of a selection when combined
-/// with [`selection_actions`].
+/// A retry must not create a second unfinished job for one input.
+/// The ID survives reordering. The index locates the controller page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RetryAction {
+    #[default]
+    Unavailable,
+    Available,
+    AlreadyQueued {
+        id: QueueItemId,
+        index: u64,
+    },
+}
+
+/// Verdicts for one item.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemActions {
     pub remove: bool,
     /// The item can move within a complete pending order.
     pub reorder: bool,
     /// A retry without changes.
-    pub retry: bool,
+    pub retry: RetryAction,
     /// An edit of a pending item.
     pub edit: bool,
     /// A retry that also changes the finished item's settings.
@@ -111,12 +126,26 @@ pub(crate) const fn can_edit(session: &SessionState, state: &QueueItemState) -> 
     rewrites_pending_work(session) && is_pending(state)
 }
 
-pub(crate) const fn is_retryable(state: &QueueItemState) -> bool {
-    matches!(state, QueueItemState::Finished(_))
+pub(crate) fn retry_action(queue: &[QueueItem], item: &QueueItem) -> RetryAction {
+    if !matches!(item.state, QueueItemState::Finished(_)) {
+        return RetryAction::Unavailable;
+    }
+    queue
+        .iter()
+        .enumerate()
+        .find(|(_, other)| {
+            !matches!(other.state, QueueItemState::Finished(_)) && other.input == item.input
+        })
+        .map_or(RetryAction::Available, |(index, other)| {
+            RetryAction::AlreadyQueued {
+                id: other.id,
+                index: index as u64,
+            }
+        })
 }
 
 pub(crate) const fn is_removable(state: &QueueItemState) -> bool {
-    is_pending(state) || is_retryable(state)
+    is_pending(state) || matches!(state, QueueItemState::Finished(_))
 }
 
 /// `ClearCompleted` keeps failed and incomplete work visible until it is
@@ -163,32 +192,20 @@ pub fn item_actions(
     item: &QueueItem,
 ) -> ItemActions {
     let state = &item.state;
-    let rewrites = rewrites_pending_work(session);
+    let retry = retry_action(&durable.queue, item);
     ItemActions {
         remove: is_removable(state),
         reorder: is_pending(state),
-        retry: is_retryable(state),
+        retry,
         edit: can_edit(session, state),
-        edit_and_retry: rewrites && is_retryable(state),
+        edit_and_retry: rewrites_pending_work(session) && retry == RetryAction::Available,
         cancel: state
             .active_run_id()
             .is_some_and(|run_id| durable.can_cancel_run(session, run_id)),
     }
 }
 
-/// An action applies to a selection when it applies to every selected item.
-/// An empty selection allows nothing.
 #[must_use]
-pub fn selection_actions(items: impl IntoIterator<Item = ItemActions>) -> ItemActions {
-    items
-        .into_iter()
-        .reduce(|all, item| ItemActions {
-            remove: all.remove && item.remove,
-            reorder: all.reorder && item.reorder,
-            retry: all.retry && item.retry,
-            edit: all.edit && item.edit,
-            edit_and_retry: all.edit_and_retry && item.edit_and_retry,
-            cancel: all.cancel && item.cancel,
-        })
-        .unwrap_or_default()
+pub fn can_remove_selection(items: &[&QueueItem]) -> bool {
+    !items.is_empty() && items.iter().all(|item| is_removable(&item.state))
 }

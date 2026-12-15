@@ -4,7 +4,7 @@ use crate::{
     ui::palette,
 };
 use crfty_core::{
-    DurableState, JobPhase, Operation, QueueItem, SessionState, item_actions,
+    DurableState, JobPhase, Operation, QueueItem,
     queue_projection::{ActiveRow, QueuePage, Status, queue_name},
 };
 use eframe::egui;
@@ -21,7 +21,6 @@ pub(crate) fn columns() -> [Column<'static>; 3] {
 pub(crate) enum Rows<'a> {
     Local {
         durable: &'a DurableState,
-        session: &'a SessionState,
         active: &'a [ActiveRow],
         revision: u64,
     },
@@ -121,18 +120,13 @@ impl TableDelegate for Rows<'_> {
         Some(label)
     }
     fn row_drag_payload(&mut self, _context: &egui::Context, rows: &TableRows) -> bool {
-        let Self::Local {
-            durable, session, ..
-        } = self
-        else {
+        let Self::Local { durable, .. } = self else {
             return true;
         };
-        !rows.rows.iter().all(|&row| {
-            durable
-                .queue
-                .get(row)
-                .is_some_and(|item| item_actions(durable, session, item).reorder)
-        })
+        !rows
+            .rows
+            .iter()
+            .all(|&row| durable.queue.get(row).is_some_and(super::pending))
     }
     fn accepts_drop(&self, context: &egui::Context, row: usize) -> bool {
         let Self::Local {

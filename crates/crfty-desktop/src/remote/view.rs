@@ -1,5 +1,5 @@
 use crfty_core::{
-    Operation, SessionState,
+    DISPLAY_PAGE_SIZE, Operation, RetryAction, SessionState,
     queue_projection::{QueuePage, Status, Tools},
 };
 use crfty_network::wire::{AddStatus, Health, QueueEdit, Request};
@@ -243,8 +243,8 @@ fn queue(
             if let Some(cancel) = cancel_selected(ui, controller, ready) {
                 request = Some(cancel);
             }
-            if let Some(edit) = queue_edit(ui, &mut controller.workspace, view, ready) {
-                request = Some(Request::Edit(edit));
+            if let Some(action) = queue_controls(ui, &mut controller.workspace, view, ready) {
+                request = Some(action);
             }
         });
     }
@@ -293,6 +293,14 @@ fn queue(
             .max_height(ui.available_height())
             .show(ui, &mut Rows::Remote(view));
         controller.workspace.queue_id = Some(response.response.id);
+        if let Some(id) = controller.workspace.reveal
+            && let Some(index) = view.rows.iter().position(|row| row.id == id)
+        {
+            controller.workspace.reveal = None;
+            controller.workspace.queue.selection.set([id]);
+            response.scroll_to_row(ui, index, None);
+            ui.ctx().request_repaint();
+        }
     }
     request
 }
@@ -326,12 +334,12 @@ fn cancel_selected(ui: &mut egui::Ui, controller: &Controller, ready: bool) -> O
     confirmed.then_some(cancel)
 }
 
-fn queue_edit(
+fn queue_controls(
     ui: &mut egui::Ui,
     workspace: &mut super::Workspace,
     view: &QueuePage,
     ready: bool,
-) -> Option<QueueEdit> {
+) -> Option<Request> {
     if workspace.confirm_clear {
         ui.label("Remove all completed jobs from the server queue?");
         if secondary(ui, true, "Cancel", "Keep completed jobs").clicked() {
@@ -346,7 +354,7 @@ fn queue_edit(
         .clicked()
         {
             workspace.confirm_clear = false;
-            return Some(QueueEdit::ClearCompleted);
+            return Some(Request::Edit(QueueEdit::ClearCompleted));
         }
         return None;
     }
@@ -379,7 +387,7 @@ fn queue_edit(
     .clicked()
         || (focused && removable && keys::pressed(ui, keys::REMOVE))
     {
-        return Some(QueueEdit::Remove { id });
+        return Some(Request::Edit(QueueEdit::Remove { id }));
     }
     if row.status == Status::Queued {
         for (label, key, up) in [
@@ -396,7 +404,7 @@ fn queue_edit(
             .clicked()
                 || (focused && movable && keys::pressed(ui, key))
             {
-                return Some(QueueEdit::Move { id, up });
+                return Some(Request::Edit(QueueEdit::Move { id, up }));
             }
         }
         let (operation, label) = match row.operation {
@@ -411,17 +419,26 @@ fn queue_edit(
         )
         .clicked()
         {
-            return Some(QueueEdit::Operation { id, operation });
+            return Some(Request::Edit(QueueEdit::Operation { id, operation }));
+        }
+    } else if let RetryAction::AlreadyQueued { id, index } = actions.retry {
+        if crate::queue::show_existing(ui, ready) {
+            workspace.reveal = Some(id.0);
+            if !view.rows.iter().any(|row| row.id == id.0) {
+                return Some(Request::View {
+                    offset: index / DISPLAY_PAGE_SIZE * DISPLAY_PAGE_SIZE,
+                });
+            }
         }
     } else if secondary(
         ui,
-        ready && actions.retry,
+        ready && actions.retry == RetryAction::Available,
         "Retry",
         "Queue another attempt for this file",
     )
     .clicked()
     {
-        return Some(QueueEdit::Retry { id });
+        return Some(Request::Edit(QueueEdit::Retry { id }));
     }
     None
 }

@@ -8,7 +8,7 @@ use std::{
 use crfty_core::{
     AnalysisIntent, ItemActions, ItemOutcome, JobParameters, Operation, OutputTarget,
     OverwriteDecision, QueueActions, QueueCommand, QueueItem, QueueItemId, QueueItemState,
-    SessionCommand, SessionState,
+    RetryAction, SessionCommand, SessionState,
     queue_projection::{ActiveRow, Activity, active_row, can_move_selection},
 };
 use crfty_engine::os_actions::{open_path, reveal_path};
@@ -47,6 +47,7 @@ pub(crate) struct QueueView {
     confirm: Option<QueueCommandConfirmation>,
     inspect: bool,
     table_id: Option<egui::Id>,
+    reveal: Option<QueueItemId>,
 }
 
 impl Default for QueueView {
@@ -60,6 +61,7 @@ impl Default for QueueView {
             confirm: None,
             inspect: true,
             table_id: None,
+            reveal: None,
         }
     }
 }
@@ -173,15 +175,7 @@ impl QueueView {
                     ui.toggle_value(&mut self.inspect, "Details")
                         .on_hover_text("Show or hide the inspector  ·  Enter to open");
                 }
-                selection_controls(
-                    ui,
-                    actions,
-                    queue,
-                    &selected_rows,
-                    selection_verdict(model, &selected_rows),
-                    control,
-                    self.table_id,
-                );
+                selection_controls(ui, actions, queue, &selected_rows, control, self.table_id);
             }
         });
         if let [item] = selected_rows.as_slice()
@@ -217,7 +211,6 @@ impl QueueView {
                 ui,
                 &mut rows::Rows::Local {
                     durable: &model.read.snapshot.durable,
-                    session: &model.read.session,
                     active,
                     revision: model.queue_revision,
                 },
@@ -247,10 +240,17 @@ impl QueueView {
                     self.item_actions(ui, actions, model, item);
                     ui.separator();
                 }
-                let allowed = selection_verdict(model, &selected);
-                selection_controls(ui, actions, queue, &selected, allowed, control, None);
+                selection_controls(ui, actions, queue, &selected, control, None);
             });
 
+        if let Some(id) = self.reveal.take()
+            && let Some(index) = queue.iter().position(|item| item.id == id)
+        {
+            self.table.selection.set([id.0]);
+            self.inspect = true;
+            response.scroll_to_row(ui, index, None);
+            ui.ctx().request_repaint();
+        }
         if let Some(gap) = response.dropped
             && let Some(drag) = egui::DragAndDrop::take_payload::<TableRows>(ui.ctx())
             && drag.tag == model.queue_revision
@@ -407,7 +407,13 @@ impl QueueView {
         {
             self.confirm = Some(QueueCommandConfirmation::CancelRun(run_id));
         }
-        if allowed.retry
+        if let RetryAction::AlreadyQueued { id, .. } = allowed.retry {
+            if show_existing(ui, true) {
+                self.reveal = Some(id);
+            }
+            return;
+        }
+        if allowed.retry == RetryAction::Available
             && secondary(
                 ui,
                 can_edit,
@@ -447,8 +453,15 @@ fn verdict(model: &Model, item: &QueueItem) -> ItemActions {
     crfty_core::item_actions(&model.read.snapshot.durable, &model.read.session, item)
 }
 
-fn selection_verdict(model: &Model, rows: &[&QueueItem]) -> ItemActions {
-    crfty_core::selection_actions(rows.iter().map(|item| verdict(model, item)))
+pub(crate) fn show_existing(ui: &mut egui::Ui, enabled: bool) -> bool {
+    ui.label("Already queued");
+    secondary(
+        ui,
+        enabled,
+        "Show existing job",
+        "Select the job already queued for this file.",
+    )
+    .clicked()
 }
 
 fn selection_controls(
@@ -456,7 +469,6 @@ fn selection_controls(
     actions: &mut Actions,
     queue: &[QueueItem],
     rows: &[&QueueItem],
-    allowed: ItemActions,
     control: bool,
     table_id: Option<egui::Id>,
 ) {
@@ -465,8 +477,7 @@ fn selection_controls(
         ("Move up", keys::UP, "Move pending items up"),
         ("Move down", keys::DOWN, "Move pending items down"),
     ] {
-        let movable =
-            control && allowed.reorder && can_move_selection(queue, rows, key == keys::UP);
+        let movable = control && can_move_selection(queue, rows, key == keys::UP);
         let symbol = if key == keys::UP {
             fastframe_ui::Icon::ArrowUp
         } else {
@@ -497,7 +508,7 @@ fn selection_controls(
             }
         }
     }
-    let removable = control && allowed.remove;
+    let removable = control && crfty_core::can_remove_selection(rows);
     if secondary(
         ui,
         removable,

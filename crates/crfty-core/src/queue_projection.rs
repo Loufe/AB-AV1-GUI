@@ -53,7 +53,7 @@ pub struct QueueRow {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RowActions {
     pub remove: bool,
-    pub retry: bool,
+    pub retry: crate::RetryAction,
     pub cancel: bool,
     pub change_to: Option<Operation>,
     pub move_up: bool,

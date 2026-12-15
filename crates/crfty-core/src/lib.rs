@@ -100,10 +100,11 @@ pub(crate) use policy::{evaluate_enqueue, select_job_action};
 pub(crate) use projection::statistics;
 pub use projection::{ImportedStatistics, StatisticsPayload};
 pub use queue_actions::{
-    ItemActions, QueueActions, StartBlocker, item_actions, queue_actions, selection_actions,
+    ItemActions, QueueActions, RetryAction, StartBlocker, can_remove_selection, item_actions,
+    queue_actions,
 };
 pub(crate) use queue_actions::{
-    StartRejection, clears_as_completed, force_stops, is_pending, is_removable, is_retryable,
+    StartRejection, clears_as_completed, force_stops, is_pending, is_removable, retry_action,
     rewrites_pending_work, start_rejection, stops_after_current,
 };
 #[cfg(test)]

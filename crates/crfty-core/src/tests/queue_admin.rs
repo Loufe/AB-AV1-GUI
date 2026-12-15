@@ -949,3 +949,60 @@ fn incomplete_is_retained_and_retry_preserves_its_previous_run() {
         run.analysis
     );
 }
+
+#[test]
+fn retry_defers_to_the_unfinished_job_until_it_leaves_the_queue() -> Result<(), &'static str> {
+    let mut state = admin_fixture(
+        QueueItemState::Finished(ItemOutcome::Stopped),
+        SessionState::Idle,
+    );
+    apply_ok(&mut state, add_command("clip-1.mkv"));
+    let original = QueueItemId(1);
+    let existing = QueueItemId(6);
+    let retry = |patch| {
+        Command::Queue(QueueCommand::Retry {
+            item_id: original,
+            patch,
+        })
+    };
+    for other in [QueueItemState::Queued, claimed_state()] {
+        state
+            .durable
+            .queue
+            .last_mut()
+            .ok_or("expected re-add")?
+            .state = other;
+        let first = state.durable.queue.first().ok_or("missing original")?;
+        let actions = crate::item_actions(&state.durable, &state.session, first);
+        assert_eq!(
+            actions.retry,
+            crate::RetryAction::AlreadyQueued {
+                id: existing,
+                index: 5
+            }
+        );
+        assert!(!actions.edit_and_retry);
+        let delta = DurableDelta::QueueRetried {
+            item_id: original,
+            parameters: first.parameters.clone(),
+        };
+        let before = state.clone();
+        for patch in [
+            None,
+            Some(QueueItemEdit {
+                operation: Some(Operation::Analyze),
+                ..Default::default()
+            }),
+        ] {
+            let rejected = apply_rejected(&mut state, retry(patch));
+            assert!(rejected.reason.contains("row 6"));
+        }
+        assert!(crate::apply_durable_transition(&mut state.durable, &delta, false).is_err());
+        assert_eq!(state, before);
+    }
+    state.durable.queue.last_mut().ok_or("missing other")?.state =
+        QueueItemState::Finished(ItemOutcome::Analyzed);
+    apply_ok(&mut state, retry(None));
+    assert_eq!(queue_order(&state), [2, 3, 4, 5, 6, 1]);
+    Ok(())
+}

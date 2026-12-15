@@ -10,13 +10,13 @@ use crate::{
     DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome, JobParameters, JobSpec,
     LocatedTools, MediaObservation, MediaTool, NativeRecording, Operation, OutputDelta,
     OutputTarget, OverwriteDecision, PathHash, PhaseSpan, QueueAddSkipReason,
-    QueueAdmissionSkipReason, QueueItem, QueueItemId, QueueItemState, ReservedJob, RunId,
-    ScanFacts, SessionAggregates, SessionState, Settings, SkipKind, StartRejection,
+    QueueAdmissionSkipReason, QueueItem, QueueItemId, QueueItemState, ReservedJob, RetryAction,
+    RunId, ScanFacts, SessionAggregates, SessionState, Settings, SkipKind, StartRejection,
     StatisticsPayload, Telemetry, TerminalStage, ToolAvailability, ToolPathSettings,
     ToolVerification, UnixMillis, VideoMeta, apply_durable_transition, begin_analysis_generation,
     clears_as_completed, compose_execution, decide_freshness, evaluate_enqueue, fold_analysis,
-    fold_config, force_stops, is_pending, is_removable, is_retryable, project_row_status,
-    refresh_analysis_rows, refresh_scope, rewrites_pending_work, select_job_action, skip::tally,
+    fold_config, force_stops, is_pending, is_removable, project_row_status, refresh_analysis_rows,
+    refresh_scope, retry_action, rewrites_pending_work, select_job_action, skip::tally,
     start_rejection, statistics, stops_after_current,
 };
 
@@ -1131,8 +1131,16 @@ fn apply_queue(state: &AppState, command: QueueCommand) -> Result<Applied, Rejec
             let Some(item) = find_item(state, item_id) else {
                 return rejected("queue item does not exist");
             };
-            if !is_retryable(&item.state) {
-                return rejected("only finished items can be retried");
+            match retry_action(&state.durable.queue, item) {
+                RetryAction::Unavailable => return rejected("only finished items can be retried"),
+                RetryAction::AlreadyQueued { id, index } => {
+                    return rejected(format!(
+                        "This file is already queued. See row {} (job {}).",
+                        index + 1,
+                        id.0
+                    ));
+                }
+                RetryAction::Available => {}
             }
             let parameters = patch.unwrap_or_default().resolve(&item.parameters);
             Ok(Applied::with_durable(DurableDelta::QueueRetried {
