@@ -28,9 +28,30 @@ Freeze one [manifest](../crates/crfty-engine/examples/estimation/fixtures/manife
 
 Pass one or more manifests to `audit`. It reads only those files. Across all supplied manifests a content key must refer to the same source work. Check that related segments share a work ID even when their keys differ. The evaluator cannot infer that relationship.
 
-Each executor and tool group needs at least 40 distinct holdout works, including 30 with inputs. If `meets_holdout_capture_minimum` is false, collect more independent works before opening the holdout. A true result still requires qualifying labels, training support, overlapping predictions and the [accuracy and coverage checks](design/estimation.md#metrics-and-acceptance).
+Each executor and tool group needs at least 40 distinct holdout works, including 30 with inputs. The two counts in `holdout_shortfall` give independent lower bounds. `labeled_works` assumes every captured work gets a qualifying label. `overlap_works` assumes both methods predict every work with inputs. A single new work can reduce both gaps. The public pilot lacks all 40, including the 30 needed for overlap.
+
+If `meets_holdout_capture_minimum` is false, fill the gaps before opening the holdout. A true result still requires qualifying labels, training support, overlapping predictions and the [accuracy and coverage checks](design/estimation.md#metrics-and-acceptance).
 
 Save each `benchmarks[].manifest_blake2b_256` with the frozen configuration. For either replay mode, insert `--expect-manifest DIGEST` immediately after the manifest filename. The evaluator compares the lowercase BLAKE2b-256 digest of the exact file bytes before reading evidence. Even a line ending change matters. Preserve the evaluator revision, outcomes, bindings and tool builds separately. The digest covers only the manifest.
+
+## Collect matched inputs across environments
+
+Use the [paired synthetic manifest](../crates/crfty-engine/examples/estimation/fixtures/paired-manifest.json) to check a second execution group against the first. Keep each database's own observation sequences and capture horizons.
+
+```bash
+fixtures=crates/crfty-engine/examples/estimation/fixtures
+cargo run --locked -p crfty-engine --example estimation -- audit \
+  "$fixtures/manifest.json" "$fixtures/paired-manifest.json"
+```
+
+`matched_inputs` compares distinct executor and tool combinations for the same target and profile. Manifest numbers start at one in command order. A match requires the same work, content key and complete, identical stage inputs. The fixtures share one training work and two validation keys from a single work. The second group lacks the holdout input, so no holdout keys match. Repeats never increase the counts. These pairs describe input coverage across environments. The scoring overlap compares methods within one group.
+
+For a measured corpus, use the following procedure.
+
+1. Freeze the work mapping before measuring outcomes. Include static, moving and grainy footage at 1080p and 4K. Keep related renditions together. Use the same input bytes and key across environments. Preserve missing inputs as `null`.
+2. Record the intended profile and [independently verified execution groups](design/history-environment-runtime-research.md) for each target. To isolate a tool change, repeat the same material on one executor. To isolate an executor change, hold the tool group fixed. Changing both tests only the combined effect.
+3. Audit the manifests together. Compare paired counts with the intended inputs for each split. Retain enough earlier training evidence for the [candidate](ESTIMATION.md#candidate-and-evidence-gate) in each group. Never pool groups to clear a shortfall.
+4. Freeze the audited files and evaluator revision. Keep [window measurements](design/history-content-evidence-research.md) separate from pre-search inputs. Verify frame identity before pairing samples and measure [collection cost](design/history-collection-budgets.md) independently of predictive accuracy.
 
 ## Supply prepared measurements
 
