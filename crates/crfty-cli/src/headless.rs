@@ -168,6 +168,9 @@ fn run_queue(engine: &mut EngineConnection, stop: &AtomicUsize) -> Result<ExitCo
             (ReadHealth::Degraded(_), _) if reconnecting => {
                 return Err("Engine unavailable after reconnection".to_owned());
             }
+            (_, Some(ReadNotice::SessionStartFailed)) => {
+                return Err("Could not start the queue worker".to_owned());
+            }
             (ReadHealth::Degraded(_) | ReadHealth::Fatal(_), _)
             | (_, Some(ReadNotice::WorkerCrashed)) => {
                 return Err("Engine failed while processing the queue".to_owned());

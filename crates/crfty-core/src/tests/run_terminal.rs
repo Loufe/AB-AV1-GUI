@@ -184,7 +184,7 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
     );
     assert!(matches!(
         prepared.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     let running = apply_ok(
         &mut state,
@@ -356,7 +356,7 @@ fn failed_terminal_invariants_check_conflict_state_and_diagnostic_bound() {
     );
     assert!(matches!(
         prepared.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     let run = state
         .durable

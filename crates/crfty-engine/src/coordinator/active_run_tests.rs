@@ -125,7 +125,7 @@ fn start_run(commands: &CommandSender, slot: ExecutionSlotId) -> TestResult<JobS
             subtitle_count: 0,
         },
     };
-    let Preparation::Claimed(Some(claim)) = commands.prepare(PrepareCommand::Local {
+    let Preparation::Claimed(claim) = commands.prepare(PrepareCommand::Local {
         slot,
         item_id: job.item_id,
         claim_id: job.claim_id,
@@ -233,5 +233,99 @@ fn reconnect_restores_each_active_run_after_overflow() -> TestResult<()> {
     finish(&commands, &a)?;
     assert_eq!(commands.finish_session()?, SessionFinish::Ended);
     owner.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn startup_failure_preserves_the_driver_for_a_new_session() -> TestResult<()> {
+    let directory = tempfile::tempdir()?;
+    let (owner, connection, _wakes) = start_driver(directory.path())?;
+    let commands = &connection.commands.inner;
+    start_session(commands)?;
+    commands.submit_worker(WorkerCommand::StartFailed)?;
+    let mut read = crate::driver::read_model::ReadModel::default();
+    let mut failed = false;
+    loop {
+        let changes = read.apply(connection.events.recv_timeout(EVENT_TIMEOUT)?);
+        if changes.notice == Some(crate::driver::read_model::ReadNotice::SessionStartFailed) {
+            failed = true;
+        }
+        if failed && read.session == crfty_core::SessionState::Idle {
+            break;
+        }
+    }
+    assert_eq!(read.snapshot.durable.queue.len(), 2);
+    assert!(
+        read.snapshot
+            .durable
+            .queue
+            .iter()
+            .all(|item| item.state == QueueItemState::Queued)
+    );
+    commands.submit_session(SessionCommand::Start)?;
+    let a = start_run(commands, ExecutionSlotId::LOCAL)?;
+    let b = start_run(commands, ExecutionSlotId(1))?;
+    finish(commands, &b)?;
+    finish(commands, &a)?;
+    assert_eq!(commands.finish_session()?, SessionFinish::Ended);
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn rejected_terminal_stops_dispatch_and_restart_recovers_only_unfinished_work() -> TestResult<()> {
+    let directory = tempfile::tempdir()?;
+    let open = || DriverHandle::start(directory.path(), directory.path().join("config.json"));
+    let driver = open()?;
+    let commands = &driver.commands;
+    start_session(commands)?;
+    let a = start_run(commands, ExecutionSlotId::LOCAL)?;
+    let b = start_run(commands, ExecutionSlotId(1))?;
+    finish(commands, &b)?;
+    let duplicate = session::terminal(
+        commands,
+        &crfty_core::ClaimedJob { spec: b.clone() },
+        &mut session::PhaseTracker::new(),
+        ItemOutcome::Incomplete,
+        None,
+    );
+    assert!(matches!(
+        duplicate,
+        Err(dispatch::DispatchFailure::Driver(
+            CommandError::Rejected { .. }
+        ))
+    ));
+    commands.submit_worker(WorkerCommand::Crashed {
+        message: "duplicate terminal".into(),
+    })?;
+    assert!(commands.committed_settings().is_err());
+    driver.shutdown()?;
+
+    let restarted = open()?;
+    let commands = &restarted.commands;
+    let before = commands.committed_snapshot()?.durable;
+    let completed = before
+        .conversion_runs
+        .get(&b.run_id)
+        .ok_or("missing completed run")?;
+    assert!(completed.finished().is_some());
+    assert!(before.has_active_item());
+    recovery::recover_interrupted(
+        commands,
+        None,
+        &crate::job::CancellationSource::new().token(),
+    );
+    let after = commands.committed_snapshot()?.durable;
+    assert!(!after.has_active_item());
+    assert_eq!(after.conversion_runs.get(&b.run_id), Some(completed));
+    assert_eq!(
+        after
+            .conversion_runs
+            .get(&a.run_id)
+            .and_then(|run| run.finished())
+            .map(|run| &run.outcome),
+        Some(&ItemOutcome::Incomplete)
+    );
+    restarted.shutdown()?;
     Ok(())
 }

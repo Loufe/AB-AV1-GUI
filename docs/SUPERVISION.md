@@ -6,6 +6,18 @@ One dispatcher prepares the first eligible queue item. Each local slot owns an e
 
 A queue add, retry, worker offer or run completion wakes the dispatcher. A wakeup leaves deferred files alone until the conflicting assignment settles or the required local capacity becomes available. The writer checks for pending work again when the dispatcher requests session completion. Commands that acquire filesystem resources serialize inspection through the writer reply so concurrent outputs see each other’s reservations.
 
+## Failure boundaries
+
+| Failure | Owner and action |
+| --- | --- |
+| A library path is inaccessible or a prior worker still owns the source | The dispatcher fails that reservation and continues. Other assignments keep running. The failed row has no prepared run. |
+| Search, encode or output preparation fails | The assignment settles any output and records the item outcome. A confirmed terminal frees the slot. A lost worker retains its source hold until settlement is confirmed. |
+| Session thread creation or capability verification fails | The driver returns to idle with the queue intact. The operator can inspect the failure and start another session. The driver refuses to unwind startup once a reservation or run exists. |
+| A committed assignment cannot launch, a worker panics or an invariant fails | The dispatcher cancels siblings and joins the tasks. The supervisor reports a fatal worker failure. Restart recovers outstanding assignments. |
+| A command loses its reply or the commit is uncertain | The dispatcher stops. It cannot infer whether the command took effect. Only replay can determine which writes survived. |
+
+The writer distinguishes a stop racing admission from a rejected reservation. A stop returns no work or releases an existing reservation. An unexpected refusal to reserve or prepare is a protocol failure. A definitive preparation refusal permits recording the reason against the reservation before stopping. A failed journal transition during a software retry propagates to the supervisor immediately. Only a confirmed filesystem failure can move that retry into normal output abandonment.
+
 ## Media attempts
 
 Each run binds an input to a single execution slot. The reducer uses the slot’s verified revisions and decoders to select reusable analysis. The coordinator chooses search targets and retries, checks the source between operations, and records analysis before authorizing an encode. The adapter receives one typed search or encode and returns one report.

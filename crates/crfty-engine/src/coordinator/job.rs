@@ -1,6 +1,8 @@
 //! Local search over the core fallback ladder, decoder retry and output
 //! settlement.
 
+use std::ops::ControlFlow;
+
 use crfty_core::{
     AnalysisResult, ClaimedJob, DecodeMode, DestructiveIdentity, FailureFacts, FailureKind,
     ItemOutcome, JobPhase, OutputTransaction, SearchLadder,
@@ -18,6 +20,7 @@ use crate::{
     remux::{self, RemuxRequest},
 };
 
+use super::dispatch::DispatchFailure;
 use super::output_flow::{Abandonment, OutputRun};
 use super::session::{JobServices, PhaseTracker};
 use super::source::{SearchBoundary, assess_source, search_source_failure, source_failure};
@@ -42,7 +45,7 @@ pub(super) fn run_encode(
     job: &ClaimedJob,
     mut output: OutputRun<'_>,
     mut attempt: EncodeAttempt,
-) -> Result<(), String> {
+) -> Result<(), DispatchFailure> {
     loop {
         if let Some(failure) = source_failure(
             assess_source(&services.commands.libraries, job),
@@ -79,8 +82,8 @@ pub(super) fn run_encode(
                     ) {
                         return output.abandoned(ItemOutcome::Failed(failure));
                     }
-                    match output.restage() {
-                        Ok(()) => {
+                    match output.restage()? {
+                        ControlFlow::Continue(()) => {
                             tracing::warn!(
                                 "hardware-decode encode failed ({}); retrying once with software decode",
                                 failure.message
@@ -88,7 +91,7 @@ pub(super) fn run_encode(
                             attempt.decode_mode = DecodeMode::Software;
                             continue;
                         }
-                        Err(restage_error) => {
+                        ControlFlow::Break(restage_error) => {
                             tracing::warn!(
                                 "staging could not be recreated for the software retry: {restage_error}"
                             );
@@ -142,7 +145,7 @@ pub(super) fn run_remux(
     services: JobServices<'_>,
     job: &ClaimedJob,
     mut output: OutputRun<'_>,
-) -> Result<(), String> {
+) -> Result<(), DispatchFailure> {
     if let Some(failure) = source_failure(
         assess_source(&services.commands.libraries, job),
         "before remuxing",

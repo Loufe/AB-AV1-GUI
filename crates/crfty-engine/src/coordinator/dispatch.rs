@@ -16,14 +16,13 @@ use crfty_core::{
 
 use super::{
     remote::process_remote,
-    require_accepted,
-    session::{prepared_job, process_job},
+    session::process_job,
     supervision::{ActiveCancellation, RunScope},
 };
 use crate::{
     ab_av1::AbAv1Runtime,
     clock::now_millis,
-    driver::{CommandError, CommandSender},
+    driver::{CommandError, CommandSender, Reply},
     job::CancellationSource,
     libraries::PinnedPath,
     media::{MediaError, MediaInspector},
@@ -31,9 +30,41 @@ use crate::{
     worker::RemoteSlot,
 };
 
+/// Only failures that require stopping dispatch cross the session boundary.
+/// A normal job failure has already settled its row and returns success here.
+#[derive(Debug)]
+pub(super) enum DispatchFailure {
+    Driver(CommandError),
+    Invariant(&'static str),
+    Spawn(std::io::Error),
+}
+
+impl From<CommandError> for DispatchFailure {
+    fn from(error: CommandError) -> Self {
+        Self::Driver(error)
+    }
+}
+
+impl std::fmt::Display for DispatchFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Driver(CommandError::DurabilityUnknown { reason }) => {
+                write!(f, "dispatch commit uncertain: {reason}")
+            }
+            Self::Driver(error) => write!(f, "dispatch command failed: {error}"),
+            Self::Invariant(reason) => f.write_str(reason),
+            Self::Spawn(error) => write!(f, "could not launch assigned run: {error}"),
+        }
+    }
+}
+
 pub(super) enum Event {
     Changed,
-    Settled(ExecutionSlotId, Option<Box<RemoteSlot>>, Result<(), String>),
+    Settled(
+        ExecutionSlotId,
+        Option<Box<RemoteSlot>>,
+        Result<(), DispatchFailure>,
+    ),
 }
 
 struct Assignment<'a> {
@@ -82,7 +113,7 @@ pub(super) fn run(
     runtimes: &[Arc<AbAv1Runtime>],
     tools: &MediaTools,
     cancellation: &ActiveCancellation,
-) -> Result<(), String> {
+) -> Result<(), DispatchFailure> {
     let (notify, events) = mpsc::channel();
     cancellation.subscribe(notify.clone());
     let worker_change = notify.clone();
@@ -112,10 +143,9 @@ pub(super) fn run(
                     dispatcher.wait()?;
                     continue;
                 }
-                match commands.finish_session() {
-                    Ok(SessionFinish::Continue) => continue,
-                    Ok(SessionFinish::Ended) => return Ok(()),
-                    Err(error) => return Err(format!("finish worker session: {error}")),
+                match commands.finish_session()? {
+                    SessionFinish::Continue => continue,
+                    SessionFinish::Ended => return Ok(()),
                 }
             };
             let Some(mut assignment) = dispatcher.prepare(&reserved)? else {
@@ -141,7 +171,7 @@ pub(super) fn run(
                             process_remote(commands, tools, &assignment.run, &assignment.job, owner)
                         }
                     }))
-                    .unwrap_or_else(|_| Err("run task panicked".to_owned()));
+                    .unwrap_or_else(|_| Err(DispatchFailure::Invariant("run task panicked")));
                     let Assignment {
                         runner, run, input, ..
                     } = assignment;
@@ -156,7 +186,7 @@ pub(super) fn run(
                     }
                     let _ = completed.send(Event::Settled(slot, remote, result));
                 })
-                .map_err(|error| format!("failed to start run: {error}"))?;
+                .map_err(DispatchFailure::Spawn)?;
         }
     })
 }
@@ -170,7 +200,7 @@ impl<'a> Dispatcher<'a> {
             .find(|(id, _)| !self.busy.contains(id))
     }
 
-    fn apply(&mut self, event: Event) -> Result<(), String> {
+    fn apply(&mut self, event: Event) -> Result<(), DispatchFailure> {
         if let Event::Settled(slot, remote, result) = event {
             self.busy.remove(&slot);
             self.deferred
@@ -181,15 +211,15 @@ impl<'a> Dispatcher<'a> {
         Ok(())
     }
 
-    fn wait(&mut self) -> Result<(), String> {
+    fn wait(&mut self) -> Result<(), DispatchFailure> {
         let event = self
             .events
             .recv()
-            .map_err(|_| "dispatcher lost its event stream")?;
+            .map_err(|_| DispatchFailure::Invariant("dispatcher lost its event stream"))?;
         self.apply(event)
     }
 
-    fn reserve(&mut self) -> Result<Option<Box<ReservedJob>>, String> {
+    fn reserve(&mut self) -> Result<Option<Box<ReservedJob>>, DispatchFailure> {
         if self.cancellation.stopping() {
             return Ok(None);
         }
@@ -199,26 +229,20 @@ impl<'a> Dispatcher<'a> {
             .iter()
             .filter_map(|(&id, reason)| (remote_only || *reason != WaitFor::Local).then_some(id))
             .collect();
-        match self.commands.reserve_next(ReservationFilter {
+        let job = self.commands.reserve_next(ReservationFilter {
             remote_only,
             deferred,
-        }) {
-            Ok(job) => {
-                if let Some(job) = &job {
-                    self.deferred.remove(&job.item_id);
-                }
-                Ok(job)
-            }
-            Err(CommandError::Rejected { reason }) => {
-                tracing::debug!(%reason, "Worker reservation refused");
-                Ok(None)
-            }
-            Err(CommandError::DurabilityUnknown { reason }) => Err(reason),
-            Err(CommandError::Submit(error)) => Err(format!("worker reservation failed: {error}")),
+        })?;
+        if let Some(job) = &job {
+            self.deferred.remove(&job.item_id);
         }
+        Ok(job)
     }
 
-    fn prepare(&mut self, reserved: &ReservedJob) -> Result<Option<Assignment<'a>>, String> {
+    fn prepare(
+        &mut self,
+        reserved: &ReservedJob,
+    ) -> Result<Option<Assignment<'a>>, DispatchFailure> {
         let ReservedJob {
             item_id,
             claim_id,
@@ -299,7 +323,7 @@ impl<'a> Dispatcher<'a> {
                 return Ok(None);
             };
             let wait = match reply {
-                Preparation::Claimed(Some(job)) => {
+                Preparation::Claimed(job) => {
                     return Ok(Some(Assignment {
                         slot,
                         runner,
@@ -309,11 +333,27 @@ impl<'a> Dispatcher<'a> {
                         run,
                     }));
                 }
-                Preparation::Claimed(None) | Preparation::SourceHeld { .. } => return Ok(None),
+                Preparation::Released => return Ok(None),
+                Preparation::SourceHeld { run_id } => {
+                    abandon(
+                        commands,
+                        reserved,
+                        ReservationDisposition::Failed(FailureFacts::new(
+                            FailureKind::RemoteUnsettled { run_id },
+                            format!(
+                                "Confirm the worker for run {} has stopped before retrying.",
+                                run_id.0
+                            ),
+                        )),
+                    )?;
+                    return Ok(None);
+                }
                 Preparation::RequiresLocal => WaitFor::Local,
                 Preparation::ContentBusy { slot } => {
                     if !self.busy.contains(&slot) {
-                        return Err("content conflict without an assigned run".into());
+                        return Err(DispatchFailure::Invariant(
+                            "content conflict without an assigned run",
+                        ));
                     }
                     WaitFor::Settlement(slot)
                 }
@@ -329,32 +369,26 @@ impl<'a> Dispatcher<'a> {
     }
 }
 
-fn release(commands: &CommandSender, job: &ReservedJob) -> Result<(), String> {
-    require_accepted(
-        "release unassigned reservation",
-        commands.submit_worker(WorkerCommand::ReleaseReservation {
-            item_id: job.item_id,
-            claim_id: job.claim_id,
-            run_id: job.run_id,
-        }),
-    )
+fn release(commands: &CommandSender, job: &ReservedJob) -> Reply<()> {
+    commands.submit_worker(WorkerCommand::ReleaseReservation {
+        item_id: job.item_id,
+        claim_id: job.claim_id,
+        run_id: job.run_id,
+    })
 }
 
 fn abandon(
     commands: &CommandSender,
     job: &ReservedJob,
     disposition: ReservationDisposition,
-) -> Result<(), String> {
-    require_accepted(
-        "abandon reservation",
-        commands.submit_worker(WorkerCommand::AbandonReservation {
-            item_id: job.item_id,
-            claim_id: job.claim_id,
-            run_id: job.run_id,
-            at: now_millis(),
-            disposition,
-        }),
-    )
+) -> Reply<()> {
+    commands.submit_worker(WorkerCommand::AbandonReservation {
+        item_id: job.item_id,
+        claim_id: job.claim_id,
+        run_id: job.run_id,
+        at: now_millis(),
+        disposition,
+    })
 }
 
 impl CommandSender {
@@ -364,44 +398,83 @@ impl CommandSender {
         &self,
         reserved: &ReservedJob,
         preparation: PrepareCommand,
-    ) -> Result<Preparation, String> {
-        let claimed = match self.prepare(preparation) {
-            Ok(Preparation::Claimed(job)) => Ok(job),
-            Ok(Preparation::SourceHeld { run_id }) => {
-                abandon(
-                    self,
-                    reserved,
-                    ReservationDisposition::Failed(FailureFacts::new(
-                        FailureKind::RemoteUnsettled { run_id },
-                        format!(
-                            "Confirm the worker for run {} has stopped before retrying.",
-                            run_id.0
-                        ),
-                    )),
-                )?;
-                return Ok(Preparation::Claimed(None));
-            }
-            Ok(reply) => return Ok(reply),
-            Err(error) => Err(error),
-        };
-        let job = prepared_job(claimed, |reason| {
+    ) -> Reply<Preparation> {
+        let reply = admission(self.prepare(preparation), |reason| {
             abandon(
                 self,
                 reserved,
                 ReservationDisposition::Failed(FailureFacts::new(FailureKind::Internal, reason)),
             )
         })?;
-        if let Some(claim) = &job {
-            require_accepted(
-                "mark worker item started",
-                self.submit_worker(WorkerCommand::Started {
-                    item_id: claim.spec.item_id,
-                    claim_id: claim.spec.claim_id,
-                    run_id: claim.spec.run_id,
-                    at: now_millis(),
-                }),
-            )?;
+        if let Preparation::Claimed(claim) = &reply {
+            self.submit_worker(WorkerCommand::Started {
+                item_id: claim.spec.item_id,
+                claim_id: claim.spec.claim_id,
+                run_id: claim.spec.run_id,
+                at: now_millis(),
+            })?;
         }
-        Ok(Preparation::Claimed(job))
+        Ok(reply)
+    }
+}
+
+/// A refused preparation indicates a protocol violation. Record the failure
+/// only when the writer has confirmed it never created a run.
+fn admission(
+    reply: Reply<Preparation>,
+    record_rejection: impl FnOnce(&str) -> Reply<()>,
+) -> Reply<Preparation> {
+    if let Err(CommandError::Rejected { reason }) = &reply {
+        tracing::error!(%reason, "writer rejected a reserved job");
+        record_rejection(reason)?;
+    }
+    reply
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::driver::SubmitError;
+
+    #[test]
+    fn only_definitive_rejections_allow_recording_a_reservation_failure() {
+        for failure in [
+            CommandError::Rejected {
+                reason: "invalid preparation".into(),
+            },
+            CommandError::DurabilityUnknown {
+                reason: "uncertain write".into(),
+            },
+            CommandError::Submit(SubmitError::Disconnected),
+            CommandError::Submit(SubmitError::ReplyDisconnected),
+        ] {
+            let mut recorded = None;
+            let result = admission(Err(failure.clone()), |reason| {
+                recorded = Some(reason.to_owned());
+                Ok(())
+            });
+            assert_eq!(result, Err(failure.clone()));
+            assert_eq!(
+                recorded,
+                match failure {
+                    CommandError::Rejected { reason } => Some(reason),
+                    _ => None,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn an_uncertain_failure_record_remains_uncertain() {
+        let rejected = CommandError::Rejected {
+            reason: "invalid preparation".into(),
+        };
+        let unknown = CommandError::DurabilityUnknown {
+            reason: "lost commit".into(),
+        };
+        assert_eq!(
+            admission(Err(rejected), |_| Err(unknown.clone())),
+            Err(unknown)
+        );
     }
 }

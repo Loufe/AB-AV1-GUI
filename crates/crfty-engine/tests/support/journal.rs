@@ -110,7 +110,7 @@ pub fn prepare(
         },
     };
     let reply = submit(Command::Prepare(assignment))?;
-    let SuccessReply::Prepared(Preparation::Claimed(Some(prepared))) = reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(prepared)) = reply else {
         return Err(format!("expected an assignment, got {reply:?}").into());
     };
     Ok(prepared.spec)

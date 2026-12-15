@@ -203,7 +203,7 @@ fn prepare(
         Box::new(observed()),
         cancel.clone(),
     )?;
-    let Preparation::Claimed(Some(claim)) = prepared else {
+    let Preparation::Claimed(claim) = prepared else {
         return Err(format!("no assignment {prepared:?}").into());
     };
     Ok(claim)
@@ -273,7 +273,7 @@ fn draining_a_reserved_slot_does_not_admit_or_cancel_the_queue_reservation() -> 
         .reserve()
         .ok_or("second worker did not accept readiness")?;
     assert!(
-        matches!(next_owner.prepare(&driver.commands, &reserved, Box::new(observed()), cancel)?, Preparation::Claimed(Some(job)) if job.spec.run_id == reserved.run_id)
+        matches!(next_owner.prepare(&driver.commands, &reserved, Box::new(observed()), cancel)?, Preparation::Claimed(job) if job.spec.run_id == reserved.run_id)
     );
     driver.shutdown()?;
     Ok(())

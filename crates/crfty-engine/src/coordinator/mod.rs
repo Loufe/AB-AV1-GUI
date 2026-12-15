@@ -837,10 +837,6 @@ pub(super) fn located_tools(availability: &ToolAvailability) -> Option<LocatedTo
     }
 }
 
-fn require_accepted(context: &str, reply: Reply<()>) -> Result<(), String> {
-    reply.map_err(|error| format!("{context}: {error}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

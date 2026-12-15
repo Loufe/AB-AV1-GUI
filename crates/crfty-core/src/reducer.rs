@@ -279,6 +279,7 @@ pub enum WorkerCommand {
         phase_spans: Vec<PhaseSpan>,
         final_telemetry: Option<Telemetry>,
     },
+    StartFailed,
     Crashed {
         message: String,
     },
@@ -326,6 +327,7 @@ pub enum EphemeralDelta {
         run_id: RunId,
     },
     ToolsChanged(ToolAvailability),
+    SessionStartFailed,
     WorkerCrashed {
         message: String,
     },
@@ -390,8 +392,9 @@ pub enum SuccessReply {
 /// How the writer answered a worker's request to run a reserved item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Preparation {
-    /// `None` when the session stopped and the reservation was released.
-    Claimed(Option<Box<ClaimedJob>>),
+    Claimed(Box<ClaimedJob>),
+    /// The writer released the reservation because the session stopped.
+    Released,
     /// Inspect the input again after the conflicting assignment settles.
     ContentBusy {
         slot: crate::ExecutionSlotId,
@@ -701,7 +704,9 @@ pub fn apply_with_resources(
                 }
                 state.tools = tools.clone();
             }
-            EphemeralDelta::WorkerCrashed { .. } | EphemeralDelta::CommandRejected { .. } => {}
+            EphemeralDelta::SessionStartFailed
+            | EphemeralDelta::WorkerCrashed { .. }
+            | EphemeralDelta::CommandRejected { .. } => {}
         }
     }
     let scope = refresh_scope(
@@ -1444,7 +1449,7 @@ fn prepare_reserved(
     }
     if state.session != SessionState::Running || state.closing {
         return Ok(Applied {
-            reply: SuccessReply::Prepared(Preparation::Claimed(None)),
+            reply: SuccessReply::Prepared(Preparation::Released),
             ..Applied::with_durable(DurableDelta::ReservationReleased {
                 item_id,
                 claim_id,
@@ -1517,9 +1522,9 @@ fn prepare_reserved(
     }
     let observation = observation.and_then(|observation| changed_observation(state, observation));
     Ok(Applied {
-        reply: SuccessReply::Prepared(Preparation::Claimed(Some(Box::new(ClaimedJob {
+        reply: SuccessReply::Prepared(Preparation::Claimed(Box::new(ClaimedJob {
             spec: spec.clone(),
-        })))),
+        }))),
         ..Applied::with_durable(DurableDelta::ItemPrepared {
             spec: Box::new(spec),
             observation,
@@ -1528,8 +1533,11 @@ fn prepare_reserved(
 }
 
 fn reserve_next(state: &AppState, filter: &ReservationFilter) -> Result<Applied, Rejection> {
+    if state.session == SessionState::Idle {
+        return rejected("cannot reserve outside a session");
+    }
     if state.closing || state.session != SessionState::Running {
-        return rejected("session is not accepting another claim");
+        return Ok(Applied::replying(SuccessReply::Reserved(None)));
     }
     let Some(job) = state.durable.next_reservation(|item| {
         !filter.deferred.contains(&item.id)
@@ -1723,6 +1731,17 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 at,
                 phase_spans,
             });
+            Ok(applied)
+        }
+        WorkerCommand::StartFailed => {
+            if state.session == SessionState::Idle || state.durable.has_active_item() {
+                return rejected("cannot abort startup outside an unassigned session");
+            }
+            let mut applied = Applied::accepted();
+            applied.ephemeral.extend([
+                EphemeralDelta::SessionStartFailed,
+                EphemeralDelta::SessionChanged(SessionState::Idle),
+            ]);
             Ok(applied)
         }
         WorkerCommand::Crashed { message } => {

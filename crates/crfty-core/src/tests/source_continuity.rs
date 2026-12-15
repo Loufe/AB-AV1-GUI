@@ -108,7 +108,7 @@ fn active(target: OutputTarget, input: &str, source: &MediaObservation) -> AppSt
     let claimed = reserve_and_prepare_observed(&mut state, Some(source.clone()));
     assert!(matches!(
         claimed.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     apply_ok(
         &mut state,

@@ -310,7 +310,7 @@ fn basic_scan_and_claim_record_the_same_observation_changes() {
         let prepared = reserve_and_prepare_observed(&mut worker_state, Some(initial.clone()));
         assert!(matches!(
             prepared.reply,
-            SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+            SuccessReply::Prepared(Preparation::Claimed(_))
         ));
 
         let expected = emits_observation.then(|| Box::new(initial.clone()));
@@ -489,7 +489,7 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
     let prepared = reserve_and_prepare_observed(&mut state, Some(observation));
     assert!(matches!(
         prepared.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     assert!(analysis_rows_in(&prepared).is_empty());
     assert_eq!(

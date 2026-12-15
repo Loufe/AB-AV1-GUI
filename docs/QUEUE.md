@@ -98,7 +98,7 @@ The desktop uses selected row IDs and the drop position to move a [stable block]
 
 An engine opens with one local slot by default. Set `CRFTY_LOCAL_SLOTS=2` when launching the standalone desktop, `--headless`, or `--serve` to let that engine run two different files in parallel. The only accepted values are `1` and `2`. A remote controller uses the server's capacity. Each slot processes a whole file, including quality search, retries, and encoding. An empty slot waits when all remaining work already has an assignment.
 
-`Start` requires an idle session and located media tools. It sets the session to `Running`, resets session aggregates, and starts one session dispatcher. The dispatcher holds one tool-path snapshot for the session. In production it runs the bounded capability probe before reserving anything, as specified by [ADR-023, require a user-supplied FFmpeg toolchain](adr/023-require-a-user-supplied-ffmpeg-toolchain.md). Probe failure or cancellation finishes the session without reserving an item.
+`Start` requires an idle session and located media tools. It sets the session to `Running`, resets session aggregates, and starts one session dispatcher. The dispatcher holds one tool-path snapshot for the session. In production it runs the bounded capability probe before reserving anything, as specified by [ADR-023, require a user-supplied FFmpeg toolchain](adr/023-require-a-user-supplied-ffmpeg-toolchain.md). Probe failure or cancellation finishes the session without reserving an item. If the session thread cannot start, the queue returns to idle and the user can retry. See [failure boundaries](SUPERVISION.md#failure-boundaries).
 
 Scan extensions, output defaults, hardware decoding, the background Analysis CPU limit and media tool locations can change while the queue is idle. The engine rejects changes to these settings and tool rechecks from session start through drain or force stop. Desktops discard unsaved processing edits when they observe an active session. Privacy settings, log location and the folder picker's starting location remain editable. After an idle tool path edit or recheck, the queue can start once the latest discovery report locates the tools.
 
@@ -134,7 +134,7 @@ The terminal command carries the outcome, completion time, monotonic phase spans
 
 ## Stopping and containment
 
-**Stop after assigned jobs** changes `Running` to `StopAfterCurrent` and closes admission. Assigned runs continue through settlement. The dispatcher cancels any capability or admission probe and returns an unassigned reservation to its pending position. Assignments that commit before the stop continue. `ReserveNext` refuses further reservations.
+**Stop after assigned jobs** changes `Running` to `StopAfterCurrent` and closes admission. Assigned runs continue through settlement. The dispatcher cancels any capability or admission probe and returns an unassigned reservation to its pending position. Assignments that commit before the stop continue. A racing `ReserveNext` returns no work.
 
 To cancel a single assigned job in the standalone desktop, select its row, choose **Cancel this file…** in Details, and confirm. The engine validates the run ID and accepts the request in `Running` or `StopAfterCurrent` while that assignment remains active. Cancellation applies to that run through settlement. The other slots keep processing normally, and a running session can assign more jobs as capacity becomes free.
 

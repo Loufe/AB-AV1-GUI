@@ -37,7 +37,7 @@ fn reorder_fixture() -> AppState {
     let first = reserve_and_prepare(&mut state);
     assert!(matches!(
         first.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     let finished = apply_ok(
         &mut state,
@@ -55,7 +55,7 @@ fn reorder_fixture() -> AppState {
     let second = reserve_and_prepare(&mut state);
     assert!(matches!(
         second.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     assert_queue_shape(&state, &[1, 2, 3, 4, 5]);
     state
@@ -167,7 +167,7 @@ fn claim_during_reorder_rejects_the_stale_order_and_allows_a_fresh_move() {
     let claim = reserve_and_prepare(&mut state);
     assert!(matches!(
         claim.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     let claimed = state.durable.queue.clone();
     apply_rejected(&mut state, drag);
@@ -190,7 +190,7 @@ fn reorder_of_the_only_pending_item_above_active_is_a_no_op() {
     let first = reserve_and_prepare(&mut state);
     assert!(matches!(
         first.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     let finished = apply_ok(
         &mut state,
@@ -208,7 +208,7 @@ fn reorder_of_the_only_pending_item_above_active_is_a_no_op() {
     let second = reserve_and_prepare(&mut state);
     assert!(matches!(
         second.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
 
     let applied = apply_ok(&mut state, reorder_pending_command(&[3]));

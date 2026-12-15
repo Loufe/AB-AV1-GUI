@@ -727,7 +727,7 @@ impl RemoteSlot {
         job: &ReservedJob,
         observation: Box<MediaObservation>,
         cancellation: CancellationSource,
-    ) -> Result<Preparation, String> {
+    ) -> Reply<Preparation> {
         if self.binding.is_some() || cancellation.is_cancelled() {
             return Ok(Preparation::WorkerUnavailable);
         }
@@ -755,7 +755,7 @@ impl RemoteSlot {
                 hardware_decoders: self.capabilities.hardware_decoders.clone(),
             },
         )?;
-        if let Preparation::Claimed(Some(claim)) = &reply {
+        if let Preparation::Claimed(claim) = &reply {
             // While the writer decides admission, a stop must not cancel a job
             // that needs a local slot.
             let mut registry = self.pool.lock();

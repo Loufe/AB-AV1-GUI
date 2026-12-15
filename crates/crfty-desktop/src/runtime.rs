@@ -164,6 +164,11 @@ impl Model {
                 NoticeSeverity::Warning,
                 "CRFty recovered after an interrupted shutdown.".to_owned(),
             ),
+            Some(ReadNotice::SessionStartFailed) => self.notice(
+                "Queue",
+                NoticeSeverity::Error,
+                "Could not start the queue worker. Try starting the queue again.".to_owned(),
+            ),
             Some(ReadNotice::WorkerCrashed) => self.notice(
                 "Engine",
                 NoticeSeverity::Error,

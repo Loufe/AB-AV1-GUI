@@ -22,6 +22,7 @@ pub enum ReadHealth {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadNotice {
     AbnormalShutdown,
+    SessionStartFailed,
     WorkerCrashed,
 }
 
@@ -117,6 +118,9 @@ impl ReadModel {
                 EphemeralDelta::ToolsChanged(tools) => {
                     self.tools = tools;
                     changes.tools = true;
+                }
+                EphemeralDelta::SessionStartFailed => {
+                    changes.notice = Some(ReadNotice::SessionStartFailed);
                 }
                 EphemeralDelta::WorkerCrashed { .. } => {
                     changes.notice = Some(ReadNotice::WorkerCrashed);

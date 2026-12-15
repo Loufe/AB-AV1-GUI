@@ -214,3 +214,42 @@ fn graceful_stop_before_a_run_waits_for_worker_completion() {
     assert_eq!(finished.reply, SuccessReply::Finished(SessionFinish::Ended));
     assert_eq!(state.session, SessionState::Idle);
 }
+
+#[test]
+fn failed_session_start_preserves_pending_work_and_allows_restart() {
+    let mut state = AppState::default();
+    apply_ok(&mut state, add_command("first.mkv"));
+    let before = state.durable.clone();
+    let failed = Command::Worker(WorkerCommand::StartFailed);
+    apply_rejected(&mut state, failed.clone());
+    start_session(&mut state);
+    let report = apply_ok(&mut state, failed.clone());
+    assert_eq!(
+        report.ephemeral,
+        [
+            EphemeralDelta::SessionStartFailed,
+            EphemeralDelta::SessionChanged(SessionState::Idle),
+        ]
+    );
+    assert!(report.effects.is_empty());
+    assert_eq!(state.durable, before);
+    apply_ok(&mut state, Command::Session(SessionCommand::Start));
+    let next = apply_ok(&mut state, Command::ReserveNext(Default::default()));
+    assert!(matches!(next.reply, SuccessReply::Reserved(Some(_))));
+    apply_rejected(&mut state, failed);
+}
+
+#[test]
+fn racing_stop_closes_admission_without_a_protocol_error() {
+    for stop in [SessionCommand::StopAfterCurrent, SessionCommand::ForceStop] {
+        let mut state = AppState::default();
+        apply_ok(&mut state, add_command("pending.mkv"));
+        start_session(&mut state);
+        apply_ok(&mut state, Command::Session(stop));
+        let next = apply_ok(&mut state, Command::ReserveNext(Default::default()));
+        assert_eq!(next.reply, SuccessReply::Reserved(None));
+        assert!(next.durable.is_none());
+        apply_ok(&mut state, Command::FinishSession);
+        assert_eq!(state.session, SessionState::Idle);
+    }
+}

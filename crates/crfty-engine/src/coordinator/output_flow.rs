@@ -21,7 +21,7 @@
 //! and leaves the unsettled transaction to recovery, which derives its
 //! outcome through the same [`settled_outcome`].
 
-use std::path::PathBuf;
+use std::{ops::ControlFlow, path::PathBuf};
 
 use crfty_core::{
     ClaimedJob, ConflictKind, EncodeCompletion, FailureFacts, FailureKind, ItemOutcome, JobAction,
@@ -37,9 +37,9 @@ use crate::{
     redaction::{Placeholder, scrub_tail},
 };
 
+use super::dispatch::DispatchFailure;
 use super::job::SuccessfulJob;
 use super::output_path::resolve_output;
-use super::require_accepted;
 use super::session::{PhaseTracker, map_progress, publish_phase, terminal};
 use super::source::{assess_source, source_failure};
 
@@ -134,12 +134,12 @@ impl<'a> OutputRun<'a> {
         tracker: &'a mut PhaseTracker,
         manager: MediaOutputManager,
         destination: OutputDestination,
-    ) -> Result<Result<Self, ItemOutcome>, String> {
+    ) -> Result<ControlFlow<ItemOutcome, Self>, DispatchFailure> {
         if let Some(failure) = source_failure(
             assess_source(&commands.libraries, job),
             "before output planning",
         ) {
-            return Ok(Err(ItemOutcome::Failed(failure)));
+            return Ok(ControlFlow::Break(ItemOutcome::Failed(failure)));
         }
         let transaction = match manager.plan(
             job.spec.run_id,
@@ -150,12 +150,14 @@ impl<'a> OutputRun<'a> {
         ) {
             Ok(transaction) => transaction,
             Err(OutputError::DestinationExists) => {
-                return Ok(Err(ItemOutcome::Skipped {
+                return Ok(ControlFlow::Break(ItemOutcome::Skipped {
                     reason: TerminalSkipReason::OutputExists,
                 }));
             }
             Err(error) => {
-                return Ok(Err(output_prepare_failure(error.to_string())));
+                return Ok(ControlFlow::Break(output_prepare_failure(
+                    error.to_string(),
+                )));
             }
         };
         let assessment = job
@@ -166,7 +168,7 @@ impl<'a> OutputRun<'a> {
                 source.identity.assess_source(&transaction.input_identity)
             });
         if let Some(failure) = source_failure(assessment, "before output planning") {
-            return Ok(Err(ItemOutcome::Failed(failure)));
+            return Ok(ControlFlow::Break(ItemOutcome::Failed(failure)));
         }
         // The intent must be durable before the staging file exists: a crash
         // after this submit is recovered from the journal (staging absent →
@@ -176,20 +178,19 @@ impl<'a> OutputRun<'a> {
             transaction: Box::new(transaction.clone()),
         })) {
             Err(crate::driver::CommandError::Rejected { reason }) => {
-                return Ok(Err(output_prepare_failure(reason)));
+                return Ok(ControlFlow::Break(output_prepare_failure(reason)));
             }
-            reply => require_accepted("begin output transaction", reply)?,
+            reply => reply?,
         }
         let initial = match manager.create_staging(&transaction) {
             Ok(initial) => initial,
             Err(error) => {
-                submit_output(
-                    commands,
-                    OutputDelta::Abandoned {
-                        run_id: job.spec.run_id,
-                    },
-                )?;
-                return Ok(Err(output_prepare_failure(error.to_string())));
+                commands.submit_worker(WorkerCommand::Output(OutputDelta::Abandoned {
+                    run_id: job.spec.run_id,
+                }))?;
+                return Ok(ControlFlow::Break(output_prepare_failure(
+                    error.to_string(),
+                )));
             }
         };
         let mut run = Self {
@@ -204,17 +205,20 @@ impl<'a> OutputRun<'a> {
             initial: initial.clone(),
         };
         if let Err(error) = run.advance(created) {
-            return match run
+            // An uncertain commit may already own this stage. Let recovery
+            // inspect its identity instead of deleting it under a stale pin.
+            if matches!(
+                error,
+                DispatchFailure::Driver(crate::driver::CommandError::Rejected { .. })
+            ) && let Err(cleanup) = run
                 .manager
                 .remove_staging(&run.transaction.staging, &initial)
             {
-                Ok(()) => Err(error),
-                Err(cleanup) => Err(format!(
-                    "{error}; unjournaled staging cleanup failed: {cleanup}"
-                )),
-            };
+                tracing::error!(%cleanup, "could not remove unjournaled staging");
+            }
+            return Err(error);
         }
-        Ok(Ok(run))
+        Ok(ControlFlow::Continue(run))
     }
 }
 
@@ -235,35 +239,38 @@ impl OutputRun<'_> {
     /// moves the journaled pin to it. The ledger refuses to restage once the
     /// transaction is abandoned, which keeps retry-after-abandonment
     /// unrepresentable.
-    pub(super) fn restage(&mut self) -> Result<(), String> {
-        let intent = self
-            .manager
-            .retry_intent(&self.transaction)
-            .map_err(|error| error.to_string())?;
+    pub(super) fn restage(&mut self) -> Result<ControlFlow<String>, DispatchFailure> {
+        let intent = match self.manager.retry_intent(&self.transaction) {
+            Ok(intent) => intent,
+            Err(error) => return Ok(ControlFlow::Break(error.to_string())),
+        };
         self.advance(intent)?;
-        match self
-            .manager
-            .recover_once(&self.transaction)
-            .map_err(|error| error.to_string())?
-        {
-            Some(delta @ OutputDelta::StagingDiscarded { .. }) => self.advance(delta)?,
-            Some(OutputDelta::Conflict { detail, .. }) => return Err(detail),
-            _ => return Err("retry staging did not settle".to_owned()),
+        match self.manager.recover_once(&self.transaction) {
+            Ok(Some(delta @ OutputDelta::StagingDiscarded { .. })) => self.advance(delta)?,
+            Ok(Some(OutputDelta::Conflict { detail, .. })) => {
+                return Ok(ControlFlow::Break(detail));
+            }
+            Err(error) => return Ok(ControlFlow::Break(error.to_string())),
+            _ => return Err(DispatchFailure::Invariant("retry staging did not settle")),
         }
-        let initial = self
-            .manager
-            .create_staging(&self.transaction)
-            .map_err(|error| error.to_string())?;
+        let initial = match self.manager.create_staging(&self.transaction) {
+            Ok(initial) => initial,
+            Err(error) => return Ok(ControlFlow::Break(error.to_string())),
+        };
         self.advance(OutputDelta::StagingCreated {
             run_id: self.transaction.run_id,
             initial,
-        })
+        })?;
+        Ok(ControlFlow::Continue(()))
     }
 
     /// Removes owned staging under an exact identity match and records the
     /// terminal outcome. A cleanup conflict keeps every file and replaces the
     /// reason with an output-conflict failure that still carries its message.
-    pub(super) fn abandoned(mut self, reason: impl Into<Abandonment>) -> Result<(), String> {
+    pub(super) fn abandoned(
+        mut self,
+        reason: impl Into<Abandonment>,
+    ) -> Result<(), DispatchFailure> {
         let Abandonment {
             outcome,
             last_progress,
@@ -282,7 +289,7 @@ impl OutputRun<'_> {
         mut self,
         success: SuccessfulJob,
         final_progress: Option<JobProgress>,
-    ) -> Result<(), String> {
+    ) -> Result<(), DispatchFailure> {
         let mut assessment = assess_source(&self.commands.libraries, self.job);
         self.phase(JobPhase::Verifying);
         let verified = match &success {
@@ -341,7 +348,9 @@ impl OutputRun<'_> {
             let next = match self.manager.recover_once(&self.transaction) {
                 Ok(Some(next)) => next,
                 Ok(None) => {
-                    return Err("output recovery made no progress before settlement".to_owned());
+                    return Err(DispatchFailure::Invariant(
+                        "output recovery made no progress before settlement",
+                    ));
                 }
                 Err(error) => {
                     let final_telemetry =
@@ -371,8 +380,8 @@ impl OutputRun<'_> {
         // The outcome is built only now, after settlement: remux evidence needs
         // the settled final identity, and a delta-borne conflict settlement must
         // surface as the structured failure it is rather than a claimed success.
-        let outcome =
-            settled_outcome(&self.transaction, Reporter::Live(success)).map_err(str::to_owned)?;
+        let outcome = settled_outcome(&self.transaction, Reporter::Live(success))
+            .map_err(DispatchFailure::Invariant)?;
         let final_telemetry = self.final_telemetry(JobPhase::Finalizing, final_progress);
         self.record(outcome, final_telemetry)
     }
@@ -384,7 +393,7 @@ impl OutputRun<'_> {
         error: &OutputError,
         failure: FailureFacts,
         final_telemetry: Option<Telemetry>,
-    ) -> Result<(), String> {
+    ) -> Result<(), DispatchFailure> {
         self.settle_conflict(error.conflict_kind(), error.to_string())?;
         self.record(ItemOutcome::Failed(failure), final_telemetry)
     }
@@ -393,7 +402,7 @@ impl OutputRun<'_> {
         self,
         outcome: ItemOutcome,
         final_telemetry: Option<Telemetry>,
-    ) -> Result<(), String> {
+    ) -> Result<(), DispatchFailure> {
         terminal(
             self.commands,
             self.job,
@@ -416,13 +425,18 @@ impl OutputRun<'_> {
     }
 
     /// Journals a transition before the in-memory transaction adopts it.
-    fn advance(&mut self, delta: OutputDelta) -> Result<(), String> {
-        submit_output(self.commands, delta.clone())?;
+    fn advance(&mut self, delta: OutputDelta) -> Result<(), DispatchFailure> {
+        self.commands
+            .submit_worker(WorkerCommand::Output(delta.clone()))?;
         self.transaction.fold_delta(&delta);
         Ok(())
     }
 
-    fn settle_conflict(&mut self, kind: ConflictKind, detail: String) -> Result<(), String> {
+    fn settle_conflict(
+        &mut self,
+        kind: ConflictKind,
+        detail: String,
+    ) -> Result<(), DispatchFailure> {
         tracing::warn!(
             "output transaction {} requires intervention: {detail}",
             self.transaction.run_id.0
@@ -434,13 +448,16 @@ impl OutputRun<'_> {
         })
     }
 
-    fn abandon_conflict(&mut self, error: OutputError) -> Result<AbandonSettlement, String> {
+    fn abandon_conflict(
+        &mut self,
+        error: OutputError,
+    ) -> Result<AbandonSettlement, DispatchFailure> {
         let detail = error.to_string();
         self.settle_conflict(error.conflict_kind(), detail.clone())?;
         Ok(AbandonSettlement::Conflict(detail))
     }
 
-    fn abandon_staging(&mut self) -> Result<AbandonSettlement, String> {
+    fn abandon_staging(&mut self) -> Result<AbandonSettlement, DispatchFailure> {
         let intent = match self.manager.abandon_intent(&self.transaction) {
             Ok(intent) => intent,
             Err(error) => return self.abandon_conflict(error),
@@ -464,7 +481,9 @@ impl OutputRun<'_> {
                 tracing::warn!("output abandonment failed: {detail}");
                 Ok(AbandonSettlement::Conflict(detail))
             }
-            Ok(_) => Err("output abandonment made no progress toward settlement".to_owned()),
+            Ok(_) => Err(DispatchFailure::Invariant(
+                "output abandonment made no progress toward settlement",
+            )),
             Err(error) => self.abandon_conflict(error),
         }
     }
@@ -556,13 +575,6 @@ pub(super) fn settled_outcome(
         OutputState::Abandoned => Ok(ItemOutcome::Incomplete),
         _ => Err("output transaction has not settled"),
     }
-}
-
-pub(super) fn submit_output(commands: &CommandSender, delta: OutputDelta) -> Result<(), String> {
-    require_accepted(
-        "record output transition",
-        commands.submit_worker(WorkerCommand::Output(delta)),
-    )
 }
 
 enum AbandonSettlement {

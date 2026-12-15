@@ -418,7 +418,7 @@ fn retry_flows_through_the_next_reservation_and_replays() {
     );
     assert!(matches!(
         prepared.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     let failed = apply_and_journal(
         &mut state,

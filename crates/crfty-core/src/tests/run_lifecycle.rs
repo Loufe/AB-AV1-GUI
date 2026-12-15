@@ -22,7 +22,7 @@ fn reducer_enforces_session_claim_and_terminal_ordering() {
     let claim = reserve_and_prepare(&mut state);
     assert!(matches!(
         claim.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     let _stale = apply_rejected(
         &mut state,
@@ -80,8 +80,7 @@ fn background_analysis_is_frozen_at_claim_and_checked_on_replay()
     let _started = start_session(&mut state);
     let cap = std::num::NonZeroU16::new(2);
     state.settings.background_analysis_cores = cap;
-    let SuccessReply::Prepared(Preparation::Claimed(Some(job))) =
-        reserve_and_prepare(&mut state).reply
+    let SuccessReply::Prepared(Preparation::Claimed(job)) = reserve_and_prepare(&mut state).reply
     else {
         return Err("expected an Analyze job".into());
     };
@@ -205,7 +204,7 @@ fn checked_transitions_preserve_prepared_facts_across_clock_changes()
     let original = media_observation("synthetic-content");
     assert!(matches!(
         reserve_and_prepare_observed(&mut app, Some(original.clone())).reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     let before = app.durable.clone();
     let mut rotated = original.clone();
@@ -325,7 +324,7 @@ fn invalid_preparation_leaves_the_observation_and_reservation_unchanged()
     let prepared = apply_ok(&mut app, prepare(observation));
     assert!(matches!(
         prepared.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     let mut malformed = prepared.durable.ok_or("missing preparation")?;
     let DurableDelta::ItemPrepared { spec, .. } = &mut malformed else {
@@ -520,7 +519,7 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
     );
     assert!(matches!(
         prepared.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     assert_analysis_at_live_and_replay_boundaries(
         &mut state,
@@ -563,7 +562,7 @@ fn finished_run_rejects_analysis_in_live_state_and_replay() -> Result<(), serde_
     let claimed = reserve_and_prepare(&mut state);
     assert!(matches!(
         claimed.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     assert_started_at_live_and_replay_boundaries(
         &mut state,
@@ -616,7 +615,7 @@ fn started_requires_the_same_prepared_claim_in_live_state_and_replay()
     );
     assert!(matches!(
         prepared.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     for (item, claim, run) in [(99, 1, 2), (1, 99, 2), (1, 1, 99)] {
         assert_started_at_live_and_replay_boundaries(

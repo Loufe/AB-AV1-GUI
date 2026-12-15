@@ -31,7 +31,7 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
     );
     assert!(matches!(
         prepared.reply,
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     let recorded = apply_ok(
         &mut state,
@@ -73,7 +73,7 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
             observation: Some(Box::new(media_observation("same-content"))),
         }),
     );
-    let SuccessReply::Prepared(Preparation::Claimed(Some(job))) = prepared.reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(job)) = prepared.reply else {
         panic!("expected prepared reused job");
     };
     assert_eq!(
@@ -283,7 +283,7 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
             observation: Some(Box::new(media_observation("refresh-content"))),
         }),
     );
-    let SuccessReply::Prepared(Preparation::Claimed(Some(job))) = prepared.reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(job)) = prepared.reply else {
         panic!("expected refreshed claim");
     };
     assert_eq!(job.spec.parameters.intent, AnalysisIntent::Refresh);
@@ -349,7 +349,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
             observation: Some(Box::new(media_observation("ladder-content"))),
         }),
     );
-    let SuccessReply::Prepared(Preparation::Claimed(Some(job))) = prepared.reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(job)) = prepared.reply else {
         panic!("expected hardware-prepared claim");
     };
     assert_eq!(

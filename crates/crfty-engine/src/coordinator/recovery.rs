@@ -10,7 +10,6 @@ use crfty_core::{
 use crate::{driver::CommandSender, job::Cancellation, output::OutputManager};
 
 use super::output_flow::{Reporter, settled_outcome};
-use super::require_accepted;
 use crate::clock::now_millis;
 
 pub(super) struct RecoveryWorker {
@@ -171,10 +170,10 @@ fn recovered_outcome(state: &DurableState, run_id: RunId) -> Result<ItemOutcome,
 }
 
 fn accepted(reply: crate::driver::Reply<()>) -> bool {
-    match require_accepted("record startup recovery", reply) {
+    match reply {
         Ok(()) => true,
         Err(error) => {
-            tracing::error!("{error}");
+            tracing::error!(%error, "could not record startup recovery");
             false
         }
     }

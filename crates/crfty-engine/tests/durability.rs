@@ -660,7 +660,7 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
                 observation: None,
             }))
             .expect("preparation reply"),
-        SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+        SuccessReply::Prepared(Preparation::Claimed(_))
     ));
     for sequence in 0..100_000 {
         driver.commands.publish_telemetry(Telemetry {

@@ -305,7 +305,7 @@ pub(super) fn supervise(
                         match result {
                             Ok(Ok(())) => {}
                             Ok(Err(message)) => {
-                                report_worker_crash(&worker_commands, &message);
+                                report_worker_crash(&worker_commands, &message.to_string());
                             }
                             Err(_) => {
                                 report_worker_crash(&worker_commands, "session worker panicked");
@@ -315,9 +315,12 @@ pub(super) fn supervise(
                 match spawned {
                     Ok(handle) => session.worker = Some(handle),
                     Err(error) => {
-                        let error = format!("failed to spawn session worker: {error}");
-                        report_worker_crash(&commands, &error);
-                        return Err(error);
+                        tracing::error!(%error, "failed to spawn session worker");
+                        if let Err(error) = commands.submit_worker(WorkerCommand::StartFailed) {
+                            let message = format!("could not end unstarted session: {error}");
+                            report_worker_crash(&commands, &message);
+                            return Err(message);
+                        }
                     }
                 }
             }

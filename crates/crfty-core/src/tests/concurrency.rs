@@ -150,7 +150,7 @@ fn waiting_reservation_applies_its_own_reuse_policy_after_settlement() {
         );
         apply_ok(&mut state, stopped(QueueItemId(1), ClaimId(1), RunId(2)));
         let result = apply_ok(&mut state, prepare(&job, 1, Some(duplicate)));
-        let SuccessReply::Prepared(Preparation::Claimed(Some(claimed))) = result.reply else {
+        let SuccessReply::Prepared(Preparation::Claimed(claimed)) = result.reply else {
             panic!("settled content must be eligible for preparation")
         };
         assert_eq!(claimed.spec.run_id, job.run_id);
@@ -296,10 +296,7 @@ fn release_and_drain_keep_the_reserved_head_before_the_reordered_tail() {
         &mut state,
         prepare(&next, 1, Some(media_observation("other"))),
     );
-    assert_eq!(
-        result.reply,
-        SuccessReply::Prepared(Preparation::Claimed(None))
-    );
+    assert_eq!(result.reply, SuccessReply::Prepared(Preparation::Released));
     assert_queue_shape(&state, &[1, 2, 4, 3]);
     assert_eq!(
         state
@@ -597,7 +594,7 @@ fn remote_preparation_binds_the_worker_profile_and_holds_the_source_until_settle
     );
     assert_eq!(state.durable, before);
     let result = apply_ok(&mut state, prepare_remote(&job, remote));
-    let SuccessReply::Prepared(Preparation::Claimed(Some(claimed))) = result.reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(claimed)) = result.reply else {
         panic!("no remote claim")
     };
     let profile = &claimed.spec.execution.profile;
@@ -708,7 +705,7 @@ fn remote_refusal_leaves_the_reservation_unassigned() {
         let result = apply_ok(&mut state, local);
         assert!(matches!(
             result.reply,
-            SuccessReply::Prepared(Preparation::Claimed(Some(_)))
+            SuccessReply::Prepared(Preparation::Claimed(_))
         ));
         assert!(state.durable.remote_holds.is_empty());
     }
@@ -727,10 +724,7 @@ fn closing_and_draining_release_a_remote_reservation_before_local_fallback() {
             &mut state,
             prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE),
         );
-        assert_eq!(
-            result.reply,
-            SuccessReply::Prepared(Preparation::Claimed(None))
-        );
+        assert_eq!(result.reply, SuccessReply::Prepared(Preparation::Released));
         assert!(matches!(
             result.durable.as_slice(),
             [DurableDelta::ReservationReleased { .. }]
@@ -831,7 +825,7 @@ fn publication_requires_a_settled_remote_process_and_preserves_the_original() {
         &mut state,
         prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE),
     );
-    let SuccessReply::Prepared(Preparation::Claimed(Some(claimed))) = result.reply else {
+    let SuccessReply::Prepared(Preparation::Claimed(claimed)) = result.reply else {
         panic!("no remote claim")
     };
     let mut result = verified_analysis();

@@ -2,6 +2,7 @@
 //! encode or remux runner, and publishing phase and terminal transitions.
 
 use std::{
+    ops::ControlFlow,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -17,7 +18,7 @@ use crate::{
         AbAv1Runtime,
         attempt::{EncodeAttempt, MediaRun},
     },
-    driver::{CommandError, CommandSender, Reply},
+    driver::CommandSender,
     job::CancellationSource,
     output::OutputManager,
     tools::{
@@ -29,7 +30,7 @@ use crate::{
 use super::job::{run_encode, run_remux, search_with_fallback};
 use super::output_flow::{OutputRun, resolve_output_destination};
 use super::supervision::{ActiveCancellation, RunScope};
-use super::{EngineConfig, require_accepted};
+use super::{EngineConfig, dispatch::DispatchFailure};
 use crate::clock::now_millis;
 
 #[derive(Clone, Copy)]
@@ -105,14 +106,14 @@ pub(super) fn run_session(
     config: &EngineConfig,
     tools_slot: &Mutex<Option<LocatedTools>>,
     cancellation: &ActiveCancellation,
-) -> Result<(), String> {
+) -> Result<(), DispatchFailure> {
     // The reducer guards discovery until the session returns to idle, so all
     // claims and the capability probe use the same binaries.
     let located = crate::sync::lock(tools_slot).clone();
     let Some(located) = located else {
         // Unreachable past the reducer's session-start gate; finish the
         // session gracefully rather than reporting a worker crash.
-        return finish_undispatched(commands, "finish tool-less worker session");
+        return finish_undispatched(commands);
     };
     let tools = MediaTools::from(&located);
     // The probe is the gate before the first claim (ADR-023): binaries that
@@ -134,7 +135,7 @@ pub(super) fn run_session(
             },
             ProbeOutcome::Failed(failure) => ToolVerification::Failed(failure),
             ProbeOutcome::Cancelled => {
-                return finish_undispatched(commands, "finish cancelled worker session");
+                return finish_undispatched(commands);
             }
         };
         let verified = match &verification {
@@ -145,15 +146,12 @@ pub(super) fn run_session(
             }
             ToolVerification::Pending => false,
         };
-        require_accepted(
-            "report tool verification",
-            commands.submit_system(SystemCommand::ToolsProbed {
-                tools: located,
-                verification,
-            }),
-        )?;
+        commands.submit_system(SystemCommand::ToolsProbed {
+            tools: located,
+            verification,
+        })?;
         if !verified {
-            return finish_undispatched(commands, "finish unverified worker session");
+            return finish_undispatched(commands);
         }
     }
     super::dispatch::run(commands, runtimes, &tools, cancellation)
@@ -167,7 +165,7 @@ pub(super) fn process_job(
     job: &ClaimedJob,
     input: &std::path::Path,
     input_duration_ms: Option<u64>,
-) -> Result<(), String> {
+) -> Result<(), DispatchFailure> {
     let mut tracker = PhaseTracker::new();
     let scratch = std::env::temp_dir();
     let services = JobServices {
@@ -206,8 +204,10 @@ pub(super) fn process_job(
             let output =
                 match OutputRun::begin(commands, job, &mut tracker, output_manager(), destination)?
                 {
-                    Ok(output) => output,
-                    Err(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
+                    ControlFlow::Continue(output) => output,
+                    ControlFlow::Break(outcome) => {
+                        return terminal(commands, job, &mut tracker, outcome, None);
+                    }
                 };
             return run_remux(services, job, output);
         }
@@ -234,16 +234,13 @@ pub(super) fn process_job(
             }
         };
         let attempt = EncodeAttempt::from(&searched);
-        require_accepted(
-            "record analysis",
-            commands.submit_worker(WorkerCommand::RecordAnalysis {
-                at: crate::clock::now_millis(),
-                item_id: job.spec.item_id,
-                claim_id: job.spec.claim_id,
-                run_id: job.spec.run_id,
-                result: Box::new(searched),
-            }),
-        )?;
+        commands.submit_worker(WorkerCommand::RecordAnalysis {
+            at: crate::clock::now_millis(),
+            item_id: job.spec.item_id,
+            claim_id: job.spec.claim_id,
+            run_id: job.spec.run_id,
+            result: Box::new(searched),
+        })?;
         attempt
     };
     if matches!(job.spec.action, JobAction::Analyze { .. }) {
@@ -258,12 +255,14 @@ pub(super) fn process_job(
     }
 
     let Some(destination) = destination else {
-        return Err("encode job has no resolved output destination".to_owned());
+        return Err(DispatchFailure::Invariant(
+            "encode job has no resolved output destination",
+        ));
     };
     let output = match OutputRun::begin(commands, job, &mut tracker, output_manager(), destination)?
     {
-        Ok(output) => output,
-        Err(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
+        ControlFlow::Continue(output) => output,
+        ControlFlow::Break(outcome) => return terminal(commands, job, &mut tracker, outcome, None),
     };
     run_encode(services, job, output, attempt)
 }
@@ -274,19 +273,17 @@ pub(super) fn terminal(
     tracker: &mut PhaseTracker,
     outcome: ItemOutcome,
     final_telemetry: Option<Telemetry>,
-) -> Result<(), String> {
-    require_accepted(
-        "record terminal outcome",
-        commands.submit_worker(WorkerCommand::Terminal {
-            item_id: job.spec.item_id,
-            claim_id: job.spec.claim_id,
-            run_id: job.spec.run_id,
-            outcome,
-            at: now_millis(),
-            phase_spans: tracker.finish(),
-            final_telemetry,
-        }),
-    )
+) -> Result<(), DispatchFailure> {
+    commands.submit_worker(WorkerCommand::Terminal {
+        item_id: job.spec.item_id,
+        claim_id: job.spec.claim_id,
+        run_id: job.spec.run_id,
+        outcome,
+        at: now_millis(),
+        phase_spans: tracker.finish(),
+        final_telemetry,
+    })?;
+    Ok(())
 }
 
 /// Wraps a final adapter progress value for the lossless terminal command.
@@ -349,74 +346,11 @@ pub(super) fn publish_phase(
 
 /// Ends a session whose dispatcher never started, so no one remains to
 /// serve a session that continues.
-fn finish_undispatched(commands: &CommandSender, context: &str) -> Result<(), String> {
-    match commands.finish_session() {
-        Ok(SessionFinish::Ended) => Ok(()),
-        Ok(SessionFinish::Continue) => Err(format!("{context}: the session continued")),
-        Err(error) => Err(format!("{context}: {error}")),
-    }
-}
-
-pub(super) fn prepared_job(
-    reply: Reply<Option<Box<ClaimedJob>>>,
-    record_rejection: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<Option<Box<ClaimedJob>>, String> {
-    match reply {
-        Ok(job) => Ok(job),
-        Err(CommandError::Rejected { reason }) => {
-            record_rejection(&reason)
-                .map_err(|error| format!("preparation rejected: {reason}; {error}"))?;
-            Err(reason)
-        }
-        Err(CommandError::DurabilityUnknown { reason }) => Err(reason),
-        Err(CommandError::Submit(error)) => Err(format!("worker preparation failed: {error}")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::prepared_job;
-    use crate::driver::{CommandError, SubmitError};
-
-    #[test]
-    fn only_a_definitive_preparation_rejection_authorizes_a_failure_record() {
-        for error in [
-            CommandError::DurabilityUnknown {
-                reason: "uncertain write".to_owned(),
-            },
-            CommandError::Submit(SubmitError::Disconnected),
-            CommandError::Submit(SubmitError::ReplyDisconnected),
-        ] {
-            let mut recorded = false;
-            let result = prepared_job(Err(error), |_| {
-                recorded = true;
-                Ok(())
-            });
-            assert!(result.is_err());
-            assert!(!recorded);
-        }
-        let mut recorded = None;
-        let result = prepared_job(
-            Err(CommandError::Rejected {
-                reason: "invalid preparation".to_owned(),
-            }),
-            |reason| {
-                recorded = Some(reason.to_owned());
-                Ok(())
-            },
-        );
-        assert_eq!(recorded.as_deref(), Some("invalid preparation"));
-        assert_eq!(result, Err("invalid preparation".to_owned()));
-    }
-
-    #[test]
-    fn failed_rejection_record_keeps_both_failure_contexts() {
-        let result = prepared_job(
-            Err(CommandError::Rejected {
-                reason: "stale reservation".to_owned(),
-            }),
-            |_| Err("record rejected preparation: driver disconnected".to_owned()),
-        );
-        assert_eq!(result, Err("preparation rejected: stale reservation; record rejected preparation: driver disconnected".to_owned()));
+fn finish_undispatched(commands: &CommandSender) -> Result<(), DispatchFailure> {
+    match commands.finish_session()? {
+        SessionFinish::Ended => Ok(()),
+        SessionFinish::Continue => Err(DispatchFailure::Invariant(
+            "dispatcher cannot continue after a failed or cancelled probe",
+        )),
     }
 }
