@@ -536,12 +536,40 @@ fn remote_analysis_preserves_selection_only_within_its_generation() -> Result<()
             }
         })
     );
-    harness
-        .state_mut()
-        .0
-        .receive(Some(analysis_page("server-1")));
+    let mut stale = analysis_page("server-1");
+    stale.activity = crfty_core::AnalysisActivity::Ready;
+    stale.rows.first_mut().ok_or("missing test row")?.standing =
+        Ok(Some(Box::new(crfty_core::AnalysisRowStatus {
+            applicable: crfty_core::ApplicableLevel::Scanned {
+                reuse: crfty_core::ReuseStanding::Inapplicable,
+            },
+            historical: crfty_core::HistoricalLevel::Analyzed,
+            analyze: crfty_core::RowEligibility::Eligible,
+            convert: crfty_core::RowEligibility::Eligible,
+        })));
+    harness.state_mut().0.receive(Some(stale.clone()));
     harness.run();
-    harness.get_by_label("Analyze selected (1)").click();
+    harness.get_by_role_and_label(egui::Role::Row, "Films/Clip: 01?.mkv, Scanned · stale, —");
+    harness.get_by_label("Queue Analyze to get a current prediction.");
+    let reanalyze = "Analyze selected (1)";
+    harness.get_by_label(reanalyze).focus();
+    harness.run();
+    harness.state_mut().0.suspend();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label(reanalyze)
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().1.is_none());
+    harness.state_mut().0.receive(Some(stale));
+    harness.run();
+    harness.get_by_label(reanalyze).focus();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
     harness.run();
     assert_eq!(
         harness.state_mut().1.take(),

@@ -220,7 +220,10 @@ fn desktop_pages_tied_rows_and_hides_actions_for_pathless_details()
     wait_for_page(&mut harness, first_page)?;
     harness.get_by_label(&format!("1–{PAGE_SIZE} of {last} records"));
     harness
-        .get_by_role_and_label(egui::Role::Row, "Path unavailable, Stopped")
+        .get_by_role_and_label(
+            egui::Role::Row,
+            &format!("Record {last} · Path unavailable, Stopped"),
+        )
         .click();
     harness.run();
     crate::ui::check_controls(
@@ -415,12 +418,11 @@ fn desktop_restarts_a_continuation_read_at_a_new_revision() -> Result<(), Box<dy
     );
 
     harness
-        .state_mut()
-        .view
-        .results
-        .table
-        .selection
-        .select(last);
+        .get_by_role_and_label(
+            egui::Role::Row,
+            &format!("Record {last} · Path unavailable, Stopped"),
+        )
+        .click();
     harness.run();
     harness.get_by_label("Source path unavailable");
     assert!(harness.query_by_label("Open source").is_none());

@@ -312,12 +312,12 @@ impl AnalysisView {
                 },
             );
         self.table_id = Some(table.response.id);
-        reveal_with_inspector(
+        crate::ui::inspector::reveal_cursor(
             ui,
-            detail_row,
             &table,
             self.table.selection.cursor(),
-            self.visible.iter().map(|id| id.0),
+            &self.visible,
+            |id| id.0,
         );
         if table.sort_changed {
             self.revision = None;
@@ -362,23 +362,6 @@ fn details(ui: &mut egui::Ui, row: Row<'_>) {
     crate::ui::inspector::show(ui, "analysis", 1060., 4., |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| show_details(ui, row));
     });
-}
-
-fn reveal_with_inspector(
-    ui: &egui::Ui,
-    detail_row: Option<Row<'_>>,
-    table: &fastframe_ui::TableResponse,
-    cursor: Option<u64>,
-    mut keys: impl Iterator<Item = u64>,
-) {
-    // The inspector may reduce the table height on the frame after the first pick.
-    if detail_row.is_none()
-        && table.selection_changed
-        && let Some(cursor) = cursor
-        && let Some(index) = keys.position(|key| key == cursor)
-    {
-        table.scroll_to_row(ui, index, None);
-    }
 }
 
 fn activity(activity: &AnalysisActivity) -> &'static str {

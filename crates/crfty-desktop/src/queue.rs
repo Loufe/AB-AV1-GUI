@@ -223,6 +223,13 @@ impl QueueView {
                 },
             );
         self.table_id = Some(response.response.id);
+        crate::ui::inspector::reveal_cursor(
+            ui,
+            &response,
+            self.table.selection.cursor(),
+            queue,
+            |item| item.id.0,
+        );
         if response.activated.is_some() {
             self.inspect = true;
         }
@@ -817,17 +824,19 @@ mod tests {
         use egui_kittest::{Harness, kittest::Queryable};
 
         let mut model = Model::default();
-        model.read.snapshot.durable.queue.push(QueueItem {
-            id: QueueItemId(42),
-            input: PathBuf::from("synthetic.mkv"),
-            parameters: crfty_core::JobParameters {
-                operation: Operation::Analyze,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
-            },
-            state: QueueItemState::Queued,
-        });
+        model.read.snapshot.durable.queue = (1..=42)
+            .map(|id| QueueItem {
+                id: QueueItemId(id),
+                input: PathBuf::from(format!("synthetic-{id}.mkv")),
+                parameters: crfty_core::JobParameters {
+                    operation: Operation::Analyze,
+                    intent: AnalysisIntent::ReuseIfFresh,
+                    output_target: OutputTarget::Replace,
+                    overwrite: OverwriteDecision::FollowSettings,
+                },
+                state: QueueItemState::Queued,
+            })
+            .collect();
         let mut actions = Actions::default();
         let mut harness = Harness::builder()
             .with_size(egui::vec2(780.0, 520.0))
@@ -840,12 +849,13 @@ mod tests {
             );
         assert!(harness.query_by_label("Remove selected").is_none());
         harness
-            .get_by_role_and_label(egui::Role::Row, "synthetic.mkv, Analyze, Pending")
-            .click();
-        harness.run_steps(3);
-        harness
             .get_by_role_and_label(egui::Role::Table, "Conversion queue")
             .focus();
+        harness.run_steps(3);
+        harness.key_press(egui::Key::End);
+        harness.run_steps(4);
+        let last = "synthetic-42.mkv, Analyze, Pending";
+        harness.get_by_role_and_label(egui::Role::Row, last);
         for width in [1920., 1280., 780.] {
             harness.set_size(egui::vec2(width, 520.));
             harness.run_steps(3);
@@ -855,9 +865,7 @@ mod tests {
                 view.table_id
                     .is_some_and(|id| harness.ctx.memory(|memory| memory.has_focus(id)))
             );
-            let row = harness
-                .get_by_role_and_label(egui::Role::Row, "synthetic.mkv, Analyze, Pending")
-                .rect();
+            let row = harness.get_by_role_and_label(egui::Role::Row, last).rect();
             let edit = harness.get_by_label("Edit item…").rect();
             if width == 780. {
                 assert!(row.bottom() <= edit.top());
