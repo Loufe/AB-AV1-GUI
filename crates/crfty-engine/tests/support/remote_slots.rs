@@ -41,8 +41,11 @@ impl Peer {
                     os: WorkerOs::Linux,
                     architecture: WorkerArchitecture::X86_64,
                 },
-                ab_av1_digest: "a".repeat(128),
-                ffmpeg_digest: "b".repeat(128),
+                revisions: crfty_core::ToolRevisions {
+                    ab_av1: format!("blake2b:{}", "a".repeat(128)),
+                    ffmpeg: format!("blake2b:{}", "b".repeat(128)),
+                    encoder: format!("probe:{}", "e".repeat(32)),
+                },
                 hardware_decoders: Default::default(),
             },
         )

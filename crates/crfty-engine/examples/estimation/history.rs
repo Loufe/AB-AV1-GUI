@@ -194,7 +194,7 @@ impl Run {
         };
         let verified = self.verified.as_ref().ok_or(Reason::UnverifiedContext)?;
         let profile = &group.claim.profile;
-        // Claim revisions include proxies. Only the independent execution
+        // Claims may carry a probe token. Only the independent execution
         // record can establish which FFmpeg and encoder actually ran.
         if verified.executor != capture.executor
             || verified.executed != group.executed

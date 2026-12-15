@@ -376,6 +376,7 @@ pub struct AnalysisProfile {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolRevisions {
     pub ab_av1: String,
     pub ffmpeg: String,

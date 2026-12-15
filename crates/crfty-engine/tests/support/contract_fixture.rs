@@ -2195,9 +2195,9 @@ fn worker_attempt(config: EngineConfig) -> Result<(), Box<dyn Error>> {
     let source = CancellationSource::new();
     let facts = executor::capabilities(&tools, &source.token())?;
     let mut profile = config.execution.profile;
-    profile.revisions.ab_av1 = executable_revision(&tools.ab_av1)?;
-    profile.revisions.ffmpeg = executable_revision(&tools.ffmpeg)?;
-    profile.revisions.encoder = profile.revisions.ffmpeg.clone();
+    assert_eq!(facts.revisions.ab_av1, executable_revision(&tools.ab_av1)?);
+    assert_eq!(facts.revisions.ffmpeg, executable_revision(&tools.ffmpeg)?);
+    profile.revisions = facts.revisions.clone();
     assert!(facts.supports(&profile));
     profile.decode_mode = DecodeMode::Hardware(HardwareDecoder::H264Qsv);
     assert!(!facts.supports(&profile));

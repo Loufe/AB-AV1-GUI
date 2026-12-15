@@ -575,8 +575,12 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
         )))
         .expect("fixture revision")
     );
-    assert_eq!(revisions.ffmpeg, "fixture-8.1.2");
-    assert_eq!(revisions.encoder, "fixture-8.1.2");
+    assert_eq!(
+        revisions.ffmpeg,
+        crfty_engine::tools::executable_revision(&fixture_media(&path_dir).ffmpeg)
+            .expect("fixture revision")
+    );
+    assert_ne!(revisions.encoder, "fixture-8.1.2");
 
     // The probed revisions are the provenance frozen into the claim.
     let seen = support::drain_until(
@@ -594,15 +598,7 @@ fn session_start_probes_located_tools_and_records_their_revisions() {
     let Some(DriverEvent::Durable(DurableDelta::ItemPrepared { spec, .. })) = seen.last() else {
         unreachable!();
     };
-    assert_eq!(
-        spec.execution.profile.revisions.ab_av1,
-        crfty_engine::tools::executable_revision(&PathBuf::from(env!(
-            "CARGO_BIN_EXE_crfty-contract-fixture"
-        )))
-        .expect("fixture revision")
-    );
-    assert_eq!(spec.execution.profile.revisions.ffmpeg, "fixture-8.1.2");
-    assert_eq!(spec.execution.profile.revisions.encoder, "fixture-8.1.2");
+    assert_eq!(spec.execution.profile.revisions, revisions);
     engine.shutdown().expect("engine shutdown");
 }
 

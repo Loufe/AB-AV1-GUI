@@ -155,8 +155,11 @@ fn register(nonce: u8) -> Request {
                 os: crfty_core::WorkerOs::Windows,
                 architecture: crfty_core::WorkerArchitecture::X86_64,
             },
-            ab_av1_digest: "a".repeat(128),
-            ffmpeg_digest: "f".repeat(128),
+            revisions: crfty_core::ToolRevisions {
+                ab_av1: format!("blake2b:{}", "a".repeat(128)),
+                ffmpeg: format!("blake2b:{}", "f".repeat(128)),
+                encoder: format!("probe:{}", "e".repeat(32)),
+            },
             hardware_decoders: Default::default(),
         },
     }
@@ -394,9 +397,14 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     assert!(
         matches!(call(register(1))?,Response::Registered { session: other, .. } if other == session)
     );
+    let mut invalid = register(3);
+    if let Request::Register { capabilities, .. } = &mut invalid {
+        capabilities.revisions.encoder = "/private/encoder".into();
+    }
+    assert!(call(invalid)? == Response::Rejected);
     let mut changed = register(1);
     if let Request::Register { capabilities, .. } = &mut changed {
-        capabilities.ffmpeg_digest = "c".repeat(128);
+        capabilities.revisions.ffmpeg = format!("blake2b:{}", "c".repeat(128));
     }
     assert!(call(changed)? == Response::Rejected);
     assert!(pool.reserve().is_none());
@@ -660,7 +668,7 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
     owner.settle()?;
     interrupt(driver, &claim)?;
 
-    for same_tools in [false, true] {
+    for change in ["ab-av1", "ffmpeg", "encoder", "none"] {
         let driver = start()?;
         driver.commands.submit_queue(QueueCommand::Retry {
             item_id: claim.spec.item_id,
@@ -668,8 +676,15 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
         })?;
         let pool = WorkerPool::default();
         let mut request = register(2);
-        if !same_tools && let Request::Register { capabilities, .. } = &mut request {
-            capabilities.ffmpeg_digest = "c".repeat(128);
+        let Request::Register { capabilities, .. } = &mut request else {
+            return Err("expected registration".into());
+        };
+        let revisions = &mut capabilities.revisions;
+        match change {
+            "ab-av1" => revisions.ab_av1 = format!("blake2b:{}", "c".repeat(128)),
+            "ffmpeg" => revisions.ffmpeg = format!("blake2b:{}", "c".repeat(128)),
+            "encoder" => revisions.encoder = format!("probe:{}", "c".repeat(32)),
+            _ => {}
         }
         let Response::Registered { session, .. } = pool.handle(request) else {
             return Err("registration failed".into());
@@ -683,7 +698,7 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
         let mut owner = pool.reserve().ok_or("registration missing")?;
         let retry = prepare(&driver, &mut owner, &CancellationSource::new())?;
         let selected = retry.spec.action.selected_analysis();
-        if same_tools {
+        if change == "none" {
             let found = selected.ok_or("settled search missing after restart")?;
             assert_eq!(found.profile, retry.spec.execution.profile);
             assert_eq!(found.profile.decode_mode, software);

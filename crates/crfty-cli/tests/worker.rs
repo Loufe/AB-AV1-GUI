@@ -327,9 +327,7 @@ fn headless_search_retry_encode_and_expiry() -> Result<()> {
         }
         let reply = match serde_json::from_slice::<Request>(&exchange.body)? {
             Request::Register { capabilities, .. } => {
-                profile.revisions.ab_av1 = format!("blake2b:{}", capabilities.ab_av1_digest);
-                profile.revisions.ffmpeg = format!("blake2b:{}", capabilities.ffmpeg_digest);
-                profile.revisions.encoder = profile.revisions.ffmpeg.clone();
+                profile.revisions = capabilities.revisions;
                 Response::Registered {
                     session,
                     slot: SLOT,

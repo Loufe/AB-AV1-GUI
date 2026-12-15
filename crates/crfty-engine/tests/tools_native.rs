@@ -20,14 +20,15 @@ use std::{
 use crfty_core::{
     AnalysisIntent, AnalysisProfile, DecodeMode, DecodePreference, DurableDelta, ExecutionSettings,
     Operation, OutputTarget, OverwriteDecision, QualityTarget, QueueAddRequest, SessionCommand,
-    Settings, SettingsCommand, ToolAvailability, ToolLocationFailure, ToolPathSettings,
-    ToolRevisions, ToolSource, ToolVerification,
+    Settings, SettingsCommand, ToolAvailability, ToolLocationFailure, ToolPathSettings, ToolSource,
+    ToolVerification,
 };
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
     driver::DriverEvent,
     tools::discovery::DiscoveryEnvironment,
 };
+use object::Object;
 
 const CONTRACT_TARGET: QualityTarget = QualityTarget(80);
 const CONTRACT_PRESET: u8 = 12;
@@ -155,7 +156,40 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     else {
         unreachable!();
     };
-    assert_real_revisions(&revisions);
+    let worker = crfty_engine::worker::executor::capabilities(
+        &crfty_engine::tools::MediaTools::from(&tools),
+        &crfty_engine::job::CancellationSource::new().token(),
+    )?;
+    assert_eq!(
+        revisions.ab_av1,
+        crfty_engine::tools::executable_revision(&tools.ab_av1.path)?
+    );
+    assert_eq!(
+        revisions.ffmpeg,
+        crfty_engine::tools::executable_revision(&source_ffmpeg)?
+    );
+    assert_eq!(worker.revisions.ab_av1, revisions.ab_av1);
+    assert_eq!(worker.revisions.ffmpeg, revisions.ffmpeg);
+    if revisions.encoder.starts_with("probe:") {
+        if env::var_os("CRFTY_REQUIRE_BUNDLED").is_some() {
+            let data = object::ReadCache::new(fs::File::open(&source_ffmpeg)?);
+            for import in object::File::parse(&data)?.import_libraries()? {
+                let name = import?.name();
+                if name
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(b))
+                {
+                    eprintln!("CI FFmpeg import: {}", String::from_utf8_lossy(name));
+                }
+            }
+            return Err("expected bundled CI build".into());
+        }
+        assert!(worker.revisions.encoder.starts_with("probe:"));
+        assert_ne!(worker.revisions.encoder, revisions.encoder);
+    } else {
+        assert_eq!(revisions.encoder, format!("bundled:{}", revisions.ffmpeg));
+        assert_eq!(worker.revisions, revisions);
+    }
 
     let prepared = support::drain_until(
         &engine.events,
@@ -205,28 +239,6 @@ fn configured_tools_are_probed_and_execute_from_a_spaces_and_unicode_directory()
     );
     engine.shutdown().expect("coordinator shutdown");
     Ok(())
-}
-
-/// The probe reports the running build, so the exact strings are unknown
-/// here; what the contract fixes is their shape and that the encoder
-/// revision is the FFmpeg build that hosts it.
-#[expect(
-    clippy::expect_used,
-    reason = "native fixture requires explicit tools and readable provenance"
-)]
-fn assert_real_revisions(revisions: &ToolRevisions) {
-    assert_eq!(
-        revisions.ab_av1,
-        crfty_engine::tools::executable_revision(&PathBuf::from(
-            std::env::var_os("CRFTY_AB_AV1").expect("CRFTY_AB_AV1")
-        ))
-        .expect("ab-av1 revision")
-    );
-    assert!(
-        !revisions.ffmpeg.trim().is_empty(),
-        "probe recorded no ffmpeg revision"
-    );
-    assert_eq!(revisions.encoder, revisions.ffmpeg);
 }
 
 fn execution() -> ExecutionSettings {

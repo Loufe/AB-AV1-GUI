@@ -66,6 +66,8 @@ jobs:
       # Only the Settings paths locate the test binaries. The environment
       # variables locate the originals of the tools copied into the test directory.
       - name: Run native tool contract
+        env:
+          CRFTY_REQUIRE_BUNDLED: "1"
         run: cargo test -p crfty-engine --all-features --locked --test tools_native -- --ignored --nocapture
       - name: Verify mapped streams and reject truncated replacement candidates
         run: cargo test -p crfty-engine --all-features --locked --lib media::conversion -- --ignored --nocapture

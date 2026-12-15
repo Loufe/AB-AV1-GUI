@@ -29,6 +29,7 @@ blake2 = { version = "0.10.6", default-features = false }
 crfty-core = { path = "../crfty-core" }
 directories = "6.0.0"
 getrandom = "0.4.3"
+object = { version = "0.40.0", default-features = false, features = ["read_core", "elf", "pe", "std"] }
 regex = "1.13.1"
 rusqlite = { version = "0.41.0", default-features = false, features = ["bundled", "cache"] }
 serde = { workspace = true }
