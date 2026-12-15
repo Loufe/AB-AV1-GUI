@@ -171,7 +171,7 @@ pub(super) fn run(
                             process_remote(commands, tools, &assignment.run, &assignment.job, owner)
                         }
                     }))
-                    .unwrap_or_else(|_| Err(DispatchFailure::Invariant("run task panicked")));
+                    .unwrap_or(Err(DispatchFailure::Invariant("run task panicked")));
                     let Assignment {
                         runner, run, input, ..
                     } = assignment;
