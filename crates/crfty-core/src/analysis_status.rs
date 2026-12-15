@@ -5,8 +5,6 @@
 //! recomputed inside the reducer whenever the facts they derive from change;
 //! nothing here is persisted.
 
-use std::collections::BTreeSet;
-
 use crate::{
     AnalysisDelta, AnalysisFileScan, AnalysisIntent, AnalysisResult, AnalysisRow, AnalysisRowEntry,
     AppState, Applied, ContentKey, Crf, DurableDelta, DurationMs, EphemeralDelta,
@@ -332,7 +330,7 @@ fn historical_level(record: Option<&FileRecord>) -> HistoricalLevel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RefreshScope {
     Nothing,
-    Content(BTreeSet<ContentKey>),
+    Content(ContentKey),
     Everything,
 }
 
@@ -341,13 +339,13 @@ impl RefreshScope {
         match self {
             Self::Nothing => false,
             Self::Everything => true,
-            Self::Content(keys) => match facts {
-                ScanFacts::Scanned { content_key, .. } => keys.contains(*content_key),
+            Self::Content(key) => match facts {
+                ScanFacts::Scanned { content_key, .. } => key == *content_key,
                 ScanFacts::SettledOutput {
                     source_content_key,
                     output_content_key,
                     ..
-                } => keys.contains(*source_content_key) || keys.contains(*output_content_key),
+                } => key == *source_content_key || key == *output_content_key,
             },
         }
     }
@@ -368,42 +366,26 @@ pub(crate) fn refresh_scope(state: &AppState, applied: &Applied, everything: boo
     {
         return RefreshScope::Everything;
     }
-    let mut keys = BTreeSet::new();
-    if let Some(delta) = &applied.durable {
-        match delta {
-            DurableDelta::MediaObserved { observation }
-            | DurableDelta::ItemPrepared {
-                observation: Some(observation),
-                ..
-            } => {
-                keys.insert(observation.binding.content_key.clone());
-            }
+    // Observations only bind paths and update cached metadata. Each row
+    // projects from its own metadata, even when another path shares the key.
+    // Only analyses and verdicts can change status across those rows.
+    match &applied.durable {
+        Some(
             DurableDelta::AnalysisRecorded { run_id, .. }
-            | DurableDelta::ItemFinished { run_id, .. } => {
-                if let Some(content_key) = state
-                    .durable
-                    .conversion_runs
-                    .get(run_id)
-                    .and_then(|run| run.spec.content_key().cloned())
-                {
-                    keys.insert(content_key);
-                }
-            }
-            _ => {}
-        }
-    }
-    if keys.is_empty() {
-        RefreshScope::Nothing
-    } else {
-        RefreshScope::Content(keys)
+            | DurableDelta::ItemFinished { run_id, .. },
+        ) => state
+            .durable
+            .conversion_runs
+            .get(run_id)
+            .and_then(|run| run.spec.content_key())
+            .cloned()
+            .map_or(RefreshScope::Nothing, RefreshScope::Content),
+        _ => RefreshScope::Nothing,
     }
 }
 
-/// Re-project every live row the scope covers and publish the ones whose
-/// status changed. A row this command already published is patched in place,
-/// so one `Applied` never carries two versions of a row; the rest go out in
-/// bounded batches after it. Terminal generations are left as they ended.
-/// Every refreshed row already exists in the live current generation.
+/// Commands that change shared facts publish changed rows in discovery order.
+/// Terminal generations are left as they ended.
 pub(crate) fn refresh_analysis_rows(
     state: &mut AppState,
     applied: &mut Applied,
@@ -412,7 +394,7 @@ pub(crate) fn refresh_analysis_rows(
     if *scope == RefreshScope::Nothing {
         return;
     }
-    let (generation, mut updates) = {
+    let (generation, updates) = {
         let Some(current) = state.analysis.current.as_ref() else {
             return;
         };
@@ -436,34 +418,6 @@ pub(crate) fn refresh_analysis_rows(
             .collect();
         (current.id, updates)
     };
-    if updates.is_empty() {
-        return;
-    }
-    for delta in &mut applied.ephemeral {
-        let EphemeralDelta::Analysis(delta) = delta else {
-            continue;
-        };
-        let AnalysisDelta::RowsUpserted {
-            generation: published,
-            rows,
-        } = delta
-        else {
-            continue;
-        };
-        if *published != generation {
-            continue;
-        }
-        let mut patched = false;
-        for row in rows.iter_mut() {
-            if let Some(index) = updates.iter().position(|update| update.id == row.id) {
-                *row = updates.remove(index);
-                patched = true;
-            }
-        }
-        if patched {
-            fold_analysis(&mut state.analysis, delta);
-        }
-    }
     let mut pending = updates.into_iter();
     loop {
         let rows: Vec<AnalysisRow> = pending.by_ref().take(ANALYSIS_REFRESH_BATCH_ROWS).collect();
@@ -478,9 +432,6 @@ pub(crate) fn refresh_analysis_rows(
 
 #[cfg(test)]
 mod tests {
-    use crate::{MediaSkipReason, PolicySkipReason};
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::test_support::located;
     use crate::{
@@ -488,6 +439,7 @@ mod tests {
         HardwareDecoder, MediaContainer, Settings, ToolAvailability, ToolRevisions,
         ToolVerification, VideoCodec,
     };
+    use crate::{MediaSkipReason, PolicySkipReason};
 
     fn verified(decoders: &[HardwareDecoder]) -> ToolAvailability {
         located(ToolVerification::Verified {
@@ -1032,7 +984,7 @@ mod tests {
     }
 
     #[test]
-    fn refresh_scope_names_the_content_each_durable_fact_touches() {
+    fn observations_do_not_invalidate_shared_status() {
         let state = AppState::default();
         let mut applied = Applied {
             durable: None,
@@ -1062,8 +1014,10 @@ mod tests {
         applied.durable = Some(DurableDelta::MediaObserved {
             observation: observation.clone(),
         });
-        let expected = RefreshScope::Content(BTreeSet::from([key("observed")]));
-        assert_eq!(refresh_scope(&state, &applied, false), expected);
+        assert_eq!(
+            refresh_scope(&state, &applied, false),
+            RefreshScope::Nothing
+        );
         let active = crate::test_support::active_state();
         let Some(run) = active.durable.conversion_runs.get(&crate::RunId(2)) else {
             panic!("missing prepared run");
@@ -1072,11 +1026,23 @@ mod tests {
             spec: Box::new(run.spec.clone()),
             observation: Some(observation),
         });
-        let scope = refresh_scope(&state, &applied, false);
-        assert_eq!(scope, expected);
+        assert_eq!(
+            refresh_scope(&state, &applied, false),
+            RefreshScope::Nothing
+        );
+    }
+
+    #[test]
+    fn settled_rows_observe_both_content_keys() {
+        let scope = RefreshScope::Content(key("observed"));
         assert!(scope.covers(&ScanFacts::SettledOutput {
             source_content_key: &key("observed"),
             output_content_key: &key("other"),
+            metadata: None,
+        }));
+        assert!(scope.covers(&ScanFacts::SettledOutput {
+            source_content_key: &key("other"),
+            output_content_key: &key("observed"),
             metadata: None,
         }));
         assert!(!scope.covers(&ScanFacts::Scanned {

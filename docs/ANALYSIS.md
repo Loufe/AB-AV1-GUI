@@ -65,9 +65,31 @@ The status has four fields.
 
 The reducer projects status from current facts. It uses the same `compose_execution`, `decide_job`, and reusable analysis selection as a claim. Eligibility reads the metric and fallback floor from the configured execution even while the tools are unverified. A settled output row reports the source content's conversion together with the output file's own eligibility.
 
-Core refreshes statuses after folding the command’s deltas, so a published row always reflects the facts it was published after. A media observation, a recorded analysis, or a finished job refreshes the rows observing that content; a tool change, a base execution change, or a hardware decode setting change refreshes every row. Only rows whose status changed are published, in batches of at most 128 rows, and a row the same command already published is patched in that delta rather than sent twice. Only discovery introduces row IDs. Scans and status refreshes update existing rows. Cancelled and failed generations retain their last published state.
+A stable observation updates the path binding and cached metadata. Each row uses its own observed metadata, even if another row has the same content key. A Basic Scan result therefore updates just the named row, after any durable write. Observations made while preparing a queue job leave the scan rows intact.
+
+A recorded analysis or finished job can change shared facts. Core then checks every row observing that content, including both keys of a settled output. A tool change, base execution change or hardware decode setting change affects every row. Core publishes changed statuses once each in discovery order, in batches of at most 128 rows. Only discovery introduces row IDs. Cancelled and failed generations retain their last published state.
 
 The desktop folds Analysis updates with `crfty_core::fold_analysis`. The native table uses the generation and row identities to keep selection tied to discovered files.
+
+### Basic scan reducer cost
+
+Run `cargo test --release --locked -p crfty-core --lib basic_scan_cost -- --ignored --nocapture` to time the current reducer. The [fixture](../crates/crfty-core/src/tests/analysis_scan/benchmark.rs) includes two overlapping roots, a repeated path, a distinct copy and a settled output. The cold pass populates discovered files. The next two passes repeat the same observations and use reliable cache hits. The last two passes change metadata for the first 500 files and then for every file.
+
+The table shows total milliseconds inside the reducer for one release run per strategy on a shared four-vCPU Linux VM (Ryzen 5 5600X, Rust 1.100.1). The timer excludes command construction, probing, disk writes and display. Scheduling noise affects individual measurements. Full traversal checks the generation after each durable observation. The batch experiment collects changed keys and checks the generation once per 128 commands, including the last partial batch. Direct lookup uses the existing row ID map.
+
+| Files | Strategy | Cold | Unchanged | Cache hits | 500 changes | All changed |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | Full traversal | 27.39 | 1.25 | 1.26 | 10.86 | 26.02 |
+| 1,000 | Batch | 3.73 | 1.25 | 1.41 | 1.33 | 10.26 |
+| 1,000 | Direct | 2.64 | 1.24 | 1.52 | 0.72 | 1.50 |
+| 10,000 | Full traversal | 2,069 | 30.24 | 26.52 | 176.18 | 2,754 |
+| 10,000 | Batch | 124.87 | 36.58 | 43.98 | 28.40 | 305.20 |
+| 10,000 | Direct | 30.99 | 14.89 | 15.89 | 0.95 | 18.98 |
+| 50,000 | Full traversal | 136,327 | 89.38 | 81.71 | 1,540.71 | 143,651 |
+| 50,000 | Batch | 2,487 | 162.81 | 178.37 | 71.75 | 5,378 |
+| 50,000 | Direct | 154.72 | 73.36 | 76.89 | 1.28 | 91.87 |
+
+For 500 changes among 50,000 files, the 99th percentile writer time per command was 7.82 ms for traversal and 4.04 µs for direct lookup. Direct lookup adds no persistent memory and needs no batch buffer. It also avoids waiting for a batch to fill. Recorded analyses and finished jobs still walk the generation. The benchmark holds the number of settled output transactions at one, so it does not measure growth in that separate lookup.
 
 ## Queue actions
 

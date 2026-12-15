@@ -99,7 +99,7 @@ Native analysis reuse is exact except for the documented target relation:
 | Overwrite/output settings | Do not affect a CRF-search measurement |
 | `AnalysisIntent::Refresh` | Explicitly bypasses reuse even when the applicable level is `Analyzed` |
 
-Core refreshes statuses after folding a command’s deltas. A stable content observation, recorded analysis, or finished job refreshes the rows observing that content. Tool, base execution, or hardware decode changes refresh every row. Changed rows are published in batches of at most 128 rows. Historical estimates and confidence remain outside this record.
+Basic Scan publishes the observed row after any durable write. Other rows keep their own metadata, including rows with the same content key. A recorded analysis or finished job can change shared facts, so core refreshes the rows observing that content after folding the command. See [Basic scan reducer cost](../ANALYSIS.md#basic-scan-reducer-cost) for the measured cost of each approach. Tool, base execution, or hardware decode changes refresh every row. Changed rows are published in batches of at most 128 rows. Historical estimates and confidence remain outside this record.
 
 ### Consequences
 
