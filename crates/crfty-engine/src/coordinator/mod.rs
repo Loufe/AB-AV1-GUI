@@ -79,6 +79,23 @@ impl ToolsConfig {
             Self::Fixed(_) => None,
         }
     }
+
+    fn locate(&self, paths: &crfty_core::ToolPathSettings) -> (ToolAvailability, Option<PathBuf>) {
+        match self {
+            Self::Discover(environment) => discovery::discover_with_probe(environment, paths),
+            #[cfg(any(test, feature = "contract-test-fixture"))]
+            Self::Fixed(fixed) => (
+                ToolAvailability::Located {
+                    tools: fixed.tools.clone(),
+                    verification: crfty_core::ToolVerification::Verified {
+                        revisions: fixed.revisions.clone(),
+                        hardware_decoders: fixed.hardware_decoders.clone(),
+                    },
+                },
+                Some(fixed.tools.ffprobe.path.clone()),
+            ),
+        }
+    }
 }
 
 #[cfg(any(test, feature = "contract-test-fixture"))]
@@ -240,22 +257,7 @@ impl EngineRuntime {
                 )));
             }
         }
-        let (availability, recovery_probe) = match &config.tools {
-            ToolsConfig::Discover(environment) => {
-                discovery::discover_with_probe(environment, &initial_settings.tools)
-            }
-            #[cfg(any(test, feature = "contract-test-fixture"))]
-            ToolsConfig::Fixed(fixed) => (
-                ToolAvailability::Located {
-                    tools: fixed.tools.clone(),
-                    verification: crfty_core::ToolVerification::Verified {
-                        revisions: fixed.revisions.clone(),
-                        hardware_decoders: fixed.hardware_decoders.clone(),
-                    },
-                },
-                Some(fixed.tools.ffprobe.path.clone()),
-            ),
-        };
+        let (availability, recovery_probe) = config.tools.locate(&initial_settings.tools);
         let located = located_tools(&availability);
         // Availability is reported before recovery so the reducer's fail-closed
         // default is replaced by the real discovery result ahead of any
@@ -316,9 +318,8 @@ impl EngineRuntime {
         let effect_rx = driver.take_effects().ok_or_else(|| {
             EngineStartError::Failed("driver effect receiver is missing".to_owned())
         })?;
-        // Replaced whole by the supervisor on every rediscovery; a session
-        // snapshots it once at start and a probe result names the tools it
-        // was taken on, so a swap mid-session can never mislabel anything.
+        // The supervisor updates the paths before reporting rediscovery to
+        // the driver, which accepts Start only once the latest report arrives.
         let tools_slot = Arc::new(Mutex::new(located));
         let internal_commands = driver.commands.clone();
         let supervisor_commands = internal_commands.clone();
@@ -832,7 +833,7 @@ fn forward_events(
 pub(super) fn located_tools(availability: &ToolAvailability) -> Option<LocatedTools> {
     match availability {
         ToolAvailability::Located { tools, .. } => Some(tools.clone()),
-        ToolAvailability::Missing { .. } => None,
+        ToolAvailability::Discovering { .. } | ToolAvailability::Missing { .. } => None,
     }
 }
 

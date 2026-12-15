@@ -101,6 +101,14 @@ impl SettingsView {
         }
     }
 
+    pub(crate) fn restore_locked_edits(&mut self, model: &Model) {
+        if !model.read.session.allows_execution_settings() {
+            self.tool_edit = None;
+            self.draft
+                .restore_execution_settings(&model.read.snapshot.settings);
+        }
+    }
+
     pub(crate) fn finish_tool_edit(&mut self, context: &egui::Context, actions: &mut Actions) {
         if let Some(edit) = &mut self.tool_edit {
             edit.finished = true;
@@ -126,7 +134,9 @@ impl SettingsView {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
         self.sync_settings(model);
+        self.restore_locked_edits(model);
         let writable = model.writable() && actions.can_control();
+        let execution_editable = model.read.session.allows_execution_settings();
         let settings = &model.read.snapshot.settings;
         if &self.draft != settings {
             self.pending_changes(ui, actions, settings, writable);
@@ -136,11 +146,27 @@ impl SettingsView {
             .id_salt(("settings", self.category))
             .show(ui, |ui| match self.category {
                 Category::Files => {
+                    if !execution_editable {
+                        status(ui, SETTINGS_LOCKED, false);
+                    }
                     ui.add_enabled_ui(writable, |ui| {
-                        input_and_output(ui, actions, &mut self.draft)
+                        path_field(
+                            ui,
+                            actions,
+                            PathField::Input,
+                            &mut self.draft.last_input_folder,
+                        );
+                        ui.add_enabled_ui(execution_editable, |ui| {
+                            input_and_output(ui, actions, &mut self.draft)
+                        });
                     });
                 }
-                Category::Tools => self.tools(ui, model, actions, writable),
+                Category::Tools => {
+                    if !execution_editable {
+                        status(ui, SETTINGS_LOCKED, false);
+                    }
+                    self.tools(ui, model, actions, writable && execution_editable);
+                }
                 Category::Privacy => {
                     ui.add_enabled_ui(writable, |ui| self.privacy(ui, actions));
                 }
@@ -335,6 +361,8 @@ impl SettingsView {
     }
 }
 
+pub(crate) const SETTINGS_LOCKED: &str = "Processing settings are locked until the queue is idle.";
+
 impl ScrubTarget {
     fn show_confirmation(
         self,
@@ -505,7 +533,6 @@ pub(crate) fn background_analysis_control(
 }
 
 fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settings) {
-    path_field(ui, actions, PathField::Input, &mut draft.last_input_folder);
     extension_controls(ui, &mut draft.scan_extensions);
     ui.separator();
     setting(ui, "Default output", |ui, label| {
@@ -561,6 +588,9 @@ fn input_and_output(ui: &mut egui::Ui, actions: &mut Actions, draft: &mut Settin
 
 fn tools_status(ui: &mut egui::Ui, availability: &ToolAvailability) {
     match availability {
+        ToolAvailability::Discovering { .. } => {
+            ui.label("Checking media tool locations…");
+        }
         ToolAvailability::Missing { failures } => {
             if failures.is_empty() {
                 ui.label("Waiting for tool discovery");
@@ -706,7 +736,15 @@ mod tests {
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(780., 520.))
                 .build_ui_state(
-                    |ui, draft| input_and_output(ui, &mut actions, draft),
+                    |ui, draft: &mut Settings| {
+                        path_field(
+                            ui,
+                            &mut actions,
+                            PathField::Input,
+                            &mut draft.last_input_folder,
+                        );
+                        input_and_output(ui, &mut actions, draft);
+                    },
                     Settings::default(),
                 );
             density.apply(&harness.ctx);
@@ -770,6 +808,26 @@ mod tests {
         assert_eq!(view.draft.tools, model.read.snapshot.settings.tools);
         assert_eq!(view.draft.last_input_folder, Some(folder));
         assert_eq!(view.committed.as_ref(), Some(&model.read.snapshot.settings));
+    }
+
+    #[test]
+    fn active_queue_discards_processing_edits_and_keeps_privacy_edits() {
+        let mut model = Model::default();
+        let mut view = SettingsView::default();
+        view.sync_settings(&model);
+        view.draft.output.suffix = "_unsigned".to_owned();
+        view.draft.privacy.anonymize_history = true;
+        view.tool_edit = Some(ToolEdit {
+            tool: MediaTool::Ffmpeg,
+            path: Some("fixture-ffmpeg".into()),
+            finished: true,
+        });
+
+        model.read.session = crfty_core::SessionState::Running;
+        view.restore_locked_edits(&model);
+        assert!(view.tool_edit.is_none());
+        assert_eq!(view.draft.output, model.read.snapshot.settings.output);
+        assert!(view.draft.privacy.anonymize_history);
     }
 
     #[test]

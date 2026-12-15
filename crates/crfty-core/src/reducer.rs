@@ -23,6 +23,7 @@ use crate::{
 /// Sanity bound for a requester-supplied UTC offset: one day in minutes.
 /// Real offsets stay within ±14 hours; anything past a day is a caller bug.
 const MAX_UTC_OFFSET_MINUTES: i32 = 1_440;
+const EXECUTION_SETTINGS_LOCKED: &str = "Processing settings are locked until the queue is idle";
 
 /// Domain command groups return [`SuccessReply::Accepted`]. Payload-bearing
 /// operations have their own variants so callers cannot submit them through
@@ -287,9 +288,13 @@ pub enum WorkerCommand {
 pub enum SystemCommand {
     BeginShutdown,
     Shutdown,
-    /// Discovery facts from the engine: which tools were located and where.
-    /// Replaces the whole tool picture, so any earlier verification is void.
+    /// Discovery facts from engine startup.
     ToolsDiscovered {
+        availability: ToolAvailability,
+    },
+    /// Only the latest request can replace the standing tool report.
+    ToolsRediscovered {
+        request: u64,
         availability: ToolAvailability,
     },
     /// Capability probe outcome for `tools`. Applied only while those exact
@@ -351,6 +356,7 @@ pub enum Effect {
     /// the engine never reads reducer state; the driver keeps only the last
     /// one in a batch because each run replaces the whole result.
     DiscoverTools {
+        request: u64,
         configured: ToolPathSettings,
     },
     StopWorkers,
@@ -574,10 +580,11 @@ pub fn apply_with_resources(
         Command::Settings(command) => apply_settings(state, command),
         Command::Worker(command) => apply_worker(state, command),
         Command::Tools(ToolsCommand::Rediscover) => {
+            if !state.session.allows_execution_settings() {
+                return rejected(EXECUTION_SETTINGS_LOCKED);
+            }
             let mut applied = Applied::accepted();
-            applied.effects.push(Effect::DiscoverTools {
-                configured: state.settings.tools.clone(),
-            });
+            rediscover_tools(state, state.settings.tools.clone(), &mut applied)?;
             Ok(applied)
         }
         Command::RequestStatistics { utc_offset_minutes } => {
@@ -607,8 +614,18 @@ pub fn apply_with_resources(
             Ok(applied)
         }
         Command::System(SystemCommand::ToolsDiscovered { availability }) => {
+            if !state.session.allows_execution_settings() {
+                return rejected(EXECUTION_SETTINGS_LOCKED);
+            }
             tools_transition(state, availability)
         }
+        Command::System(SystemCommand::ToolsRediscovered {
+            request,
+            availability,
+        }) if state.tools == (ToolAvailability::Discovering { request }) => {
+            tools_transition(state, availability)
+        }
+        Command::System(SystemCommand::ToolsRediscovered { .. }) => Ok(Applied::accepted()),
         Command::System(SystemCommand::ToolsProbed {
             tools,
             verification,
@@ -622,11 +639,12 @@ pub fn apply_with_resources(
                     },
                 )
             }
-            ToolAvailability::Located { .. } | ToolAvailability::Missing { .. } => {
-                Ok(Applied::accepted())
-            }
+            _ => Ok(Applied::accepted()),
         },
         Command::System(SystemCommand::ConfigureExecution { base }) => {
+            if !state.session.allows_execution_settings() {
+                return rejected(EXECUTION_SETTINGS_LOCKED);
+            }
             base.validate_base()
                 .map_err(|reason| format!("invalid base execution settings: {reason}"))?;
             // Process-local configuration rather than stream state, so it is
@@ -677,7 +695,12 @@ pub fn apply_with_resources(
             EphemeralDelta::TelemetryCleared { run_id } => {
                 state.telemetry.remove(run_id);
             }
-            EphemeralDelta::ToolsChanged(tools) => state.tools = tools.clone(),
+            EphemeralDelta::ToolsChanged(tools) => {
+                if let ToolAvailability::Discovering { request } = tools {
+                    state.tool_discovery_high_water = *request;
+                }
+                state.tools = tools.clone();
+            }
             EphemeralDelta::WorkerCrashed { .. } | EphemeralDelta::CommandRejected { .. } => {}
         }
     }
@@ -1057,6 +1080,14 @@ fn apply_settings(state: &AppState, command: SettingsCommand) -> Result<Applied,
             settings
         }
     };
+    let recheck_tools = recheck_tools || settings.tools != state.settings.tools;
+    if !state.session.allows_execution_settings() {
+        let mut allowed = settings.clone();
+        allowed.restore_execution_settings(&state.settings);
+        if recheck_tools || settings != allowed {
+            return rejected(EXECUTION_SETTINGS_LOCKED);
+        }
+    }
     settings.validate()?;
     let mut applied = Applied::accepted();
     if settings != state.settings {
@@ -1064,13 +1095,30 @@ fn apply_settings(state: &AppState, command: SettingsCommand) -> Result<Applied,
             settings: settings.clone(),
         });
     }
-    if recheck_tools || settings.tools != state.settings.tools {
-        applied.effects.push(Effect::DiscoverTools {
-            configured: settings.tools.clone(),
-        });
+    if recheck_tools {
+        rediscover_tools(state, settings.tools.clone(), &mut applied)?;
     }
     applied.effects.push(Effect::WriteSettings { settings });
     Ok(applied)
+}
+
+fn rediscover_tools(
+    state: &AppState,
+    configured: ToolPathSettings,
+    applied: &mut Applied,
+) -> Result<(), Rejection> {
+    let request = state
+        .tool_discovery_high_water
+        .checked_add(1)
+        .ok_or("tool discovery request ID exhausted")?;
+    applied.ephemeral.push(EphemeralDelta::ToolsChanged(
+        ToolAvailability::Discovering { request },
+    ));
+    applied.effects.push(Effect::DiscoverTools {
+        request,
+        configured,
+    });
+    Ok(())
 }
 
 fn add_to_queue(state: &AppState, requests: Vec<QueueAddRequest>) -> Result<Applied, Rejection> {
@@ -1294,6 +1342,9 @@ fn apply_session(state: &mut AppState, command: SessionCommand) -> Result<Applie
                 }
                 Some(StartRejection::Settling) => {
                     return rejected("an interrupted run must settle before the queue can start");
+                }
+                Some(StartRejection::ToolsDiscovering) => {
+                    return rejected("media tool discovery is still running");
                 }
                 Some(StartRejection::ToolsMissing) => {
                     let summary = state.tools.blocking_summary().unwrap_or_default();

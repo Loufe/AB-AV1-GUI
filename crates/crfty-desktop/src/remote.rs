@@ -367,6 +367,9 @@ impl Controller {
                 "The queue changed. Select the finished job again.".into(),
             ));
         }
+        if !page.queue.session.allows_execution_settings() {
+            self.workspace.restore_locked_edits();
+        }
         self.page = page;
         self.disconnected = None;
         self.refresh_at = Some(Instant::now() + REFRESH);

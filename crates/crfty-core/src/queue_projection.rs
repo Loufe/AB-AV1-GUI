@@ -106,6 +106,7 @@ pub enum Activity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tools {
+    Discovering,
     Missing,
     Pending,
     Verified,
@@ -204,6 +205,7 @@ pub fn queue_page(
             .collect(),
         session: session.clone(),
         tools: match tools {
+            ToolAvailability::Discovering { .. } => Tools::Discovering,
             ToolAvailability::Missing { .. } => Tools::Missing,
             ToolAvailability::Located { verification, .. } => match verification {
                 ToolVerification::Pending => Tools::Pending,

@@ -117,7 +117,20 @@ impl Workspace {
             .then(Self::statistics_request)
     }
 
-    pub(super) fn settings(&mut self, ui: &mut egui::Ui, ready: bool) -> Option<Request> {
+    pub(super) fn restore_locked_edits(&mut self) {
+        if let (Some(saved), Some(draft)) = (&self.saved, &mut self.draft) {
+            draft.scan_extensions.clone_from(&saved.scan_extensions);
+            draft.hardware_decode = saved.hardware_decode;
+            draft.background_analysis_cores = saved.background_analysis_cores;
+        }
+    }
+
+    pub(super) fn settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        ready: bool,
+        execution_editable: bool,
+    ) -> Option<Request> {
         let mut request = None;
         ui.horizontal_wrapped(|ui| {
             ui.heading("Server settings");
@@ -152,6 +165,9 @@ impl Workspace {
             palette(ui).muted,
             "Changes apply to the server. Configure library roots and media tools on the host.",
         );
+        if !execution_editable {
+            ui.label(settings::SETTINGS_LOCKED);
+        }
         ui.separator();
         let Some(draft) = self.draft.as_mut() else {
             ui.label("Waiting for server settings…");
@@ -159,12 +175,14 @@ impl Workspace {
         };
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_enabled_ui(ready, |ui| {
-                settings::extension_controls(ui, &mut draft.scan_extensions);
-                if draft.scan_extensions.is_empty() {
-                    ui.colored_label(palette(ui).warning, "Choose at least one extension.");
-                }
-                settings::decoding_control(ui, &mut draft.hardware_decode);
-                settings::background_analysis_control(ui, &mut draft.background_analysis_cores);
+                ui.add_enabled_ui(execution_editable, |ui| {
+                    settings::extension_controls(ui, &mut draft.scan_extensions);
+                    if draft.scan_extensions.is_empty() {
+                        ui.colored_label(palette(ui).warning, "Choose at least one extension.");
+                    }
+                    settings::decoding_control(ui, &mut draft.hardware_decode);
+                    settings::background_analysis_control(ui, &mut draft.background_analysis_cores);
+                });
                 ui.separator();
                 settings::privacy_controls(ui, &mut draft.privacy);
             });

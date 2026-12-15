@@ -764,6 +764,48 @@ fn history_reconnect_fetches_a_fresh_page_and_never_replays_a_queue_edit() -> Re
 }
 
 #[test]
+fn connected_settings_are_locked_during_processing_but_privacy_can_save() {
+    use crfty_network::wire::ServerSettings;
+
+    let defaults = crfty_core::Settings::default();
+    let saved = ServerSettings {
+        scan_extensions: defaults.scan_extensions,
+        hardware_decode: defaults.hardware_decode,
+        background_analysis_cores: defaults.background_analysis_cores,
+        privacy: defaults.privacy,
+    };
+    let mut workspace = Workspace::default();
+    workspace.receive(Request::Settings, Response::Settings(saved.clone()));
+    let submitted = RefCell::new(None);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(780., 520.))
+        .build_ui_state(
+            |ui, workspace| {
+                if let Some(request) = workspace.settings(ui, true, false) {
+                    submitted.replace(Some(request));
+                }
+            },
+            workspace,
+        );
+    for label in [
+        "mkv",
+        "Use hardware decoding when available",
+        "Limit CPUs and run at low priority",
+    ] {
+        assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+    }
+    let privacy = harness.get_by_label("Omit file paths from new History entries and imports");
+    assert!(!privacy.accesskit_node().is_disabled());
+    privacy.click();
+    harness.run();
+    harness.get_by_label("Save changes").click();
+    harness.run();
+    let mut expected = saved;
+    expected.privacy.anonymize_history = true;
+    assert_eq!(*submitted.borrow(), Some(Request::SaveSettings(expected)));
+}
+
+#[test]
 fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
     use crfty_core::{DISPLAY_PAGE_SIZE, ObservedOutcome};
     use crfty_network::wire::{HistoryEntry, HistoryPage, ServerSettings};

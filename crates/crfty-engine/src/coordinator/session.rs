@@ -106,9 +106,8 @@ pub(super) fn run_session(
     tools_slot: &Mutex<Option<LocatedTools>>,
     cancellation: &ActiveCancellation,
 ) -> Result<(), String> {
-    // Snapshot the slot once: every claim in this session executes with the
-    // same binaries and revisions. A rediscovery mid-session only affects
-    // the next session.
+    // The reducer guards discovery until the session returns to idle, so all
+    // claims and the capability probe use the same binaries.
     let located = crate::sync::lock(tools_slot).clone();
     let Some(located) = located else {
         // Unreachable past the reducer's session-start gate; finish the

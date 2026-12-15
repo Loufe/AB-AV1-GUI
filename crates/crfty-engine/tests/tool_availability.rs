@@ -791,6 +791,11 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
             settings: settings.clone(),
         })
         .expect("settings reply");
+    let immediate_start = engine.commands.submit_session(SessionCommand::Start);
+    assert!(matches!(
+        immediate_start,
+        Err(CommandError::Rejected { .. })
+    ));
     let missing = support::wait_for_tools(
         &engine.events,
         EVENT_TIMEOUT,
@@ -841,6 +846,121 @@ fn rediscovery_and_changed_tool_paths_replace_the_located_tools() {
         }
     );
     engine.shutdown().expect("engine shutdown");
+}
+
+#[test]
+fn rejected_recheck_and_settings_edits_leave_an_active_queue_running() -> support::TestResult {
+    let _serial = support::lock_engine();
+    let directory = support::temp_dir("active-tool-recheck")?;
+    let path_dir = fixture_path_directory(&directory)?;
+    let first = directory.path().join("first.mkv");
+    let second = directory.path().join("second.mkv");
+    support::fixtures::write_distinct_media(&first, 1)?;
+    support::fixtures::write_distinct_media(&second, 2)?;
+    scenario::set(
+        &first,
+        &scenario::MediaScenario {
+            search: scenario::Search::WaitForRelease,
+            ..Default::default()
+        },
+    )?;
+    let engine = EngineRuntime::start(engine_config(
+        &directory,
+        ToolsConfig::Discover(search_path_environment(&path_dir)),
+    ))?;
+    assert_eq!(
+        engine
+            .commands
+            .queue_add_requests(vec![
+                support::fixtures::conversion(first.clone(), OutputTarget::Replace),
+                support::fixtures::conversion(second.clone(), OutputTarget::Replace),
+            ])?
+            .added,
+        2,
+    );
+    engine.commands.submit_session(SessionCommand::Start)?;
+    let _prepared = support::drain_until(
+        &engine.events,
+        EVENT_TIMEOUT,
+        |event| {
+            matches!(
+                event,
+                DriverEvent::Durable(DurableDelta::ItemPrepared { .. })
+            )
+        },
+        "first prepared claim",
+    )?;
+
+    let mut settings = engine.commands.read_settings()?;
+    let mut invalid_during_run = settings.clone();
+    invalid_during_run.hardware_decode = !settings.hardware_decode;
+    invalid_during_run.privacy.anonymize_history = true;
+    for reply in [
+        engine.commands.submit_tools(ToolsCommand::Rediscover),
+        engine
+            .commands
+            .submit_settings(SettingsCommand::SetToolPath {
+                tool: MediaTool::Ffmpeg,
+                path: Some(directory.path().join("missing-ffmpeg")),
+            }),
+        engine
+            .commands
+            .submit_settings(SettingsCommand::SetPreferences {
+                settings: invalid_during_run,
+            }),
+    ] {
+        assert!(
+            matches!(reply, Err(CommandError::Rejected { .. })),
+            "{reply:?}"
+        );
+    }
+    assert_eq!(engine.commands.read_settings()?, settings);
+    settings.privacy.anonymize_history = true;
+    engine
+        .commands
+        .submit_settings(SettingsCommand::SetPreferences {
+            settings: settings.clone(),
+        })?;
+    assert_eq!(engine.commands.read_settings()?, settings);
+
+    fs::write(first.with_extension("search-release"), b"continue")?;
+    let settled = support::drain_until(
+        &engine.events,
+        EVENT_TIMEOUT,
+        |event| {
+            matches!(
+                event,
+                DriverEvent::Ephemeral(EphemeralDelta::SessionChanged(SessionState::Idle))
+            )
+        },
+        "both jobs finished",
+    )?;
+    assert_eq!(
+        settled
+            .iter()
+            .filter(|event| matches!(
+                event,
+                DriverEvent::Durable(DurableDelta::ItemFinished {
+                    outcome: crfty_core::ItemOutcome::Converted(_),
+                    ..
+                })
+            ))
+            .count(),
+        2,
+        "{settled:?}"
+    );
+    assert_eq!(fs::read(first)?, ENCODED_MEDIA);
+    assert_eq!(fs::read(second)?, ENCODED_MEDIA);
+
+    engine.commands.submit_tools(ToolsCommand::Rediscover)?;
+    let _pending = support::wait_for_tools(
+        &engine.events,
+        EVENT_TIMEOUT,
+        is_pending,
+        "rediscovered tools after active queue",
+    )?;
+    engine.shutdown()?;
+    Ok(())
 }
 
 #[test]

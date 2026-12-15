@@ -20,6 +20,8 @@ pub enum StartBlocker {
     NothingPending,
     /// An interrupted run must settle first.
     Settling,
+    /// The newest discovery request has not reported yet.
+    ToolsDiscovering,
     /// Media tools have not been located.
     ToolsMissing,
 }
@@ -70,6 +72,7 @@ pub struct ItemActions {
 pub(crate) enum StartRejection {
     SessionActive,
     Settling,
+    ToolsDiscovering,
     ToolsMissing,
 }
 
@@ -78,6 +81,7 @@ impl From<StartRejection> for StartBlocker {
         match rejection {
             StartRejection::SessionActive => Self::SessionActive,
             StartRejection::Settling => Self::Settling,
+            StartRejection::ToolsDiscovering => Self::ToolsDiscovering,
             StartRejection::ToolsMissing => Self::ToolsMissing,
         }
     }
@@ -93,6 +97,8 @@ pub(crate) const fn start_rejection(
         Some(StartRejection::SessionActive)
     } else if active {
         Some(StartRejection::Settling)
+    } else if matches!(tools, ToolAvailability::Discovering { .. }) {
+        Some(StartRejection::ToolsDiscovering)
     } else if tools.blocks_media_work() {
         Some(StartRejection::ToolsMissing)
     } else {
