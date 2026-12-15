@@ -40,12 +40,14 @@ fn reports_only_aggregate_counts_for_the_included_manifests() -> Result<(), Stri
         json!({
             "evidence": "manifest_only",
             "holdout_support_minimum": {"labeled_works": 40, "overlap_works": 30},
+            "matched_inputs": [],
             "benchmarks": [
                 {
                     "manifest_blake2b_256": "fixture", "revision": "synthetic-v1", "profile": "copy-audio", "target": "output_bytes",
                     "scopes": [{
                         "executor": "e1", "tools": "t1", "train": counts(5, 5, 5, 5, 5),
                         "validation": counts(1, 3, 3, 2, 1), "holdout": one,
+                        "holdout_shortfall": {"labeled_works": 39, "overlap_works": 29},
                         "meets_holdout_capture_minimum": false
                     }]
                 },
@@ -54,6 +56,7 @@ fn reports_only_aggregate_counts_for_the_included_manifests() -> Result<(), Stri
                     "scopes": [{
                         "executor": "e1", "tools": "t1", "train": empty,
                         "validation": one, "holdout": empty,
+                        "holdout_shortfall": {"labeled_works": 40, "overlap_works": 30},
                         "meets_holdout_capture_minimum": false
                     }]
                 },
@@ -62,6 +65,7 @@ fn reports_only_aggregate_counts_for_the_included_manifests() -> Result<(), Stri
                     "scopes": [{
                         "executor": "linux-pilot", "tools": "svt-4-2-0-151",
                         "train": counts(2, 6, 6, 6, 2), "validation": one, "holdout": empty,
+                        "holdout_shortfall": {"labeled_works": 40, "overlap_works": 30},
                         "meets_holdout_capture_minimum": false
                     }]
                 }
@@ -134,25 +138,43 @@ fn support_minimum_uses_unique_works_within_each_cohort() -> Result<(), String> 
     let [enough, missing_inputs, missing_works] = scopes.as_slice() else {
         return Err("expected three separate scopes".into());
     };
-    for (scope, executor, tools, expected, meets_minimum) in [
-        (enough, "e1", "t1", counts(40, 41, 42, 32, 30), true),
+    for (scope, executor, tools, expected, shortfall) in [
+        (enough, "e1", "t1", counts(40, 41, 42, 32, 30), (0, 0)),
         (
             missing_inputs,
             "e1",
             "t2",
             counts(40, 41, 42, 31, 29),
-            false,
+            (0, 1),
         ),
-        (missing_works, "e2", "t1", counts(39, 40, 41, 32, 30), false),
+        (
+            missing_works,
+            "e2",
+            "t1",
+            counts(39, 40, 41, 32, 30),
+            (1, 0),
+        ),
     ] {
         assert_eq!(scope.get("executor"), Some(&json!(executor)));
         assert_eq!(scope.get("tools"), Some(&json!(tools)));
         assert_eq!(scope.get("holdout"), Some(&expected));
         assert_eq!(
             scope.get("meets_holdout_capture_minimum"),
-            Some(&json!(meets_minimum))
+            Some(&json!(shortfall == (0, 0)))
+        );
+        assert_eq!(
+            scope.get("holdout_shortfall"),
+            Some(&json!({"labeled_works": shortfall.0, "overlap_works": shortfall.1}))
         );
     }
+    assert_eq!(
+        result.pointer("/matched_inputs/0/holdout"),
+        Some(&json!({"works": 29, "content_keys": 30}))
+    );
+    assert_eq!(
+        result.pointer("/matched_inputs/1/holdout"),
+        Some(&json!({"works": 30, "content_keys": 31}))
+    );
     Ok(())
 }
 
@@ -192,5 +214,66 @@ fn validates_each_manifest_and_checks_grouping_across_scopes() -> Result<(), Str
         report([load()?, invalid]),
         Err("manifest 2: stage inputs do not match the target".into())
     );
+    Ok(())
+}
+
+#[test]
+fn matches_exact_stage_inputs_across_manifests_without_exposing_keys() -> Result<(), String> {
+    let first = || fixture(include_str!("../fixtures/manifest.json"));
+    let second = || fixture(include_str!("../fixtures/paired-manifest.json"));
+    let paired = report([first()?, second()?])?;
+    assert_eq!(
+        paired.get("matched_inputs"),
+        Some(&json!([{
+            "left": {"manifest": 1, "executor": "e1", "tools": "t1"},
+            "right": {"manifest": 2, "executor": "e2", "tools": "t2"},
+            "train": {"works": 1, "content_keys": 1},
+            "validation": {"works": 1, "content_keys": 2},
+            "holdout": {"works": 0, "content_keys": 0}
+        }]))
+    );
+
+    let mut changed = second()?;
+    for capture in &mut changed.manifest.captures {
+        if let Some(input) = &mut capture.input {
+            input.carried += 1;
+        }
+    }
+    let mismatched = report([first()?, changed])?;
+    for partition in ["train", "validation", "holdout"] {
+        assert_eq!(
+            mismatched.pointer(&format!("/matched_inputs/0/{partition}")),
+            Some(&json!({"works": 0, "content_keys": 0}))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pairs_stay_within_a_target_and_profile() -> Result<(), String> {
+    let load = || fixture(include_str!("../fixtures/paired-manifest.json"));
+    let mut changed = load()?;
+    changed.profile = "other-profile".into();
+    let mut search = load()?;
+    search.target = Target::SearchMs;
+    let mut encode = load()?;
+    encode.target = Target::EncodeMs;
+    for benchmark in [&mut search, &mut encode] {
+        benchmark.manifest.stage_inputs = ["codec", "width", "height", "duration_ms"]
+            .map(String::from)
+            .into();
+        for capture in &mut benchmark.manifest.captures {
+            if let Some(input) = &mut capture.input {
+                input.carried = 0;
+            }
+        }
+    }
+    for benchmark in [&mut changed, &mut search] {
+        for capture in &mut benchmark.manifest.captures {
+            capture.tools = "t3".into();
+        }
+    }
+    let result = report([load()?, changed, search, encode])?;
+    assert_eq!(result.get("matched_inputs"), Some(&json!([])));
     Ok(())
 }

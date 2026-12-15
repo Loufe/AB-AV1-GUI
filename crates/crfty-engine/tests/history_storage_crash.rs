@@ -3,6 +3,7 @@
 use std::{
     error::Error,
     io::{BufRead, BufReader, Write},
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -13,8 +14,14 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn crash(action: &str, cut: &str) -> Result<(tempfile::TempDir, HistoryStore)> {
     let directory = tempfile::tempdir()?;
+    abort_fixture(directory.path(), action, cut)?;
+    let store = HistoryStore::open(directory.path())?;
+    Ok((directory, store))
+}
+
+fn abort_fixture(directory: &Path, action: &str, cut: &str) -> Result<()> {
     let output = Command::new(env!("CARGO_BIN_EXE_crfty-history-fixture"))
-        .arg(directory.path())
+        .arg(directory)
         .args([action, cut])
         .stderr(Stdio::piped())
         .output()?;
@@ -28,8 +35,7 @@ fn crash(action: &str, cut: &str) -> Result<(tempfile::TempDir, HistoryStore)> {
         "{action} {cut}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let store = HistoryStore::open(directory.path())?;
-    Ok((directory, store))
+    Ok(())
 }
 
 fn page(store: &mut HistoryStore) -> Result<crfty_engine::history_store::Page> {
@@ -187,5 +193,69 @@ fn another_process_cannot_open_the_store_and_a_crash_releases_the_lock() -> Resu
     assert!(refused, "second process acquired the data lock");
     HistoryStore::open(directory.path())?;
 
+    Ok(())
+}
+
+#[test]
+fn interrupted_upgrades_preserve_scrubbed_facts_import_keys_and_reservations() -> Result<()> {
+    use crfty_engine::history_store::workload::{
+        Corpus,
+        upgrade::{self, Change},
+    };
+
+    let corpus = Corpus::load()?;
+    for change in [Change::Throttling, Change::Metric] {
+        for cut in ["before", "during", "prepared", "after"] {
+            let (directory, mut store) = crash("compact", "after")?;
+            let imported = corpus.translated(4)?;
+            let id = ObservationId::Translated(imported.observation.id());
+            store
+                .import(vec![imported.clone()], true)
+                .map_err(|error| format!("seed import: {error:?}"))?;
+            assert_eq!(store.scrub()?.observations_scrubbed, 3);
+            let expected = page(&mut store)?;
+            assert_eq!(expected.ids.len(), 3);
+            let details = expected
+                .ids
+                .iter()
+                .map(|id| store.detail(id))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            assert!(
+                details
+                    .iter()
+                    .all(|entry| entry.as_ref().is_some_and(|e| e.paths.is_none()))
+            );
+            change.stage(store)?;
+            abort_fixture(directory.path(), "upgrade", cut)?;
+            if cut != "after" {
+                assert!(HistoryStore::open(directory.path()).is_err());
+                upgrade::migrate(directory.path(), |_| {})?;
+            }
+            let mut store = HistoryStore::open(directory.path())?;
+            let OperationalState::Ready(replay) = store.operations()? else {
+                return Err("upgraded operations unavailable".into());
+            };
+            assert_eq!(replay.state.runtime_id_high_water, 6);
+            assert_eq!(replay.next_sequence.0, 11);
+            assert!(store.detail(&ObservationId::Native(RunId(6)))?.is_none());
+            let report = store
+                .import(vec![imported], true)
+                .map_err(|error| format!("retry import: {error:?}"))?;
+            assert_eq!((report.inserted, report.duplicates), (0, 1));
+            let actual = page(&mut store)?;
+            assert_eq!(actual.ids, expected.ids);
+            assert_eq!(actual.revision, expected.revision);
+            for (key, entry) in actual.ids.iter().zip(details) {
+                assert_eq!(store.detail(key)?, entry);
+            }
+            assert_eq!(store.detail(&id)?.ok_or("missing import")?.seq, 3);
+            let next = corpus.translated(6)?;
+            let next_id = ObservationId::Translated(next.observation.id());
+            store
+                .import(vec![next], false)
+                .map_err(|error| format!("next import: {error:?}"))?;
+            assert_eq!(store.detail(&next_id)?.ok_or("missing new import")?.seq, 4);
+        }
+    }
     Ok(())
 }

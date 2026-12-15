@@ -2,6 +2,35 @@ use eframe::egui::{self, Panel, Ui, UiBuilder};
 
 use super::palette;
 
+/// Fastframe scrolls on a key press, before the inspector can shrink the
+/// table. A live update can also move a focused row without a key press.
+pub(crate) fn reveal_cursor<R>(
+    ui: &Ui,
+    table: &fastframe_ui::TableResponse,
+    cursor: Option<u64>,
+    rows: &[R],
+    key: impl Fn(&R) -> u64,
+) {
+    let Some(cursor) = cursor.filter(|_| table.response.has_focus()) else {
+        return;
+    };
+    let id = table.response.id.with("inspector-cursor");
+    let height = table.response.rect.height();
+    let previous = ui.data(|data| data.get_temp::<(usize, f32)>(id));
+    let index = previous
+        .map(|(index, _)| index)
+        .filter(|&index| rows.get(index).map(&key) == Some(cursor))
+        .or_else(|| rows.iter().position(|row| key(row) == cursor));
+    if let Some(index) = index
+        && previous != Some((index, height))
+    {
+        ui.data_mut(|data| data.insert_temp(id, (index, height)));
+        if !table.selection_changed {
+            table.scroll_to_row(ui, index, None);
+        }
+    }
+}
+
 pub(crate) fn show(
     ui: &mut Ui,
     name: &'static str,

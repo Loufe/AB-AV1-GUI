@@ -1,12 +1,12 @@
 # History storage workload
 
-Status: working design note; the workload, candidate mappings, and rehearsals below are the input to History storage selection, and this note is deleted once a storage engine and physical schema are recorded
+The [SQLite store](history-storage.md) uses the M1 mapping. This workload defines the scenarios, measurements and upgrade rehearsals for that store.
 
 ## Purpose and boundary
 
 Storage selection compares two candidate engines, Turso and SQLite through rusqlite, on identical facts. This note fixes those facts: the executable scenarios with their expected results, the representative volumes, the operations to time, two logical-to-relational mappings, and two schema changes to rehearse. The logical model, including the browse and evidence query contract, is durable truth in `docs/HISTORY.md` under "Logical model". Translated observation identity and import semantics are ADR-025.
 
-The [selected authority](history-storage.md) is one database containing an operational row log and History tables in a shared transaction, retaining operational fold and replay. This workload selects the engine and physical schema. Environment and content collectors, export, and the historical estimator's query strategy do not gate it.
+The [selected authority](history-storage.md) is one database containing an operational row log and History tables in a shared transaction, retaining operational fold and replay. Environment and content collectors, export, and the historical estimator's query strategy do not gate it.
 
 ## Executable scenarios
 
@@ -106,12 +106,18 @@ M1 is selected by this analysis and M2 is rejected without measurement. M1 enfor
 
 ## Rehearsed changes
 
-Selection applies both changes to a populated store on each engine through the engine's migration path, then reruns every scenario. Interruption before and during each migration leaves either the intact previous schema or the complete new schema; assertions preserve identities, sequences, revision, and scrubbed-path absence.
+The [test fixture](../../crates/crfty-engine/src/history_store/workload/upgrade.rs) creates two synthetic predecessor schemas by omitting columns from populated observations. Each rehearsal rebuilds the table with the production constraints and indexes. One transaction copies the facts, checks child and path references and sets the schema version. The application accepts neither synthetic version.
 
-**Additive field.** Native observations gain the decided throttling provenance flag. Rows recorded before the change migrate to not throttled, which is truthful because the flag marks deliberate throttling and no earlier run could be throttled. Identifiers, recording sequences, revisions, and every expected page stay unchanged.
+- The throttling rehearsal starts with runs that predate deliberate throttling. It sets the flag to false for native observations and leaves it absent for imports.
+- The metric rehearsal restores VMAF on native analysis profiles, conversion searches, unsuccessful fallback ranges and unqualified searches. Imported observations retain their V2 origin and units. The enclosing record names the metric once, as required by ADR-022.
 
-**Contract correction.** Native quality records gain the enclosing metric ADR-022 names once: the analysis profile for search results and their fallback attempts, and the not-worthwhile outcome for its requested target, floor, and attempts. Every existing native quality record migrates to VMAF; translated quality keeps its VMAF units through `ImportOrigin::V2History`. The target and score values remain bare. Identifiers, sequences, revisions, and pages stay unchanged. The scenarios already use the current record shape and cannot prove this migration alone, so the rehearsal adds explicit assertions that each search result and not-worthwhile outcome reads back with one VMAF metric and that extracted prediction pairs and imported facts retain their units.
+The [scenario runner](../../crates/crfty-engine/tests/history_storage.rs) repeats every scenario for each change. It carries cursors across upgrades and compares decoded observations, pages and prediction pairs with the fixture expectations. A separate test checks a throttled search interrupted by a source conflict.
 
-## Distillation
+The [crash test](../../crates/crfty-engine/tests/history_storage_crash.rs) aborts a child before the transaction, after dropping the old table, just before commit and just after commit. The first three cases require a complete predecessor that can retry. The last case must open directly. Both paths check scrubbed observations, a duplicate import, the next recording sequence and a compacted reservation with no observation.
 
-The selected engine, mapping, measured results, and transaction boundary are recorded in an ADR and `docs/ARCHITECTURE.md`. The scenario fixtures then run against the selected storage, and this note is deleted.
+The [volume test](../../crates/crfty-engine/tests/history_storage_workload.rs) compares all rows in both directions for observations, child facts, paths and metadata. It reuses a cursor from the original 50,000-record store. Run the smaller checks and the volume test separately.
+
+```bash
+cargo test --locked -p crfty-engine --features contract-test-fixture --test history_storage --test history_storage_crash
+cargo test --locked -p crfty-engine --features contract-test-fixture --test history_storage_workload populated_upgrade_workload -- --ignored
+```

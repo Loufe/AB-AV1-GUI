@@ -258,7 +258,14 @@ fn show_page(
     if std::mem::take(scroll_to_start) {
         table = table.scroll_to_row(0, Some(egui::Align::TOP));
     }
-    table.show(ui, &mut Rows(entries));
+    let response = table.show(ui, &mut Rows(entries));
+    crate::ui::inspector::reveal_cursor(
+        ui,
+        &response,
+        state.selection.cursor(),
+        entries,
+        Record::seq,
+    );
     if selected != state.selection.cursor() {
         ui.ctx().request_repaint();
     }
@@ -340,11 +347,13 @@ fn show_source_evidence(ui: &mut egui::Ui, observation: &Observation) {
 }
 
 fn show_detail(ui: &mut egui::Ui, entry: &impl Record, actions: Option<&mut Actions>) {
-    match entry.source() {
-        Some(path) => ui.strong(path.to_string_lossy()),
-        None if actions.is_none() => ui.strong(entry.name()),
-        None => ui.label("Source path unavailable"),
-    };
+    if let Some(path) = entry.source() {
+        ui.strong(path.to_string_lossy());
+    } else if let Some(name) = entry.file_name() {
+        ui.strong(name);
+    } else {
+        ui.label("Source path unavailable");
+    }
     let source = Source::of(entry.observation());
     ui.horizontal_wrapped(|ui| {
         if let (Some(width), Some(height)) = (source.width, source.height) {
@@ -520,7 +529,11 @@ impl<'a> Source<'a> {
 pub(crate) trait Record {
     fn seq(&self) -> u64;
     fn observation(&self) -> &Observation;
-    fn name(&self) -> String;
+    fn file_name(&self) -> Option<String>;
+    fn name(&self) -> String {
+        self.file_name()
+            .unwrap_or_else(|| format!("Record {} · Path unavailable", self.seq()))
+    }
     fn source(&self) -> Option<&Path> {
         None
     }
@@ -536,11 +549,8 @@ impl Record for Entry {
     fn source(&self) -> Option<&Path> {
         self.paths.as_ref().map(|paths| paths.source.as_path())
     }
-    fn name(&self) -> String {
-        self.paths
-            .as_ref()
-            .and_then(|paths| display_file_name(&paths.source))
-            .unwrap_or_else(|| "Path unavailable".to_owned())
+    fn file_name(&self) -> Option<String> {
+        self.source().and_then(display_file_name)
     }
 }
 

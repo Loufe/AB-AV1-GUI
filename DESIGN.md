@@ -17,7 +17,7 @@ Make the next action, its scope and its consequences clear. Keep frequent tasks 
 - Reserve orange for the primary action and current view. Use blue for selection and activity, green for success, amber for warnings and red for failure. Pair colour with text.
 - Give an item's status the same label and colour in every view. Converted, remuxed and analyzed are green, stopped and interrupted are amber and failed is red. Mute pending, skipped and not worthwhile. Keep blue for work in progress.
 - Measure available space in logical points after display scaling. See the [responsive layout proposal](docs/design/responsive-layout.md) for alternatives by view.
-- Queue, Analysis and History share the [resizable inspector](crates/crfty-desktop/src/ui/inspector.rs). Place details beside the table when its comparison columns still fit. Otherwise place them below. Remember width and height separately.
+- Queue, Analysis and History share the [resizable inspector](crates/crfty-desktop/src/ui/inspector.rs). Place details beside the table when its comparison columns still fit. Otherwise place them below. Remember width and height separately. In a focused table, keep the active row visible when details open or a live update changes its position.
 - Keep text sizes stable as the window grows. Use subtle alternating rows and check text contrast on selected and hovered rows in both themes.
 
 ## Actions and labels
@@ -36,6 +36,7 @@ Make the next action, its scope and its consequences clear. Keep frequent tasks 
 ## View conventions
 
 - **Queue** shows progress for each active job and moves selected pending items as one ordered block. Keep cleanup in the ellipsis menu and confirm force stop separately. See [queue behaviour](docs/QUEUE.md).
+- **History** identifies rows without file names by the same record number shown in details. Keep the number in the accessible row label. Never offer file actions for a pathless record.
 - **Settings** groups related fields in a common label column. Save the validated draft together. Media tool paths apply when editing finishes and trigger a recheck. While the queue starts, runs or stops, show the reason processing settings and tool rechecks are locked. Privacy and presentation preferences stay editable.
 - **Statistics** groups net savings, file counts and timing for one history source and its date span. Separate file totals from run outcomes. Distinguish overall savings by bytes from the mean per-file reduction. Show coverage when sizes are missing.
 - Use decimal GB and GB/h. Processing time includes recorded quality searches and encoding in each cohort.

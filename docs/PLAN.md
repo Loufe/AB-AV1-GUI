@@ -39,8 +39,8 @@ The delivery target is the runnable alpha defined in [the alpha delivery scope](
 
 ## Open questions
 
-- Database repair and released History migration rehearsal on the selected SQLite schema
-- Release-upgrade policy for queue state, saved analyses, and pending output transactions; History reads remain available when an operational payload is unsupported
+- Which evidence can establish a safe repair of a damaged SQLite generation under the [repair boundary](design/history-storage.md#repair-boundary)?
+- Which future operational formats can migrate queue state, saved analyses and pending output transactions? Unsupported formats suspend writes while History stays readable.
 - Which execution cohorts and video-stream measurements qualify for estimates on a held-out corpus under the [evaluation protocol](design/estimation.md#evaluation-protocol)?
 
 Issue conventions: AGENTS.md "GitHub issues". Milestone: `v3.0`.

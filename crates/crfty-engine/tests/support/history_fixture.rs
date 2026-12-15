@@ -80,6 +80,14 @@ fn run() -> Result<(), Box<dyn Error>> {
     let directory = arguments.next().ok_or("missing synthetic data directory")?;
     let action = arguments.next().ok_or("missing crash action")?;
     let cut = arguments.next().ok_or("missing crash boundary")?;
+    if action == "upgrade" {
+        crfty_engine::history_store::workload::upgrade::migrate(Path::new(&directory), |label| {
+            if cut == label {
+                abort_at(label);
+            }
+        })?;
+        return Err("unknown upgrade boundary".into());
+    }
     let mut store = HistoryStore::open(Path::new(&directory))?;
     match action.as_str() {
         "lock" => {

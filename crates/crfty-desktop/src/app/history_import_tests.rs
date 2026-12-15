@@ -98,7 +98,7 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
     assert!(harness.query_by_label(SOURCE).is_none());
 
     harness
-        .get_by_role_and_label(egui::Role::Row, "Path unavailable, Analyzed")
+        .get_by_role_and_label(egui::Role::Row, "Record 2 · Path unavailable, Analyzed")
         .click();
     harness.run();
     harness.get_by_label("Imported from V2 History");
@@ -152,7 +152,8 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
     wait_for(&mut harness, |harness| {
         harness.query_by_label("Source path unavailable").is_some()
     })?;
-    harness.get_by_role_and_label(egui::Role::Row, "Path unavailable, Converted");
+    harness.get_by_role_and_label(egui::Role::Row, "Record 1 · Path unavailable, Converted");
+    harness.get_by_label("Record 1  ·  Converted");
     assert!(harness.query_by_label(SOURCE).is_none());
     assert!(harness.query_by_label("Open source").is_none());
     assert!(harness.query_by_label("Show source folder").is_none());

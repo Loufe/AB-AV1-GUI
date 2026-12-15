@@ -6,20 +6,38 @@ use serde::Serialize;
 
 use super::{Capture, ManifestFile, Split, Target, split};
 
-pub(super) const MIN_LABELED_WORKS: usize = 40;
-pub(super) const MIN_OVERLAP_WORKS: usize = 30;
+mod pairs;
+
+const MINIMUM: Support = Support {
+    labeled_works: 40,
+    overlap_works: 30,
+};
 
 #[derive(Serialize)]
 struct Report<'a> {
     evidence: &'static str,
-    holdout_support_minimum: SupportMinimum,
+    holdout_support_minimum: Support,
     benchmarks: Vec<BenchmarkReport<'a>>,
+    matched_inputs: Vec<pairs::Pair<'a>>,
 }
 
 #[derive(Serialize)]
-struct SupportMinimum {
+pub(super) struct Support {
     labeled_works: usize,
     overlap_works: usize,
+}
+
+impl Support {
+    pub(super) fn shortfall(labeled: usize, overlap: usize) -> Self {
+        Self {
+            labeled_works: MINIMUM.labeled_works.saturating_sub(labeled),
+            overlap_works: MINIMUM.overlap_works.saturating_sub(overlap),
+        }
+    }
+
+    pub(super) fn is_zero(&self) -> bool {
+        self.labeled_works == 0 && self.overlap_works == 0
+    }
 }
 
 #[derive(Serialize)]
@@ -38,6 +56,7 @@ struct Scope<'a> {
     train: Counts,
     validation: Counts,
     holdout: Counts,
+    holdout_shortfall: Support,
     meets_holdout_capture_minimum: bool,
 }
 
@@ -87,12 +106,13 @@ pub(super) fn audit(benchmarks: &[ManifestFile]) -> Result<impl Serialize + '_, 
     }
     let mut content_works = HashMap::<&str, (&str, usize)>::new();
     let mut reports = Vec::new();
+    let mut groups = Vec::new();
     for (index, ManifestFile { benchmark, digest }) in benchmarks.iter().enumerate() {
         let number = index + 1;
         benchmark
             .validate()
             .map_err(|reason| format!("manifest {number}: {reason}"))?;
-        let mut cohorts = BTreeMap::<_, BTreeMap<Split, Captures<'_>>>::new();
+        let mut cohorts = BTreeMap::new();
         for capture in &benchmark.manifest.captures {
             let (work, previous) = *content_works
                 .entry(&capture.key)
@@ -102,28 +122,36 @@ pub(super) fn audit(benchmarks: &[ManifestFile]) -> Result<impl Serialize + '_, 
                     "manifests {previous} and {number} assign the same content key to different source works"
                 ));
             }
-            cohorts
-                .entry(capture.cohort())
-                .or_default()
+            let (executor, tools) = capture.cohort();
+            let (partitions, group) = cohorts.entry((executor, tools)).or_insert_with(|| {
+                (
+                    BTreeMap::<_, Captures<'_>>::new(),
+                    pairs::Group::new(number, benchmark, executor, tools),
+                )
+            });
+            partitions
                 .entry(split(&capture.work))
                 .or_default()
                 .add(capture);
+            group.add(capture);
         }
         let scopes = cohorts
             .into_iter()
-            .map(|((executor, tools), mut partitions)| {
+            .map(|((executor, tools), (mut partitions, group))| {
+                groups.push(group);
                 let mut counts = |group| partitions.remove(&group).unwrap_or_default().counts();
                 let holdout = counts(Split::Holdout);
                 // Qualifying labels and overlapping predictions can only reduce these bounds.
-                let meets_holdout_capture_minimum = holdout.works >= MIN_LABELED_WORKS
-                    && holdout.works_with_inputs >= MIN_OVERLAP_WORKS;
+                let holdout_shortfall =
+                    Support::shortfall(holdout.works, holdout.works_with_inputs);
                 Scope {
                     executor,
                     tools,
                     train: counts(Split::Train),
                     validation: counts(Split::Validation),
                     holdout,
-                    meets_holdout_capture_minimum,
+                    meets_holdout_capture_minimum: holdout_shortfall.is_zero(),
+                    holdout_shortfall,
                 }
             })
             .collect();
@@ -138,11 +166,9 @@ pub(super) fn audit(benchmarks: &[ManifestFile]) -> Result<impl Serialize + '_, 
 
     Ok(Report {
         evidence: "manifest_only",
-        holdout_support_minimum: SupportMinimum {
-            labeled_works: MIN_LABELED_WORKS,
-            overlap_works: MIN_OVERLAP_WORKS,
-        },
+        holdout_support_minimum: MINIMUM,
         benchmarks: reports,
+        matched_inputs: pairs::compare(&groups),
     })
 }
 
