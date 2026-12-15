@@ -511,3 +511,6 @@ fn scans_and_skips_leave_history_empty_after_compaction() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "retention_tests.rs"]
+mod retention_tests;

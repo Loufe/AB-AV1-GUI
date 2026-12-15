@@ -147,7 +147,8 @@ impl ImportedStatistics {
     }
 }
 
-struct StatisticsAccumulator {
+/// Native callers supply one decisive fact per content key, in key order.
+pub struct StatisticsAccumulator {
     utc_offset_minutes: i32,
     imported_analyzed: u32,
     converted_files: u32,
@@ -182,7 +183,7 @@ struct ConvertedStatisticsInput<'a> {
 }
 
 impl StatisticsAccumulator {
-    fn new(utc_offset_minutes: i32) -> Self {
+    pub fn new(utc_offset_minutes: i32) -> Self {
         Self {
             utc_offset_minutes,
             imported_analyzed: 0,
@@ -208,7 +209,7 @@ impl StatisticsAccumulator {
         }
     }
 
-    fn add_native(&mut self, fact: &crate::StatisticsFact<'_>) {
+    pub fn add_native(&mut self, fact: &crate::StatisticsFact<'_>) {
         match fact.kind {
             crate::DecisiveKind::Converted => self.add_converted(ConvertedStatisticsInput {
                 finished_at: fact.finished_at,
@@ -327,7 +328,7 @@ impl StatisticsAccumulator {
         }
     }
 
-    fn finish(self, runs: crate::RunTotals) -> StatisticsPayload {
+    pub fn finish(self, runs: crate::RunTotals) -> StatisticsPayload {
         let total_reduction = i128::try_from(self.total_input).unwrap_or(i128::MAX)
             - i128::try_from(self.total_output).unwrap_or(i128::MAX);
         let mut running = 0i128;

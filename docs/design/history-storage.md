@@ -65,6 +65,51 @@ The writer verifies write-ahead logging, `synchronous=FULL`, and `foreign_keys=O
 
 Process aborts before and after COMMIT exercise application atomicity and restart with the OS cache intact. Physical erasure remains outside the [logical scrub promise](../HISTORY.md#scrub-is-a-logical-transform-not-erasure).
 
+## Completed runs and native Statistics
+
+Keep the full operational ledger under journal schema 34. Compaction shortens replay but preserves the same live state. Deleting a run when its History row commits would break snapshot validation and could release a source still in use. The [SQLite comparison](#statistics-measurements) also shows why moving the existing reader onto the driver would increase stalls.
+
+### Retention decision
+
+| Consumer | Evidence to keep |
+| --- | --- |
+| Recovery and write admission | Retain queue order, parameters, outcomes, reservations and active claims. Unfinished runs need their frozen job, analysis and stage. Keep output paths, identities, replacement intent and transaction state for settlement and active write checks. A retained artifact or conflict can still require operator action. |
+| Remote source protection | Until settlement, keep each hold and the owning run’s slot, input, path hash, file identity and content key. A failed or incomplete run can outlive its queue row while the worker still has access. |
+| Verdicts and settled outputs | Keep the current verdict, its source run and output evidence. Snapshot validation checks that the source run produces that verdict. Analysis uses promoted sizes for recovered conversions. It can also recognize an older settled artifact by identity or content and recover the source key through its run. The latest verdict alone loses that mapping. |
+| Analysis reuse | Preserve path bindings and content records with metadata, observation times and every reusable result by profile and target. A later failure or a changed path cannot substitute for those results. |
+| Identity and replay | Keep the queue ID and runtime ID high-water marks, next operational sequence and independent History sequence and revision. Reservation releases can consume IDs without leaving any run. Replay checks the runtime mark and operational sequence against SQLite. |
+| Statistics | Count all finished prepared runs, including skips. Reservation-only outcomes have no prepared run. Use the greatest decisive run ID per content for file metrics. Failures count without replacing a decision. Preserve input and output sizes separately from the presence of live timing evidence. |
+
+A smaller ledger could discard the full job and phase details of unreferenced terminals once their observations commit. That requires a durable count of prepared skips, which have no observation, and a consistent read of that count with the History revision. It also requires independent validation of retained verdict and artifact evidence before their source runs can go. A fixed limit on recent runs meets none of these conditions.
+
+### Statistics measurements
+
+The [release workload](../../crates/crfty-engine/src/history_store/retention_tests.rs) commits 50,000 prepared runs and removes every queue row. In each group of five the second local conversion finishes first. Another conversion of the first source recovers its sizes from the committed output. A failed retry leaves the second source’s decision intact. A prepared skip produces no observation. The workload records then scrubs paths for all 40,000 observations. Both restarts check an empty path table, absent paths in browse results, reversed recording order, allocation marks and the entire Statistics reply at a time zone offset of −300 minutes. Operational paths remain available for recovery and never repopulate History.
+
+The [store](../../crates/crfty-engine/src/history_store/operational.rs) retains one validated replay and returns another to the [driver](../../crates/crfty-engine/src/driver.rs). The driver moves that state into the reducer and clones it for the initial subscriber. The event forwarder transfers ownership to the desktop or host read model. A new view snapshot can overlap the old one. Recovery can also request a transient copy when work is active. A native Statistics request builds a temporary vector of reportable observations, selects decisive facts by content and counts runs on the writer thread.
+
+The experimental reader uses one read transaction. It counts native outcomes in SQL and ranks decisive rows by descending run ID within each content key. A temporary SQLite table orders the winners by content key. The reader decodes up to 200 observations with children at a time and uses the same core accumulator. The sort, temporary table and accumulator samples still grow with the data. The comparison supplies a skip count from the idle snapshot outside the timed read. It tests aggregate equivalence on a fixed revision, without simulating concurrent commits.
+
+A Debian 13 release build ran on four virtual CPUs on a Ryzen 5 5600X with tmpfs and the OS file cache intact. Each restart used a fresh process. Startup covers driver open through delivery of its first snapshot. Idle resident memory includes all three copies, SQLite, the test harness and allocator overhead. It excludes fixture creation and desktop rendering. Each restart and compaction is a single sample.
+
+| Measurement | Log restart | Compacted restart |
+| --- | ---: | ---: |
+| Operational payload, bytes | 193,416,459 | 133,058,792 |
+| Startup, seconds | 1.81 | 1.02 |
+| Resident memory before startup, KiB | 5,300 | 5,208 |
+| Idle resident memory, KiB | 651,588 | 666,068 |
+| Subscriber snapshot as JSON, bytes | 133,059,048 | 133,059,048 |
+| Native Statistics, median of five | 51.43 ms | 40.77 ms |
+| Settings wait during native Statistics, median | 46.35 ms | 35.66 ms |
+| SQLite reader, median of three | 849.02 ms | 830.48 ms |
+| Settings wait during SQLite read, median | 35 µs | 28 µs |
+
+Compacting the loaded replay took 1.07 seconds including validation and commit. The subscriber snapshot still contained 83,038,124 bytes of runs and 13,093,525 bytes of output transactions. Those serialized sizes show where the bytes went. They do not measure heap allocations or imply all those records can be dropped.
+
+After the first idle check, a second thread requested committed settings about 5 ms into each operation. Its round trip measures how long another command waited for the writer, including scheduling. The separate reader kept that median below 0.04 ms but took 16 to 21 times as long to answer. This supports keeping SQL scans off the writer. A read outside the driver would need a consistent boundary for skipped runs and observations.
+
+Run `cargo test --release --locked -p crfty-engine --lib terminal_retention -- --ignored --nocapture` to repeat. Linux also reports resident memory. The regular `native_statistics_parity` test crosses a batch boundary with 505 runs.
+
 ## Engine evidence and open choices
 
 The [storage workload](history-storage-workload.md) fixes M1, executable scenarios, 50,000 observations, timed operations, and two migration rehearsals. The comparison evaluated rusqlite and Turso with the same facts and scenario harness. The selected implementation uses rusqlite and removes the second engine from the build.
