@@ -405,6 +405,12 @@ pub struct EngineConnection {
 }
 
 impl EngineConnection {
+    /// Request one ordered marker after a confirmed command. The single
+    /// subscriber must consume it or replace the stream before requesting another.
+    pub fn request_view_marker(&mut self) -> Result<bool, crate::driver::SubmitError> {
+        self.commands.inner.request_view_marker()
+    }
+
     /// Replace a disconnected UI stream at a committed driver boundary.
     /// Contention on the subscriber or command queue returns false for a later frame.
     pub fn reconnect_events(&mut self) -> Result<bool, crate::driver::SubmitError> {

@@ -39,6 +39,8 @@ const COMPACTION_RETRY_TICKS: u32 = 500;
 pub enum DriverEvent {
     Snapshot(AppSnapshot),
     ViewSnapshot(Box<ViewSnapshot>),
+    /// All events published before the subscriber requested this marker precede it.
+    ViewMarker,
     Durable(DurableDelta),
     Config(ConfigDelta),
     Ephemeral(EphemeralDelta),
@@ -137,6 +139,7 @@ fn accepted(reply: SuccessReply) -> Reply<()> {
 /// alone between operational batches.
 enum DriverCommand<B = BatchCommand> {
     Read(DriverRead),
+    MarkView,
     History(HistoryWrite),
     Batch(B),
 }
@@ -543,10 +546,15 @@ impl CommandSender {
     }
 
     pub(crate) fn request_view_snapshot(&self) -> Result<bool, SubmitError> {
-        match self
-            .sender
-            .try_send(DriverCommand::Batch(BatchCommand::PublishViewSnapshot))
-        {
+        self.try_send(DriverCommand::Batch(BatchCommand::PublishViewSnapshot))
+    }
+
+    pub(crate) fn request_view_marker(&self) -> Result<bool, SubmitError> {
+        self.try_send(DriverCommand::MarkView)
+    }
+
+    fn try_send(&self, command: DriverCommand) -> Result<bool, SubmitError> {
+        match self.sender.try_send(command) {
             Ok(()) => Ok(true),
             Err(mpsc::TrySendError::Full(_)) => Ok(false),
             Err(mpsc::TrySendError::Disconnected(_)) => Err(SubmitError::Disconnected),
@@ -910,6 +918,10 @@ fn run_driver(
         pending.extend(receiver.try_iter());
         for group in split_batches(pending) {
             let batch = match group {
+                Group::MarkView => {
+                    let _result = events.send(DriverEvent::ViewMarker);
+                    continue;
+                }
                 Group::Read(read) => {
                     read.answer(&state, degraded.is_some());
                     continue;
@@ -1080,6 +1092,7 @@ fn split_batches(pending: Vec<DriverCommand>) -> Vec<Group> {
     let mut groups = Vec::new();
     for command in pending {
         match command {
+            DriverCommand::MarkView => groups.push(Group::MarkView),
             DriverCommand::Read(read) => groups.push(Group::Read(read)),
             DriverCommand::History(write) => groups.push(Group::History(write)),
             DriverCommand::Batch(command) => match groups.last_mut() {
@@ -1574,7 +1587,7 @@ mod tests {
         groups
             .iter()
             .map(|group| match group {
-                Group::Read(_) | Group::History(_) => 1,
+                Group::MarkView | Group::Read(_) | Group::History(_) => 1,
                 Group::Batch(batch) => batch.len(),
             })
             .collect()
@@ -2183,7 +2196,7 @@ mod tests {
             for group in split_batches(batch) {
                 match group {
                     Group::Read(read) => read.answer(&state, false),
-                    Group::History(_) => panic!("no History write was submitted"),
+                    Group::MarkView | Group::History(_) => panic!("expected only reads and writes"),
                     Group::Batch(batch) => assert!(
                         !process_batch(
                             &mut state,

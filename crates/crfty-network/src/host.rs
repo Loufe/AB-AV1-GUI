@@ -21,7 +21,7 @@ use crfty_core::{
 use crfty_engine::{
     coordinator::EngineConnection,
     driver::{
-        CommandError, Reply,
+        CommandError, DriverEvent, Reply,
         read_model::{ReadHealth, ReadModel, ReadNotice},
     },
 };
@@ -33,7 +33,7 @@ const EVENT_BATCH: usize = 256;
 /// How often the host drains engine events while it waits for a call or for
 /// the snapshot a command reply requested.
 const ENGINE_EVENT_POLL: Duration = Duration::from_millis(20);
-const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(1);
+const VIEW_DEADLINE: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub enum HostError {
@@ -345,12 +345,7 @@ impl HostModel {
         }
         for _ in 0..EVENT_BATCH {
             match connection.events.try_recv() {
-                Ok(event) => {
-                    if self.read.apply(event).notice == Some(ReadNotice::WorkerCrashed) {
-                        self.read.health =
-                            ReadHealth::Fatal("The engine worker stopped unexpectedly.".to_owned());
-                    }
-                }
+                Ok(event) => self.apply(event),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if self.health() != Health::Unavailable {
@@ -359,6 +354,13 @@ impl HostModel {
                     break;
                 }
             }
+        }
+    }
+
+    fn apply(&mut self, event: DriverEvent) {
+        if self.read.apply(event).notice == Some(ReadNotice::WorkerCrashed) {
+            self.read.health =
+                ReadHealth::Fatal("The engine worker stopped unexpectedly.".to_owned());
         }
     }
 
@@ -415,18 +417,44 @@ impl HostModel {
             return Response::Rejected;
         }
         let response = command_result(submit(self, &connection.commands));
-        if response != Response::Rejected {
-            self.refresh_after_command(connection);
+        match response {
+            Response::Accepted => self.after_edit(connection),
+            Response::Unknown => self.refresh_after_command(connection),
+            _ => {}
         }
         response
     }
 
+    fn after_edit(&mut self, connection: &mut EngineConnection) {
+        // The driver publishes before acknowledging, but the forwarder may
+        // still be delivering the edit. No other call runs while we drain.
+        let requested = connection.request_view_marker().unwrap_or_else(|error| {
+            tracing::warn!(%error, "Server could not request a view marker");
+            false
+        });
+        if requested {
+            let deadline = Instant::now() + VIEW_DEADLINE;
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                match connection.events.recv_timeout(left) {
+                    Ok(DriverEvent::ViewMarker) => return,
+                    Ok(event) => self.apply(event),
+                    Err(error) => {
+                        tracing::warn!(%error, "Server lost its view marker");
+                        break;
+                    }
+                }
+                if self.health() == Health::Unavailable {
+                    return;
+                }
+            }
+        }
+        // A late marker must never satisfy another command on this stream.
+        self.refresh_after_command(connection);
+    }
+
     fn refresh_after_command(&mut self, connection: &mut EngineConnection) {
-        // A command reply guarantees driver publication. The forwarder may
-        // still be delivering those events. A fresh subscriber fences the
-        // committed state so a reconnect cannot receive a stale ready view.
         self.refresh();
-        let deadline = Instant::now() + SNAPSHOT_DEADLINE;
+        let deadline = Instant::now() + VIEW_DEADLINE;
         loop {
             self.pump(connection);
             if self.health() != Health::Reconnecting || Instant::now() >= deadline {
@@ -473,7 +501,7 @@ mod tests {
     };
     use crfty_engine::{
         coordinator::{EngineConfig, EngineRuntime, FixedTools, ToolsConfig},
-        driver::{DriverEvent, ViewSnapshot},
+        driver::ViewSnapshot,
         tools::discovery::DiscoveryEnvironment,
     };
 
@@ -608,6 +636,111 @@ mod tests {
         assert_eq!(page.queue.session, SessionState::Idle);
         assert_eq!(host.handle(Request::Start), Response::Rejected);
         host.shutdown()?;
+        owner.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    fn confirmed_command_drains_past_a_batch_and_stops_at_its_marker()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let (owner, mut connection) = EngineRuntime::start(EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+            execution: ExecutionSettings::default(),
+        })?
+        .into_parts();
+        let (sender, events) = mpsc::channel();
+        connection.events = events;
+        let mut model = HostModel::default();
+        model.apply(DriverEvent::Snapshot(AppSnapshot::default()));
+        for _ in 0..EVENT_BATCH {
+            sender.send(DriverEvent::HistoryChanged)?;
+        }
+        let session = |state| DriverEvent::Ephemeral(EphemeralDelta::SessionChanged(state));
+        sender.send(session(SessionState::Running))?;
+        sender.send(DriverEvent::ViewMarker)?;
+        sender.send(session(SessionState::Idle))?;
+        assert_eq!(
+            model.mutate(&mut connection, |_, _| Ok(())),
+            Response::Accepted
+        );
+        assert_eq!(model.page(0).queue.session, SessionState::Running);
+        model.pump(&mut connection);
+        assert_eq!(model.page(0).queue.session, SessionState::Idle);
+        owner.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    fn lost_marker_and_lost_reply_recover_committed_edits_without_resubmission()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let (owner, mut connection) = EngineRuntime::start(EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+            execution: ExecutionSettings::default(),
+        })?
+        .into_parts();
+        let sources = ["a.mkv", "b.mkv"].map(|name| directory.path().join(name));
+        for source in &sources {
+            fs::write(source, b"fixture")?;
+        }
+        connection.commands.queue_add_paths(
+            sources.into(),
+            Operation::Convert,
+            AnalysisIntent::ReuseIfFresh,
+        )?;
+        let mut model = HostModel::default();
+        model.refresh_after_command(&mut connection);
+        let initial = model.page(0);
+        let [a, b] = initial.queue.rows.as_slice() else {
+            return Err("expected two queued files".into());
+        };
+        let (first, second) = (a.id, b.id);
+
+        // An overflowing subscriber retains its backlog but loses the sender.
+        let (sender, events) = mpsc::channel();
+        for _ in 0..=EVENT_BATCH {
+            sender.send(DriverEvent::HistoryChanged)?;
+        }
+        drop(sender);
+        connection.events = events;
+        let move_up = QueueEdit::Move {
+            id: second,
+            up: true,
+        };
+        let command = model.queue_edit(move_up).ok_or("cannot move")?;
+        assert_eq!(
+            model.mutate(&mut connection, |_, commands| commands
+                .submit_queue(command)),
+            Response::Accepted
+        );
+        assert_eq!(model.health(), Health::Ready);
+        assert_eq!(
+            model.page(0).queue.rows.first().map(|row| row.id),
+            Some(second)
+        );
+
+        // Even a committed command can lose its reply before reaching the host.
+        let command = model
+            .queue_edit(QueueEdit::Remove { id: first })
+            .ok_or("cannot remove")?;
+        assert_eq!(
+            model.mutate(&mut connection, |_, commands| {
+                commands.submit_queue(command)?;
+                Err(CommandError::Submit(
+                    crfty_engine::driver::SubmitError::ReplyDisconnected,
+                ))
+            }),
+            Response::Unknown
+        );
+        assert_eq!(model.health(), Health::Ready);
+        let page = model.page(0);
+        assert_eq!(page.queue.total, 1);
+        assert_eq!(page.queue.rows.first().map(|row| row.id), Some(second));
         owner.shutdown()?;
         Ok(())
     }
