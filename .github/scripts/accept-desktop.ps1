@@ -197,7 +197,8 @@ function Select-WorkflowFolder([string] $Path, [string] $Capture) {
     if ($IsWindows) {
         # The dialog handle exists before Explorer can accept address-bar shortcuts.
         $null = [DesktopInput]::SetForegroundWindow($dialog)
-        $null = Wait-DesktopText $dialog 'Select Folder|Cancel' $Capture
+        $idOk = 1
+        Wait-Until { [DesktopInput]::GetDlgItem($dialog, $idOk) -ne [IntPtr]::Zero } 10 "Select Folder"
         Wait-Until {
             $keyboard.SendKeys('%d')
             Start-Sleep -Milliseconds 200
@@ -212,7 +213,12 @@ function Select-WorkflowFolder([string] $Path, [string] $Capture) {
         $keyboard.SendKeys('{ENTER}')
         Start-Sleep -Milliseconds 750
         $null = Wait-DesktopText $dialog 'workflow media' $Capture
-        Click-DesktopText $dialog 'Select Folder' $Capture
+        # Explorer keeps keyboard focus in the breadcrumbs after navigation.
+        $previous = [DesktopInput]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        try {
+            $button = [DesktopInput]::ClientBounds([DesktopInput]::GetDlgItem($dialog, $idOk))
+            [DesktopInput]::Click(($button.Left + $button.Right) / 2, ($button.Top + $button.Bottom) / 2)
+        } finally { $null = [DesktopInput]::SetThreadDpiAwarenessContext($previous) }
     } else {
         Click-DesktopText $dialog 'Alpha media' $Capture
         $null = Wait-DesktopText $dialog "Conversion\.mkv" $Capture
