@@ -1,3 +1,5 @@
+mod benchmark;
+
 use std::path::PathBuf;
 
 use crate::test_support::{
@@ -66,10 +68,10 @@ fn basic_scan_cache_hit_has_no_durable_write_and_stale_work_is_rejected() {
     );
 }
 
-#[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
-    let mut state = basic_scan_state();
+#[expect(clippy::expect_used, reason = "fixture inserted the source record")]
+fn install_settled_output(
+    state: &mut AppState,
+) -> (MediaObservation, crate::ArtifactIdentity, RunId) {
     let source = media_observation("source-content");
     crate::fold(
         &mut state.durable,
@@ -132,6 +134,14 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
     };
     state.durable.outputs.insert(run_id, settled);
 
+    (source, output, run_id)
+}
+
+#[test]
+#[expect(clippy::expect_used, reason = "test assertion")]
+fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
+    let mut state = basic_scan_state();
+    let (source, output, run_id) = install_settled_output(&mut state);
     let applied = apply_ok(
         &mut state,
         Command::InspectAnalysisFile {
@@ -191,6 +201,7 @@ fn basic_scan_recognizes_reliable_settled_output_before_stale_source_binding() {
         applied.durable.as_slice(),
         [DurableDelta::MediaObserved { .. }]
     ));
+    assert_no_status_corrections(&mut state, applied);
     let source_record = state
         .durable
         .records
@@ -263,6 +274,14 @@ fn analysis_rows_in(applied: &crate::Applied) -> Vec<&Vec<AnalysisRow>> {
             EphemeralDelta::Analysis(crate::AnalysisDelta::RowsUpserted { rows, .. }) => Some(rows),
             _ => None,
         })
+        .collect()
+}
+
+fn published_ids(applied: &crate::Applied) -> Vec<AnalysisRowId> {
+    analysis_rows_in(applied)
+        .into_iter()
+        .flatten()
+        .map(|row| row.id)
         .collect()
 }
 
@@ -361,45 +380,71 @@ fn basic_scan_commands_reject_a_folder_without_mutating_state() {
     }
 }
 
-#[test]
-fn analysis_refresh_publishes_one_final_row_for_each_changed_row() -> Result<(), &'static str> {
-    let mut state = basic_scan_state_with_files(["movie.mkv", "copy.mkv"]);
-    let observation = media_observation("content");
-    let copy = MediaObservation {
-        path_hash: PathHash("path-copy".to_owned()),
-        ..observation.clone()
-    };
-    observe_row(&mut state, 3, &copy);
-    let mut published = observe_row(&mut state, 2, &observation);
-    let mut mirrored = state.analysis.clone();
-    state
-        .durable
-        .records
-        .get_mut(&observation.binding.content_key)
-        .ok_or("expected a content record")?
-        .record_analysis(verified_analysis());
+fn assert_no_status_corrections(state: &mut AppState, mut published: crate::Applied) {
+    published.ephemeral.clear();
+    let all = crate::refresh_scope(state, &published, true);
+    crate::refresh_analysis_rows(state, &mut published, &all);
+    assert!(published.ephemeral.is_empty());
+}
 
-    let scope = crate::refresh_scope(&state, &published, false);
-    crate::refresh_analysis_rows(&mut state, &mut published, &scope);
-    let published_ids: Vec<_> = analysis_rows_in(&published)
-        .into_iter()
-        .flatten()
-        .map(|row| row.id)
-        .collect();
-    assert_eq!(published_ids, [AnalysisRowId(2), AnalysisRowId(3)]);
+#[test]
+fn observing_a_copy_keeps_row_local_metadata_and_failed_refreshes() {
+    let mut state = basic_scan_state_with_files(["movie.mkv", "copy.mkv", "other.mkv"]);
+    let mut observation = media_observation("content");
+    for id in 2..=4 {
+        observe_row(&mut state, id, &observation);
+    }
+    let generation = AnalysisGenerationId(1);
+    apply_ok(
+        &mut state,
+        Command::Analysis(AnalysisCommand::FailFile {
+            generation,
+            row_id: AnalysisRowId(4),
+            failure: AnalysisScanFailure::Missing,
+        }),
+    );
+    let mut mirrored = state.analysis.clone();
+    observation.metadata.codec = VideoCodec::Av1;
+    observation.path_hash = PathHash("path-copy".into());
+    let published = observe_row(&mut state, 3, &observation);
+    assert!(matches!(
+        published.durable,
+        Some(DurableDelta::MediaObserved { .. })
+    ));
+    assert_ne!(row_status(&state, 2), row_status(&state, 3));
+    assert_eq!(published_ids(&published), [AnalysisRowId(3)]);
     for delta in &published.ephemeral {
         if let EphemeralDelta::Analysis(delta) = delta {
             crate::fold_analysis(&mut mirrored, delta);
         }
     }
     assert_eq!(mirrored, state.analysis);
-    for row_id in [2, 3] {
-        assert!(matches!(
-            row_status(&state, row_id).map(|status| status.applicable),
-            Some(crate::ApplicableLevel::Analyzed { .. })
-        ));
+
+    assert_no_status_corrections(&mut state, published);
+}
+
+#[test]
+fn late_observations_cannot_write_after_cancel_or_generation_replacement() {
+    let mut state = basic_scan_state();
+    let generation = AnalysisGenerationId(1);
+    for command in [
+        Command::Analysis(AnalysisCommand::Cancel { generation }),
+        Command::BeginAnalysis {
+            roots: vec![crate::test_support::analysis_display("replacement")],
+        },
+    ] {
+        apply_ok(&mut state, command);
+        let before = state.clone();
+        apply_rejected(
+            &mut state,
+            Command::Analysis(AnalysisCommand::ObserveFile {
+                generation,
+                row_id: AnalysisRowId(2),
+                observation: Box::new(media_observation("late")),
+            }),
+        );
+        assert_eq!(state, before);
     }
-    Ok(())
 }
 
 #[test]
@@ -462,9 +507,17 @@ fn scanned_rows_refresh_when_the_toolchain_is_verified() {
 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
-fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
-    let mut state = basic_scan_state();
+fn a_recorded_analysis_refreshes_all_copies_in_discovery_order() {
+    let mut state = basic_scan_state_with_files(["movie.mkv", "copy.mkv"]);
     let observation = media_observation("content");
+    observe_row(
+        &mut state,
+        3,
+        &MediaObservation {
+            path_hash: PathHash("path-copy".into()),
+            ..observation.clone()
+        },
+    );
     observe_row(&mut state, 2, &observation);
     assert_eq!(
         apply_ok(
@@ -517,10 +570,12 @@ fn a_recorded_analysis_refreshes_its_row_after_the_scan_is_ready() {
         }),
     );
     assert_eq!(recorded.reply, SuccessReply::Accepted);
-    assert!(matches!(
-        recorded.ephemeral.as_slice(),
-        [EphemeralDelta::Analysis(crate::AnalysisDelta::RowsUpserted { rows, .. })] if rows.len() == 1
-    ));
+    assert_eq!(recorded.ephemeral.len(), 1);
+    assert_eq!(
+        published_ids(&recorded),
+        [AnalysisRowId(2), AnalysisRowId(3)]
+    );
+    assert_eq!(row_status(&state, 2), row_status(&state, 3));
     let status = row_status(&state, 2).expect("scanned row");
     assert_eq!(
         status.applicable,
