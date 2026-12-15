@@ -369,6 +369,9 @@ impl ConversionRun {
 pub enum TerminalStage {
     Reservation,
     Prepared,
+    /// A settled contributor stopped this run. Keep its evidence and
+    /// return the row to the pending tail in the same commit.
+    WorkerRequeued,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -591,6 +594,12 @@ impl DurableState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancellationOrigin {
+    Controller,
+    Contributor,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppState {
     pub durable: DurableState,
@@ -601,7 +610,7 @@ pub struct AppState {
     pub session: SessionState,
     /// A stop request authorizes a Stopped report only until this assignment
     /// settles. Recovery has no live cancellation scopes.
-    pub cancelled_runs: BTreeSet<RunId>,
+    pub cancelled_runs: BTreeMap<RunId, CancellationOrigin>,
     pub closing: bool,
     pub aggregates: SessionAggregates,
     pub telemetry: BTreeMap<RunId, Telemetry>,
@@ -907,11 +916,8 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
             item_id,
             parameters,
         } => {
-            if let Some(source) = state.queue.iter().position(|item| item.id == *item_id) {
-                let mut item = state.queue.remove(source);
+            if let Some(item) = requeue(&mut state.queue, *item_id) {
                 item.parameters.clone_from(parameters);
-                item.state = QueueItemState::Queued;
-                state.queue.push(item);
             }
         }
         DurableDelta::QueueEdited {
@@ -998,6 +1004,7 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
             }
         }
         DurableDelta::ItemFinished {
+            stage,
             item_id,
             run_id,
             outcome,
@@ -1005,11 +1012,15 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
             phase_spans,
             ..
         } => {
-            set_item_state(
-                &mut state.queue,
-                *item_id,
-                QueueItemState::Finished(outcome.clone()),
-            );
+            if *stage == TerminalStage::WorkerRequeued {
+                requeue(&mut state.queue, *item_id);
+            } else {
+                set_item_state(
+                    &mut state.queue,
+                    *item_id,
+                    QueueItemState::Finished(outcome.clone()),
+                );
+            }
             if let Some(run) = state.conversion_runs.get_mut(run_id) {
                 run.finish(outcome, *at, phase_spans);
                 if let Some(verdict) = run.verdict(state.outputs.get(run_id))
@@ -1039,6 +1050,14 @@ fn fold_media_observation(state: &mut DurableState, observation: &MediaObservati
             }
         })
         .or_insert_with(|| FileRecord::new(observation.metadata.clone(), observation.observed_at));
+}
+
+fn requeue(queue: &mut Vec<QueueItem>, item_id: QueueItemId) -> Option<&mut QueueItem> {
+    let source = queue.iter().position(|item| item.id == item_id)?;
+    let mut item = queue.remove(source);
+    item.state = QueueItemState::Queued;
+    queue.push(item);
+    queue.last_mut()
 }
 
 fn set_item_state(queue: &mut [QueueItem], item_id: QueueItemId, item_state: QueueItemState) {

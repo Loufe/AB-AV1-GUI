@@ -43,7 +43,7 @@ fn fold_checked(
     validate_durable_delta(state, delta)?;
     let observation = match delta {
         DurableDelta::ItemFinished {
-            stage: TerminalStage::Prepared,
+            stage: TerminalStage::Prepared | TerminalStage::WorkerRequeued,
             run_id,
             outcome,
             at,
@@ -196,8 +196,8 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
                 }
                 validate_reservation_outcome(outcome)?;
             }
-            TerminalStage::Prepared => {
-                validate_prepared_terminal(state, *item_id, *claim_id, *run_id, outcome)?;
+            TerminalStage::Prepared | TerminalStage::WorkerRequeued => {
+                validate_prepared_terminal(state, *stage, *item_id, *claim_id, *run_id, outcome)?;
             }
         },
         DurableDelta::Output(output) => {
@@ -522,6 +522,7 @@ fn validate_reservation_outcome(outcome: &ItemOutcome) -> Result<(), &'static st
 
 fn validate_prepared_terminal(
     state: &DurableState,
+    stage: TerminalStage,
     item_id: QueueItemId,
     claim_id: ClaimId,
     run_id: RunId,
@@ -539,6 +540,11 @@ fn validate_prepared_terminal(
     }
     if run.finished().is_some() {
         return Err("run already has a terminal outcome");
+    }
+    if stage == TerminalStage::WorkerRequeued
+        && (!run.spec.slot.is_remote() || !matches!(outcome, ItemOutcome::Stopped))
+    {
+        return Err("worker requeue requires a stopped remote run");
     }
     validate_remote_outcome(state, run_id, outcome)?;
     validate_terminal_evidence(run, state.outputs.get(&run_id), outcome)

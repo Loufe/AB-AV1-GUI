@@ -156,6 +156,8 @@ When unsettled output requires unavailable media tools, recovery leaves the item
 
 The dispatcher prefers available local slots. When they are busy, a registered worker can take a separate-folder conversion with an observed input. `PrepareCommand::Remote` binds the worker’s tool revisions and decoder capabilities, selects compatible analysis and records an exclusive hold on the source in the same commit. The worker can receive its first operation only after that commit. A settled report for the last operation lets the coordinator release the hold. Publication requires confirmed settlement.
 
+When a contributor stops immediately, the coordinator waits for the worker to confirm its process has stopped and for any partial upload to settle. With no output or a safely abandoned stage, the same commit records the run as `Stopped` in History and returns the row to the end of the queue. Its next assignment gets fresh claim and run IDs. A controller cancellation or Force stop before that commit keeps the row finished. A draining worker finishes its assignment, and the coordinator always finishes verification of an accepted upload.
+
 A lost connection or expired lease cannot prove that a process exited. Recovery can record an incomplete run while keeping its source protected. A retry or new add that matches the held path, path hash, native file ID or probable content key fails preparation and identifies the earlier run. The dispatcher continues with other files. Missing identity evidence also blocks the assignment. The hold survives removal of the original queue row, journal compaction and restart. For an interrupted run, an operator may confirm that the worker has stopped. Once the hold is released, retry the file explicitly.
 
 ## Source and verification

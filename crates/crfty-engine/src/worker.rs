@@ -247,7 +247,8 @@ struct Worker {
     expires: Instant,
     reservation: Reservation,
     offer: Offer,
-    shutdown: Option<Shutdown>,
+    closing: bool,
+    withdrawal: CancellationSource,
     active: Option<Arc<Attempt>>,
     last: Option<Report>,
     uploads: Option<Uploads>,
@@ -296,7 +297,7 @@ struct Uploads {
 
 impl Worker {
     fn available(&self) -> bool {
-        matches!(self.offer, Offer::Open { .. }) && self.shutdown.is_none() && self.settled()
+        matches!(self.offer, Offer::Open { .. }) && !self.closing && self.settled()
     }
 
     fn settled(&self) -> bool {
@@ -310,19 +311,21 @@ impl Worker {
     }
 
     fn closed(&self) -> bool {
-        self.shutdown.is_some() && self.settled()
+        self.closing && self.settled()
     }
 
-    fn shutdown(&mut self, action: Shutdown, now: Instant) {
-        if self.shutdown.is_none() || action == Shutdown::Stop {
-            self.shutdown = Some(action);
+    fn shutdown(&mut self, action: Shutdown, now: Instant) -> bool {
+        let changed =
+            !self.closing || (action == Shutdown::Stop && !self.withdrawal.is_cancelled());
+        self.closing = true;
+        if action == Shutdown::Stop {
+            self.withdrawal.cancel();
+            if let Reservation::Bound { cancel, .. } = &self.reservation {
+                cancel.cancel();
+                self.live(now);
+            }
         }
-        if let Reservation::Bound { cancel, .. } = &self.reservation
-            && self.shutdown == Some(Shutdown::Stop)
-        {
-            cancel.cancel();
-            self.live(now);
-        }
+        changed
     }
 
     fn live(&self, now: Instant) -> bool {
@@ -382,7 +385,7 @@ impl Worker {
                     previous: report.step,
                 };
             }
-            if self.shutdown.is_some() {
+            if self.closing {
                 return Response::Closing;
             }
             return Response::Idle;
@@ -463,7 +466,8 @@ impl Registry {
                         expires: now + LEASE,
                         reservation: Reservation::Available,
                         offer: Offer::Unoffered,
-                        shutdown: None,
+                        closing: false,
+                        withdrawal: CancellationSource::new(),
                         active: None,
                         last: None,
                         uploads: None,
@@ -480,7 +484,7 @@ impl Registry {
             | Request::Report { session, .. } => session,
             Request::Ready { session, after } => {
                 let worker = self.sessions.get_mut(&session)?;
-                if worker.shutdown.is_some() {
+                if worker.closing {
                     return None;
                 }
                 if worker.offer.matches_retry(after) {
@@ -500,9 +504,7 @@ impl Registry {
             Request::Shutdown { session, action } => {
                 let worker = self.sessions.get_mut(&session)?;
                 worker.expires = now + LEASE;
-                let previous = worker.shutdown;
-                worker.shutdown(action, now);
-                if worker.shutdown != previous
+                if worker.shutdown(action, now)
                     && let Some(ready) = &self.ready
                 {
                     ready();
@@ -627,6 +629,7 @@ impl WorkerPool {
             session,
             slot: worker.slot,
             capabilities: worker.capabilities.clone(),
+            withdrawal: worker.withdrawal.token(),
             binding: None,
             awaiting: None,
             candidate: None,
@@ -688,6 +691,9 @@ pub struct RemoteSlot {
     session: Session,
     slot: ExecutionSlotId,
     capabilities: Capabilities,
+    // A settled report can outlive the registry entry. Keep the contributor's
+    // request distinct from cancellation by the coordinator.
+    withdrawal: Cancellation,
     binding: Option<Binding>,
     awaiting: Option<Arc<Attempt>>,
     candidate: Option<Arc<Attempt>>,
@@ -731,7 +737,7 @@ impl RemoteSlot {
             let Some(worker) = registry.sessions.get_mut(&self.session) else {
                 return Ok(Preparation::RequiresLocal);
             };
-            if worker.shutdown.is_some() || !matches!(worker.reservation, Reservation::Reserved) {
+            if worker.closing || !matches!(worker.reservation, Reservation::Reserved) {
                 return Ok(Preparation::RequiresLocal);
             }
             worker.reservation = Reservation::Preparing;
@@ -753,10 +759,10 @@ impl RemoteSlot {
             // While the writer decides admission, a stop must not cancel a job
             // that needs a local slot.
             let mut registry = self.pool.lock();
+            if self.withdrawal.is_cancelled() {
+                cancellation.cancel();
+            }
             if let Some(worker) = registry.sessions.get_mut(&self.session) {
-                if worker.shutdown == Some(Shutdown::Stop) {
-                    cancellation.cancel();
-                }
                 worker.reservation = Reservation::Bound {
                     run: job.run_id,
                     cancel: cancellation.clone(),
@@ -960,7 +966,10 @@ impl RemoteSlot {
                 reason: "no committed remote assignment".into(),
             });
         };
-        writer.submit_worker(WorkerCommand::RemoteSettled { run_id: step.run })
+        writer.submit_worker(WorkerCommand::RemoteSettled {
+            run_id: step.run,
+            withdrawn: self.withdrawal.is_cancelled(),
+        })
     }
 
     pub(crate) fn can_release_source(&self) -> bool {

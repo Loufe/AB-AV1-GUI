@@ -1385,7 +1385,8 @@ fn reconcile_effects(effects: Vec<SupervisorEffect>, state: &AppState) -> Vec<Su
             SupervisorEffect::QueueChanged if state.session != SessionState::Running => {}
             SupervisorEffect::Drain if state.session != SessionState::StopAfterCurrent => {}
             SupervisorEffect::ForceStop if state.session != SessionState::ForceStopping => {}
-            SupervisorEffect::CancelRun { run_id } if !state.cancelled_runs.contains(&run_id) => {}
+            SupervisorEffect::CancelRun { run_id }
+                if !state.cancelled_runs.contains_key(&run_id) => {}
             SupervisorEffect::QueueChanged
             | SupervisorEffect::Drain
             | SupervisorEffect::ForceStop
@@ -2741,7 +2742,7 @@ mod tests {
     fn only_live_cancellations_and_one_queue_wakeup_survive_the_batch() {
         let state = AppState {
             session: SessionState::Running,
-            cancelled_runs: [RunId(2)].into(),
+            cancelled_runs: [(RunId(2), crfty_core::CancellationOrigin::Controller)].into(),
             ..AppState::default()
         };
         let cancel = SupervisorEffect::CancelRun { run_id: RunId(2) };

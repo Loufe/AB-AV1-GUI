@@ -1649,6 +1649,7 @@ fn seed_output_recovery(
         if remote {
             commands.push(Command::Worker(WorkerCommand::RemoteSettled {
                 run_id: RunId(2),
+                withdrawn: false,
             }));
         }
         commands.push(Command::Worker(WorkerCommand::Output(
