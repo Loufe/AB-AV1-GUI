@@ -115,12 +115,22 @@ fn bundled(file: File) -> bool {
 
 const ELF_RUNTIME: &str = "
     ld-linux-aarch64.so.1 ld-linux-x86-64.so.2 libatomic.so.1 libc.so.6 libdl.so.2
-    libgcc_s.so.1 libm.so.6 libpthread.so.0 librt.so.1 libstdc++.so.6";
+    libgcc_s.so.1 libm.so.6 libmvec.so.1 libpthread.so.0 libresolv.so.2 librt.so.1
+    libstdc++.so.6";
 
 const PE_RUNTIME: &str = "
+    api-ms-win-core-synch-l1-2-0.dll
+    api-ms-win-crt-conio-l1-1-0.dll api-ms-win-crt-convert-l1-1-0.dll
+    api-ms-win-crt-environment-l1-1-0.dll api-ms-win-crt-filesystem-l1-1-0.dll
+    api-ms-win-crt-heap-l1-1-0.dll api-ms-win-crt-locale-l1-1-0.dll
+    api-ms-win-crt-math-l1-1-0.dll api-ms-win-crt-multibyte-l1-1-0.dll
+    api-ms-win-crt-private-l1-1-0.dll api-ms-win-crt-process-l1-1-0.dll
+    api-ms-win-crt-runtime-l1-1-0.dll api-ms-win-crt-stdio-l1-1-0.dll
+    api-ms-win-crt-string-l1-1-0.dll api-ms-win-crt-time-l1-1-0.dll
+    api-ms-win-crt-utility-l1-1-0.dll
     advapi32.dll authz.dll avicap32.dll avrt.dll bcrypt.dll bcryptprimitives.dll cfgmgr32.dll
-    comctl32.dll comdlg32.dll crypt32.dll cryptbase.dll d3d11.dll d3d12.dll d3d9.dll
-    d3dcompiler_47.dll dbghelp.dll dinput8.dll dnsapi.dll dsound.dll dwmapi.dll dxgi.dll
+    comctl32.dll comdlg32.dll crypt32.dll cryptbase.dll d2d1.dll d3d11.dll d3d12.dll d3d9.dll
+    d3dcompiler_47.dll dbghelp.dll dinput8.dll dnsapi.dll dsound.dll dwmapi.dll dwrite.dll dxgi.dll
     dxva2.dll gdi32.dll hid.dll imm32.dll iphlpapi.dll kernel32.dll ksuser.dll mf.dll
     mfplat.dll mfuuid.dll mpr.dll msimg32.dll msvcrt.dll ncrypt.dll netapi32.dll normaliz.dll
     ntdll.dll ole32.dll oleacc.dll oleaut32.dll opengl32.dll powrprof.dll propsys.dll
