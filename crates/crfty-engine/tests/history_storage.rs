@@ -12,6 +12,7 @@ use crfty_core::{
 };
 use crfty_engine::history_store::{
     Cursor, Direction, HistoryStore, ImportError, Order, OutcomeClass, PageRequest,
+    workload::upgrade::{self, Change},
 };
 use serde::Deserialize;
 
@@ -98,7 +99,7 @@ enum DetailExpectation {
     NotFound,
 }
 
-fn run(path: &Path) -> Result<()> {
+fn run(path: &Path, change: Option<Change>) -> Result<()> {
     let scenario: Scenario = serde_json::from_slice(&fs::read(path)?)?;
     assert!(!scenario.description.trim().is_empty());
     let directory = tempfile::tempdir()?;
@@ -107,7 +108,11 @@ fn run(path: &Path) -> Result<()> {
     let mut record_paths = true;
     let mut cursor: Option<Cursor> = None;
     for (index, step) in scenario.steps.into_iter().enumerate() {
-        let at = format!("{} step {index}", path.display());
+        let at = format!("{} {change:?} step {index}", path.display());
+        let checkpoint = matches!(
+            step,
+            Step::Record { .. } | Step::Import { .. } | Step::Scrub | Step::Page { .. }
+        );
         match step {
             Step::Record { observation, paths } => {
                 let observation = Observation::Native(Box::new(observation));
@@ -223,6 +228,13 @@ fn run(path: &Path) -> Result<()> {
                 assert_eq!(actual, expect, "{at}");
             }
         }
+        if let Some(change) = change
+            && checkpoint
+        {
+            change.stage(store)?;
+            upgrade::migrate(directory.path(), |_| {})?;
+            store = HistoryStore::open(directory.path())?;
+        }
     }
     for (id, observation) in committed {
         let entry = store
@@ -238,7 +250,7 @@ fn run(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn scenarios() -> Result<()> {
+fn scenarios(change: Option<Change>) -> Result<()> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../crfty-core/tests/fixtures/history/scenarios");
     let mut files = fs::read_dir(directory)?
@@ -251,14 +263,20 @@ fn scenarios() -> Result<()> {
     files.sort();
     assert!(!files.is_empty());
     for path in files {
-        run(&path)?;
+        run(&path, change)?;
     }
     Ok(())
 }
 
 #[test]
 fn rusqlite_reproduces_all_history_scenarios() -> Result<()> {
-    scenarios()
+    scenarios(None)
+}
+
+#[test]
+fn populated_upgrades_preserve_history_scenarios_and_live_cursors() -> Result<()> {
+    scenarios(Some(Change::Throttling))?;
+    scenarios(Some(Change::Metric))
 }
 
 #[test]
@@ -269,5 +287,26 @@ fn data_lock_precedes_database_access() -> Result<()> {
     drop(held);
     HistoryStore::open(directory.path())?;
 
+    Ok(())
+}
+
+#[test]
+fn metric_upgrade_preserves_throttled_unqualified_search_attempts() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut store = HistoryStore::open(directory.path())?;
+    let mut failed: NativeObservation = serde_json::from_str(include_str!(
+        "../../crfty-core/tests/fixtures/observations/native/valid/failed_source_changed_during_search.json"
+    ))?;
+    failed.throttled = true;
+    let observation = Observation::Native(Box::new(failed));
+    store.record(observation.clone(), None, false)?;
+    Change::Metric.stage(store)?;
+    upgrade::migrate(directory.path(), |_| {})?;
+    let mut store = HistoryStore::open(directory.path())?;
+    let entry = store
+        .detail(&observation.id())?
+        .ok_or("lost failed search")?;
+    assert_eq!(entry.observation, observation);
+    assert!(store.pairs(None, 1)?.ids.is_empty());
     Ok(())
 }

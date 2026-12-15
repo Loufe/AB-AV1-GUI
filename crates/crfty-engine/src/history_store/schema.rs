@@ -2,7 +2,7 @@ use rusqlite::types::Value;
 
 use super::{Result, StoreError, database::Database, mapping, number};
 
-const HISTORY_SCHEMA_VERSION: i64 = 10;
+pub(super) const HISTORY_SCHEMA_VERSION: i64 = 10;
 
 pub(super) fn require_current(database: &Database) -> Result<()> {
     if version(database)? == HISTORY_SCHEMA_VERSION {
@@ -12,7 +12,7 @@ pub(super) fn require_current(database: &Database) -> Result<()> {
     }
 }
 
-fn version(database: &Database) -> Result<i64> {
+pub(super) fn version(database: &Database) -> Result<i64> {
     database.one("PRAGMA user_version", &[], |row| {
         Ok(row.get("user_version")?)
     })
@@ -35,7 +35,7 @@ pub(super) fn initialize(writer: &mut Database) -> Result<()> {
     writer.configure_writer()?;
     let transaction = writer.transaction(true)?;
     let database = transaction.database;
-    let facts = columns(false);
+    create_observations(database)?;
     let children = columns(true);
     database.batch(&format!(
         "CREATE TABLE history_meta (
@@ -44,16 +44,6 @@ pub(super) fn initialize(writer: &mut Database) -> Result<()> {
             revision BLOB NOT NULL CHECK(length(revision) = 8),
             runtime_high_water BLOB NOT NULL CHECK(length(runtime_high_water) = 8),
             operation_next_sequence BLOB NOT NULL CHECK(length(operation_next_sequence) = 8)
-        );
-        CREATE TABLE observations (
-            seq BLOB PRIMARY KEY NOT NULL CHECK(length(seq) = 8),
-            identity TEXT NOT NULL UNIQUE,
-            outcome TEXT NOT NULL,
-            dated BLOB, before_size BLOB, after_size BLOB,
-            change BLOB, quality BLOB, took BLOB,
-            pair_eligible INTEGER NOT NULL CHECK(pair_eligible IN (0,1)),
-            {facts},
-            {}
         );
         CREATE TABLE history_children (
             owner BLOB NOT NULL REFERENCES observations(seq),
@@ -75,10 +65,38 @@ pub(super) fn initialize(writer: &mut Database) -> Result<()> {
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             record BLOB NOT NULL
         );
-        CREATE INDEX history_pairs ON observations(pair_eligible,seq);
         CREATE INDEX history_file ON observation_paths(file_name,owner DESC);",
-        mapping::shape_checks(false),
         mapping::shape_checks(true)
+    ))?;
+    database.execute(
+        "INSERT INTO history_meta(singleton,recording_high_water,revision,runtime_high_water,operation_next_sequence)
+         VALUES(1,?,?,?,?)",
+        &[
+            Value::Blob(number::unsigned(0)),
+            Value::Blob(number::unsigned(0)),
+            Value::Blob(number::unsigned(0)),
+            Value::Blob(number::unsigned(0)),
+        ],
+    )?;
+    database.batch(&format!("PRAGMA user_version={HISTORY_SCHEMA_VERSION}"))?;
+    transaction.commit()
+}
+
+pub(super) fn create_observations(database: &Database) -> Result<()> {
+    let facts = columns(false);
+    database.batch(&format!(
+        "CREATE TABLE observations (
+            seq BLOB PRIMARY KEY NOT NULL CHECK(length(seq) = 8),
+            identity TEXT NOT NULL UNIQUE,
+            outcome TEXT NOT NULL,
+            dated BLOB, before_size BLOB, after_size BLOB,
+            change BLOB, quality BLOB, took BLOB,
+            pair_eligible INTEGER NOT NULL CHECK(pair_eligible IN (0,1)),
+            {facts},
+            {}
+        );
+        CREATE INDEX history_pairs ON observations(pair_eligible,seq);",
+        mapping::shape_checks(false),
     ))?;
     for column in [
         "dated",
@@ -95,18 +113,7 @@ pub(super) fn initialize(writer: &mut Database) -> Result<()> {
             ))?;
         }
     }
-    database.execute(
-        "INSERT INTO history_meta(singleton,recording_high_water,revision,runtime_high_water,operation_next_sequence)
-         VALUES(1,?,?,?,?)",
-        &[
-            Value::Blob(number::unsigned(0)),
-            Value::Blob(number::unsigned(0)),
-            Value::Blob(number::unsigned(0)),
-            Value::Blob(number::unsigned(0)),
-        ],
-    )?;
-    database.batch(&format!("PRAGMA user_version={HISTORY_SCHEMA_VERSION}"))?;
-    transaction.commit()
+    Ok(())
 }
 
 fn columns(child: bool) -> String {
