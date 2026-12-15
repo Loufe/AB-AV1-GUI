@@ -173,7 +173,11 @@ impl JobParameters {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        self.output_target.validate()
+        self.output_target.validate()?;
+        if !self.paths_are_persistable() {
+            return Err("the output path cannot be stored in the queue");
+        }
+        Ok(())
     }
 
     /// The JSON journal stores paths as strings (ADR-017).

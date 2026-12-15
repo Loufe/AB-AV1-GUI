@@ -460,7 +460,7 @@ fn add_summary_buckets_skips_by_kind_in_first_seen_order() {
 
 #[cfg(any(unix, windows))]
 #[test]
-fn add_many_skips_paths_the_journal_cannot_store() {
+fn unpersistable_paths_are_skipped_on_add_and_rejected_on_edit_and_retry() {
     #[cfg(unix)]
     let unsupported = {
         use std::os::unix::ffi::OsStringExt;
@@ -476,6 +476,7 @@ fn add_many_skips_paths_the_journal_cannot_store() {
         directory: PathBuf::from("output"),
         source_root: Some(PathBuf::from(unsupported.clone())),
     };
+    let patch = crate::QueueItemEdit::from(unsupported_output.parameters.clone());
     let mut state = AppState::default();
     let applied = apply_ok(
         &mut state,
@@ -506,6 +507,29 @@ fn add_many_skips_paths_the_journal_cannot_store() {
             .collect::<Vec<_>>(),
         vec![QueueItemId(1)]
     );
+    let item_id = QueueItemId(1);
+    let before = state.clone();
+    apply_rejected(
+        &mut state,
+        Command::Queue(crate::QueueCommand::Edit {
+            item_id,
+            patch: patch.clone(),
+        }),
+    );
+    assert_eq!(state, before);
+    if let [item] = state.durable.queue.as_mut_slice() {
+        item.state = crate::QueueItemState::Finished(ItemOutcome::Stopped);
+    }
+    let before = state.clone();
+    let rejection = apply_rejected(
+        &mut state,
+        Command::Queue(crate::QueueCommand::Retry {
+            item_id,
+            patch: Some(patch),
+        }),
+    );
+    assert!(rejection.reason.contains("cannot be stored"));
+    assert_eq!(state, before);
 }
 
 #[test]

@@ -57,6 +57,30 @@ fn add_input(input: PathBuf) -> Command {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unpersistable_edit_leaves_the_driver_available() -> support::TestResult {
+    use std::os::unix::ffi::OsStringExt;
+    let directory = support::temp_dir("queue-path")?;
+    let path = directory.path();
+    let driver = DriverHandle::start(path, path.join("config.json"))?;
+    driver.commands.submit(add("clip.mkv"))?;
+    let reply = driver.commands.submit_queue(QueueCommand::Edit {
+        item_id: QueueItemId(1),
+        patch: crfty_core::QueueItemEdit {
+            output_target: Some(OutputTarget::SeparateFolder {
+                directory: std::ffi::OsString::from_vec(vec![0xff]).into(),
+                source_root: None,
+            }),
+            ..Default::default()
+        },
+    });
+    assert!(matches!(reply, Err(CommandError::Rejected { .. })));
+    driver.commands.submit_queue(QueueCommand::Clear)?;
+    driver.shutdown()?;
+    Ok(())
+}
+
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn data_lock_makes_a_second_driver_start_fail_as_already_running() {

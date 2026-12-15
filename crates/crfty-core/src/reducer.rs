@@ -1213,7 +1213,7 @@ where
     };
     let mut next_id = state.durable.queue_item_id_high_water;
     for request in requests {
-        request.parameters.validate()?;
+        request.parameters.output_target.validate()?;
         let skip = if !request.persistable() {
             Some(QueueAdmissionSkipReason::PathNotPersistable.into())
         } else if queued.contains(&request.input) {
