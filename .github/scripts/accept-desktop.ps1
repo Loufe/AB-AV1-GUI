@@ -212,7 +212,7 @@ function Select-WorkflowFolder([string] $Path, [string] $Capture) {
         $keyboard.SendKeys('{ENTER}')
         Start-Sleep -Milliseconds 750
         $null = Wait-DesktopText $dialog 'workflow media' $Capture
-        $keyboard.SendKeys('{ENTER}')
+        Click-DesktopText $dialog 'Select Folder' $Capture
     } else {
         Click-DesktopText $dialog 'Alpha media' $Capture
         $null = Wait-DesktopText $dialog "Conversion\.mkv" $Capture
