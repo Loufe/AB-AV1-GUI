@@ -14,6 +14,16 @@ pub enum VideoExtension {
 }
 
 impl VideoExtension {
+    const ALL: [Self; 4] = [Self::Mp4, Self::Mkv, Self::Avi, Self::Wmv];
+
+    #[must_use]
+    pub fn from_path(path: &std::path::Path) -> Option<Self> {
+        let name = path.extension()?;
+        Self::ALL
+            .into_iter()
+            .find(|extension| name.eq_ignore_ascii_case(extension.as_extension()))
+    }
+
     /// The file extension this variant matches: lowercase, no dot. Matching
     /// is the scanner's job and is case-insensitive.
     #[must_use]
@@ -149,14 +159,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             last_input_folder: None,
-            scan_extensions: [
-                VideoExtension::Mp4,
-                VideoExtension::Mkv,
-                VideoExtension::Avi,
-                VideoExtension::Wmv,
-            ]
-            .into_iter()
-            .collect(),
+            scan_extensions: VideoExtension::ALL.into_iter().collect(),
             output: OutputSettings::default(),
             hardware_decode: true,
             background_analysis_cores: None,

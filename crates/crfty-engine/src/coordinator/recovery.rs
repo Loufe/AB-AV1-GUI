@@ -53,7 +53,9 @@ pub(super) fn recover_interrupted(
         .queue
         .iter()
         .filter_map(|item| match item.state {
-            QueueItemState::Reserved { claim_id, run_id }
+            QueueItemState::Reserved {
+                claim_id, run_id, ..
+            }
             | QueueItemState::Claimed { claim_id, run_id }
             | QueueItemState::Running { claim_id, run_id } => Some((
                 item.id,

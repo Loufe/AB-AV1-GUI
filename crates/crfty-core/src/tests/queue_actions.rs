@@ -34,6 +34,7 @@ fn mixed_queue() -> AppState {
         (
             7,
             QueueItemState::Reserved {
+                pending_index: 0,
                 claim_id: ClaimId(9),
                 run_id: RunId(10),
             },

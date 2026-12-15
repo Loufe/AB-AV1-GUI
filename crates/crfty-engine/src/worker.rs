@@ -729,16 +729,16 @@ impl RemoteSlot {
         cancellation: CancellationSource,
     ) -> Result<Preparation, String> {
         if self.binding.is_some() || cancellation.is_cancelled() {
-            return Ok(Preparation::RequiresLocal);
+            return Ok(Preparation::WorkerUnavailable);
         }
         {
             let mut registry = self.pool.lock();
             registry.expire();
             let Some(worker) = registry.sessions.get_mut(&self.session) else {
-                return Ok(Preparation::RequiresLocal);
+                return Ok(Preparation::WorkerUnavailable);
             };
             if worker.closing || !matches!(worker.reservation, Reservation::Reserved) {
-                return Ok(Preparation::RequiresLocal);
+                return Ok(Preparation::WorkerUnavailable);
             }
             worker.reservation = Reservation::Preparing;
         }

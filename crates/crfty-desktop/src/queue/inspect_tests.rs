@@ -164,6 +164,7 @@ fn queue_offers_cancellation_for_an_assigned_run_and_dismisses_a_stale_confirmat
             unassigned.id = QueueItemId(2);
             unassigned.input = PathBuf::from("unassigned.mkv");
             unassigned.state = QueueItemState::Reserved {
+                pending_index: 0,
                 claim_id: ClaimId(3),
                 run_id: RunId(4),
             };

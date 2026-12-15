@@ -62,9 +62,19 @@ pub struct QueueItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueueItemState {
     Queued,
-    Reserved { claim_id: ClaimId, run_id: RunId },
-    Claimed { claim_id: ClaimId, run_id: RunId },
-    Running { claim_id: ClaimId, run_id: RunId },
+    Reserved {
+        claim_id: ClaimId,
+        run_id: RunId,
+        pending_index: usize,
+    },
+    Claimed {
+        claim_id: ClaimId,
+        run_id: RunId,
+    },
+    Running {
+        claim_id: ClaimId,
+        run_id: RunId,
+    },
     Finished(ItemOutcome),
 }
 
@@ -498,29 +508,27 @@ impl DurableState {
         })
     }
 
-    /// The lone unassigned reservation is the last dispatched row. Releasing
-    /// it in place makes it the head of the pending tail again.
-    pub(crate) fn next_reservable(&self) -> Result<Option<&QueueItem>, &'static str> {
-        for item in &self.queue {
-            match item.state {
-                QueueItemState::Queued => return Ok(Some(item)),
-                QueueItemState::Reserved { .. } => {
-                    return Err("another item is awaiting preparation");
-                }
-                _ => {}
-            }
+    /// Only the dispatcher knows which rows are temporarily blocked. The
+    /// writer resolves those IDs against the current order in one transaction.
+    pub(crate) fn next_reservation(
+        &self,
+        eligible: impl Fn(&QueueItem) -> bool,
+    ) -> Result<Option<ReservedJob>, &'static str> {
+        let (_, pending) = self.queue.split_at(unassigned_start(&self.queue));
+        if pending
+            .first()
+            .is_some_and(|item| matches!(item.state, QueueItemState::Reserved { .. }))
+        {
+            return Err("another item is awaiting preparation");
         }
-        Ok(None)
-    }
-
-    /// The reservation `ReserveNext` makes now. With nothing reservable there
-    /// is no reservation, even once the runtime ID space is exhausted.
-    pub(crate) fn next_reservation(&self) -> Result<Option<ReservedJob>, &'static str> {
-        let Some(item) = self.next_reservable()? else {
+        let Some((pending_index, item)) =
+            pending.iter().enumerate().find(|(_, item)| eligible(item))
+        else {
             return Ok(None);
         };
         let (claim_id, run_id) = self.next_runtime_ids()?;
         Ok(Some(ReservedJob {
+            pending_index,
             item_id: item.id,
             claim_id,
             run_id,
@@ -563,7 +571,9 @@ impl DurableState {
         }
         let mark = self.runtime_id_high_water;
         let queued = self.queue.iter().filter_map(|item| match item.state {
-            QueueItemState::Reserved { claim_id, run_id }
+            QueueItemState::Reserved {
+                claim_id, run_id, ..
+            }
             | QueueItemState::Claimed { claim_id, run_id }
             | QueueItemState::Running { claim_id, run_id } => Some(claim_id.0.max(run_id.0)),
             QueueItemState::Queued | QueueItemState::Finished(_) => None,
@@ -907,6 +917,17 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
         }
         DurableDelta::QueueItemsRemoved { item_ids } => {
             let removed = item_ids.iter().copied().collect::<BTreeSet<_>>();
+            // A reservation freezes its position among pending rows while the
+            // others can be reordered or removed during the input probe.
+            if let Some((reserved, pending)) = unassigned(&mut state.queue).split_first_mut()
+                && let QueueItemState::Reserved { pending_index, .. } = &mut reserved.state
+            {
+                *pending_index = pending
+                    .iter()
+                    .take(*pending_index)
+                    .filter(|item| !removed.contains(&item.id))
+                    .count();
+            }
             state.queue.retain(|item| !removed.contains(&item.id));
         }
         DurableDelta::QueueReordered { pending_order } => {
@@ -930,17 +951,27 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
         }
         DurableDelta::ItemReserved { job } => {
             state.runtime_id_high_water = job.run_id.0;
-            set_item_state(
-                &mut state.queue,
-                job.item_id,
-                QueueItemState::Reserved {
+            if let Some(rows) = unassigned(&mut state.queue).get_mut(..=job.pending_index)
+                && let Some(item) = rows.last_mut()
+            {
+                item.state = QueueItemState::Reserved {
                     claim_id: job.claim_id,
                     run_id: job.run_id,
-                },
-            );
+                    pending_index: job.pending_index,
+                };
+                rows.rotate_right(1);
+            }
         }
-        DurableDelta::ReservationReleased { item_id, .. } => {
-            set_item_state(&mut state.queue, *item_id, QueueItemState::Queued);
+        DurableDelta::ReservationReleased { .. } => {
+            let tail = unassigned(&mut state.queue);
+            if let Some(item) = tail.first_mut()
+                && let QueueItemState::Reserved { pending_index, .. } = item.state
+            {
+                item.state = QueueItemState::Queued;
+                if let Some(rows) = tail.get_mut(..=pending_index) {
+                    rows.rotate_left(1);
+                }
+            }
         }
         DurableDelta::MediaObserved { observation } => {
             fold_media_observation(state, observation);
@@ -1058,6 +1089,20 @@ fn requeue(queue: &mut Vec<QueueItem>, item_id: QueueItemId) -> Option<&mut Queu
     item.state = QueueItemState::Queued;
     queue.push(item);
     queue.last_mut()
+}
+
+/// The lone reservation, if any, sits between dispatched and queued rows.
+fn unassigned_start(queue: &[QueueItem]) -> usize {
+    queue.partition_point(|item| {
+        !matches!(
+            item.state,
+            QueueItemState::Reserved { .. } | QueueItemState::Queued
+        )
+    })
+}
+
+fn unassigned(queue: &mut [QueueItem]) -> &mut [QueueItem] {
+    queue.split_at_mut(unassigned_start(queue)).1
 }
 
 fn set_item_state(queue: &mut [QueueItem], item_id: QueueItemId, item_state: QueueItemState) {

@@ -66,7 +66,7 @@ pub fn begin_session(
 pub fn reserve(
     mut submit: impl FnMut(Command) -> Result<SuccessReply, Box<dyn Error>>,
 ) -> Result<Box<ReservedJob>, Box<dyn Error>> {
-    let reply = submit(Command::ReserveNext)?;
+    let reply = submit(Command::ReserveNext(Default::default()))?;
     let SuccessReply::Reserved(Some(reserved)) = reply else {
         return Err(format!("expected a reservation, got {reply:?}").into());
     };

@@ -49,9 +49,10 @@ pub(super) fn process_remote(
         Ok(destination) => destination,
         Err(outcome) => return remote.finish(&mut tracker, outcome),
     };
-    let (Some(source), Some(extension)) =
-        (job.spec.source.clone(), Source::extension(&job.spec.input))
-    else {
+    let (Some(source), Some(extension)) = (
+        job.spec.source.clone(),
+        crfty_core::VideoExtension::from_path(&job.spec.input),
+    ) else {
         return remote.finish(
             &mut tracker,
             failed(

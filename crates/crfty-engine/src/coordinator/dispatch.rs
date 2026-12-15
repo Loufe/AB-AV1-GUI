@@ -1,8 +1,8 @@
-//! One dispatcher prepares the queue head. Only a committed assignment
+//! One dispatcher prepares the first eligible row. Only a committed assignment
 //! crosses into a run task, which owns its pinned input until settlement.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, mpsc},
     thread,
@@ -10,7 +10,8 @@ use std::{
 
 use crfty_core::{
     ClaimedJob, ExecutionSlotId, FailureFacts, FailureKind, Preparation, PrepareCommand,
-    ReservationDisposition, ReservedJob, SessionFinish, WorkerCommand,
+    QueueItemId, ReservationDisposition, ReservationFilter, ReservedJob, SessionFinish,
+    WorkerCommand,
 };
 
 use super::{
@@ -27,7 +28,7 @@ use crate::{
     libraries::PinnedPath,
     media::{MediaError, MediaInspector},
     tools::MediaTools,
-    worker::{RemoteSlot, Source},
+    worker::RemoteSlot,
 };
 
 pub(super) enum Event {
@@ -49,12 +50,19 @@ enum Runner<'a> {
     Remote(Box<RemoteSlot>),
 }
 
+#[derive(PartialEq, Eq)]
+enum WaitFor {
+    Local,
+    Settlement(ExecutionSlotId),
+}
+
 struct Dispatcher<'a> {
     commands: &'a CommandSender,
     cancellation: &'a ActiveCancellation,
     inspector: MediaInspector,
     events: mpsc::Receiver<Event>,
     busy: BTreeSet<ExecutionSlotId>,
+    deferred: BTreeMap<QueueItemId, WaitFor>,
     runtimes: &'a [Arc<AbAv1Runtime>],
 }
 
@@ -88,6 +96,7 @@ pub(super) fn run(
             events,
             inspector: MediaInspector::new(tools.ffprobe.clone()),
             busy: BTreeSet::new(),
+            deferred: BTreeMap::new(),
             runtimes,
         };
         loop {
@@ -164,6 +173,8 @@ impl<'a> Dispatcher<'a> {
     fn apply(&mut self, event: Event) -> Result<(), String> {
         if let Event::Settled(slot, remote, result) = event {
             self.busy.remove(&slot);
+            self.deferred
+                .retain(|_, reason| *reason != WaitFor::Settlement(slot));
             drop(remote);
             result?;
         }
@@ -178,12 +189,26 @@ impl<'a> Dispatcher<'a> {
         self.apply(event)
     }
 
-    fn reserve(&self) -> Result<Option<Box<ReservedJob>>, String> {
+    fn reserve(&mut self) -> Result<Option<Box<ReservedJob>>, String> {
         if self.cancellation.stopping() {
             return Ok(None);
         }
-        match self.commands.reserve_next() {
-            Ok(job) => Ok(job),
+        let remote_only = self.local_slot().is_none();
+        let deferred = self
+            .deferred
+            .iter()
+            .filter_map(|(&id, reason)| (remote_only || *reason != WaitFor::Local).then_some(id))
+            .collect();
+        match self.commands.reserve_next(ReservationFilter {
+            remote_only,
+            deferred,
+        }) {
+            Ok(job) => {
+                if let Some(job) = &job {
+                    self.deferred.remove(&job.item_id);
+                }
+                Ok(job)
+            }
             Err(CommandError::Rejected { reason }) => {
                 tracing::debug!(%reason, "Worker reservation refused");
                 Ok(None)
@@ -208,15 +233,7 @@ impl<'a> Dispatcher<'a> {
                 return Ok(None);
             }
             if self.cancellation.stopping() {
-                require_accepted(
-                    "release drained reservation",
-                    self.commands
-                        .submit_worker(WorkerCommand::ReleaseReservation {
-                            item_id,
-                            claim_id,
-                            run_id,
-                        }),
-                )?;
+                release(commands, reserved)?;
                 return Ok(None);
             }
             let input = match self.commands.libraries.reserve(reserved) {
@@ -267,48 +284,60 @@ impl<'a> Dispatcher<'a> {
                     },
                 )?;
                 (slot, Runner::Local(runtime), reply)
-            } else if let (Some(observed), Some(_), Some(mut owner)) = (
-                observation,
-                Source::extension(&reserved.input),
-                commands.workers.reserve(),
-            ) {
+            } else if let Some(observed) = observation {
+                let Some(mut owner) = commands.workers.reserve() else {
+                    release(commands, reserved)?;
+                    return Ok(None);
+                };
                 let slot = owner.id();
                 let reply =
                     owner.prepare(commands, reserved, observed, run.remote_cancellation())?;
                 (slot, Runner::Remote(Box::new(owner)), reply)
             } else {
-                self.wait()?;
-                continue;
-            };
-            if matches!(reply, Preparation::RequiresLocal) {
-                drop(runner);
-                drop(input);
-                self.wait()?;
-                continue;
-            }
-            if matches!(reply, Preparation::ContentBusy) {
-                drop(input);
-                if self.busy.is_empty() {
-                    return Err("content conflict without an assigned run".into());
-                }
-                while !self.busy.is_empty() && !self.cancellation.stopping() {
-                    self.wait()?;
-                }
-                continue;
-            }
-            let Preparation::Claimed(Some(job)) = reply else {
+                self.deferred.insert(item_id, WaitFor::Local);
+                release(commands, reserved)?;
                 return Ok(None);
             };
-            return Ok(Some(Assignment {
-                slot,
-                runner,
-                job,
-                input,
-                duration_ms,
-                run,
-            }));
+            let wait = match reply {
+                Preparation::Claimed(Some(job)) => {
+                    return Ok(Some(Assignment {
+                        slot,
+                        runner,
+                        job,
+                        input,
+                        duration_ms,
+                        run,
+                    }));
+                }
+                Preparation::Claimed(None) | Preparation::SourceHeld { .. } => return Ok(None),
+                Preparation::RequiresLocal => WaitFor::Local,
+                Preparation::ContentBusy { slot } => {
+                    if !self.busy.contains(&slot) {
+                        return Err("content conflict without an assigned run".into());
+                    }
+                    WaitFor::Settlement(slot)
+                }
+                Preparation::WorkerUnavailable => {
+                    release(commands, reserved)?;
+                    return Ok(None);
+                }
+            };
+            self.deferred.insert(item_id, wait);
+            release(commands, reserved)?;
+            return Ok(None);
         }
     }
+}
+
+fn release(commands: &CommandSender, job: &ReservedJob) -> Result<(), String> {
+    require_accepted(
+        "release unassigned reservation",
+        commands.submit_worker(WorkerCommand::ReleaseReservation {
+            item_id: job.item_id,
+            claim_id: job.claim_id,
+            run_id: job.run_id,
+        }),
+    )
 }
 
 fn abandon(
@@ -338,9 +367,6 @@ impl CommandSender {
     ) -> Result<Preparation, String> {
         let claimed = match self.prepare(preparation) {
             Ok(Preparation::Claimed(job)) => Ok(job),
-            Ok(reply @ (Preparation::ContentBusy | Preparation::RequiresLocal)) => {
-                return Ok(reply);
-            }
             Ok(Preparation::SourceHeld { run_id }) => {
                 abandon(
                     self,
@@ -355,6 +381,7 @@ impl CommandSender {
                 )?;
                 return Ok(Preparation::Claimed(None));
             }
+            Ok(reply) => return Ok(reply),
             Err(error) => Err(error),
         };
         let job = prepared_job(claimed, |reason| {

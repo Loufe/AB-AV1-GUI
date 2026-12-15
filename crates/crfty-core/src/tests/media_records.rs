@@ -54,7 +54,12 @@ fn media_record_and_analysis_checkpoint_replay_as_one_state() {
         add_command("video.mkv"),
     );
     let _started = start_session(&mut state);
-    let _reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
+    let _reserved = apply_and_journal(
+        &mut state,
+        &mut bytes,
+        &mut sequence,
+        Command::ReserveNext(Default::default()),
+    );
     let _prepared = apply_and_journal(
         &mut state,
         &mut bytes,

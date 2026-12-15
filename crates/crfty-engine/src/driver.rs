@@ -493,8 +493,11 @@ impl CommandSender {
         }
     }
 
-    pub fn reserve_next(&self) -> Reply<Option<Box<crfty_core::ReservedJob>>> {
-        match self.submit(Command::ReserveNext)? {
+    pub fn reserve_next(
+        &self,
+        filter: crfty_core::ReservationFilter,
+    ) -> Reply<Option<Box<crfty_core::ReservedJob>>> {
+        match self.submit(Command::ReserveNext(filter))? {
             SuccessReply::Reserved(value) => Ok(value),
             other => Err(unexpected_reply(other)),
         }
@@ -1654,7 +1657,7 @@ mod tests {
                 availability: fixture_tools(),
             }),
             Command::Session(SessionCommand::Start),
-            Command::ReserveNext,
+            Command::ReserveNext(Default::default()),
             Command::Prepare(PrepareCommand::Local {
                 slot: crfty_core::ExecutionSlotId::LOCAL,
                 item_id: QueueItemId(1),
@@ -2042,7 +2045,7 @@ mod tests {
                 },
             }),
             Command::Session(SessionCommand::Start),
-            Command::ReserveNext,
+            Command::ReserveNext(Default::default()),
             Command::Prepare(PrepareCommand::Local {
                 slot: crfty_core::ExecutionSlotId::LOCAL,
                 item_id: QueueItemId(1),

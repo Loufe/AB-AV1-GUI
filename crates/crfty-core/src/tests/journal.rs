@@ -404,6 +404,7 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
             queue_added_delta(1, "one.mkv"),
             DurableDelta::ItemReserved {
                 job: Box::new(crate::ReservedJob {
+                    pending_index: 0,
                     item_id: QueueItemId(1),
                     claim_id: ClaimId(1),
                     run_id: RunId(2),

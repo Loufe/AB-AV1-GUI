@@ -215,7 +215,7 @@ fn reserve_conversion(driver: &DriverHandle) -> Result<Box<crfty_core::ReservedJ
         availability: local_tools(),
     })?;
     sender.submit_session(SessionCommand::Start)?;
-    let Some(reserved) = sender.reserve_next()? else {
+    let Some(reserved) = sender.reserve_next(Default::default())? else {
         return Err("reservation failed".into());
     };
     Ok(reserved)
@@ -253,7 +253,7 @@ fn draining_a_reserved_slot_does_not_admit_or_cancel_the_queue_reservation() -> 
             Box::new(observed()),
             cancel.clone()
         )?,
-        Preparation::RequiresLocal
+        Preparation::WorkerUnavailable
     );
     assert!(!cancel.is_cancelled());
     drop(owner);

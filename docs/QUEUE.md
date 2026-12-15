@@ -10,11 +10,11 @@ Queue membership and order survive restart through the operational journal in SQ
 
 ## Shape and identities
 
-The queue has a dispatched prefix and a pending tail. A dispatched row can be active or finished. Reservations take the first pending row in user order. At most one row can await preparation. Releasing that reservation puts it back at the front of the pending tail. Completion keeps each row in dispatch order, even when a later run finishes first. Reorder changes only the pending tail. Retry moves a finished item to the tail.
+The queue has a dispatched prefix and a pending tail. A dispatched row can be active or finished. The dispatcher reserves the first eligible row in user order and moves it to the end of the dispatched prefix. At most one row can await preparation. Release restores its position among the pending rows, even after restart. A reorder during the probe leaves that position fixed. Removing a row ahead of it shifts its position up by one. Completion keeps each row in dispatch order, even when a later run finishes first. Reorder changes only the pending tail. Retry moves a finished item to the tail.
 
 A `QueueItemId` identifies the row across edits and retries. The reducer allocates it when an add is accepted and retains the highest allocated ID after removal, compaction, and restart. Each reservation durably allocates a fresh `ClaimId` and `RunId` from a separate retained high-water mark. Removing an item, releasing a reservation, compaction, and restart do not reclaim those runtime IDs. Exhaustion rejects the complete add batch or reservation without mutating the queue. A prepared run retains its own lineage after its queue item is removed or retried.
 
-At preparation, the writer binds a free execution slot to the immutable job. A slot stays occupied through all media attempts and output settlement. Concurrent runs need distinct paths, path hashes, native file identities and probable content keys. Missing source evidence prevents overlap. Refresh cannot bypass this check. If the first pending file cannot run alongside an active job, it waits for settlement and is inspected again. Later files stay behind it.
+At preparation, the writer binds a free execution slot to the immutable job. A slot stays occupied through all media attempts and output settlement. Concurrent runs need distinct paths, path hashes, native file identities and probable content keys. Missing source evidence prevents overlap. Refresh cannot bypass this check. When a file conflicts with an assigned run, the dispatcher releases its reservation and tries later rows. After that run settles, the file becomes eligible in its current queue position and gets a fresh inspection. For example, if B duplicates A, a second slot can process C while A runs. B can start when A settles, even if C is still running.
 
 Worker commands carry the item, claim, and run identities. Preparation, start, analysis recording, and terminal recording validate the matching active state. Stale commands cannot finish a later retry, and an already terminal run cannot receive another outcome. Replay validates the same assignment rules. An older active run can sit below the runtime high-water mark. History follows terminal recording order.
 
@@ -102,8 +102,8 @@ An engine opens with one local slot by default. Set `CRFTY_LOCAL_SLOTS=2` when l
 
 The supervisor joins any previous dispatcher before starting a session. The dispatcher prepares one file at a time while assigned runs continue.
 
-1. When a slot is free, the dispatcher submits `ReserveNext`. It requires a running session with no reservation awaiting preparation. It selects the first queued row and persists its reservation and fresh identities. An empty queue returns no job.
-2. The dispatcher opens a cancellation scope and inspects the input. Probe failure is logged and preparation continues without reusable observation facts. Force Stop during inspection abandons the reservation as stopped.
+1. When a slot is free, the dispatcher submits `ReserveNext`. It requires a running session with no reservation awaiting preparation. The writer skips temporarily blocked IDs and persists the first eligible reservation, its pending position and fresh identities. With only remote capacity, it considers separate-folder conversions with a supported input extension. If no row qualifies, the dispatcher waits for an event while assignments remain active.
+2. The dispatcher opens a cancellation scope and inspects the input. After a probe failure, local preparation continues without reusable observation facts. A remote slot needs a successful observation and an encode action. If either is missing, the dispatcher releases the reservation and defers that row until a local slot is free. Force Stop during inspection abandons the reservation as stopped.
 3. `PrepareCommand::Local` validates the reservation, checks the execution slot and composes execution from current driver-owned settings, verified tools, the observed codec, and the item's overwrite decision. It chooses the action and any reusable analysis, persists changed media facts and the immutable `JobSpec`, creates the run, and marks the item `Claimed`.
 4. `Started` persists the start timestamp and marks the matching prepared item `Running`.
 5. The assigned slot executes the prepared action, records successful analysis when needed, settles any output transaction, and submits one terminal command. The dispatcher can prepare the next file while that work proceeds if a slot is free.
@@ -132,7 +132,7 @@ The terminal command carries the outcome, completion time, monotonic phase spans
 
 ## Stopping and containment
 
-**Stop after assigned jobs** changes `Running` to `StopAfterCurrent` and closes admission. Assigned runs continue through settlement. The dispatcher cancels any capability or admission probe and releases an unassigned reservation to the front of the pending tail. Assignments that commit before the stop continue. `ReserveNext` refuses further reservations.
+**Stop after assigned jobs** changes `Running` to `StopAfterCurrent` and closes admission. Assigned runs continue through settlement. The dispatcher cancels any capability or admission probe and returns an unassigned reservation to its pending position. Assignments that commit before the stop continue. `ReserveNext` refuses further reservations.
 
 To cancel a single assigned job in the standalone desktop, select its row, choose **Cancel this file…** in Details, and confirm. The engine validates the run ID and accepts the request in `Running` or `StopAfterCurrent` while that assignment remains active. Cancellation applies to that run through settlement. The other slots keep processing normally, and a running session can assign more jobs as capacity becomes free.
 
@@ -146,7 +146,7 @@ A clean user cancellation records `Stopped` only with absent or safely abandoned
 
 ## Restart and interrupted work
 
-Startup releases a reservation with no prepared run back to its existing queue position. Its runtime IDs stay consumed. Release is not a terminal outcome and does not start processing.
+Startup returns a reservation with no prepared run to its recorded pending position. Its runtime IDs stay consumed. Release is not a terminal outcome and does not start processing.
 
 Prepared interruptions are reconciled with the output ledger before terminal recording. A successfully settled output proves Converted or Remuxed with `RecoveredAtStartup` evidence; a conflict produces Failed. Absent or abandoned output produces Incomplete: completion was not recorded, without attributing the interruption to a crash or user cancellation. Recorded analysis survives but cannot establish completion by itself. Recovery uses its actual decision time and supplies no invented phase spans or live size evidence.
 

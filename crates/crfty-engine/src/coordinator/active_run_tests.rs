@@ -94,7 +94,7 @@ fn start_session(commands: &CommandSender) -> TestResult<()> {
 }
 
 fn start_run(commands: &CommandSender, slot: ExecutionSlotId) -> TestResult<JobSpec> {
-    let Some(job) = commands.reserve_next()? else {
+    let Some(job) = commands.reserve_next(Default::default())? else {
         return Err("expected a reservation".into());
     };
     let id = job.item_id.0;

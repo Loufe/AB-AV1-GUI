@@ -241,7 +241,7 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
     );
     let _started = start_session(&mut state);
     for command in [
-        Command::ReserveNext,
+        Command::ReserveNext(Default::default()),
         Command::Prepare(PrepareCommand::Local {
             slot: crate::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
