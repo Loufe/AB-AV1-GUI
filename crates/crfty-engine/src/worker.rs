@@ -38,16 +38,14 @@ const MAX_SESSIONS: usize = 16;
 #[serde(deny_unknown_fields)]
 pub struct Capabilities {
     pub platform: crfty_core::WorkerPlatform,
-    pub ab_av1_digest: String,
-    pub ffmpeg_digest: String,
+    pub revisions: ToolRevisions,
     pub hardware_decoders: BTreeSet<HardwareDecoder>,
 }
 
 impl Capabilities {
     pub fn supports(&self, profile: &AnalysisProfile) -> bool {
-        let revisions = self.revisions();
         profile.validate().is_ok()
-            && profile.revisions == revisions
+            && profile.revisions == self.revisions
             && match profile.decode_mode {
                 DecodeMode::Software => true,
                 DecodeMode::Hardware(decoder) => self.hardware_decoders.contains(&decoder),
@@ -55,17 +53,7 @@ impl Capabilities {
     }
 
     fn valid(&self) -> bool {
-        [&self.ab_av1_digest, &self.ffmpeg_digest]
-            .iter()
-            .all(|digest| digest.len() == 128 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
-    }
-
-    fn revisions(&self) -> ToolRevisions {
-        ToolRevisions {
-            ab_av1: format!("blake2b:{}", self.ab_av1_digest.to_ascii_lowercase()),
-            ffmpeg: format!("blake2b:{}", self.ffmpeg_digest.to_ascii_lowercase()),
-            encoder: format!("blake2b:{}", self.ffmpeg_digest.to_ascii_lowercase()),
-        }
+        crate::tools::identity::valid(&self.revisions)
     }
 }
 
@@ -751,7 +739,7 @@ impl RemoteSlot {
                 claim_id: job.claim_id,
                 run_id: job.run_id,
                 observation,
-                revisions: self.capabilities.revisions(),
+                revisions: self.capabilities.revisions.clone(),
                 hardware_decoders: self.capabilities.hardware_decoders.clone(),
             },
         )?;

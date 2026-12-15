@@ -297,7 +297,7 @@ fn verify(config: EngineConfig, data: &Path, headless: bool) -> Result<(), Box<d
         &data.join(INPUT),
         &output,
     )?;
-    println!("Restored five outcomes, reused prediction and verified pathless History");
+    println!("Restored five outcomes and verified prediction selection in pathless History");
     engine.shutdown()?;
     Ok(())
 }
@@ -345,7 +345,9 @@ fn verify_workflow(
     };
     verify_prediction_and_measurement(analysis, conversion, tools, &input, &output)?;
     engine.shutdown()?;
-    println!("Verified Settings, native AV1 output and prediction reuse across two pathless runs");
+    println!(
+        "Verified Settings, native AV1 output and prediction selection across two pathless runs"
+    );
     Ok(())
 }
 
@@ -424,12 +426,18 @@ fn verify_prediction_and_measurement(
         .ab_av1
         .as_deref()
         .ok_or("missing persisted ab-av1 path")?;
+    let ffmpeg = tools
+        .ffmpeg
+        .as_deref()
+        .ok_or("missing persisted FFmpeg path")?;
+    let reused = search.duration.is_none();
     if original.duration.is_none()
-        || search.duration.is_some()
-        || original.analysis != search.analysis
+        || reused != (prediction.revisions == native.revisions)
+        || (reused && original.analysis != search.analysis)
         || native.revisions.ab_av1 != executable_revision(ab_av1)?
-        || native.revisions.ffmpeg.is_empty()
-        || native.revisions.encoder != native.revisions.ffmpeg
+        || native.revisions.ffmpeg != executable_revision(ffmpeg)?
+        || !(native.revisions.encoder.starts_with("probe:")
+            || native.revisions.encoder == format!("bundled:{}", native.revisions.ffmpeg))
         || sizes.input != fs::metadata(input)?.len()
         || sizes.output != fs::metadata(output)?.len()
     {

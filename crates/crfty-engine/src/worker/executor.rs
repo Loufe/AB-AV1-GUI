@@ -15,7 +15,7 @@ use crate::{
     },
     job::{Cancellation, JobHandle, WaitError},
     tools::{
-        MediaTools, executable_revision,
+        MediaTools,
         probe::{ProbeOutcome, probe_capabilities},
     },
 };
@@ -33,8 +33,6 @@ pub enum CapabilityError {
     UnsupportedArchitecture,
     VerificationCancelled,
     VerificationFailed,
-    FfmpegIdentity,
-    DigestFormat,
 }
 
 impl fmt::Display for CapabilityError {
@@ -44,8 +42,6 @@ impl fmt::Display for CapabilityError {
             Self::UnsupportedArchitecture => "Unsupported worker architecture.",
             Self::VerificationCancelled => "Worker tool verification cancelled.",
             Self::VerificationFailed => "Worker media tools failed verification.",
-            Self::FfmpegIdentity => "Cannot identify the worker FFmpeg executable.",
-            Self::DigestFormat => "Unknown worker tool digest format.",
         })
     }
 }
@@ -100,20 +96,9 @@ pub fn capabilities(
             return Err(CapabilityError::VerificationFailed);
         }
     };
-    let ffmpeg = executable_revision(&tools.ffmpeg).map_err(|error| {
-        tracing::warn!(%error, "could not identify worker FFmpeg executable");
-        CapabilityError::FfmpegIdentity
-    })?;
-    let digest = |revision: &str| {
-        revision
-            .strip_prefix("blake2b:")
-            .map(str::to_owned)
-            .ok_or(CapabilityError::DigestFormat)
-    };
     Ok(Capabilities {
         platform,
-        ab_av1_digest: digest(&revisions.ab_av1)?,
-        ffmpeg_digest: digest(&ffmpeg)?,
+        revisions,
         hardware_decoders,
     })
 }

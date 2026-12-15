@@ -4,6 +4,7 @@
 //! owns all gating on both.
 
 pub mod discovery;
+pub(crate) mod identity;
 pub(crate) mod probe;
 
 use std::path::PathBuf;
@@ -31,19 +32,5 @@ impl From<&LocatedTools> for MediaTools {
 
 /// Identity of the inspected executable bytes, independent of its installation path.
 pub fn executable_revision(path: &std::path::Path) -> std::io::Result<String> {
-    use blake2::{Blake2b512, Digest};
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut digest = Blake2b512::new();
-    let mut bytes = [0_u8; 8192];
-    loop {
-        let count = file.read(&mut bytes)?;
-        if count == 0 {
-            break;
-        }
-        if let Some(bytes) = bytes.get(..count) {
-            digest.update(bytes);
-        }
-    }
-    Ok(format!("blake2b:{:x}", digest.finalize()))
+    identity::digest(&mut std::fs::File::open(path)?, || false)
 }

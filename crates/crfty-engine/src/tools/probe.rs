@@ -1,11 +1,9 @@
 //! Capability probe over located tools (ADR-023). Every step is a real
 //! invocation judged by exit status, never by parsing a banner or a feature
 //! listing, and each is bounded by the process supervisor so a wedged binary
-//! can neither stall a session start nor outlive a shutdown. The ffprobe
-//! version comes from its JSON document and stands in for both the FFmpeg
-//! and encoder revisions: any FFmpeg change conservatively invalidates
-//! cached analyses. The hardware decoders FFmpeg offers are queried last;
-//! a decoder that is absent is a fact, not a failure.
+//! can neither stall a session start nor outlive a shutdown.
+//! Only the verified executables contribute to search identity (ADR-007).
+//! Decoder availability is optional.
 
 use std::{collections::BTreeSet, process::Command, time::Duration};
 
@@ -52,13 +50,13 @@ enum DecoderQuery {
 }
 
 pub(crate) fn probe_capabilities(tools: &MediaTools, cancellation: &Cancellation) -> ProbeOutcome {
-    let version = match run_step(
+    match run_step(
         version_command(tools),
         ToolCapability::FfprobeVersion,
         cancellation,
     ) {
         StepResult::Passed(document) => match parse_version(&document) {
-            Ok(version) => version,
+            Ok(()) => {}
             Err(detail) => {
                 return ProbeOutcome::Failed(ProbeFailure::InvalidVersionDocument { detail });
             }
@@ -81,14 +79,10 @@ pub(crate) fn probe_capabilities(tools: &MediaTools, cancellation: &Cancellation
         StepResult::Failed(failure) => return ProbeOutcome::Failed(failure),
         StepResult::Cancelled => return ProbeOutcome::Cancelled,
     }
-    let ab_av1_revision = match super::executable_revision(&tools.ab_av1) {
-        Ok(revision) => revision,
-        Err(error) => {
-            return ProbeOutcome::Failed(ProbeFailure::CouldNotRun {
-                capability: ToolCapability::AbAv1Json,
-                detail: format!("cannot inspect ab-av1 executable: {error}"),
-            });
-        }
+    let revisions = match super::identity::inspect(tools, cancellation) {
+        Ok(revisions) => revisions,
+        Err(_) if cancellation.is_cancelled() => return ProbeOutcome::Cancelled,
+        Err(failure) => return ProbeOutcome::Failed(failure),
     };
     let mut hardware_decoders = BTreeSet::new();
     for decoder in HardwareDecoder::ALL {
@@ -101,11 +95,7 @@ pub(crate) fn probe_capabilities(tools: &MediaTools, cancellation: &Cancellation
         }
     }
     ProbeOutcome::Verified {
-        revisions: ToolRevisions {
-            ab_av1: ab_av1_revision,
-            ffmpeg: version.clone(),
-            encoder: version,
-        },
+        revisions,
         hardware_decoders,
     }
 }
@@ -329,13 +319,13 @@ struct ProgramVersion {
     version: String,
 }
 
-fn parse_version(output: &[u8]) -> Result<String, String> {
+fn parse_version(output: &[u8]) -> Result<(), String> {
     let document: VersionDocument = serde_json::from_slice(output)
         .map_err(|error| format!("the ffprobe version document is not valid JSON: {error}"))?;
     if document.program_version.version.is_empty() {
         return Err("ffprobe reported an empty version".to_owned());
     }
-    Ok(document.program_version.version)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -345,7 +335,7 @@ mod tests {
     #[test]
     fn parses_the_program_version_document() {
         let document = br#"{"program_version": {"version": "8.1.2", "copyright": "c", "compiler_ident": "gcc", "configuration": ""}}"#;
-        assert_eq!(parse_version(document), Ok("8.1.2".to_owned()));
+        assert_eq!(parse_version(document), Ok(()));
     }
 
     #[test]

@@ -32,8 +32,26 @@ Mechanics, fixed by this record:
 * Requested-versus-actual provenance needs no extra type: the request lives in `ExecutionSettings.decode_preference`, the search's actual mode in `spec.execution.profile.decode_mode` (and, post-ladder, in the recorded result's profile), and encode divergence in the terminal evidence's `encode_decode` field.
 * The hardware→software retry ladder records its fallback result under the software-decode variant of the prepared profile. The durable gate for `AnalysisRecorded` (`permitted_profiles(&ExecutionSettings)`) accepts exactly the prepared profile plus that variant, at both live apply and journal replay. The `JobSpec` is never rewritten.
 
+### Tool evidence
+
+The coordinator and contributing workers use one [probe](../../crates/crfty-engine/src/tools/identity.rs). It hashes the selected ab-av1 and FFmpeg executables with BLAKE2b-512. Copies at different locations have the same identity. The ffprobe JSON version check tests its own capability. An independently installed ffprobe cannot identify either binary.
+
+A successful synthetic encode establishes that FFmpeg can run SVT-AV1. A native launcher can forward that request. The probe also requires the SVT wrapper’s `svtav1-params` option key in the executable’s read-only data before accepting bundled linkage. To decide whether the executable digest also covers the encoder, the probe reads native import tables with the `object` crate. Its Executable and Linkable Format (ELF) and Portable Executable (PE) readers share the existing `memchr` dependency. The PE reader includes delayed library imports. Parsing these tables directly avoids running a platform dependency viewer or interpreting human output.
+
+| Evidence after the synthetic encode | Encoder key and reuse |
+| --- | --- |
+| Linux ELF64 with static linkage or only recognized runtime dependencies | `bundled:blake2b:<FFmpeg digest>` allows matching claims on either site |
+| Windows PE64 with only recognized system libraries in the regular and delay import tables | Same bundled key |
+| Shared SVT or libavcodec, unrecognized dependency, unsupported format, unreadable import table, or Linux loader preloads or auditing | `probe:<random 128-bit token>` permits reuse only under that probe |
+| Cannot hash a selected executable or generate the token | Verification fails before a claim |
+
+A library name alone cannot identify the installed bytes. Even unchanged FFmpeg and ffprobe binaries can load a different SVT library after an upgrade. A new probe therefore gets a fresh token whenever linkage is uncertain. This token conveys scope and makes no claim about the version of the shared library. Workers send the exact same three revision fields as local claims. Registration accepts only canonical lowercase digests and a matching bundled key or a well-formed probe token.
+
+These rules assume trusted native FFmpeg builds with ordinary linkage, stable tools and libraries for the lifetime of a probe, and honest workers. Use the real binaries. Native launchers, custom runtime loading, code injection and in-place tool changes during execution fall outside that contract. The probe cannot attest a running process or identify every system library. Restart the worker or start a new local session after changing tools.
+
 ### Consequences
 
-* Good: A cache hit always describes measurements the execution reproduces
+* Good: Equivalent bundled tools and decoder settings share analyses across execution sites
+* Bad: A dynamic or unfamiliar build can require another search even when its installed libraries stayed the same
 * Good: The ladder's divergent results stay durable without lying about mode
 * Bad: Changing decoder hardware (Cuvid ↔ QSV) invalidates cached analyses and re-searches, even when scores would likely match

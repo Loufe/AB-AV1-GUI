@@ -75,7 +75,7 @@ Content identity is the sampled probabilistic `ContentKey`, so duplicate reuse a
 
 ## Analysis reuse and quality targets
 
-Each content record stores analyses as a map from `AnalysisProfile` to a map from the successful `QualityTarget` to the result. The profile is the reuse identity: preset, maximum encoded percent, sample count, sample duration, thorough flag, quality metric (ADR-022), decode mode, and the ab-av1, FFmpeg, and encoder revisions. Every target and score beneath a profile is in its metric. Reuse requires exact profile equality, so a tool upgrade, metric change, or settings change starts a new search.
+Each content record stores analyses as a map from `AnalysisProfile` to a map from the successful `QualityTarget` to the result. The profile is the reuse identity: preset, maximum encoded percent, sample count, sample duration, thorough flag, quality metric (ADR-022), decode mode, and the [ab-av1, FFmpeg and encoder identity](adr/007-pin-decode-mode-in-analysis-identity.md#tool-evidence). Every target and score beneath a profile is in its metric. Reuse requires exact profile equality, so a tool upgrade, metric change, or settings change starts a new search.
 
 Selection for a requested target T works as follows.
 

@@ -608,6 +608,7 @@ dependencies = [
  "file-id",
  "getrandom 0.4.3",
  "keepawake",
+ "object",
  "opener",
  "percent-encoding",
  "process-wrap",
@@ -2655,6 +2656,15 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "object"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
