@@ -1,6 +1,6 @@
 # History storage
 
-SQLite backs production operations, native terminal recording, bounded desktop browsing, and translated import. Released-version migrations remain open.
+SQLite backs production operations, native terminal recording, bounded desktop browsing, and translated import. The [upgrade rehearsal](history-storage-workload.md#rehearsed-changes) uses synthetic stores. The first released schema starts at 3.0.0.
 
 The synchronous driver is the only writer. It uses rusqlite to commit an operational delta row log and relational History tables in one database (ADR-004). Core owns fold and replay.
 
@@ -51,13 +51,25 @@ Each connection caches prepared statements by SQL text. Fixed fields use named, 
 
 The SQL schema version and serialized operational payload version are separate. From 3.0.0 onward, retained History migrations preserve identities, immutable facts, recording sequences, revision, and scrubbed-path absence. SQL schema 10 stores the fallback range and tool revisions as groups of typed columns. The database tracks the next operational sequence independently. Journal schema 34 records each reservation’s pending position so a release restores queue priority. It preserves the requested job parameters and overwrite decision through reservation and preparation. Earlier pre-release schemas require a fresh data directory. The engine checks the schema before configuring write-ahead logging and initializes version zero only when the database has an empty schema.
 
-The engine reports degraded startup when operational rows are malformed, their payload version is unsupported, or replay disagrees with the runtime or sequence metadata. The driver suspends mutations and output recovery. The desktop History view uses a read-only connection on a worker thread while the driver holds the data-directory lock. If the database, SQL schema, or required operational metadata cannot be read, startup returns an error. Full release migration of queue state, saved analyses, and pending output transactions remains open. Any future repair must preserve assigned runtime IDs and settle pending output safely before writes resume.
+The engine reports degraded startup when operational rows are malformed, their payload version is unsupported, or replay disagrees with the runtime or sequence metadata. The driver suspends mutations and output recovery. The desktop History view uses a read-only connection on a worker thread while the driver holds the data-directory lock. If the database, SQL schema, or required operational metadata cannot be read, startup returns an error. A History upgrade gives no permission to discard or reinterpret the queue, saved analyses or output transactions. Only a supported operational payload with a valid replay can enter normal startup recovery. An unsupported payload stays intact for a build that can interpret it.
+
+### Repair boundary
+
+Treat the database and its write-ahead log as one generation. Stop the app and preserve the entire data directory before investigating a damaged store. Keep staged and retained media in place. Work on a separate copy. A backup can predate a path scrub, an output promotion or a reserved ID. Restoring its rows into a newer generation can disclose paths or cause a second attempt to reuse an identity.
+
+The app has no automatic repair or journal reset. A repair must establish all of the following before the writer resumes.
+
+- The recording sequence, revision, identities, child evidence and scrubbed paths agree with the same committed generation.
+- The operational snapshot and tail replay to the stored next sequence and runtime high-water mark. The largest History run ID cannot establish this mark because a reservation may have no observation.
+- The app can account for each pending output using its journaled transaction and the identities of the files on disk. A missing or incompatible transaction cannot authorize a rename or deletion.
+
+If the evidence is insufficient, keep the original store intact. Readable History remains available under the degraded startup rules above. A fresh data directory starts a separate generation and cannot resolve pending work from the damaged one.
 
 ## Persistence and recovery
 
 Operational compaction stores a snapshot and deletes its covered log rows in one transaction at the existing quiescent writer barrier (ADR-009). History, its revision, and the two operational metadata values are outside the snapshot. Compaction frees pages to reuse within SQLite. The encoded-byte triggers in ADR-009 remain provisional for production data near those thresholds.
 
-When operational replay fails, the app leaves the stored rows and pending output untouched. The write-ahead log, `history.db-wal`, can hold committed pages that have yet to reach `history.db` through a checkpoint. Both files belong to the evidence. Replay validation checks structure, sequence, runtime allocation, and fold invariants. It cannot detect every logically valid alteration to payload and metadata together. Database repair and salvage remain open. A directory from the file-journal preview requires pending work to be settled in that build before this preview can start in a separate directory.
+When operational replay fails, the app leaves the stored rows and pending output untouched. The write-ahead log, `history.db-wal`, can hold committed pages that have yet to reach `history.db` through a checkpoint. Both files belong to the evidence. Replay validation checks structure, sequence, runtime allocation, and fold invariants. It cannot detect every logically valid alteration to payload and metadata together. The [repair boundary](#repair-boundary) also applies to apparently valid backups. A directory from the file-journal preview requires pending work to be settled in that build before this preview can start in a separate directory.
 
 The dedicated data-directory lock is acquired before settings or database reads and held for the engine lifetime (ADR-008). The lock covers engine work outside SQLite transactions, including settings and output recovery.
 
@@ -83,7 +95,7 @@ The [scenario runner](../../crates/crfty-engine/tests/history_storage.rs) execut
 
 The [process fixture](../../crates/crfty-engine/tests/history_storage_crash.rs) aborts before and after terminal, import, and compaction commits and verifies reopened state, import retry, and lock release. The compaction cuts preserve equal operational state and ordered History facts, including a runtime allocation that produced no observation. The [driver tests](../../crates/crfty-engine/src/driver.rs) also exercise publication after successful commit and settings rollback. [Recovery tests](../../crates/crfty-engine/tests/durability.rs) cover output settlement, degraded startup, and allocation of the next runtime pair after compaction. These tests run in the all-features gate. A [real-media contract](../../crates/crfty-engine/tests/ab_av1_real_media.rs) verifies the retained conversion and observation after an engine restart.
 
-Released History migrations remain a separate required proof. The store initializes its pre-release schema and rejects unsupported SQL schema versions. Migration rehearsals must preserve existing queries, identifiers, sequences, revisions, and scrubbed paths. An interrupted migration must leave either the complete old schema or the complete new schema.
+The [upgrade tests](history-storage-workload.md#rehearsed-changes) exercise two schema changes under the data lock. The application rejects both synthetic versions. A migration between released versions requires a fixture from the actual prior release.
 
 ## Claim preparation and replay
 

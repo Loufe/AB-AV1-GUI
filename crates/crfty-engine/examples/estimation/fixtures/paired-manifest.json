@@ -1,0 +1,20 @@
+{
+  "target": "output_bytes",
+  "profile": "copy-audio",
+  "manifest": {
+    "revision": "synthetic-paired-v1",
+    "stage_inputs": ["codec", "width", "height", "video_bytes", "carried_bytes"],
+    "captures": [
+      { "id": "p1", "work": "w1", "key": "k1", "executor": "e2", "tools": "t2", "horizon": 0, "input": { "codec": "H264", "width": 1920, "height": 1080, "basis": 1000, "carried": 100 } },
+      { "id": "p2", "work": "w9", "key": "k6", "executor": "e2", "tools": "t2", "horizon": 1, "input": { "codec": "H264", "width": 1920, "height": 1080, "basis": 1000, "carried": 100 } },
+      { "id": "p3", "work": "w9", "key": "k8", "executor": "e2", "tools": "t2", "horizon": 1, "input": { "codec": "H264", "width": 1920, "height": 1080, "basis": 1000, "carried": 100 } },
+      { "id": "p4", "work": "w10", "key": "k9", "executor": "e2", "tools": "t2", "horizon": 1, "input": null }
+    ],
+    "observations": [
+      { "sequence": 1, "work": "w1", "provenance": "native" },
+      { "sequence": 2, "work": "w9", "provenance": "native" },
+      { "sequence": 3, "work": "w9", "provenance": "native" },
+      { "sequence": 4, "work": "w10", "provenance": "native" }
+    ]
+  }
+}

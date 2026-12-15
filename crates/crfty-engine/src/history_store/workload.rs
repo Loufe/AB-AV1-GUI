@@ -1,5 +1,7 @@
 //! Deterministic observations for the storage and desktop History workloads.
 
+pub mod upgrade;
+
 use std::{error::Error, path::PathBuf, time::Duration};
 
 use crfty_core::{

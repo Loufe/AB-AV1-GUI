@@ -11,10 +11,8 @@ impl Record for HistoryEntry {
     fn seq(&self) -> u64 {
         self.seq
     }
-    fn name(&self) -> String {
-        self.name
-            .clone()
-            .unwrap_or_else(|| "Path unavailable".into())
+    fn file_name(&self) -> Option<String> {
+        self.name.clone()
     }
     fn observation(&self) -> &Observation {
         &self.observation
@@ -116,6 +114,39 @@ mod tests {
             .click();
         harness.run_steps(3);
         assert!(harness.state().results.cursor().is_some());
+    }
+
+    #[test]
+    fn end_keeps_the_selected_pathless_record_visible_when_details_open() {
+        let mut history = History::default();
+        let mut records = page(1);
+        for record in &mut records.entries {
+            record.name = None;
+        }
+        history.receive(records);
+        let mut harness = harness(&mut history);
+        let table = "Conversion history";
+        harness
+            .get_by_role_and_label(egui::Role::Table, table)
+            .focus();
+        harness.run_steps(3);
+        harness.key_press(egui::Key::End);
+        harness.run_steps(4);
+        assert!(
+            harness
+                .get_by_role_and_label(egui::Role::Table, table)
+                .is_focused()
+        );
+        for seq in [DISPLAY_PAGE_SIZE - 1, DISPLAY_PAGE_SIZE] {
+            harness.get_by_role_and_label(
+                egui::Role::Row,
+                &format!("Record {seq} · Path unavailable, Stopped"),
+            );
+        }
+        harness.get_by_label(&format!("Record {DISPLAY_PAGE_SIZE}  ·  Stopped"));
+        harness.get_by_label("Source path unavailable");
+        assert!(harness.query_by_label("Open source").is_none());
+        assert!(harness.query_by_label("Show source folder").is_none());
     }
 
     #[test]

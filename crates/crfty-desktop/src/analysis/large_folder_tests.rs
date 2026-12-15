@@ -1,7 +1,10 @@
 use std::time::{Duration, Instant};
 
 use crfty_core::{AnalysisDelta, AnalysisDisplayText};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 use super::{
     tests::{analyzed, converted, file},
@@ -208,6 +211,12 @@ fn large_nested_folder_keeps_keyboard_scope_and_virtual_rows_through_refresh()
     harness.run_steps(4);
     assert_eq!(harness.state().0.table.selection.cursor(), Some(49_994));
     assert!(harness.ctx.memory(|memory| memory.has_focus(table_id)));
+    let stale_label = "fixture/library/series/season-099/Episode 494 – Synthetic long video title.mkv, Scanned · stale, —";
+    let row = harness.get_by_role_and_label(egui::Role::Row, stale_label);
+    assert_eq!(
+        row.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
     for value in [
         "The earlier quality search cannot be reused for this file.",
         "Queue Analyze to get a current prediction.",
@@ -231,6 +240,8 @@ fn large_nested_folder_keeps_keyboard_scope_and_virtual_rows_through_refresh()
                 harness.set_pixels_per_point(scale);
                 harness.run_steps(4);
                 let table = harness.get_by_role_and_label(egui::Role::Table, "Analysis files");
+                let row = harness.get_by_role_and_label(egui::Role::Row, stale_label);
+                assert!(table.rect().contains(row.rect().center()));
                 let action = harness.get_by_label("Analyze selected (1)");
                 assert!(action.rect().right() <= width && action.rect().bottom() <= height);
                 assert!(table.rect().width() > 450. && table.rect().height() > 100.);

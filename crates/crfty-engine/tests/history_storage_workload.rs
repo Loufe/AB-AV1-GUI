@@ -362,3 +362,63 @@ fn workload() -> Result<()> {
 fn rusqlite_workload() -> Result<()> {
     workload()
 }
+
+#[test]
+#[ignore = "builds and compares two populated 50,000-observation stores"]
+fn populated_upgrade_workload() -> Result<()> {
+    use crfty_engine::history_store::workload::upgrade::{self, Change};
+
+    let corpus = Corpus::load()?;
+    let original = tempfile::tempdir()?;
+    let mut store = HistoryStore::open(original.path())?;
+    store.seed_workload((0..NATIVE).map(|index| corpus.native(index)))?;
+    let batch = (0..TRANSLATED)
+        .map(|index| corpus.translated(index))
+        .collect::<Result<_>>()?;
+    assert_eq!(import(&mut store, batch)?.inserted as u64, TRANSLATED);
+    let first = store.page(page_request())?;
+    let cursor = first.next.as_ref().ok_or("missing continuation")?;
+    let continued = || PageRequest {
+        after: Some(cursor),
+        ..page_request()
+    };
+    let expected = store.page(continued())?;
+    drop(store);
+
+    for change in [Change::Throttling, Change::Metric] {
+        let copy = copy_corpus(original.path())?;
+        change.stage(HistoryStore::open(copy.path())?)?;
+        upgrade::migrate(copy.path(), |_| {})?;
+        let mut store = HistoryStore::open(copy.path())?;
+        let page = store.page(continued())?;
+        assert_eq!(page.ids, expected.ids);
+        assert_eq!(page.revision, expected.revision);
+        assert_eq!(page.matched, BROWSE_MATCHES);
+        drop(store);
+
+        let db = rusqlite::Connection::open(copy.path().join("history.db"))?;
+        db.execute(
+            "ATTACH DATABASE ? AS original",
+            [original
+                .path()
+                .join("history.db")
+                .to_str()
+                .ok_or("fixture path must be UTF-8")?],
+        )?;
+        for table in [
+            "observations",
+            "history_children",
+            "observation_paths",
+            "history_meta",
+        ] {
+            for (left, right) in [("main", "original"), ("original", "main")] {
+                let equal: bool = db.query_row(
+                    &format!("SELECT NOT EXISTS (SELECT * FROM {left}.{table} EXCEPT SELECT * FROM {right}.{table})"),
+                    [], |row| row.get(0),
+                )?;
+                assert!(equal, "{change:?} changed {table} rows");
+            }
+        }
+    }
+    Ok(())
+}
