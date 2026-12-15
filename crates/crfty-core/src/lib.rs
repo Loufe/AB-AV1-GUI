@@ -98,7 +98,7 @@ pub use output::{
 pub use policy::{RowEligibility, permitted_profiles, verdict_applies};
 pub(crate) use policy::{evaluate_enqueue, select_job_action};
 pub(crate) use projection::statistics;
-pub use projection::{ImportedStatistics, StatisticsPayload};
+pub use projection::{ImportedStatistics, StatisticsAccumulator, StatisticsPayload};
 pub use queue_actions::{
     ItemActions, QueueActions, RetryAction, StartBlocker, can_remove_selection, item_actions,
     queue_actions,
