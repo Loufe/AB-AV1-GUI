@@ -5,8 +5,9 @@ use crate::test_support::{
 };
 use crate::{
     AnalysisProfile, AppState, Command, DecodeMode, DecodePreference, DefaultOutputMode, Effect,
-    ExecutionSettings, OverwriteDecision, Preparation, QualityMetric, QualityScore, QualityTarget,
-    Settings, SettingsCommand, SuccessReply, SystemCommand,
+    ExecutionSettings, MediaTool, OverwriteDecision, Preparation, QualityMetric, QualityScore,
+    QualityTarget, SessionState, Settings, SettingsCommand, SuccessReply, SystemCommand,
+    ToolsCommand,
 };
 
 #[test]
@@ -74,6 +75,68 @@ fn settings_change_is_typed_config_state_with_a_write_effect() {
     );
     assert!(unchanged.config.is_empty());
     assert_eq!(unchanged.effects.len(), 1);
+}
+
+#[test]
+fn active_sessions_lock_execution_settings_but_allow_other_preferences() {
+    let edits: [fn(&mut Settings); 5] = [
+        |s| s.scan_extensions.clear(),
+        |s| s.output.overwrite_existing = true,
+        |s| s.hardware_decode = false,
+        |s| s.background_analysis_cores = std::num::NonZeroU16::new(2),
+        |s| s.tools.ffprobe = Some(std::env::temp_dir().join("fixture-ffprobe")),
+    ];
+    for session in [
+        SessionState::Running,
+        SessionState::StopAfterCurrent,
+        SessionState::ForceStopping,
+    ] {
+        let mut state = AppState {
+            session,
+            ..AppState::default()
+        };
+        let before = state.clone();
+        for edit in edits {
+            let mut settings = before.settings.clone();
+            edit(&mut settings);
+            settings.privacy.anonymize_history = true;
+            let refusal = apply_rejected(
+                &mut state,
+                Command::Settings(SettingsCommand::Set { settings }),
+            );
+            assert!(refusal.reason.contains("until the queue is idle"));
+            assert_eq!(state, before);
+        }
+        let _refused = apply_rejected(&mut state, Command::Tools(ToolsCommand::Rediscover));
+        let _refused = apply_rejected(
+            &mut state,
+            Command::Settings(SettingsCommand::SetToolPath {
+                tool: MediaTool::Ffprobe,
+                path: None,
+            }),
+        );
+        let _refused = apply_rejected(
+            &mut state,
+            Command::System(SystemCommand::ConfigureExecution {
+                base: ExecutionSettings::default(),
+            }),
+        );
+        assert_eq!(state, before);
+
+        let mut settings = state.settings.clone();
+        settings.privacy.anonymize_logs = true;
+        settings.privacy.anonymize_history = true;
+        settings.last_input_folder = Some("fixture-start".into());
+        settings.log_folder = Some("fixture-logs".into());
+        let accepted = apply_ok(
+            &mut state,
+            Command::Settings(SettingsCommand::SetPreferences {
+                settings: settings.clone(),
+            }),
+        );
+        assert_eq!(state.settings, settings);
+        assert_eq!(accepted.effects, vec![Effect::WriteSettings { settings }]);
+    }
 }
 
 #[test]

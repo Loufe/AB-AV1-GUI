@@ -13,8 +13,8 @@ use std::{
 use crfty_core::{
     AnalysisSnapshot, AppSnapshot, AppState, Applied, COMPACTION_IDLE_MIN_JOURNAL_BYTES, Command,
     ConfigDelta, DurableDelta, DurableState, Effect, EphemeralDelta, Rejection, RunId, Settings,
-    SuccessReply, SystemCommand, Telemetry, ToolPathSettings, apply_with_resources, compaction_due,
-    compaction_quiescent,
+    SuccessReply, SystemCommand, Telemetry, ToolAvailability, ToolPathSettings,
+    apply_with_resources, compaction_due, compaction_quiescent,
 };
 
 use crate::{
@@ -337,6 +337,7 @@ pub(crate) enum SupervisorEffect {
         run_id: RunId,
     },
     DiscoverTools {
+        request: u64,
         configured: ToolPathSettings,
     },
     /// Stop supervising: the engine is closing or the driver is stopping.
@@ -393,9 +394,13 @@ impl From<Applied> for Routed {
                 Effect::Drain => SupervisorEffect::Drain,
                 Effect::ForceStop => SupervisorEffect::ForceStop,
                 Effect::CancelRun { run_id } => SupervisorEffect::CancelRun { run_id },
-                Effect::DiscoverTools { configured } => {
-                    SupervisorEffect::DiscoverTools { configured }
-                }
+                Effect::DiscoverTools {
+                    request,
+                    configured,
+                } => SupervisorEffect::DiscoverTools {
+                    request,
+                    configured,
+                },
             };
             routed.supervisor.push(handed_over);
         }
@@ -1100,6 +1105,13 @@ type Decided = (
     Result<Routed, Rejection>,
 );
 
+struct SettingsRollback {
+    settings: Settings,
+    analysis: AnalysisSnapshot,
+    tools: ToolAvailability,
+    tool_discovery_high_water: u64,
+}
+
 fn process_batch(
     state: &mut AppState,
     writer: &mut impl BatchStore,
@@ -1109,11 +1121,15 @@ fn process_batch(
     events: &mpsc::Sender<DriverEvent>,
     effect_sink: &mpsc::Sender<SupervisorEffect>,
 ) -> BatchOutcome {
-    let settings_before = state.settings.clone();
-    let analysis_before = batch
+    let settings_before = batch
         .iter()
         .any(BatchCommand::is_settings)
-        .then(|| state.analysis.clone());
+        .then(|| SettingsRollback {
+            settings: state.settings.clone(),
+            analysis: state.analysis.clone(),
+            tools: state.tools.clone(),
+            tool_discovery_high_water: state.tool_discovery_high_water,
+        });
     let mut applied_batch: Vec<Decided> = Vec::with_capacity(batch.len());
     let mut publish_view_snapshot = false;
     let mut explicit_shutdown = false;
@@ -1162,13 +1178,9 @@ fn process_batch(
             publish_view_snapshot: false,
         };
     }
-    persist_settings(
-        state,
-        config,
-        &settings_before,
-        analysis_before,
-        &mut applied_batch,
-    );
+    if let Some(before) = settings_before {
+        persist_settings(state, config, before, &mut applied_batch);
+    }
     let should_stop = emit_batch(applied_batch, state, events, effect_sink);
     BatchOutcome {
         should_stop,
@@ -1190,8 +1202,7 @@ impl ConfigSink for ConfigStore {
 fn persist_settings(
     state: &mut AppState,
     config: &mut impl ConfigSink,
-    settings_before: &Settings,
-    analysis_before: Option<AnalysisSnapshot>,
+    before: SettingsRollback,
     applied_batch: &mut [Decided],
 ) {
     let final_write =
@@ -1225,7 +1236,7 @@ fn persist_settings(
     match write_result {
         Ok(()) => {
             crate::logging::reconfigure(&final_settings);
-            if settings_before != &final_settings
+            if before.settings != final_settings
                 && let Some((_reply, Ok(applied))) = applied_batch.get_mut(final_write_index)
             {
                 applied.config.push(ConfigDelta::SettingsChanged {
@@ -1235,10 +1246,10 @@ fn persist_settings(
         }
         Err(reason) => {
             tracing::error!("settings persistence failed; restoring committed settings: {reason}");
-            state.settings = settings_before.clone();
-            if let Some(analysis) = analysis_before {
-                state.analysis = analysis;
-            }
+            state.settings = before.settings;
+            state.analysis = before.analysis;
+            state.tools = before.tools;
+            state.tool_discovery_high_water = before.tool_discovery_high_water;
         }
     }
 }
@@ -2684,6 +2695,7 @@ mod tests {
             effects: vec![
                 Effect::WriteSettings { settings: first },
                 Effect::DiscoverTools {
+                    request: 1,
                     configured: configured.clone(),
                 },
                 Effect::WriteSettings {
@@ -2699,7 +2711,10 @@ mod tests {
         assert_eq!(
             routed.supervisor,
             [
-                SupervisorEffect::DiscoverTools { configured },
+                SupervisorEffect::DiscoverTools {
+                    request: 1,
+                    configured,
+                },
                 SupervisorEffect::Stop,
                 SupervisorEffect::Stop,
             ]

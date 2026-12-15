@@ -77,7 +77,7 @@ fn session_start_requires_located_tools_and_discovery_is_idempotent() {
     assert_eq!(started.reply, SuccessReply::Accepted);
     assert_eq!(state.session, SessionState::Running);
 
-    let missing = apply_ok(
+    let refused = apply_rejected(
         &mut state,
         Command::System(SystemCommand::ToolsDiscovered {
             availability: ToolAvailability::Missing {
@@ -87,8 +87,8 @@ fn session_start_requires_located_tools_and_discovery_is_idempotent() {
             },
         }),
     );
-    assert_eq!(missing.reply, SuccessReply::Accepted);
-    assert!(matches!(state.tools, ToolAvailability::Missing { .. }));
+    assert!(refused.reason.contains("until the queue is idle"));
+    assert_eq!(state.tools, verified_tools());
 }
 
 #[test]
@@ -253,10 +253,11 @@ fn rediscover_and_changed_tool_paths_ask_the_engine_to_discover() {
     assert_eq!(
         rediscover.effects,
         vec![Effect::DiscoverTools {
+            request: 1,
             configured: ToolPathSettings::default(),
         }]
     );
-    assert!(rediscover.ephemeral.is_empty());
+    assert_eq!(state.tools, ToolAvailability::Discovering { request: 1 });
 
     let mut settings = Settings::default();
     settings.tools.ffmpeg = Some(PathBuf::from(if cfg!(windows) {
@@ -275,6 +276,7 @@ fn rediscover_and_changed_tool_paths_ask_the_engine_to_discover() {
         changed.effects,
         vec![
             Effect::DiscoverTools {
+                request: 2,
                 configured: settings.tools.clone(),
             },
             Effect::WriteSettings {
@@ -304,4 +306,38 @@ fn rediscover_and_changed_tool_paths_ask_the_engine_to_discover() {
         refused.reason,
         "configured ffprobe path must be absolute".to_owned()
     );
+}
+
+#[test]
+fn start_waits_for_the_latest_discovery_result() {
+    let mut state = AppState::default();
+    let located = verified_tools();
+    let _initial = apply_ok(
+        &mut state,
+        Command::System(SystemCommand::ToolsDiscovered {
+            availability: located.clone(),
+        }),
+    );
+    let _first = apply_ok(&mut state, Command::Tools(ToolsCommand::Rediscover));
+    let _second = apply_ok(&mut state, Command::Tools(ToolsCommand::Rediscover));
+    let _stale = apply_ok(
+        &mut state,
+        Command::System(SystemCommand::ToolsRediscovered {
+            request: 1,
+            availability: located.clone(),
+        }),
+    );
+    assert_eq!(state.tools, ToolAvailability::Discovering { request: 2 });
+    let rejected = apply_rejected(&mut state, Command::Session(SessionCommand::Start));
+    assert_eq!(rejected.reason, "media tool discovery is still running");
+
+    let _latest = apply_ok(
+        &mut state,
+        Command::System(SystemCommand::ToolsRediscovered {
+            request: 2,
+            availability: located,
+        }),
+    );
+    let started = apply_ok(&mut state, Command::Session(SessionCommand::Start));
+    assert_eq!(started.effects, vec![Effect::StartWorker]);
 }

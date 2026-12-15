@@ -115,6 +115,8 @@ Remote workers write to separate output folders. Keep input and output roots sep
 
 ## Connection settings and troubleshooting
 
+Server settings for scan extensions, decoding and background Analysis can change while the server queue is idle. Privacy settings can also change while the queue is running or stopping.
+
 - `CRFTY_PROFILE_DIR` overrides the profile root on either host. Give it an absolute directory containing `server.json` on the VM or `connections/home.json` on the desktop. Linux requires private profile files with mode 600 or 400. Restrict the Windows directory to your account.
 - Profile names can contain up to 64 ASCII letters, digits, underscores and hyphens. Avoid Windows device names. A profile contains only a numeric `port` from 1 through 65535 and a `token` of 64 hexadecimal characters. If the local port is busy, change the first port in the tunnel command and the desktop profile together.
 - The token authenticates controller requests. SSH encrypts the traffic between machines. CRFty binds and connects only on IPv4 loopback. Keep both endpoints on trusted hosts. To rotate a token, stop the service, replace both profiles with a fresh pair and restart both programs.

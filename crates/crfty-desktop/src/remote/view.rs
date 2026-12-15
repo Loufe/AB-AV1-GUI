@@ -137,7 +137,10 @@ impl Window {
                 View::Analysis => controller.workspace.analysis.show(
                     ui,
                     ready,
-                    controller.page.queue.tools != Tools::Missing,
+                    !matches!(
+                        controller.page.queue.tools,
+                        Tools::Discovering | Tools::Missing
+                    ),
                     &mut controller.browser,
                 ),
                 View::History => {
@@ -148,7 +151,11 @@ impl Window {
                     None
                 }
                 View::Statistics => controller.workspace.statistics(ui, ready),
-                View::Settings => controller.workspace.settings(ui, ready),
+                View::Settings => controller.workspace.settings(
+                    ui,
+                    ready,
+                    controller.page.queue.session.allows_execution_settings(),
+                ),
             };
             if let Some(browser) = &controller.browser {
                 controller.submit(ui.ctx(), browser.browse(0));
@@ -218,6 +225,7 @@ fn queue(
             Some("Check the engine on the server. Queue controls are unavailable.")
         }
         Health::Ready => match view.tools {
+            Tools::Discovering => Some("Checking media tool locations on the server…"),
             Tools::Missing => Some("Install or configure the media tools on the server."),
             Tools::Failed => {
                 Some("Server media tool verification failed. Check the tools before restarting.")

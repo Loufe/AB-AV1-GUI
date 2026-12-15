@@ -1,5 +1,5 @@
 use crate::ui::{controls::SplitButton, keys};
-use crfty_core::{QueueActions, RunId, StartBlocker};
+use crfty_core::{QueueActions, RunId, StartBlocker, ToolAvailability};
 use eframe::egui::{self, RichText};
 use fastframe_ui::MenuItem;
 
@@ -26,7 +26,8 @@ impl QueueView {
         let selectable = model.writable() && actions.can_use_files();
         let idle = model.read.session == SessionState::Idle;
         let pending_count = summary.pending;
-        let blocker = (idle && model.writable())
+        let discovering = matches!(model.read.tools, ToolAvailability::Discovering { .. });
+        let blocker = (idle && model.writable() && !discovering)
             .then(|| model.read.tools.blocking_summary())
             .flatten();
         let settling = idle && !summary.active.is_empty();
@@ -71,6 +72,7 @@ impl QueueView {
                             Err(StartBlocker::Settling) => {
                                 "Waiting for the interrupted run to finish."
                             }
+                            Err(StartBlocker::ToolsDiscovering) => "Checking media tool locations.",
                             Ok(())
                             | Err(StartBlocker::SessionActive | StartBlocker::ToolsMissing) => {
                                 blocker.as_deref().unwrap_or(&start_hint)
@@ -145,6 +147,8 @@ impl QueueView {
                         }
                     });
                 });
+        } else if discovering {
+            ui.label("Checking media tool locations…");
         } else if settling {
             ui.label("Settling the interrupted run");
         }

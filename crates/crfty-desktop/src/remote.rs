@@ -357,6 +357,9 @@ impl Controller {
         if self.page.queue.rows != page.queue.rows || self.page.queue.total != page.queue.total {
             self.workspace.confirm_clear = false;
         }
+        if !page.queue.session.allows_execution_settings() {
+            self.workspace.restore_locked_edits();
+        }
         self.page = page;
         self.disconnected = None;
         self.refresh_at = Some(Instant::now() + REFRESH);

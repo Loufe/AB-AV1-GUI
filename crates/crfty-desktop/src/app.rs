@@ -390,6 +390,7 @@ impl Desktop {
         let scrubbing = self.actions.history_scrub_pending();
         self.actions
             .settle(context, &mut self.settings, &mut self.model, events_current);
+        self.settings.restore_locked_edits(&self.model);
         self.settings.submit_tool_edit(context, &mut self.actions);
         self.history.poll(
             context,
@@ -952,7 +953,10 @@ mod tests {
             .get_by_role_and_label(egui::Role::Button, "Recheck tool locations")
             .click();
         wait_for(&mut harness, &|desktop| {
-            desktop.model.read.tools.blocks_media_work() && desktop.actions.can_control()
+            matches!(
+                desktop.model.read.tools,
+                crfty_core::ToolAvailability::Missing { .. }
+            ) && desktop.actions.can_control()
         })?;
 
         harness.state_mut().view = View::Queue;

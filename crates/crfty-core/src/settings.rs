@@ -143,6 +143,24 @@ impl Settings {
         self.output.target(None)?;
         self.tools.validate()
     }
+
+    pub fn restore_execution_settings(&mut self, committed: &Self) {
+        let Self {
+            last_input_folder: _,
+            scan_extensions,
+            output,
+            hardware_decode,
+            background_analysis_cores,
+            privacy: _,
+            log_folder: _,
+            tools,
+        } = self;
+        scan_extensions.clone_from(&committed.scan_extensions);
+        output.clone_from(&committed.output);
+        *hardware_decode = committed.hardware_decode;
+        *background_analysis_cores = committed.background_analysis_cores;
+        tools.clone_from(&committed.tools);
+    }
 }
 
 impl Default for Settings {

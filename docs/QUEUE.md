@@ -100,6 +100,8 @@ An engine opens with one local slot by default. Set `CRFTY_LOCAL_SLOTS=2` when l
 
 `Start` requires an idle session and located media tools. It sets the session to `Running`, resets session aggregates, and starts one session dispatcher. The dispatcher holds one tool-path snapshot for the session. In production it runs the bounded capability probe before reserving anything, as specified by [ADR-023, require a user-supplied FFmpeg toolchain](adr/023-require-a-user-supplied-ffmpeg-toolchain.md). Probe failure or cancellation finishes the session without reserving an item.
 
+Scan extensions, output defaults, hardware decoding, the background Analysis CPU limit and media tool locations can change while the queue is idle. The engine rejects changes to these settings and tool rechecks from session start through drain or force stop. Desktops discard unsaved processing edits when they observe an active session. Privacy settings, log location and the folder picker's starting location remain editable. After an idle tool path edit or recheck, the queue can start once the latest discovery report locates the tools.
+
 The supervisor joins any previous dispatcher before starting a session. The dispatcher prepares one file at a time while assigned runs continue.
 
 1. When a slot is free, the dispatcher submits `ReserveNext`. It requires a running session with no reservation awaiting preparation. It selects the first queued row and persists its reservation and fresh identities. An empty queue returns no job.

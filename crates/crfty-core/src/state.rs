@@ -606,6 +606,7 @@ pub struct AppState {
     pub aggregates: SessionAggregates,
     pub telemetry: BTreeMap<RunId, Telemetry>,
     pub tools: ToolAvailability,
+    pub tool_discovery_high_water: u64,
     /// Base execution every claim composes from (`compose_execution`).
     /// Process-local configuration: never journaled and never streamed.
     pub execution: ExecutionSettings,
@@ -775,6 +776,9 @@ pub enum ToolVerification {
 /// nothing located so media work stays gated until discovery reports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ToolAvailability {
+    Discovering {
+        request: u64,
+    },
     Missing {
         failures: Vec<ToolLocationFailure>,
     },
@@ -796,28 +800,24 @@ impl ToolAvailability {
     /// Whether media work cannot proceed; `blocking_summary` explains why.
     #[must_use]
     pub const fn blocks_media_work(&self) -> bool {
-        self.blocking_failures().is_some()
+        !matches!(self, Self::Located { .. })
     }
 
     /// Path-free reason media work cannot proceed, or `None` when it can.
     #[must_use]
     pub fn blocking_summary(&self) -> Option<String> {
-        self.blocking_failures().map(|failures| {
-            if failures.is_empty() {
-                "media tool discovery has not reported".to_owned()
-            } else {
+        match self {
+            Self::Discovering { .. } => Some("Checking media tool locations".to_owned()),
+            Self::Missing { failures } if failures.is_empty() => {
+                Some("media tool discovery has not reported".to_owned())
+            }
+            Self::Missing { failures } => Some(
                 failures
                     .iter()
                     .map(ToolLocationFailure::summary)
                     .collect::<Vec<_>>()
-                    .join("; ")
-            }
-        })
-    }
-
-    const fn blocking_failures(&self) -> Option<&[ToolLocationFailure]> {
-        match self {
-            Self::Missing { failures } => Some(failures.as_slice()),
+                    .join("; "),
+            ),
             Self::Located { .. } => None,
         }
     }
@@ -842,6 +842,13 @@ pub enum SessionState {
     Running,
     StopAfterCurrent,
     ForceStopping,
+}
+
+impl SessionState {
+    #[must_use]
+    pub const fn allows_execution_settings(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

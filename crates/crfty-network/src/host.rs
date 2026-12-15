@@ -674,4 +674,55 @@ mod tests {
         }
         Err("Server queue view did not settle".to_owned())
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn server_settings_lock_processing_during_session_start()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir()?;
+        let tool = directory.path().join("waiting-probe");
+        fs::write(&tool, b"#!/bin/sh\nexec sleep 600\n")?;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+        let (owner, connection) = EngineRuntime::start(EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment {
+                ab_av1_override: Some(tool.clone().into_os_string()),
+                ffmpeg_override: Some(tool.clone().into_os_string()),
+                ffprobe_override: Some(tool.into_os_string()),
+                search_path: None,
+            }),
+            execution: ExecutionSettings::default(),
+        })?
+        .into_parts();
+        let host = Host::start(connection)?;
+        assert_eq!(host.handle(Request::Start), Response::Accepted);
+        let _running = await_view(&host, |page| page.queue.session == SessionState::Running)?;
+        let Response::Settings(saved) = host.handle(Request::Settings) else {
+            return Err("server settings unavailable".into());
+        };
+        let mut changed = saved.clone();
+        changed.hardware_decode = !saved.hardware_decode;
+        changed.privacy.anonymize_history = true;
+        assert_eq!(
+            host.handle(Request::SaveSettings(changed.clone())),
+            Response::Rejected,
+        );
+        assert_eq!(
+            host.handle(Request::Settings),
+            Response::Settings(saved.clone())
+        );
+
+        changed.hardware_decode = saved.hardware_decode;
+        assert_eq!(
+            host.handle(Request::SaveSettings(changed.clone())),
+            Response::Accepted,
+        );
+        assert_eq!(host.handle(Request::Settings), Response::Settings(changed));
+        host.shutdown()?;
+        owner.shutdown()?;
+        Ok(())
+    }
 }

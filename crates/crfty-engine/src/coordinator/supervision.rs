@@ -14,7 +14,6 @@ use crate::{
     ab_av1::AbAv1Runtime,
     driver::{CommandError, CommandSender, SupervisorEffect},
     job::{Cancellation, CancellationSource},
-    tools::discovery,
 };
 
 use super::{EngineConfig, dispatch::Event, located_tools};
@@ -329,15 +328,17 @@ pub(super) fn supervise(
             // Discovery is a handful of file-type checks, so it runs inline.
             // The slot is replaced before the reducer hears of the result, so
             // a session starting on the new report finds the new tools.
-            SupervisorEffect::DiscoverTools { configured } => {
-                let Some(environment) = config.tools.discovery() else {
-                    continue;
-                };
-                let (availability, ffprobe) =
-                    discovery::discover_with_probe(environment, &configured);
+            SupervisorEffect::DiscoverTools {
+                request,
+                configured,
+            } => {
+                let (availability, ffprobe) = config.tools.locate(&configured);
                 recovery.ffprobe = ffprobe;
                 *crate::sync::lock(&tools_slot) = located_tools(&availability);
-                match commands.submit_system(SystemCommand::ToolsDiscovered { availability }) {
+                match commands.submit_system(SystemCommand::ToolsRediscovered {
+                    request,
+                    availability,
+                }) {
                     Ok(()) => recovery.settle(&commands),
                     Err(CommandError::Submit(error)) => {
                         tracing::error!("failed to report rediscovered tools: {error}");
