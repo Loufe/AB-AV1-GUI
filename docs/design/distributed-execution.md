@@ -134,6 +134,27 @@ The [desktop event contract](event-stream.md) already handles startup, backlog a
 
 The existing `AppSnapshot` includes durable records and Settings. The controller needs the visible queue, Analysis view, tool readiness, active runs and aggregates. Keep History paged. Send elapsed durations in place of process-local `Instant` values. Measure large scans before designing remote deltas. A progress update must never require downloading the whole library.
 
+### Visibility after queue edits
+
+For a confirmed queue edit or session command, the host asks the driver for a marker on the existing event stream. The driver publishes the command's changes before acknowledging it. It emits the marker between committed batches. The host applies events through that marker before answering the next request. Only one marker can be outstanding because the host processes these requests serially. The marker stays inside the engine connection.
+
+An unknown command result, a full command channel, a lost subscriber or a marker timeout requires a fresh snapshot. The host disables edits during recovery and replaces the stream so a late marker cannot satisfy the next edit. It never resubmits the mutation. A fatal event stops the service.
+
+The table shows medians from 11 alternating release trials per case on a four-vCPU Linux VM with a Ryzen 5 5600X and Rust 1.100.1. Each synthetic Analysis generation had one queue item and one operational media record per ten discovered rows. One item was stopped and the rest were pending. After loading the initial snapshot, the host moved the third item up, retried the stopped item and removed the second original item. Both paths used the same driver, SQLite on tmpfs, event forwarder and queue projection.
+
+Each pair gives **snapshot / marker**. Visible time starts at the driver's acknowledgement and ends with the first projected queue page, excluding HTTP and rendering. Writer time covers the subsequent snapshot or marker request from dequeue through publication. Allocations are cumulative bytes from jemalloc's per-thread counters over those same intervals, rounded to decimal kB. They exclude the forwarder and the original edit transaction.
+
+| Analysis rows | Edit | Visible (ms) | Writer (ms) | Writer (kB) | Host (kB) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1,000 | Move | 20.170 / 0.055 | 0.083 / 0.003 | 421 / 0.26 | 400 / 41.8 |
+| 1,000 | Retry | 20.185 / 0.038 | 0.083 / 0.003 | 421 / 0.26 | 400 / 6.3 |
+| 1,000 | Remove | 20.178 / 0.034 | 0.104 / 0.003 | 421 / 0.26 | 400 / 6.4 |
+| 50,000 | Move | 22.405 / 1.015 | 10.980 / 0.006 | 20,831 / 0.26 | 400 / 2,005 |
+| 50,000 | Retry | 22.129 / 0.078 | 7.961 / 0.005 | 20,831 / 0.26 | 400 / 6.3 |
+| 50,000 | Remove | 22.350 / 0.101 | 4.572 / 0.004 | 20,831 / 0.26 | 400 / 6.4 |
+
+The snapshot path polls every 20 ms. Receiving the marker directly avoids that wait and the writer's full copy. The host still folds the pending order on moves, so its allocation grows with queue length.
+
 ## Files and settings
 
 Use server-configured library roots with distinct read and write permissions. Browse one directory at a time. Give each listing an opaque reference scoped to the current server session. Resolve it on the host and reject expired references. Check the resolved object against the allowed root on use, including symlinks and reparse points. Restrict the service account to the intended directories.

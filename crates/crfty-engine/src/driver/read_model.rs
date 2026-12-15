@@ -53,6 +53,7 @@ impl ReadModel {
     pub fn apply(&mut self, event: DriverEvent) -> ReadChanges {
         let mut changes = ReadChanges::default();
         match event {
+            DriverEvent::ViewMarker => {}
             DriverEvent::Snapshot(snapshot) => {
                 self.snapshot = snapshot;
                 self.health = ReadHealth::Ready;
