@@ -195,11 +195,20 @@ function Select-WorkflowFolder([string] $Path, [string] $Capture) {
     Wait-Until { Get-WorkflowFolderDialog } 15 "the native Analysis folder picker"
     $dialog = Get-WorkflowFolderDialog
     if ($IsWindows) {
-        Set-PathClipboard $Path
+        # The dialog handle exists before Explorer can accept address-bar shortcuts.
         $null = [DesktopInput]::SetForegroundWindow($dialog)
-        $keyboard.SendKeys('%d')
-        Start-Sleep -Milliseconds 200
-        [DesktopInput]::Paste()
+        $null = Wait-DesktopText $dialog 'Select Folder|Cancel' $Capture
+        Wait-Until {
+            $keyboard.SendKeys('%d')
+            Start-Sleep -Milliseconds 200
+            Set-PathClipboard $Path
+            [DesktopInput]::Paste()
+            # Enter with focus on the folder list can accept the wrong directory.
+            Set-Clipboard -Value 'waiting for the address bar'
+            $keyboard.SendKeys('^a^c')
+            Start-Sleep -Milliseconds 150
+            (Get-Clipboard -Raw) -eq $Path
+        } 10 "the workflow path in the folder picker address bar"
         $keyboard.SendKeys('{ENTER}')
         Start-Sleep -Milliseconds 750
         $null = Wait-DesktopText $dialog 'workflow media' $Capture

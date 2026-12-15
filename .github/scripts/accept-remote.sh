@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "Remote acceptance failed on line $LINENO" >&2' ERR
 umask 077
 app="$1/crfty" cli="$1/crfty-cli" fixture=$2 root=$3
 data="$root/server"
@@ -145,7 +146,7 @@ generation=$(request "$analysis" | jq -er '.analysis.generation')
 scan=$(jq -nc --arg g "$generation" '{basic_scan:{generation:$g,selection:"all_files"}}')
 request "$scan" | jq -e '. == "accepted"' >/dev/null
 wait_for "$analysis" '.analysis.activity == "Ready"'
-request "$analysis" | jq -e --arg name "$name" '.analysis.rows[0] | .display_name.text == $name and .entry.File.scan.Scanned.metadata.width > 0' >/dev/null
+request "$analysis" | jq -e --arg name "$name" '.analysis.rows[0] | .display_name.text == $name and .metadata.width > 0 and .standing.Ok.applicable.Scanned != null' >/dev/null
 enqueue=$(jq -nc --arg g "$generation" '{enqueue:{generation:$g,selection:"all_files",operation:"Analyze",destination:null}}')
 request "$enqueue" | jq -e '.added.added == 1' >/dev/null
 request '"start"' | jq -e '. == "accepted"' >/dev/null

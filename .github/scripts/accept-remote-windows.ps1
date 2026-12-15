@@ -106,7 +106,13 @@ function Send-ControllerRequest([string] $Body) {
 }
 
 function Get-QueueView {
-    $reply = Send-ControllerRequest '{"view":{"offset":0}}'
+    # Only the read-only polls may retry an interrupted WSL connection.
+    try {
+        $reply = Send-ControllerRequest '{"view":{"offset":0}}'
+    } catch [System.Net.Http.HttpRequestException], [System.IO.IOException] {
+        Write-Warning "Queue read interrupted. Polling again within the existing deadline."
+        return $null
+    }
     if ($reply.StatusCode -ne 200) { throw "Could not read the Linux queue from Windows" }
     ($reply.Content | ConvertFrom-Json).view
 }
