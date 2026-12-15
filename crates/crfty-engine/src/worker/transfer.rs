@@ -4,7 +4,7 @@
 use std::{
     fs::{File, OpenOptions},
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
@@ -42,20 +42,6 @@ impl Source {
             expected,
             extension,
         }
-    }
-
-    pub(crate) fn extension(path: &Path) -> Option<VideoExtension> {
-        [
-            VideoExtension::Mp4,
-            VideoExtension::Mkv,
-            VideoExtension::Avi,
-            VideoExtension::Wmv,
-        ]
-        .into_iter()
-        .find(|extension| {
-            path.extension()
-                .is_some_and(|name| name.eq_ignore_ascii_case(extension.as_extension()))
-        })
     }
 
     fn open(&self) -> io::Result<WorkerInput> {

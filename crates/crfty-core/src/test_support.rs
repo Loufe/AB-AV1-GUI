@@ -650,7 +650,7 @@ pub(crate) fn reserve_and_prepare_observed(
     state: &mut AppState,
     observation: Option<MediaObservation>,
 ) -> crate::Applied {
-    let reserved = apply_ok(state, Command::ReserveNext);
+    let reserved = apply_ok(state, Command::ReserveNext(Default::default()));
     let SuccessReply::Reserved(Some(job)) = reserved.reply else {
         return reserved;
     };

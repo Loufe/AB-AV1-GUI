@@ -149,7 +149,7 @@ fn terminal_and_abandonment_emit_the_updated_aggregates() {
     let mut state = AppState::default();
     let _added = apply_ok(&mut state, add_command("video.mkv"));
     let _started = start_session(&mut state);
-    let _reserved = apply_ok(&mut state, Command::ReserveNext);
+    let _reserved = apply_ok(&mut state, Command::ReserveNext(Default::default()));
     let _stopping = apply_ok(&mut state, Command::Session(SessionCommand::ForceStop));
     let stopped = apply_ok(
         &mut state,

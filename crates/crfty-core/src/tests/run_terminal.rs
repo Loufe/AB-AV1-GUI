@@ -168,7 +168,7 @@ fn remuxed_requires_a_remux_action_and_committed_output() {
     let mut state = AppState::default();
     let _added = apply_ok(&mut state, add_command("video.mp4"));
     let _started = start_session(&mut state);
-    let _reserved = apply_ok(&mut state, Command::ReserveNext);
+    let _reserved = apply_ok(&mut state, Command::ReserveNext(Default::default()));
     let mut observation = media_observation("remux-content");
     observation.metadata.codec = VideoCodec::Av1;
     observation.metadata.container = MediaContainer::Other("mov,mp4".to_owned());
@@ -343,7 +343,7 @@ fn failed_terminal_invariants_check_conflict_state_and_diagnostic_bound() {
     let mut state = AppState::default();
     let _added = apply_ok(&mut state, add_command("video.mkv"));
     let _started = start_session(&mut state);
-    let _reserved = apply_ok(&mut state, Command::ReserveNext);
+    let _reserved = apply_ok(&mut state, Command::ReserveNext(Default::default()));
     let prepared = apply_ok(
         &mut state,
         Command::Prepare(PrepareCommand::Local {

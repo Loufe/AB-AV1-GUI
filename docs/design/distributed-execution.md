@@ -154,7 +154,7 @@ Initialize logging once per process, including a desktop that also contributes a
 
 ## The concurrency contract
 
-The [queue contract](../QUEUE.md) uses a **dispatched prefix in dispatch order and a pending tail in user order**. A dispatched row can be active or finished. Completion keeps the row in place. Retry moves a row to the tail. A released reservation returns to the front of the pending tail. Release several together in their original order. Keep selection by `QueueItemId`. The [event-stream contract](event-stream.md) covers reconnect progress for all active runs.
+The [queue contract](../QUEUE.md) uses a **dispatched prefix in dispatch order and a pending tail in user order**. A dispatched row can be active or finished. Completion keeps the row in place. Retry moves a row to the tail. A released reservation returns to its recorded position in the pending tail. Keep selection by `QueueItemId`. The [event-stream contract](event-stream.md) covers reconnect progress for all active runs.
 
 ```text
 Queue order       A queued     B queued     C queued     D queued
@@ -164,7 +164,7 @@ Reorder pending   A running    B finished   D queued     C queued
 Next dispatch     A running    B finished   D running    C queued
 ```
 
-Use one server dispatcher and respect queue order. Prepare one head item at a time while existing encodes continue. Choose an available compatible slot after observation and before composing execution. Keep remuxes and standalone searches local. If only the VM can serve the head and it is busy, show that reason and wait for a capacity change. This deliberately keeps queue order even when the desktop waits. Reject an impossible request with an actionable reason to avoid a reserve and release loop.
+One server dispatcher prepares one file at a time while existing encodes continue. It chooses the first eligible file in queue order and keeps remuxes and standalone searches local. If only the VM can serve the first file and it is busy, a worker can take the next eligible conversion. A file blocked by an active source waits for the conflicting assignment to settle. The dispatcher releases the reservation in both cases and checks other rows.
 
 The [local dispatcher](../../crates/crfty-engine/src/coordinator/dispatch.rs) prepares one reservation at a time and runs up to two assignments concurrently. Each local slot owns an encoder runtime. The [supervision contract](../SUPERVISION.md) covers wakeups and cancellation. Live admission and journal replay validate active identities, slots, and resource conflicts.
 
@@ -180,10 +180,10 @@ If a previous worker has unknown termination status, exclude its source from dis
 
 Keep one session thread behind `Effect::StartWorker`. The driver already coalesces that effect in `reconcile_effects`. Starting a session thread per slot would fight both that rule and the supervisor's stop-and-join behaviour. Let the session thread manage a bounded set of run tasks. A remote slot advertises availability to that dispatcher. HTTP handlers never run a second reservation loop.
 
-1. On capacity, reserve one head row through the writer. Allow several prepared runs and at most one outstanding unprepared row. Register its probe cancellation before inspecting the source.
+1. On capacity, reserve the first eligible row through the writer. Allow several prepared runs and at most one outstanding unprepared row. Register its probe cancellation before inspecting the source.
 2. Supply the observation, eligible slot and verified facts to preparation. Recheck the reservation, stop state, slot availability and conflicts in the writer. A slot lost during the probe leaves no published assignment. Release or wait for a capacity change, then reassess the source.
 3. Hand the committed assignment to its run task. The dispatcher returns to admission. The run task alone sequences attempts, checks and settlement. At completion it wakes the dispatcher and releases the slot after the writer accepts the outcome.
-4. When no queued item remains, wait for active runs. Check pending and active work together in the writer before changing a running session to idle. A queue add committed before that decision keeps dispatch alive. An add committed after idle waits for Start.
+4. When no eligible item remains, wait for a queue addition, a capacity change or settlement. Check pending and active work together in the writer before changing a running session to idle. A queue add committed before that decision keeps dispatch alive. An add committed after idle waits for Start.
 
 Assignment is the drain boundary. The writer releases an unassigned reservation and lets assigned work finish. Targeted cancellation applies to one run. Force Stop also reaches later registrations in the same session.
 

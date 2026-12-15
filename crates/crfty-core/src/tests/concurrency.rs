@@ -17,7 +17,7 @@ use crate::{
 };
 
 fn reserve(state: &mut AppState) -> Box<ReservedJob> {
-    let applied = apply_ok(state, Command::ReserveNext);
+    let applied = apply_ok(state, Command::ReserveNext(Default::default()));
     let SuccessReply::Reserved(Some(job)) = applied.reply else {
         panic!("expected an available queue row")
     };
@@ -60,7 +60,7 @@ fn refresh_cannot_reassign_a_busy_slot_or_an_active_video() {
     let before = state.clone();
     for command in [
         prepare(&job, 0, Some(distinct.clone())),
-        Command::ReserveNext,
+        Command::ReserveNext(Default::default()),
         Command::FinishSession,
     ] {
         apply_rejected(&mut state, command);
@@ -70,7 +70,9 @@ fn refresh_cannot_reassign_a_busy_slot_or_an_active_video() {
         let result = apply_ok(&mut state, prepare(&job, 1, observation));
         assert_eq!(
             result.reply,
-            SuccessReply::Prepared(Preparation::ContentBusy)
+            SuccessReply::Prepared(Preparation::ContentBusy {
+                slot: ExecutionSlotId::LOCAL
+            })
         );
         assert!(result.durable.is_none());
         assert_eq!(state, before);
@@ -138,7 +140,9 @@ fn waiting_reservation_applies_its_own_reuse_policy_after_settlement() {
         let waiting = apply_ok(&mut state, prepare(&job, 1, Some(duplicate.clone())));
         assert_eq!(
             waiting.reply,
-            SuccessReply::Prepared(Preparation::ContentBusy)
+            SuccessReply::Prepared(Preparation::ContentBusy {
+                slot: ExecutionSlotId::LOCAL
+            })
         );
         apply_ok(
             &mut state,
@@ -233,7 +237,7 @@ fn drain_releases_unassigned_work_even_if_the_probe_failed() {
 fn finish_observes_the_pending_queue_and_tool_verification_atomically() {
     let mut state = AppState::default();
     start_session(&mut state);
-    let empty = apply_ok(&mut state, Command::ReserveNext);
+    let empty = apply_ok(&mut state, Command::ReserveNext(Default::default()));
     assert_eq!(empty.reply, SuccessReply::Reserved(None));
     let added = apply_ok(&mut state, add_command("late.mkv"));
     assert_eq!(added.effects, [Effect::QueueChanged]);
@@ -300,8 +304,8 @@ fn release_and_drain_keep_the_reserved_head_before_the_reordered_tail() {
     assert_eq!(
         state
             .durable
-            .next_reservable()
-            .map(|item| item.map(|item| item.id)),
+            .next_reservation(|_| true)
+            .map(|item| item.map(|item| item.item_id)),
         Ok(Some(job.item_id))
     );
     assert_eq!(state.durable.conversion_runs.len(), 1);
@@ -424,7 +428,85 @@ fn durable_reservations_and_preparations_preserve_the_queue_overwrite_policy()
 }
 
 #[test]
-fn replay_cannot_skip_the_pending_head_or_reuse_a_released_pair() {
+fn deferred_rows_keep_priority_through_reorder_removal_restart_and_release()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut state = active_state();
+    for name in ["second.mkv", "third.mkv", "fourth.mkv", "fifth.mkv"] {
+        apply_ok(&mut state, add_command(name));
+    }
+    let mut bytes = encode_snapshot("test", UnixMillis(0), JournalSequence(0), &state.durable)?;
+    let mut sequence = 0;
+    let reserve_eligible = Command::ReserveNext(crate::ReservationFilter {
+        remote_only: false,
+        deferred: [QueueItemId(2), QueueItemId(3)].into(),
+    });
+    let reserved = crate::test_support::apply_and_journal(
+        &mut state,
+        &mut bytes,
+        &mut sequence,
+        reserve_eligible.clone(),
+    );
+    let SuccessReply::Reserved(Some(job)) = reserved.reply else {
+        return Err("missing first eligible reservation".into());
+    };
+    assert_eq!((job.item_id, job.pending_index), (QueueItemId(4), 2));
+    assert_queue_shape(&state, &[1, 4, 2, 3, 5]);
+    apply_rejected(&mut state, reserve_eligible);
+    let mut invalid = state.durable.clone();
+    if let Some(crate::QueueItem {
+        state: crate::QueueItemState::Reserved { pending_index, .. },
+        ..
+    }) = invalid.queue.get_mut(1)
+    {
+        *pending_index = 4;
+    }
+    let corrupt = encode_snapshot("test", UnixMillis(0), JournalSequence(0), &invalid)?;
+    assert!(replay(&corrupt).corruption.is_some());
+    for command in [
+        reorder_pending_command(&[3, 2, 5]),
+        Command::Queue(QueueCommand::RemoveMany {
+            item_ids: vec![QueueItemId(2)],
+        }),
+        add_command("sixth.mkv"),
+        Command::Session(SessionCommand::CancelRun { run_id: RunId(2) }),
+        stopped(QueueItemId(1), ClaimId(1), RunId(2)),
+    ] {
+        crate::test_support::apply_and_journal(&mut state, &mut bytes, &mut sequence, command);
+    }
+    assert_queue_shape(&state, &[1, 4, 3, 5, 6]);
+    let snapshot = encode_snapshot(
+        "test",
+        UnixMillis(0),
+        JournalSequence(sequence),
+        &state.durable,
+    )?;
+    for journal in [bytes, snapshot] {
+        let restored = replay(&journal);
+        assert!(restored.corruption.is_none(), "{:?}", restored.corruption);
+        assert_eq!(restored.state, state.durable);
+        let mut restarted = AppState {
+            durable: restored.state,
+            ..AppState::default()
+        };
+        apply_ok(
+            &mut restarted,
+            Command::Worker(WorkerCommand::ReleaseReservation {
+                item_id: job.item_id,
+                claim_id: job.claim_id,
+                run_id: job.run_id,
+            }),
+        );
+        assert_queue_shape(&restarted, &[1, 3, 4, 5, 6]);
+        start_session(&mut restarted);
+        let next = reserve(&mut restarted);
+        assert_eq!(next.item_id, QueueItemId(3));
+        assert!(next.run_id > job.run_id);
+    }
+    Ok(())
+}
+
+#[test]
+fn replay_rejects_inconsistent_pending_positions_and_reused_pairs() {
     let mut state = active_state();
     for name in ["second.mkv", "third.mkv"] {
         apply_ok(&mut state, add_command(name));
@@ -554,7 +636,48 @@ fn remote_preparation_binds_the_worker_profile_and_holds_the_source_until_settle
 }
 
 #[test]
-fn local_only_heads_keep_their_reservation_until_local_admission() {
+fn remote_only_reservations_skip_known_local_inputs_before_allocating_ids() {
+    let mut state = active_state();
+    let mut analysis = remote_request();
+    analysis.parameters.operation = Operation::Analyze;
+    let mut unsupported = remote_request();
+    unsupported.input = "unsupported.webm".into();
+    apply_ok(
+        &mut state,
+        Command::AddToQueue {
+            requests: vec![analysis, unsupported, add_request("replace.mkv")],
+        },
+    );
+    let remote = Command::ReserveNext(crate::ReservationFilter {
+        remote_only: true,
+        deferred: Default::default(),
+    });
+    let before = state.clone();
+    assert_eq!(
+        apply_ok(&mut state, remote.clone()).reply,
+        SuccessReply::Reserved(None)
+    );
+    assert_eq!(state, before);
+    let mut eligible = remote_request();
+    eligible.input = "candidate.MP4".into();
+    apply_ok(
+        &mut state,
+        Command::AddToQueue {
+            requests: vec![eligible],
+        },
+    );
+    let SuccessReply::Reserved(Some(job)) = apply_ok(&mut state, remote).reply else {
+        panic!("expected a remote candidate")
+    };
+    assert_eq!(
+        (job.item_id, job.run_id, job.pending_index),
+        (QueueItemId(5), RunId(4), 3)
+    );
+    assert_queue_shape(&state, &[1, 5, 2, 3, 4]);
+}
+
+#[test]
+fn remote_refusal_leaves_the_reservation_unassigned() {
     let mut analysis = remote_request();
     analysis.parameters.operation = Operation::Analyze;
     for (request, codec) in [

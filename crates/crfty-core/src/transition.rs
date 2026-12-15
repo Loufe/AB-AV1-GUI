@@ -143,7 +143,11 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             if (job.claim_id, job.run_id) != state.next_runtime_ids()? {
                 return Err("reservation does not use the next runtime identity pair");
             }
-            if state.next_reservation()?.as_ref() != Some(job.as_ref()) {
+            if state
+                .next_reservation(|item| item.id == job.item_id)?
+                .as_ref()
+                != Some(job.as_ref())
+            {
                 return Err("reservation does not match an available queue item");
             }
         }
@@ -237,7 +241,7 @@ fn validate_preparation(
         spec.matches_queue_item(item)
             && matches!(
                 item.state,
-                QueueItemState::Reserved { claim_id, run_id }
+                QueueItemState::Reserved { claim_id, run_id, .. }
                     if claim_id == spec.claim_id && run_id == spec.run_id
             )
     });
@@ -492,7 +496,7 @@ pub(crate) fn validate_reservation(
     if !state.queue.iter().any(|item| {
         item.id == item_id
             && matches!(item.state,
-        QueueItemState::Reserved { claim_id: current_claim, run_id: current_run }
+        QueueItemState::Reserved { claim_id: current_claim, run_id: current_run, .. }
         if current_claim == claim_id && current_run == run_id)
     }) || state.conversion_runs.contains_key(&run_id)
         || state.outputs.contains_key(&run_id)

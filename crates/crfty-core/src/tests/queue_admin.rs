@@ -103,6 +103,7 @@ fn removal_follows_reordered_queue_not_numeric_ids() {
 fn remove_many_rejects_empty_duplicate_unknown_or_active_sets_atomically() {
     let active_states = [
         QueueItemState::Reserved {
+            pending_index: 0,
             claim_id: ClaimId(30),
             run_id: RunId(31),
         },
@@ -359,6 +360,7 @@ fn patched_retry_is_idle_only_even_for_an_identity_patch() {
 fn retry_is_refused_for_missing_active_or_pending_items() {
     let active_states = [
         QueueItemState::Reserved {
+            pending_index: 0,
             claim_id: ClaimId(30),
             run_id: RunId(31),
         },
@@ -395,7 +397,12 @@ fn retry_flows_through_the_next_reservation_and_replays() {
     }
     let started = start_session(&mut state);
     assert_eq!(started.reply, SuccessReply::Accepted);
-    let reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
+    let reserved = apply_and_journal(
+        &mut state,
+        &mut bytes,
+        &mut sequence,
+        Command::ReserveNext(Default::default()),
+    );
     assert!(matches!(reserved.reply, SuccessReply::Reserved(Some(_))));
     let prepared = apply_and_journal(
         &mut state,
@@ -442,7 +449,12 @@ fn retry_flows_through_the_next_reservation_and_replays() {
     assert_queue_shape(&state, &[2, 1]);
     // The next reservation claims item 2 — the retried item waits its turn —
     // and the old run's lineage still records the failure.
-    let next = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
+    let next = apply_and_journal(
+        &mut state,
+        &mut bytes,
+        &mut sequence,
+        Command::ReserveNext(Default::default()),
+    );
     let SuccessReply::Reserved(Some(job)) = next.reply else {
         panic!("expected a reservation for item 2");
     };
@@ -719,6 +731,7 @@ fn replay_rejects_invalid_atomic_removal_sets() {
             queue_added_delta(1, "one.mkv"),
             DurableDelta::ItemReserved {
                 job: Box::new(crate::ReservedJob {
+                    pending_index: 0,
                     item_id: QueueItemId(1),
                     claim_id: ClaimId(1),
                     run_id: RunId(2),
@@ -784,6 +797,7 @@ fn replay_rejects_retries_of_pending_and_edits_of_finished_items() {
             queue_added_delta(1, "one.mkv"),
             DurableDelta::ItemReserved {
                 job: Box::new(crate::ReservedJob {
+                    pending_index: 0,
                     item_id: QueueItemId(1),
                     claim_id: ClaimId(1),
                     run_id: RunId(2),

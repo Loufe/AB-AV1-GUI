@@ -142,6 +142,12 @@ pub struct JobParameters {
 }
 
 impl JobParameters {
+    pub(crate) fn remote_candidate(&self, input: &std::path::Path) -> bool {
+        self.operation == Operation::Convert
+            && matches!(self.output_target, OutputTarget::SeparateFolder { .. })
+            && crate::VideoExtension::from_path(input).is_some()
+    }
+
     /// Build an enqueue request from the committed defaults or the approved
     /// separate folder. An explicit destination never allows overwrites.
     pub fn for_enqueue(
@@ -722,10 +728,7 @@ impl JobSpec {
     pub(crate) fn remote_eligible(&self) -> bool {
         self.source.is_some()
             && matches!(self.action, JobAction::Encode { .. })
-            && matches!(
-                self.parameters.output_target,
-                OutputTarget::SeparateFolder { .. }
-            )
+            && self.parameters.remote_candidate(&self.input)
     }
 
     pub(crate) fn validate_prepared(&self, run_id: crate::RunId) -> Result<(), &'static str> {
@@ -776,6 +779,8 @@ impl JobSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReservedJob {
+    /// Zero-based position in the pending tail at reservation time.
+    pub pending_index: usize,
     pub item_id: QueueItemId,
     pub claim_id: ClaimId,
     pub run_id: RunId,

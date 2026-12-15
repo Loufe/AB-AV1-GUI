@@ -165,6 +165,107 @@ fn digest(bytes: &[u8]) -> [u8; 64] {
 }
 
 #[test]
+fn worker_bypasses_local_only_inputs_and_drain_keeps_pending_priority() -> TestResult<()> {
+    let _gate = support::lock_engine();
+    let fixture = tempfile::tempdir()?;
+    let dir = fixture.path();
+    let first = media(dir, "first.mkv", 1)?;
+    let analyze = media(dir, "analyze.mkv", 2)?;
+    let unsupported = media(dir, "unsupported.webm", 3)?;
+    let already_av1 = media(dir, "av1.mkv", 6)?;
+    let unobserved = media(dir, "unobserved.mkv", 4)?;
+    let remote = media(dir, "remote.mkv", 5)?;
+    for input in [&first, &analyze] {
+        scenario::set(
+            input,
+            &MediaScenario {
+                probe: Probe::Count,
+                search: Search::WaitForRelease,
+                ..MediaScenario::default()
+            },
+        )?;
+    }
+    scenario::set(
+        &already_av1,
+        &MediaScenario {
+            probe: Probe::Av1,
+            ..MediaScenario::default()
+        },
+    )?;
+    scenario::set(
+        &unobserved,
+        &MediaScenario {
+            probe: Probe::Reject,
+            ..MediaScenario::default()
+        },
+    )?;
+    let peer = Peer::register(WorkerPool::default())?;
+    let mut trace = Trace::start_with(
+        dir,
+        EngineOptions {
+            workers: peer.pool.clone(),
+            ..Default::default()
+        },
+    )?;
+    let target = separate(dir.join("output"));
+    trace.add_with_target(
+        &[
+            (&first, Operation::Analyze),
+            (&analyze, Operation::Analyze),
+            (&unsupported, Operation::Convert),
+            (&already_av1, Operation::Convert),
+            (&unobserved, Operation::Convert),
+        ],
+        target.clone(),
+    )?;
+    trace.command(SessionCommand::Start)?;
+    let local = trace.prepared(&first)?;
+    wait_for_file(&first.with_extension("search-started"));
+    trace.until("unobserved source release", |event| {
+        matches!(
+            event,
+            DriverEvent::Durable(DurableDelta::ReservationReleased {
+                item_id: QueueItemId(5),
+                ..
+            })
+        )
+        .then_some(())
+    })?;
+    trace.add_with_target(&[(&remote, Operation::Convert)], target)?;
+    let job = trace.prepared(&remote)?;
+    let step = peer.step(job.run_id, true)?;
+    assert!(!analyze.with_extension("probes").exists());
+    assert_eq!(job.run_id, RunId(8));
+    trace.assert_running(&local);
+    fs::write(first.with_extension("search-release"), b"continue")?;
+    assert_eq!(trace.finished(local.run_id)?, ItemOutcome::Analyzed);
+    let next = trace.prepared(&analyze)?;
+    assert_eq!(next.slot, local.slot);
+    wait_for_file(&analyze.with_extension("search-started"));
+    trace.assert_running(&job);
+    trace.command(SessionCommand::StopAfterCurrent)?;
+    assert!(peer.report(step, Outcome::InvalidMeasurement) == Response::Accepted);
+    assert!(matches!(
+        trace.finished(job.run_id)?,
+        ItemOutcome::Failed(_)
+    ));
+    fs::write(analyze.with_extension("search-release"), b"continue")?;
+    assert_eq!(trace.finished(next.run_id)?, ItemOutcome::Analyzed);
+    trace.idle()?;
+    let pending: Vec<_> = trace
+        .state
+        .queue
+        .iter()
+        .filter(|item| item.state == QueueItemState::Queued)
+        .map(|item| &item.input)
+        .collect();
+    assert_eq!(pending, [&unsupported, &already_av1, &unobserved]);
+    assert!(trace.state.remote_holds.is_empty());
+    trace.engine.shutdown()?;
+    Ok(())
+}
+
+#[test]
 fn draining_worker_finishes_its_unpolled_file_and_settles_the_candidate_once() -> TestResult<()> {
     let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;

@@ -621,7 +621,7 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
     assert!(matches!(
         driver
             .commands
-            .submit(Command::ReserveNext)
+            .submit(Command::ReserveNext(Default::default()))
             .expect("reservation reply"),
         SuccessReply::Reserved(Some(_))
     ));
@@ -694,7 +694,7 @@ fn terminal_publishes_final_telemetry_and_clear_before_item_finished() {
             availability: fixture_available(),
         }),
         Command::Session(SessionCommand::Start),
-        Command::ReserveNext,
+        Command::ReserveNext(Default::default()),
         Command::Prepare(PrepareCommand::Local {
             slot: crfty_core::ExecutionSlotId::LOCAL,
             item_id: QueueItemId(1),
@@ -1071,8 +1071,12 @@ fn startup_releases_reserved_ids_and_keeps_the_next_pair_after_compaction()
         session: SessionState::Running,
         ..AppState::default()
     };
-    let reserved = apply_with_resources(&mut app, Command::ReserveNext, &ResourceFacts::new())
-        .map_err(|rejection| rejection.reason)?;
+    let reserved = apply_with_resources(
+        &mut app,
+        Command::ReserveNext(Default::default()),
+        &ResourceFacts::new(),
+    )
+    .map_err(|rejection| rejection.reason)?;
     let [DurableDelta::ItemReserved { job }] = reserved.durable.as_slice() else {
         return Err("expected next reservation".into());
     };

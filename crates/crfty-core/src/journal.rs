@@ -14,7 +14,7 @@ use crate::{
     },
 };
 
-pub const JOURNAL_SCHEMA_VERSION: u32 = 33;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 34;
 
 /// Compaction fires at an idle writer barrier when the journal is both large
 /// in absolute terms and dominated by dead upserts. The floor keeps
@@ -355,7 +355,7 @@ fn validate_retained_queue(state: &DurableState) -> Result<(), &'static str> {
     let mut dispatch_closed = false;
     let mut previous_run = None;
     let mut assignments: Vec<&crate::JobSpec> = Vec::new();
-    for item in &state.queue {
+    for (index, item) in state.queue.iter().enumerate() {
         item.parameters.validate()?;
         let (claim_id, run_id, started) = match item.state {
             QueueItemState::Queued => {
@@ -366,7 +366,16 @@ fn validate_retained_queue(state: &DurableState) -> Result<(), &'static str> {
                 return Err("snapshot queue has work after its dispatch boundary");
             }
             QueueItemState::Finished(_) => continue,
-            QueueItemState::Reserved { claim_id, run_id } => (claim_id, run_id, None),
+            QueueItemState::Reserved {
+                claim_id,
+                run_id,
+                pending_index,
+            } => {
+                if pending_index >= state.queue.len() - index {
+                    return Err("snapshot reservation lies outside the pending queue");
+                }
+                (claim_id, run_id, None)
+            }
             QueueItemState::Claimed { claim_id, run_id } => (claim_id, run_id, Some(false)),
             QueueItemState::Running { claim_id, run_id } => (claim_id, run_id, Some(true)),
         };

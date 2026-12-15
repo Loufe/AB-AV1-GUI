@@ -26,6 +26,7 @@ pub(crate) fn prepared_for(
         state: QueueItemState::Queued,
     };
     let reserved = ReservedJob {
+        pending_index: 0,
         item_id: item.id,
         claim_id,
         run_id,

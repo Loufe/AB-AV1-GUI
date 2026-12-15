@@ -22,7 +22,7 @@ fn preparation_requires_verified_tools() {
             verification: ToolVerification::Pending,
         },
     );
-    let reserved = apply_ok(&mut state, Command::ReserveNext);
+    let reserved = apply_ok(&mut state, Command::ReserveNext(Default::default()));
     let SuccessReply::Reserved(Some(job)) = reserved.reply else {
         panic!("expected a reservation");
     };

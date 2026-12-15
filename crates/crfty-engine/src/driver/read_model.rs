@@ -259,6 +259,7 @@ mod tests {
         let mut model = ReadModel::default();
         assert_eq!(model.health, ReadHealth::Starting);
         let item = queue_item(QueueItemState::Reserved {
+            pending_index: 0,
             claim_id: ClaimId(1),
             run_id: RunId(2),
         });

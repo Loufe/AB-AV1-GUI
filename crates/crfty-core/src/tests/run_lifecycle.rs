@@ -303,7 +303,7 @@ fn invalid_preparation_leaves_the_observation_and_reservation_unchanged()
     );
     start_session(&mut app);
     assert!(matches!(
-        apply_ok(&mut app, Command::ReserveNext).reply,
+        apply_ok(&mut app, Command::ReserveNext(Default::default())).reply,
         SuccessReply::Reserved(Some(_))
     ));
     let reserved = app.clone();
@@ -365,7 +365,7 @@ fn checked_transitions_exclude_skips_and_reservation_only_terminals()
     );
     start_session(&mut app);
     assert!(matches!(
-        apply_ok(&mut app, Command::ReserveNext).reply,
+        apply_ok(&mut app, Command::ReserveNext(Default::default())).reply,
         SuccessReply::Reserved(Some(_))
     ));
     let terminal = DurableDelta::ItemFinished {
@@ -499,7 +499,7 @@ fn analysis_requires_the_same_active_claim_in_live_state_and_replay()
     let mut state = AppState::default();
     apply_ok(&mut state, add_command("video.mkv"));
     start_session(&mut state);
-    let reserved = apply_ok(&mut state, Command::ReserveNext);
+    let reserved = apply_ok(&mut state, Command::ReserveNext(Default::default()));
     assert!(matches!(reserved.reply, SuccessReply::Reserved(Some(_))));
     assert_analysis_at_live_and_replay_boundaries(
         &mut state,
@@ -595,7 +595,7 @@ fn started_requires_the_same_prepared_claim_in_live_state_and_replay()
         RunId(2),
         false,
     )?;
-    let reserved = apply_ok(&mut state, Command::ReserveNext);
+    let reserved = apply_ok(&mut state, Command::ReserveNext(Default::default()));
     assert!(matches!(reserved.reply, SuccessReply::Reserved(Some(_))));
     assert_started_at_live_and_replay_boundaries(
         &mut state,

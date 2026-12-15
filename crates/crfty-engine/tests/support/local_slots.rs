@@ -190,7 +190,7 @@ fn drain_releases_a_hung_unassigned_probe_and_finishes_the_assigned_run() -> Tes
 }
 
 #[test]
-fn duplicate_content_is_probed_again_and_uses_the_settled_verdict() -> TestResult<()> {
+fn duplicate_yields_to_later_adds_and_retries_only_when_its_owner_settles() -> TestResult<()> {
     let _gate = support::lock_engine();
     let fixture = tempfile::tempdir()?;
     let original = media(fixture.path(), "slot-held-original.mkv", 1)?;
@@ -221,16 +221,37 @@ fn duplicate_content_is_probed_again_and_uses_the_settled_verdict() -> TestResul
     wait_for_file(&probes);
     let original_run = trace.prepared(&original)?;
     let duplicate_reservation = trace.reserved(&duplicate)?;
-    let waiting = QueueItemState::Reserved {
-        claim_id: duplicate_reservation.claim_id,
-        run_id: duplicate_reservation.run_id,
-    };
+    trace.until("duplicate release", |event| {
+        matches!(event,
+            DriverEvent::Durable(DurableDelta::ReservationReleased { run_id, .. })
+                if run_id == duplicate_reservation.run_id
+        )
+        .then_some(())
+    })?;
+    let quick = media(fixture.path(), "quick.mkv", 2)?;
+    let unrelated = media(fixture.path(), "unrelated.mkv", 3)?;
+    scenario::set(
+        &unrelated,
+        &MediaScenario {
+            search: Search::WaitForRelease,
+            ..MediaScenario::default()
+        },
+    )?;
+    trace.add(&[
+        (&quick, Operation::Analyze),
+        (&unrelated, Operation::Analyze),
+    ])?;
+    let quick_run = trace.prepared(&quick)?;
+    assert_eq!(trace.finished(quick_run.run_id)?, ItemOutcome::Analyzed);
+    let unrelated_run = trace.prepared(&unrelated)?;
+    wait_for_file(&unrelated.with_extension("search-started"));
+    trace.assert_running(&original_run);
     let deadline = Instant::now() + DISPATCH_QUIET_WINDOW;
     while let Some(event) = trace.poll(deadline)? {
         assert!(!is_idle(&event));
         assert_eq!(
             trace.item_state(duplicate_reservation.item_id),
-            Some(&waiting)
+            Some(&QueueItemState::Queued)
         );
     }
     assert_eq!(fs::read(&probes)?, b".");
@@ -242,7 +263,8 @@ fn duplicate_content_is_probed_again_and_uses_the_settled_verdict() -> TestResul
         "{original_outcome:?}"
     );
     let duplicate_run = trace.prepared(&duplicate)?;
-    assert_eq!(duplicate_run.run_id, duplicate_reservation.run_id);
+    assert!(duplicate_run.run_id > unrelated_run.run_id);
+    trace.assert_running(&unrelated_run);
     assert_eq!(fs::read(probes)?, b"..");
     assert_eq!(
         trace.finished(duplicate_run.run_id)?,
@@ -252,6 +274,8 @@ fn duplicate_content_is_probed_again_and_uses_the_settled_verdict() -> TestResul
             }),
         }
     );
+    fs::write(unrelated.with_extension("search-release"), b"continue")?;
+    assert_eq!(trace.finished(unrelated_run.run_id)?, ItemOutcome::Analyzed);
     trace.idle()?;
     assert!(
         !duplicate

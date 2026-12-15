@@ -58,12 +58,20 @@ pub enum Command {
         current: CurrentFileIdentity,
         timestamp_reliability: crate::TimestampReliability,
     },
-    ReserveNext,
+    ReserveNext(ReservationFilter),
     Prepare(PrepareCommand),
     FinishSession,
     RequestStatistics {
         utc_offset_minutes: i32,
     },
+}
+
+/// Session-only constraints on the next reservation. The writer always uses
+/// the latest pending order, even if it changed during a previous probe.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReservationFilter {
+    pub remote_only: bool,
+    pub deferred: BTreeSet<QueueItemId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,9 +385,13 @@ pub enum SuccessReply {
 pub enum Preparation {
     /// `None` when the session stopped and the reservation was released.
     Claimed(Option<Box<ClaimedJob>>),
-    /// Keep the reservation and inspect the input again after a run settles.
-    ContentBusy,
+    /// Inspect the input again after the conflicting assignment settles.
+    ContentBusy {
+        slot: crate::ExecutionSlotId,
+    },
     RequiresLocal,
+    /// A worker withdrew before admission. Other workers can still try.
+    WorkerUnavailable,
     SourceHeld {
         run_id: RunId,
     },
@@ -491,7 +503,7 @@ pub fn apply_with_resources(
             command,
             Command::System(_)
                 | Command::Worker(_)
-                | Command::ReserveNext
+                | Command::ReserveNext(_)
                 | Command::Prepare(_)
                 | Command::FinishSession
                 | Command::RequestStatistics { .. }
@@ -543,7 +555,7 @@ pub fn apply_with_resources(
             current,
             timestamp_reliability,
         ),
-        Command::ReserveNext => reserve_next(state),
+        Command::ReserveNext(filter) => reserve_next(state, &filter),
         Command::Prepare(preparation) => prepare(state, preparation),
         Command::FinishSession => finish_session(state),
         Command::Analysis(command) => apply_analysis_command(state, command),
@@ -1341,6 +1353,7 @@ fn prepare_reserved(
         QueueItemState::Reserved {
             claim_id: current_claim,
             run_id: current_run,
+            ..
         } if current_claim == claim_id && current_run == run_id
     ) {
         return rejected("worker preparation has a stale reservation");
@@ -1397,15 +1410,16 @@ fn prepare_reserved(
         execution,
         action,
     };
-    if state.durable.active_run_ids().any(|id| {
-        state
-            .durable
-            .conversion_runs
-            .get(&id)
-            .is_some_and(|run| spec.slot != run.spec.slot && spec.source_conflicts_with(&run.spec))
-    }) {
+    if let Some(run) = state
+        .durable
+        .active_run_ids()
+        .filter_map(|id| state.durable.conversion_runs.get(&id))
+        .find(|run| spec.slot != run.spec.slot && spec.source_conflicts_with(&run.spec))
+    {
         return Ok(Applied::replying(SuccessReply::Prepared(
-            Preparation::ContentBusy,
+            Preparation::ContentBusy {
+                slot: run.spec.slot,
+            },
         )));
     }
     if let Some(run_id) = state.durable.held_source(&spec) {
@@ -1432,11 +1446,15 @@ fn prepare_reserved(
     })
 }
 
-fn reserve_next(state: &AppState) -> Result<Applied, Rejection> {
+fn reserve_next(state: &AppState, filter: &ReservationFilter) -> Result<Applied, Rejection> {
     if state.closing || state.session != SessionState::Running {
         return rejected("session is not accepting another claim");
     }
-    let Some(job) = state.durable.next_reservation()? else {
+    let Some(job) = state.durable.next_reservation(|item| {
+        !filter.deferred.contains(&item.id)
+            && (!filter.remote_only || item.parameters.remote_candidate(&item.input))
+    })?
+    else {
         return Ok(Applied::replying(SuccessReply::Reserved(None)));
     };
     Ok(Applied {
@@ -1456,7 +1474,7 @@ fn finish_session(state: &AppState) -> Result<Applied, Rejection> {
     }
     if state.session == SessionState::Running
         && state.tools.verified_facts().is_ok()
-        && matches!(state.durable.next_reservation(), Ok(Some(_)))
+        && matches!(state.durable.next_reservation(|_| true), Ok(Some(_)))
     {
         return Ok(Applied::replying(SuccessReply::Finished(
             SessionFinish::Continue,

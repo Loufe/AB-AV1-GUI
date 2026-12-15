@@ -15,7 +15,7 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
     let mut state = AppState::default();
     let _added = apply_ok(&mut state, add_command("first.mkv"));
     let _started = start_session(&mut state);
-    let reserved = apply_ok(&mut state, Command::ReserveNext);
+    let reserved = apply_ok(&mut state, Command::ReserveNext(Default::default()));
     assert!(matches!(reserved.reply, SuccessReply::Reserved(Some(_))));
     let mut moved_observation = media_observation("same-content");
     moved_observation.path_hash = PathHash("moved-path".to_owned());
@@ -61,7 +61,7 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
     );
     assert_eq!(failed.reply, SuccessReply::Accepted);
     let _second = apply_ok(&mut state, add_command("moved.mkv"));
-    let reserved = apply_ok(&mut state, Command::ReserveNext);
+    let reserved = apply_ok(&mut state, Command::ReserveNext(Default::default()));
     assert!(matches!(reserved.reply, SuccessReply::Reserved(Some(_))));
     let prepared = apply_ok(
         &mut state,
@@ -211,7 +211,12 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
         add_command("video.mkv"),
     );
     let _started = start_session(&mut state);
-    let _reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
+    let _reserved = apply_and_journal(
+        &mut state,
+        &mut bytes,
+        &mut sequence,
+        Command::ReserveNext(Default::default()),
+    );
     let _prepared = apply_and_journal(
         &mut state,
         &mut bytes,
@@ -260,7 +265,12 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
             requests: vec![refresh],
         },
     );
-    let _reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
+    let _reserved = apply_and_journal(
+        &mut state,
+        &mut bytes,
+        &mut sequence,
+        Command::ReserveNext(Default::default()),
+    );
     let prepared = apply_and_journal(
         &mut state,
         &mut bytes,
@@ -321,7 +331,12 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
         &mut state,
         verified_tools_with_decoders(&[crate::HardwareDecoder::H264Cuvid]),
     );
-    let _reserved = apply_and_journal(&mut state, &mut bytes, &mut sequence, Command::ReserveNext);
+    let _reserved = apply_and_journal(
+        &mut state,
+        &mut bytes,
+        &mut sequence,
+        Command::ReserveNext(Default::default()),
+    );
     let prepared = apply_and_journal(
         &mut state,
         &mut bytes,
