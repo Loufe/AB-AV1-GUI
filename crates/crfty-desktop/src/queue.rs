@@ -211,6 +211,7 @@ impl QueueView {
                 ui,
                 &mut rows::Rows::Local {
                     durable: &model.read.snapshot.durable,
+                    session: &model.read.session,
                     active,
                     revision: model.queue_revision,
                 },
