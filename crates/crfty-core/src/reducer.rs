@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AnalysisActivity, AnalysisCommand, AnalysisDelta, AnalysisFileScan, AnalysisGeneration,
     AnalysisGenerationId, AnalysisIntent, AnalysisResult, AnalysisRow, AnalysisRowEntry, AppState,
-    BasicScanDisposition, ClaimId, ClaimedJob, ConfigDelta, ContentKey, CurrentFileIdentity,
-    DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome, JobParameters, JobSpec,
-    LocatedTools, MediaObservation, MediaTool, NativeRecording, Operation, OutputDelta,
-    OutputTarget, OverwriteDecision, PathHash, PhaseSpan, QueueAddSkipReason,
+    BasicScanDisposition, CancellationOrigin, ClaimId, ClaimedJob, ConfigDelta, ContentKey,
+    CurrentFileIdentity, DurableDelta, ExecutionSettings, FreshnessDecision, ItemOutcome,
+    JobParameters, JobSpec, LocatedTools, MediaObservation, MediaTool, NativeRecording, Operation,
+    OutputDelta, OutputTarget, OverwriteDecision, PathHash, PhaseSpan, QueueAddSkipReason,
     QueueAdmissionSkipReason, QueueItem, QueueItemId, QueueItemState, ReservedJob, RunId,
     ScanFacts, SessionAggregates, SessionState, Settings, SkipKind, StartRejection,
     StatisticsPayload, Telemetry, TerminalStage, ToolAvailability, ToolPathSettings,
@@ -233,6 +233,7 @@ pub enum PrepareCommand {
 pub enum WorkerCommand {
     RemoteSettled {
         run_id: RunId,
+        withdrawn: bool,
     },
     ReleaseReservation {
         item_id: QueueItemId,
@@ -507,6 +508,15 @@ pub fn apply_with_resources(
         Command::System(SystemCommand::ConfigureExecution { .. })
     );
     let hardware_decode_before = state.settings.hardware_decode;
+    // Withdrawal authorizes a live stop only after settlement passes the
+    // checked fold. Recovery cannot infer cancellation from a released hold.
+    let withdrawn = matches!(
+        command,
+        Command::Worker(WorkerCommand::RemoteSettled {
+            withdrawn: true,
+            ..
+        })
+    );
     let mut applied = match command {
         Command::AddToQueue { requests } => add_to_queue(state, requests),
         Command::EnqueueAnalysis { request, files } => {
@@ -622,6 +632,14 @@ pub fn apply_with_resources(
         )?
         .map(Box::new);
         match delta {
+            DurableDelta::RemoteSettled { run_id }
+                if withdrawn && state.durable.can_cancel_run(&state.session, *run_id) =>
+            {
+                state
+                    .cancelled_runs
+                    .entry(*run_id)
+                    .or_insert(CancellationOrigin::Contributor);
+            }
             DurableDelta::ItemFinished { run_id, .. } => {
                 state.cancelled_runs.remove(run_id);
             }
@@ -1309,7 +1327,11 @@ fn apply_session(state: &mut AppState, command: SessionCommand) -> Result<Applie
                 return rejected("run has no active assignment to cancel");
             }
             let mut applied = Applied::accepted();
-            if state.cancelled_runs.insert(run_id) {
+            if state
+                .cancelled_runs
+                .insert(run_id, CancellationOrigin::Controller)
+                != Some(CancellationOrigin::Controller)
+            {
                 applied.effects.push(Effect::CancelRun { run_id });
             }
             Ok(applied)
@@ -1507,7 +1529,7 @@ fn prepare(state: &AppState, command: PrepareCommand) -> Result<Applied, Rejecti
 
 fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rejection> {
     match command {
-        WorkerCommand::RemoteSettled { run_id } => Ok(remote_settled(run_id)),
+        WorkerCommand::RemoteSettled { run_id, .. } => Ok(remote_settled(run_id)),
         WorkerCommand::ReleaseReservation {
             item_id,
             claim_id,
@@ -1589,12 +1611,17 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             phase_spans,
             final_telemetry,
         } => {
-            if matches!(outcome, ItemOutcome::Stopped)
+            let stage = if matches!(outcome, ItemOutcome::Stopped)
                 && state.session != SessionState::ForceStopping
-                && !state.cancelled_runs.contains(&run_id)
             {
-                return rejected("stopped outcome requires cancellation of this run");
-            }
+                match state.cancelled_runs.get(&run_id) {
+                    Some(CancellationOrigin::Contributor) => TerminalStage::WorkerRequeued,
+                    Some(CancellationOrigin::Controller) => TerminalStage::Prepared,
+                    None => return rejected("stopped outcome requires cancellation of this run"),
+                }
+            } else {
+                TerminalStage::Prepared
+            };
             let mut applied = Applied::accepted();
             if let Some(telemetry) = final_telemetry {
                 if telemetry.run_id != run_id {
@@ -1611,7 +1638,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 .ephemeral
                 .push(EphemeralDelta::SessionAggregates(aggregates));
             applied.durable = Some(DurableDelta::ItemFinished {
-                stage: TerminalStage::Prepared,
+                stage,
                 item_id,
                 claim_id,
                 run_id,

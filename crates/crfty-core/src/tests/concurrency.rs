@@ -539,14 +539,20 @@ fn remote_preparation_binds_the_worker_profile_and_holds_the_source_until_settle
     );
     apply_rejected(
         &mut state,
-        Command::Worker(WorkerCommand::RemoteSettled { run_id: RunId(4) }),
+        Command::Worker(WorkerCommand::RemoteSettled {
+            run_id: RunId(4),
+            withdrawn: false,
+        }),
     );
     apply_ok(
         &mut state,
         Command::Session(SessionCommand::CancelRun { run_id: job.run_id }),
     );
     apply_rejected(&mut state, stopped(job.item_id, job.claim_id, job.run_id));
-    let settled = Command::Worker(WorkerCommand::RemoteSettled { run_id: job.run_id });
+    let settled = Command::Worker(WorkerCommand::RemoteSettled {
+        run_id: job.run_id,
+        withdrawn: false,
+    });
     apply_ok(&mut state, settled.clone());
     assert!(state.durable.remote_holds.is_empty());
     apply_rejected(&mut state, settled);
@@ -743,7 +749,143 @@ fn publication_requires_a_settled_remote_process_and_preserves_the_original() {
     apply_rejected(&mut state, ready.clone());
     apply_ok(
         &mut state,
-        Command::Worker(WorkerCommand::RemoteSettled { run_id: job.run_id }),
+        Command::Worker(WorkerCommand::RemoteSettled {
+            run_id: job.run_id,
+            withdrawn: false,
+        }),
     );
     apply_ok(&mut state, ready);
+}
+
+fn withdraw(job: &ReservedJob) -> Command {
+    Command::Worker(WorkerCommand::RemoteSettled {
+        run_id: job.run_id,
+        withdrawn: true,
+    })
+}
+
+#[test]
+fn settled_contributor_stop_records_the_run_and_returns_the_row_to_the_tail()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (mut state, job) = reserve_remote(remote_request());
+    apply_ok(
+        &mut state,
+        prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE),
+    );
+    apply_ok(&mut state, add_command("next.mkv"));
+    let terminal = stopped(job.item_id, job.claim_id, job.run_id);
+    apply_rejected(&mut state, terminal.clone());
+    let mut held = state.durable.clone();
+    apply_ok(&mut state, withdraw(&job));
+    let mut settled = state.durable.clone();
+    let applied = apply_ok(&mut state, terminal.clone());
+    assert_eq!(state.aggregates.runs.stopped, 1);
+    assert!(state.cancelled_runs.is_empty());
+    assert!(state.durable.remote_holds.is_empty());
+    let [other, retry] = state.durable.queue.as_slice() else {
+        panic!("expected the untouched row followed by the stopped contributor's row")
+    };
+    assert_eq!(other.id, QueueItemId(2));
+    assert_eq!(retry.id, job.item_id);
+    assert_eq!(retry.parameters, remote_request().parameters);
+    assert_eq!(retry.state, crate::QueueItemState::Queued);
+    let delta = applied.durable.ok_or("missing terminal delta")?;
+    assert!(apply_durable_transition(&mut held, &delta, true).is_err());
+    let mut invalid = delta.clone();
+    if let DurableDelta::ItemFinished { outcome, .. } = &mut invalid {
+        *outcome = ItemOutcome::Incomplete;
+    }
+    assert!(apply_durable_transition(&mut settled, &invalid, true).is_err());
+    let recorded = apply_durable_transition(&mut settled, &delta, true)?;
+    assert!(recorded.is_some());
+    assert_eq!(recorded.as_ref(), applied.recording.as_deref());
+    assert_eq!(settled, state.durable);
+    assert!(apply_durable_transition(&mut settled, &delta, true).is_err());
+    apply_rejected(&mut state, terminal);
+    Ok(())
+}
+
+#[test]
+fn controller_cancellation_overrides_contributor_stop_on_either_side_of_settlement() {
+    for before in [true, false] {
+        let (mut state, job) = reserve_remote(remote_request());
+        apply_ok(
+            &mut state,
+            prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE),
+        );
+        for cancellation in [
+            Command::Session(SessionCommand::CancelRun { run_id: job.run_id }),
+            Command::Session(SessionCommand::ForceStop),
+            Command::System(SystemCommand::BeginShutdown),
+        ] {
+            let mut run = state.clone();
+            if before {
+                apply_ok(&mut run, cancellation.clone());
+            }
+            apply_ok(&mut run, withdraw(&job));
+            if !before {
+                apply_ok(&mut run, cancellation);
+            }
+            apply_ok(&mut run, stopped(job.item_id, job.claim_id, job.run_id));
+            assert_eq!(
+                run.durable.queue.first().map(|item| &item.state),
+                Some(&crate::QueueItemState::Finished(ItemOutcome::Stopped))
+            );
+            assert!(run.cancelled_runs.is_empty());
+        }
+    }
+}
+
+#[test]
+fn regular_settlement_does_not_authorize_a_contributor_stop() {
+    let (mut state, job) = reserve_remote(remote_request());
+    apply_ok(
+        &mut state,
+        prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE),
+    );
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::RemoteSettled {
+            run_id: job.run_id,
+            withdrawn: false,
+        }),
+    );
+    apply_rejected(&mut state, withdraw(&job));
+    apply_rejected(&mut state, stopped(job.item_id, job.claim_id, job.run_id));
+}
+
+#[test]
+fn a_contributor_stopping_during_a_drain_leaves_the_retry_for_next_session() {
+    let (mut state, job) = reserve_remote(remote_request());
+    apply_ok(
+        &mut state,
+        prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE),
+    );
+    apply_ok(
+        &mut state,
+        Command::Session(SessionCommand::StopAfterCurrent),
+    );
+    apply_ok(&mut state, withdraw(&job));
+    apply_ok(&mut state, stopped(job.item_id, job.claim_id, job.run_id));
+    let result = apply_ok(&mut state, Command::FinishSession);
+    assert_eq!(result.reply, SuccessReply::Finished(SessionFinish::Ended));
+    assert_eq!(
+        state.durable.queue.first().map(|item| &item.state),
+        Some(&crate::QueueItemState::Queued)
+    );
+}
+
+#[test]
+fn replay_rejects_a_contributor_requeue_for_a_local_run() {
+    let mut state = active_state();
+    apply_ok(&mut state, Command::Session(SessionCommand::ForceStop));
+    let mut original = state.durable.clone();
+    let result = apply_ok(&mut state, stopped(QueueItemId(1), ClaimId(1), RunId(2)));
+    let Some(mut delta) = result.durable else {
+        panic!("missing terminal delta")
+    };
+    if let DurableDelta::ItemFinished { stage, .. } = &mut delta {
+        *stage = crate::TerminalStage::WorkerRequeued;
+    }
+    assert!(apply_durable_transition(&mut original, &delta, false).is_err());
 }

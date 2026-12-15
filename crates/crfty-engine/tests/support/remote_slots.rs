@@ -871,3 +871,168 @@ fn remote_quality_ladder_restarts_in_software_and_records_not_worthwhile() -> Te
     } if fallback == job.execution.fallback && recorded == attempts));
     Ok(())
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum StopAt {
+    Search,
+    Encode,
+    PartialUpload,
+    AcceptedUpload,
+    NoAcknowledgement,
+}
+
+impl StopAt {
+    fn stop(
+        self,
+        peer: &Peer,
+        trace: &mut Trace,
+        job: &JobSpec,
+        clock: &AtomicU64,
+    ) -> TestResult<bool> {
+        let step = match self {
+            StopAt::Search | StopAt::NoAcknowledgement => peer.step(job.run_id, true)?,
+            StopAt::Encode | StopAt::PartialUpload | StopAt::AcceptedUpload => {
+                peer.drive_to_encode(trace, job, &[2; 8192])?
+            }
+        };
+        let partial = if self == StopAt::PartialUpload {
+            let mut upload = peer.pool.begin_upload(peer.session, step, 4096, [0; 64])?;
+            upload.write_chunk(b"partial")?;
+            Some(upload)
+        } else {
+            None
+        };
+        if self == StopAt::AcceptedUpload {
+            let mut upload = peer.pool.begin_upload(
+                peer.session,
+                step,
+                ENCODED_MEDIA.len() as u64,
+                digest(&ENCODED_MEDIA),
+            )?;
+            upload.write_chunk(&ENCODED_MEDIA)?;
+            upload.accept()?;
+        }
+        assert!(
+            peer.pool.handle(Request::Shutdown {
+                session: peer.session,
+                action: Shutdown::Stop,
+            }) == Response::Accepted
+        );
+        Ok(match self {
+            StopAt::NoAcknowledgement => {
+                clock.store(31, Ordering::Relaxed);
+                assert_eq!(trace.finished(job.run_id)?, ItemOutcome::Incomplete);
+                assert_eq!(trace.state.remote_holds, [job.run_id].into());
+                assert!(peer.report(step, Outcome::Cancelled) == Response::Rejected);
+                false
+            }
+            StopAt::AcceptedUpload => {
+                assert!(matches!(
+                    trace.finished(job.run_id)?,
+                    ItemOutcome::Converted(_)
+                ));
+                assert!(trace.state.remote_holds.is_empty());
+                false
+            }
+            StopAt::Search | StopAt::Encode | StopAt::PartialUpload => {
+                assert!(peer.poll() == Response::Cancel { step });
+                assert!(peer.report(step, Outcome::Cancelled) == Response::Accepted);
+                if let Some(upload) = partial {
+                    // The acknowledged report outlives the session while the
+                    // upload writer still owns staging.
+                    clock.store(31, Ordering::Relaxed);
+                    assert!(peer.poll() == Response::Rejected);
+                    drop(upload);
+                }
+                assert_eq!(trace.finished(job.run_id)?, ItemOutcome::Stopped);
+                assert_eq!(trace.item_state(job.item_id), Some(&QueueItemState::Queued));
+                assert!(trace.state.remote_holds.is_empty());
+                if self != StopAt::Search {
+                    let output = trace
+                        .state
+                        .outputs
+                        .get(&job.run_id)
+                        .ok_or("missing output")?;
+                    assert_eq!(output.state, crfty_core::OutputState::Abandoned);
+                    assert!(!output.staging.exists());
+                }
+                true
+            }
+        })
+    }
+}
+
+#[test]
+fn contributor_stop_requeues_only_settled_unfinished_work() -> TestResult<()> {
+    let _gate = support::lock_engine();
+    for at in [
+        StopAt::Search,
+        StopAt::Encode,
+        StopAt::PartialUpload,
+        StopAt::AcceptedUpload,
+        StopAt::NoAcknowledgement,
+    ] {
+        let fixture = tempfile::tempdir()?;
+        let held = media(fixture.path(), "held.mkv", 1)?;
+        scenario::set(
+            &held,
+            &MediaScenario {
+                search: Search::WaitForRelease,
+                ..MediaScenario::default()
+            },
+        )?;
+        let input = media(fixture.path(), "remote.mp4", 2)?;
+        let clock = Arc::new(AtomicU64::new(0));
+        let boot = Instant::now();
+        let peer = Peer::register(WorkerPool::with_clock({
+            let clock = Arc::clone(&clock);
+            move || boot + Duration::from_secs(clock.load(Ordering::Relaxed))
+        }))?;
+        let mut trace = Trace::start_with(
+            fixture.path(),
+            EngineOptions {
+                workers: peer.pool.clone(),
+                ..Default::default()
+            },
+        )?;
+        trace.add(&[(&held, Operation::Analyze)])?;
+        trace.add_with_target(
+            &[(&input, Operation::Convert)],
+            separate(fixture.path().join("output")),
+        )?;
+        trace.command(SessionCommand::Start)?;
+        let local = trace.prepared(&held)?;
+        let job = trace.prepared(&input)?;
+        assert_eq!(job.slot, peer.slot);
+        let retry = at.stop(&peer, &mut trace, &job, &clock)?;
+        trace.assert_running(&local);
+        fs::write(held.with_extension("search-release"), b"continue")?;
+        assert_eq!(trace.finished(local.run_id)?, ItemOutcome::Analyzed);
+        if retry {
+            let next = trace.prepared(&input)?;
+            assert_eq!(next.slot, ExecutionSlotId::LOCAL);
+            assert_eq!(next.item_id, job.item_id);
+            assert_ne!(next.claim_id, job.claim_id);
+            assert_ne!(next.run_id, job.run_id);
+            assert!(matches!(
+                trace.finished(next.run_id)?,
+                ItemOutcome::Converted(_)
+            ));
+        }
+        trace.idle()?;
+        assert_eq!(trace.state.conversion_runs.len(), if retry { 3 } else { 2 });
+        trace.engine.shutdown()?;
+        if retry {
+            let mut store = HistoryStore::open(fixture.path())?;
+            let stopped = store
+                .detail(&ObservationId::Native(job.run_id))?
+                .ok_or("missing contributor History")?;
+            let Observation::Native(record) = stopped.observation else {
+                return Err("missing native observation".into());
+            };
+            assert_eq!(record.outcome, ObservedOutcome::Stopped);
+            assert_eq!(record.remote.map(|remote| remote.slot), Some(peer.slot));
+        }
+    }
+    Ok(())
+}

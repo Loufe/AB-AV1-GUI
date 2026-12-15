@@ -124,12 +124,12 @@ pub use skip::{
     TerminalSkipReason,
 };
 pub use state::{
-    AppSnapshot, AppState, ClaimId, ConfigDelta, ConversionRun, DurableDelta, DurableState,
-    EncodeCompletion, ExecutionSlotId, FinishedRun, ItemOutcome, JobProgress, JournalSequence,
-    LocatedTool, LocatedTools, MediaTool, PhaseSpan, ProbeFailure, QueueItem, QueueItemId,
-    QueueItemState, RemuxCompletion, RunId, RunStage, SearchTrial, SessionAggregates, SessionState,
-    Telemetry, TerminalStage, ToolAvailability, ToolCapability, ToolLocationFailure, ToolSource,
-    ToolVerification, fold, fold_config,
+    AppSnapshot, AppState, CancellationOrigin, ClaimId, ConfigDelta, ConversionRun, DurableDelta,
+    DurableState, EncodeCompletion, ExecutionSlotId, FinishedRun, ItemOutcome, JobProgress,
+    JournalSequence, LocatedTool, LocatedTools, MediaTool, PhaseSpan, ProbeFailure, QueueItem,
+    QueueItemId, QueueItemState, RemuxCompletion, RunId, RunStage, SearchTrial, SessionAggregates,
+    SessionState, Telemetry, TerminalStage, ToolAvailability, ToolCapability, ToolLocationFailure,
+    ToolSource, ToolVerification, fold, fold_config,
 };
 pub use time::{DurationMs, FileTimeNs, UnixMillis};
 pub use transition::apply_durable_transition;
