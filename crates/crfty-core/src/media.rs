@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -279,7 +279,20 @@ impl FileRecord {
         }
     }
 
-    pub(crate) fn record_analysis(&mut self, result: AnalysisResult) {
+    /// A new search replaces expired probes for this content only. Keep all
+    /// targets and decoder variants of every probe that can still use them.
+    pub(crate) fn record_analysis(
+        &mut self,
+        result: AnalysisResult,
+        other_probes: &BTreeSet<String>,
+    ) {
+        let current = result.profile.revisions.probe_token();
+        self.analyses.retain(|profile, _| {
+            profile
+                .revisions
+                .probe_token()
+                .is_none_or(|token| Some(token) == current || other_probes.contains(token))
+        });
         self.analyses
             .entry(result.profile.clone())
             .or_default()

@@ -81,10 +81,7 @@ pub(crate) fn valid(revisions: &ToolRevisions) -> bool {
     digest(&revisions.ab_av1)
         && digest(&revisions.ffmpeg)
         && (revisions.encoder.strip_prefix("bundled:") == Some(&revisions.ffmpeg)
-            || revisions
-                .encoder
-                .strip_prefix("probe:")
-                .is_some_and(|s| hex(s, 32)))
+            || revisions.probe_token().is_some_and(|s| hex(s, 32)))
 }
 
 fn bundled(file: File) -> bool {

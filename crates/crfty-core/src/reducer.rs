@@ -264,6 +264,7 @@ pub enum WorkerCommand {
     },
     Output(OutputDelta),
     RecordAnalysis {
+        worker_probes: BTreeSet<String>,
         at: UnixMillis,
         item_id: QueueItemId,
         claim_id: ClaimId,
@@ -1675,12 +1676,19 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             Ok(Applied::with_durable(DurableDelta::Output(output_delta)))
         }
         WorkerCommand::RecordAnalysis {
+            worker_probes,
             at,
             item_id,
             claim_id,
             run_id,
             result,
         } => Ok(Applied::with_durable(DurableDelta::AnalysisRecorded {
+            other_probes: crate::policy::other_reusable_probes(
+                state,
+                run_id,
+                &result,
+                &worker_probes,
+            ),
             at,
             item_id,
             claim_id,

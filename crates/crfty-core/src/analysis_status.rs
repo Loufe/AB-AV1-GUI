@@ -532,7 +532,7 @@ mod tests {
 
     fn record_result(state: &mut AppState, content_key: &ContentKey, result: AnalysisResult) {
         if let Some(record) = state.durable.records.get_mut(content_key) {
-            record.record_analysis(result);
+            record.record_analysis(result, &Default::default());
         }
     }
 

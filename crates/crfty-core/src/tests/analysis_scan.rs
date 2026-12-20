@@ -562,6 +562,7 @@ fn a_recorded_analysis_refreshes_all_copies_in_discovery_order() {
     let recorded = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -626,10 +627,13 @@ fn base_execution_and_hardware_decode_changes_refresh_every_row() {
         .records
         .get_mut(&observation.binding.content_key)
         .expect("record")
-        .record_analysis(AnalysisResult {
-            profile: preset.profile.clone(),
-            ..verified_analysis()
-        });
+        .record_analysis(
+            AnalysisResult {
+                profile: preset.profile.clone(),
+                ..verified_analysis()
+            },
+            &Default::default(),
+        );
     // The record changed behind the row; only a command refreshes it.
     assert_eq!(
         row_status(&state, 2).map(|status| status.applicable),

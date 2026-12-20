@@ -136,6 +136,7 @@ pub fn start_run(
 
 pub fn record_analysis(run: &JobSpec, result: AnalysisResult) -> Command {
     Command::Worker(WorkerCommand::RecordAnalysis {
+        worker_probes: Default::default(),
         at: UnixMillis(1_020),
         item_id: run.item_id,
         claim_id: run.claim_id,

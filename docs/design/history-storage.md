@@ -49,7 +49,7 @@ Each connection caches prepared statements by SQL text. Fixed fields use named, 
 
 ## Versions and degraded reads
 
-The SQL schema version and serialized operational payload version are separate. From 3.0.0 onward, retained History migrations preserve identities, immutable facts, recording sequences, revision, and scrubbed-path absence. SQL schema 10 stores the fallback range and tool revisions as groups of typed columns. The database tracks the next operational sequence independently. Journal schema 34 records each reservation’s pending position so a release restores queue priority. It preserves the requested job parameters and overwrite decision through reservation and preparation. Earlier pre-release schemas require a fresh data directory. The engine checks the schema before configuring write-ahead logging and initializes version zero only when the database has an empty schema.
+The SQL schema version and serialized operational payload version are separate. From 3.0.0 onward, retained History migrations preserve identities, immutable facts, recording sequences, revision, and scrubbed-path absence. SQL schema 10 stores the fallback range and tool revisions as groups of typed columns. The database tracks the next operational sequence independently. Journal schema 35 records which other probes to retain with each search result. It records each reservation’s pending position so a release restores queue priority. It preserves the requested job parameters and overwrite decision through reservation and preparation. Earlier pre-release schemas require a fresh data directory. The engine checks the schema before configuring write-ahead logging and initializes version zero only when the database has an empty schema.
 
 The engine reports degraded startup when operational rows are malformed, their payload version is unsupported, or replay disagrees with the runtime or sequence metadata. The driver suspends mutations and output recovery. The desktop History view uses a read-only connection on a worker thread while the driver holds the data-directory lock. If the database, SQL schema, or required operational metadata cannot be read, startup returns an error. A History upgrade gives no permission to discard or reinterpret the queue, saved analyses or output transactions. Only a supported operational payload with a valid replay can enter normal startup recovery. An unsupported payload stays intact for a build that can interpret it.
 
@@ -79,7 +79,7 @@ Process aborts before and after COMMIT exercise application atomicity and restar
 
 ## Completed runs and native Statistics
 
-Keep the full operational ledger under journal schema 34. Compaction shortens replay but preserves the same live state. Deleting a run when its History row commits would break snapshot validation and could release a source still in use. The [SQLite comparison](#statistics-measurements) also shows why moving the existing reader onto the driver would increase stalls.
+Keep the full operational ledger under journal schema 35. Compaction shortens replay but preserves the same live state. Deleting a run when its History row commits would break snapshot validation and could release a source still in use. The [SQLite comparison](#statistics-measurements) also shows why moving the existing reader onto the driver would increase stalls.
 
 ### Retention decision
 
@@ -93,6 +93,33 @@ Keep the full operational ledger under journal schema 34. Compaction shortens re
 | Statistics | Count all finished prepared runs, including skips. Reservation-only outcomes have no prepared run. Use the greatest decisive run ID per content for file metrics. Failures count without replacing a decision. Preserve input and output sizes separately from the presence of live timing evidence. |
 
 A smaller ledger could discard the full job and phase details of unreferenced terminals once their observations commit. That requires a durable count of prepared skips, which have no observation, and a consistent read of that count with the History revision. It also requires independent validation of retained verdict and artifact evidence before their source runs can go. A fixed limit on recent runs meets none of these conditions.
+
+### Probe retention
+
+A new [probe token](../adr/007-pin-decode-mode-in-analysis-identity.md#probe-lifetime) prevents a hit on a previous probe’s search. The run already owns the measurement needed for recovery. The per-content index needs only results that another claim can reuse and a record that the content reached Analysis. Prune that index on a successful search for the same content. Otherwise leave it alone. An untouched file cannot accumulate entries.
+
+The reporting probe, the verified local probe and at most 16 live worker registrations bound the probe identities per content at each update. Usually the reporter already belongs to that set. A late report can outlive its lease. Idle and busy workers can claim again. Workers that requested shutdown cannot. Results for matching bundled builds remain reusable across sessions. All target and decoder variants of a retained probe survive. No clock, lease or worker credential enters replay.
+
+The [release workload](../../crates/crfty-engine/src/history_store/retention_tests/probes.rs) commits 4,096 forced searches of one synthetic video. Each conversion stops after the search, settles any remote hold and leaves the queue. The fixture varies the probe token on every local session or worker registration and assigns each new worker a distinct slot. The bundled controls repeat the same executable identities. These are durable transitions that model the claims, with no media or network time. The workload scrubs all 4,096 observations and restarts the driver in fresh processes before and after compaction.
+
+Each pair below gives the log restart followed by the compacted restart. Payload sizes count operational records only. Memory is process RSS at the first subscriber snapshot, including the store, driver and subscriber. Elapsed time covers driver startup through that snapshot. Each cell represents a single Linux release run on a shared four-vCPU Debian 13 VM with Rust 1.100.1 and tmpfs. Scheduling affects the timings.
+
+| Site and encoder | Retention | Profiles | Payload, bytes | RSS, KiB | Startup, ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Local bundled | All | 1 | 17,731,766 / 10,481,251 | 43,964 / 42,528 | 147 / 79 |
+| Local bundled | Pruned | 1 | 17,805,494 / 10,481,251 | 43,876 / 42,432 | 224 / 59 |
+| Local probe | All | 4,096 | 16,863,414 / 14,985,327 | 74,920 / 72,236 | 206 / 128 |
+| Local probe | Pruned | 1 | 16,937,142 / 9,612,687 | 40,980 / 39,780 | 114 / 58 |
+| Worker bundled | All | 1 | 18,307,649 / 10,639,894 | 43,736 / 42,840 | 191 / 73 |
+| Worker bundled | Pruned | 1 | 18,381,377 / 10,639,894 | 43,916 / 42,404 | 145 / 89 |
+| Worker probe | All | 4,096 | 17,439,297 / 15,143,970 | 74,848 / 72,124 | 202 / 138 |
+| Worker probe | Pruned | 1 | 17,513,025 / 9,771,330 | 41,368 / 39,980 | 271 / 137 |
+
+The single content record with distinct tokens shrank from 5,374,363 to 1,723 serialized bytes. The bundled record stayed at 1,935 bytes. The empty list of other probes costs 18 bytes per search in the log. Compaction drops that list. The remaining snapshot still grows with completed runs and their evidence.
+
+The two probe workloads saved about 32 MiB of resident memory after compaction. Startup times varied even for the bundled controls. These measurements justify bounding the cache but cannot establish a consistent speedup.
+
+Run `cargo test --release --locked -p crfty-engine --lib probe_retention -- --ignored --nocapture` to measure the current rule. The regular test interrupts a remote run between search and settlement, then verifies the hold, both runs and scrubbed History across compaction and restart.
 
 ### Statistics measurements
 

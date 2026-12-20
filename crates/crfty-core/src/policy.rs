@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::{
     AnalysisIntent, AnalysisProfile, AnalysisResult, DecodeMode, DestructiveIdentity, DurableState,
     ExecutionSettings, FileRecord, JobAction, MediaContainer, MediaSkipReason, Operation, PathHash,
@@ -32,6 +34,40 @@ pub(crate) fn evaluate_eligibility(metadata: &VideoMeta, operation: Operation) -
         }
     }
     Eligibility::Process
+}
+
+/// Journal only probes that can still reuse an existing entry for this
+/// content. The recording probe is already identified by the result.
+pub(crate) fn other_reusable_probes(
+    state: &crate::AppState,
+    run_id: RunId,
+    result: &AnalysisResult,
+    worker_probes: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let Some(record) = state
+        .durable
+        .conversion_runs
+        .get(&run_id)
+        .and_then(|run| run.spec.content_key())
+        .and_then(|key| state.durable.records.get(key))
+    else {
+        return BTreeSet::new();
+    };
+    let local = state
+        .tools
+        .verified_facts()
+        .ok()
+        .and_then(|facts| facts.revisions.probe_token());
+    let current = result.profile.revisions.probe_token();
+    record
+        .analyses
+        .keys()
+        .filter_map(|profile| profile.revisions.probe_token())
+        .filter(|&token| {
+            Some(token) != current && (Some(token) == local || worker_probes.contains(token))
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 #[must_use]

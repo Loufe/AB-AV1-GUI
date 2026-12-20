@@ -583,6 +583,105 @@ fn reserve_remote(request: QueueAddRequest) -> (AppState, Box<ReservedJob>) {
 }
 
 #[test]
+fn remote_search_keeps_other_live_probes_and_replays_without_the_registry()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (mut state, job) = reserve_remote(remote_request());
+    let local = |token: &str| {
+        crate::test_support::located(ToolVerification::Verified {
+            revisions: ToolRevisions {
+                encoder: format!("probe:{token}"),
+                ..crate::test_support::tool_revisions()
+            },
+            hardware_decoders: Default::default(),
+        })
+    };
+    state.tools = local("local");
+    let mut command = prepare_remote(&job, ExecutionSlotId::FIRST_REMOTE);
+    let Command::Prepare(PrepareCommand::Remote { revisions, .. }) = &mut command else {
+        return Err("missing remote preparation".into());
+    };
+    revisions.encoder = "probe:current".into();
+    let SuccessReply::Prepared(Preparation::Claimed(claim)) = apply_ok(&mut state, command).reply
+    else {
+        return Err("missing remote claim".into());
+    };
+    let key = claim.spec.content_key().ok_or("missing source")?;
+    let record = state.durable.records.get_mut(key).ok_or("missing record")?;
+    let probes = ["local".into(), "busy".into(), "expired".into()].into();
+    for encoder in [
+        "probe:local",
+        "probe:busy",
+        "probe:expired",
+        "bundled:test-ffmpeg",
+    ] {
+        let mut result = verified_analysis();
+        result.profile.revisions.encoder = encoder.into();
+        record.record_analysis(result, &probes);
+    }
+    let mut bytes = encode_snapshot("test", UnixMillis(10), JournalSequence(0), &state.durable)?;
+    let mut result = verified_analysis();
+    result.profile = claim.spec.execution.profile.clone();
+    let mut sequence = 0;
+    let applied = crate::test_support::apply_and_journal(
+        &mut state,
+        &mut bytes,
+        &mut sequence,
+        Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: ["busy".into(), "current".into(), "unrelated".into()].into(),
+            at: UnixMillis(20),
+            item_id: job.item_id,
+            claim_id: job.claim_id,
+            run_id: job.run_id,
+            result: Box::new(result),
+        }),
+    );
+    assert!(
+        matches!(applied.durable, Some(DurableDelta::AnalysisRecorded { other_probes, .. })
+        if other_probes == ["local".into(), "busy".into()].into())
+    );
+    let restored = replay(&bytes);
+    assert_eq!(restored.corruption, None);
+    assert_eq!(restored.state, state.durable);
+    let record = restored.state.records.get(key).ok_or("lost record")?;
+    assert_eq!(record.analyses.len(), 4);
+    assert!(crate::policy::select_analysis(record, &claim.spec.execution).is_some());
+    for (encoder, reusable) in [
+        ("probe:local", true),
+        ("probe:busy", true),
+        ("probe:expired", false),
+        ("bundled:test-ffmpeg", true),
+    ] {
+        let mut execution = crate::test_support::verified_execution();
+        execution.profile.revisions.encoder = encoder.into();
+        assert_eq!(
+            crate::policy::select_analysis(record, &execution).is_some(),
+            reusable,
+            "{encoder}"
+        );
+    }
+    let restarted = AppState {
+        durable: restored.state,
+        tools: local("new"),
+        ..Default::default()
+    };
+    let status = crate::project_row_status(
+        &restarted,
+        crate::ScanFacts::Scanned {
+            content_key: key,
+            metadata: &media_observation("remote").metadata,
+        },
+    );
+    assert_eq!(status.historical, crate::HistoricalLevel::Analyzed);
+    assert_eq!(
+        status.applicable,
+        crate::ApplicableLevel::Scanned {
+            reuse: crate::ReuseStanding::Inapplicable
+        }
+    );
+    Ok(())
+}
+
+#[test]
 fn remote_preparation_binds_the_worker_profile_and_holds_the_source_until_settlement() {
     let (mut state, job) = reserve_remote(remote_request());
     let before = state.durable.clone();
@@ -833,6 +932,7 @@ fn publication_requires_a_settled_remote_process_and_preserves_the_original() {
     apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: job.item_id,
             claim_id: job.claim_id,

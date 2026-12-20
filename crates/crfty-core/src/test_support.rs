@@ -606,6 +606,7 @@ pub(crate) fn active_state() -> AppState {
     let _analysis = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),

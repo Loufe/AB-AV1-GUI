@@ -256,6 +256,7 @@ fn restage_moves_the_staging_pin_and_is_refused_after_abandonment() {
             at: UnixMillis(1_000),
         }),
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),

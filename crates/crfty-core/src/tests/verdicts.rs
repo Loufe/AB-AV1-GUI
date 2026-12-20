@@ -551,6 +551,7 @@ fn finished_verdict_absorbs_the_measured_summary() {
     crate::fold(
         &mut state,
         &DurableDelta::AnalysisRecorded {
+            other_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: QueueItemId(1),
             claim_id: ClaimId(2),

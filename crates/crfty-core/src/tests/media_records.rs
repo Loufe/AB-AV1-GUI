@@ -77,6 +77,7 @@ fn media_record_and_analysis_checkpoint_replay_as_one_state() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -180,7 +181,7 @@ fn file_record_round_trips_through_json() {
         },
         crate::UnixMillis(10),
     );
-    record.record_analysis(verified_analysis());
+    record.record_analysis(verified_analysis(), &Default::default());
     record.verdict = Some(crate::Verdict {
         kind: crate::VerdictKind::Remuxed {
             output_content_key: ContentKey("ck-out".to_owned()),

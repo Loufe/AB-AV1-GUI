@@ -384,6 +384,11 @@ pub struct ToolRevisions {
 }
 
 impl ToolRevisions {
+    #[must_use]
+    pub fn probe_token(&self) -> Option<&str> {
+        self.encoder.strip_prefix("probe:")
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.ab_av1.is_empty() || self.ffmpeg.is_empty() || self.encoder.is_empty() {
             return Err("tool revisions must not be empty");

@@ -36,6 +36,7 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
     let recorded = apply_ok(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -101,9 +102,9 @@ fn analysis_selection_prefers_exact_then_lowest_qualifying_target() {
     let mut higher = verified_analysis();
     higher.successful_target = QualityTarget(96);
     higher.fallback = crate::test_support::range(96, 90, 1);
-    record.record_analysis(fallback);
-    record.record_analysis(higher);
-    record.record_analysis(exact.clone());
+    record.record_analysis(fallback, &Default::default());
+    record.record_analysis(higher, &Default::default());
+    record.record_analysis(exact.clone(), &Default::default());
     assert_eq!(
         crate::policy::select_analysis(&record, &settings),
         Some(&exact)
@@ -125,15 +126,15 @@ fn analysis_selection_chooses_the_highest_reusable_fallback() {
     );
     let mut fallback = verified_analysis();
     fallback.successful_target = QualityTarget(92);
-    record.record_analysis(fallback.clone());
+    record.record_analysis(fallback.clone(), &Default::default());
 
     fallback.successful_target = QualityTarget(93);
-    record.record_analysis(fallback.clone());
+    record.record_analysis(fallback.clone(), &Default::default());
 
     let mut different_request = fallback.clone();
     different_request.successful_target = QualityTarget(94);
     different_request.fallback = crate::test_support::range(95, 90, 2);
-    record.record_analysis(different_request);
+    record.record_analysis(different_request, &Default::default());
 
     assert_eq!(
         crate::policy::select_analysis(&record, &settings),
@@ -148,7 +149,7 @@ fn analysis_metric_is_profile_identity_and_unknown_metrics_are_rejected()
         media_observation("metric-selection").metadata,
         crate::UnixMillis(10),
     );
-    record.record_analysis(verified_analysis());
+    record.record_analysis(verified_analysis(), &Default::default());
     let wire = serde_json::to_value(&record)?;
     assert_eq!(
         wire.pointer("/analyses/0/0/metric"),
@@ -173,7 +174,7 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
         media_observation("refresh-content").metadata,
         crate::UnixMillis(10),
     );
-    record.record_analysis(verified_analysis());
+    record.record_analysis(verified_analysis(), &Default::default());
     assert!(matches!(
         select_job_action(
             None,
@@ -234,6 +235,7 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -363,6 +365,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
     let _rejected = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -378,6 +381,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
         &mut bytes,
         &mut sequence,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),
@@ -411,6 +415,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
     let _rejected = apply_rejected(
         &mut state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: QueueItemId(4),
             claim_id: ClaimId(4),
@@ -433,7 +438,7 @@ fn analyses_recorded_under_hardware_decode_are_not_reused_elsewhere() {
         media_observation("pin-content").metadata,
         crate::UnixMillis(10),
     );
-    record.record_analysis(result.clone());
+    record.record_analysis(result.clone(), &Default::default());
     assert_eq!(
         crate::policy::select_analysis(&record, &verified_execution()),
         None
