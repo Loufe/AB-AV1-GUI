@@ -15,7 +15,7 @@ use std::{
 };
 
 use crfty_core::{
-    QueueCommand, QueueItemId, SessionCommand,
+    QueueCommand, QueueItemId, SessionCommand, SettingsCommand,
     queue_projection::{moved_pending_order, operation_change, queue_page},
 };
 use crfty_engine::{
@@ -72,6 +72,7 @@ enum Control {
     View(u64),
     Session(SessionCommand),
     CheckReady,
+    CheckPrivacy,
     Refresh,
 }
 
@@ -189,26 +190,30 @@ impl Host {
         }) else {
             return Response::Unavailable;
         };
+        let current = ServerSettings::from(&settings);
         let Some(changes) = changes else {
-            return Response::Settings(ServerSettings {
-                scan_extensions: settings.scan_extensions,
-                hardware_decode: settings.hardware_decode,
-                background_analysis_cores: settings.background_analysis_cores,
-                privacy: settings.privacy,
-            });
+            return Response::Settings(current);
         };
-        if changes.scan_extensions.is_empty()
-            || self.control(Control::CheckReady) != Response::Accepted
-        {
-            return Response::Rejected;
-        }
-        settings.scan_extensions = changes.scan_extensions;
-        settings.hardware_decode = changes.hardware_decode;
-        settings.background_analysis_cores = changes.background_analysis_cores;
-        settings.privacy = changes.privacy;
-        self.after_change(command_result(self.commands.submit_settings(
-            crfty_core::SettingsCommand::SetPreferences { settings },
-        )))
+        let command = if changes.same_processing(&current) {
+            if self.control(Control::CheckPrivacy) != Response::Accepted {
+                return Response::Rejected;
+            }
+            SettingsCommand::SetPrivacy {
+                privacy: changes.privacy,
+            }
+        } else {
+            if changes.scan_extensions.is_empty()
+                || self.control(Control::CheckReady) != Response::Accepted
+            {
+                return Response::Rejected;
+            }
+            settings.scan_extensions = changes.scan_extensions;
+            settings.hardware_decode = changes.hardware_decode;
+            settings.background_analysis_cores = changes.background_analysis_cores;
+            settings.privacy = changes.privacy;
+            SettingsCommand::SetPreferences { settings }
+        };
+        self.after_change(command_result(self.commands.submit_settings(command)))
     }
 
     fn control(&self, request: Control) -> Response {
@@ -290,6 +295,11 @@ fn serve(
                         commands.submit_queue(command)
                     }),
                     Control::CheckReady if model.health() == Health::Ready => Response::Accepted,
+                    Control::CheckPrivacy
+                        if matches!(model.health(), Health::Ready | Health::Degraded) =>
+                    {
+                        Response::Accepted
+                    }
                     Control::CheckGeneration(id)
                         if model.health() == Health::Ready
                             && model
@@ -301,7 +311,9 @@ fn serve(
                     {
                         Response::Accepted
                     }
-                    Control::CheckReady | Control::CheckGeneration(_) => Response::Rejected,
+                    Control::CheckReady | Control::CheckPrivacy | Control::CheckGeneration(_) => {
+                        Response::Rejected
+                    }
                     Control::Refresh => {
                         model.refresh_after_command(&mut connection);
                         Response::Accepted
@@ -812,6 +824,55 @@ mod tests {
             thread::sleep(HOST_STATE_POLL);
         }
         Err("Server queue view did not settle".to_owned())
+    }
+
+    #[test]
+    fn degraded_host_rejects_mixed_settings_and_allows_privacy_only()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crfty_engine::history_store::workload;
+
+        let directory = tempfile::tempdir()?;
+        workload::seed_degraded_history(directory.path())?;
+        let (owner, connection) = EngineRuntime::start(EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+            execution: ExecutionSettings::default(),
+        })?
+        .into_parts();
+        let host = Host::start(connection)?;
+        await_view(&host, |page| page.health == Health::Degraded)?;
+        let Response::Settings(saved) = host.handle(Request::Settings) else {
+            return Err("server settings unavailable".into());
+        };
+        let mut updated = saved.clone();
+        updated.privacy.anonymize_history = true;
+        updated.privacy.anonymize_logs = true;
+        let mut decoding = updated.clone();
+        decoding.hardware_decode = !saved.hardware_decode;
+        let mut capacity = updated.clone();
+        capacity.background_analysis_cores = std::num::NonZeroU16::new(2);
+        let mut extensions = updated.clone();
+        extensions.scan_extensions = [crfty_core::VideoExtension::Mkv].into();
+        for mixed in [decoding, capacity, extensions] {
+            assert_eq!(
+                host.handle(Request::SaveSettings(mixed)),
+                Response::Rejected
+            );
+            assert_eq!(
+                host.handle(Request::Settings),
+                Response::Settings(saved.clone())
+            );
+        }
+        assert_eq!(
+            host.handle(Request::SaveSettings(updated.clone())),
+            Response::Accepted
+        );
+        assert_eq!(host.handle(Request::Settings), Response::Settings(updated));
+        assert_eq!(host.handle(Request::Start), Response::Rejected);
+        host.shutdown()?;
+        owner.shutdown()?;
+        workload::verify_degraded_history(directory.path())
     }
 
     #[cfg(unix)]

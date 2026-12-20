@@ -845,17 +845,41 @@ fn history_reconnect_fetches_a_fresh_page_and_never_replays_a_queue_edit() -> Re
     Ok(())
 }
 
+fn server_defaults() -> crfty_network::wire::ServerSettings {
+    (&crfty_core::Settings::default()).into()
+}
+
+#[test]
+fn privacy_changes_require_a_connected_host_and_a_matching_processing_baseline()
+-> Result<(), String> {
+    let mut client = controller()?;
+    let saved = server_defaults();
+    let mut edit = saved.clone();
+    edit.privacy.anonymize_history = true;
+    let privacy = Request::SaveSettings(edit.clone());
+    client.page.health = Health::Degraded;
+    assert!(!client.allows(&privacy));
+    client
+        .workspace
+        .receive(Request::Settings, Response::Settings(saved));
+    assert!(client.allows(&privacy));
+    edit.hardware_decode = !edit.hardware_decode;
+    assert!(!client.allows(&Request::SaveSettings(edit)));
+    for health in [Health::Starting, Health::Reconnecting, Health::Unavailable] {
+        client.page.health = health;
+        assert!(!client.allows(&Request::Settings));
+        assert!(!client.allows(&privacy));
+    }
+    client.page.health = Health::Degraded;
+    client.disconnected = Some("Disconnected".into());
+    assert!(!client.allows(&Request::Settings));
+    assert!(!client.allows(&privacy));
+    Ok(())
+}
+
 #[test]
 fn connected_settings_are_locked_during_processing_but_privacy_can_save() {
-    use crfty_network::wire::ServerSettings;
-
-    let defaults = crfty_core::Settings::default();
-    let saved = ServerSettings {
-        scan_extensions: defaults.scan_extensions,
-        hardware_decode: defaults.hardware_decode,
-        background_analysis_cores: defaults.background_analysis_cores,
-        privacy: defaults.privacy,
-    };
+    let saved = server_defaults();
     let mut workspace = Workspace::default();
     workspace.receive(Request::Settings, Response::Settings(saved.clone()));
     let submitted = RefCell::new(None);
@@ -863,7 +887,9 @@ fn connected_settings_are_locked_during_processing_but_privacy_can_save() {
         .with_size(egui::vec2(780., 520.))
         .build_ui_state(
             |ui, workspace| {
-                if let Some(request) = workspace.settings(ui, true, false) {
+                if let Some(request) =
+                    workspace.settings(ui, true, Some(crate::settings::SETTINGS_LOCKED))
+                {
                     submitted.replace(Some(request));
                 }
             },
@@ -890,7 +916,7 @@ fn connected_settings_are_locked_during_processing_but_privacy_can_save() {
 #[test]
 fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
     use crfty_core::{DISPLAY_PAGE_SIZE, ObservedOutcome};
-    use crfty_network::wire::{HistoryEntry, HistoryPage, ServerSettings};
+    use crfty_network::wire::{HistoryEntry, HistoryPage};
     for density in [Density::Compact, Density::Standard] {
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             let mut client = controller()?;
@@ -907,16 +933,9 @@ fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
                 })
                 .collect();
             client.workspace.analysis.receive(Some(analysis));
-            let settings = crfty_core::Settings::default();
-            client.workspace.receive(
-                Request::Settings,
-                Response::Settings(ServerSettings {
-                    scan_extensions: settings.scan_extensions,
-                    hardware_decode: settings.hardware_decode,
-                    background_analysis_cores: settings.background_analysis_cores,
-                    privacy: settings.privacy,
-                }),
-            );
+            client
+                .workspace
+                .receive(Request::Settings, Response::Settings(server_defaults()));
             client.workspace.history.receive(HistoryPage {
                 entries: (1..=DISPLAY_PAGE_SIZE)
                     .rev()

@@ -94,11 +94,11 @@ fn import_and_scrub_refresh_reports_even_when_the_queue_is_unchanged()
 }
 
 #[test]
-fn future_journal_keeps_history_and_statistics_readable_without_enabling_queue_commands()
+fn future_journal_keeps_reports_and_privacy_available_without_enabling_queue_commands()
 -> Result<(), Box<dyn std::error::Error>> {
     use crfty_core::DISPLAY_PAGE_SIZE;
     let directory = tempfile::tempdir()?;
-    workload::seed_degraded_history(directory.path())?;
+    workload::seed_degraded_history_with_paths(directory.path())?;
 
     let (mut harness, commands, owner) = connected(directory.path(), View::Queue)?;
     wait_for(&mut harness, "Browse History")?;
@@ -113,16 +113,12 @@ fn future_journal_keeps_history_and_statistics_readable_without_enabling_queue_c
     let client = &harness.state().controller;
     assert_eq!(client.page.health, Health::Degraded);
     assert!(!client.allows(&Request::Start));
-    assert!(!client.allows(&Request::Settings));
+    assert!(client.allows(&Request::Settings));
     assert!(
         commands
             .submit_session(crfty_core::SessionCommand::Start)
             .is_err()
     );
-    assert!(matches!(
-        commands.scrub_history(),
-        Err(crfty_engine::coordinator::ScrubFailure::Unavailable)
-    ));
 
     harness
         .get_by_role_and_label(egui::Role::Button, "Next page")
@@ -135,14 +131,27 @@ fn future_journal_keeps_history_and_statistics_readable_without_enabling_queue_c
     harness.get_by_role_and_label(egui::Role::Row, row).click();
     wait_for(&mut harness, "Source path unavailable")?;
     assert!(harness.query_by_label("Open source").is_none());
-    harness
-        .get_by_role_and_label(egui::Role::Button, "Refresh History")
-        .click();
+    // A host scrub invalidates the page even with a permanently unavailable queue.
+    assert!(commands.scrub_history()?.observations_scrubbed > 0);
     wait_for(&mut harness, &first_page)?;
 
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num4);
     wait_for(&mut harness, "Imported V2 History")?;
     harness.get_by_label("Files converted");
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num5);
+    let privacy = "Mask recognized file paths";
+    wait_for(&mut harness, privacy)?;
+    assert!(harness.get_by_label("mkv").accesskit_node().is_disabled());
+    assert!(harness.query_by_label("Reset queue data…").is_none());
+    assert!(harness.query_by_label("Scrub existing History…").is_none());
+    harness.get_by_label(privacy).focus();
+    harness.step();
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(3);
+    harness.get_by_label("Save changes").click();
+    wait_for(&mut harness, "Server settings saved.")?;
+    assert!(commands.read_settings()?.privacy.anonymize_logs);
     assert!(!harness.state().controller.allows(&Request::Start));
     drop(harness);
     owner.shutdown()?;

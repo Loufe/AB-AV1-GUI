@@ -130,6 +130,12 @@ impl Workspace {
             .then(Self::statistics_request)
     }
 
+    pub(super) fn privacy_only(&self, changes: &ServerSettings) -> bool {
+        self.saved
+            .as_ref()
+            .is_some_and(|saved| changes.same_processing(saved))
+    }
+
     pub(super) fn restore_locked_edits(&mut self) {
         if let (Some(saved), Some(draft)) = (&self.saved, &mut self.draft) {
             draft.scan_extensions.clone_from(&saved.scan_extensions);
@@ -142,7 +148,7 @@ impl Workspace {
         &mut self,
         ui: &mut egui::Ui,
         ready: bool,
-        execution_editable: bool,
+        processing_lock: Option<&str>,
     ) -> Option<Request> {
         let mut request = None;
         ui.horizontal_wrapped(|ui| {
@@ -155,7 +161,7 @@ impl Workspace {
                     && self
                         .draft
                         .as_ref()
-                        .is_some_and(|d| !d.scan_extensions.is_empty()),
+                        .is_some_and(|d| !d.scan_extensions.is_empty() || self.privacy_only(d)),
                 "Save changes",
                 "Update the server for every connected desktop",
             )
@@ -178,8 +184,8 @@ impl Workspace {
             palette(ui).muted,
             "Changes apply to the server. Configure library roots and media tools on the host.",
         );
-        if !execution_editable {
-            ui.label(settings::SETTINGS_LOCKED);
+        if let Some(reason) = processing_lock {
+            ui.label(reason);
         }
         ui.separator();
         let Some(draft) = self.draft.as_mut() else {
@@ -188,9 +194,9 @@ impl Workspace {
         };
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_enabled_ui(ready, |ui| {
-                ui.add_enabled_ui(execution_editable, |ui| {
+                ui.add_enabled_ui(processing_lock.is_none(), |ui| {
                     settings::extension_controls(ui, &mut draft.scan_extensions);
-                    if draft.scan_extensions.is_empty() {
+                    if processing_lock.is_none() && draft.scan_extensions.is_empty() {
                         ui.colored_label(palette(ui).warning, "Choose at least one extension.");
                     }
                     settings::decoding_control(ui, &mut draft.hardware_decode);
