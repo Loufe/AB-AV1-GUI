@@ -31,7 +31,7 @@ Make the next action, its scope and its consequences clear. Keep frequent tasks 
 
 - The engine owns durable and runtime facts. Each view owns its presentation state. Keep selection actions near the table. Preserve row identity, selection and focus through filtering and live updates. Analysis and History share the filter and clear controls.
 - Use short status text with at most one icon. Avoid pill badges. Give empty views a clear first action.
-- Label predictions after analysis. Mute estimates and explain their basis on request. Use a dash for missing values. Right-align comparable numbers, show units and use `YYYY-MM-DD` for full dates.
+- Show dimensions after rotation, codec and duration in Analysis and History details. Distinguish remuxes from encodes. Label predictions after analysis. Mute estimates and explain their basis on request. Use a dash for missing values. Right-align comparable numbers, show units and use `YYYY-MM-DD` for full dates.
 
 ## View conventions
 

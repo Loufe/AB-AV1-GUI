@@ -82,6 +82,27 @@ pub(crate) fn duration(milliseconds: u64) -> String {
     }
 }
 
+pub(crate) fn show_video_facts(
+    ui: &mut egui::Ui,
+    dimensions: Option<(u32, u32)>,
+    video_codec: Option<&VideoCodec>,
+    duration_ms: Option<u64>,
+) {
+    let mut fields = Vec::new();
+    if let Some((width, height)) = dimensions {
+        fields.push(format!("{width} × {height}"));
+    }
+    if let Some(video_codec) = video_codec {
+        fields.push(codec(video_codec));
+    }
+    if let Some(time) = duration_ms {
+        fields.push(format!("Duration {}", duration(time)));
+    }
+    if !fields.is_empty() {
+        ui.label(fields.join(" · "));
+    }
+}
+
 pub(crate) fn show_prediction(ui: &mut egui::Ui, prediction: &SearchPrediction) {
     let metric = match prediction.metric {
         QualityMetric::Vmaf => "Search VMAF",

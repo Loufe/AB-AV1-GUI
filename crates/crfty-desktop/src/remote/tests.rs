@@ -1,3 +1,4 @@
+mod evidence;
 #[cfg(target_os = "linux")]
 mod lifecycle;
 
