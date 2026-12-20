@@ -1321,6 +1321,219 @@ mod tests {
         Ok(())
     }
 
+    const LEDGER_SHAPES: u64 = 9;
+    const LEDGER_RUNS: u64 = 5_000 * LEDGER_SHAPES;
+
+    fn ledger_sizes(run: u64) -> (u64, u64) {
+        let input = 4_000 + run * 7;
+        let output = match run % 3 {
+            0 => input / 3,
+            1 => input - 1,
+            _ => input + run,
+        };
+        (input, output)
+    }
+
+    fn ledger_outcome(run: u64) -> ItemOutcome {
+        let (input_size, output_size) = ledger_sizes(run);
+        match run % LEDGER_SHAPES {
+            0 => ItemOutcome::Converted(live(input_size, output_size)),
+            1 | 2 => ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
+            3 => ItemOutcome::Remuxed(RemuxCompletion::LiveRemux {
+                input_size,
+                output_size,
+            }),
+            4 => ItemOutcome::Remuxed(RemuxCompletion::RecoveredAtStartup),
+            5 => ItemOutcome::Analyzed,
+            6 => not_worthwhile(),
+            7 => ItemOutcome::Failed(FailureFacts::new(FailureKind::EncodeRun, "boom")),
+            _ => ItemOutcome::Stopped,
+        }
+    }
+
+    fn ledger_spans(run: u64) -> Vec<PhaseSpan> {
+        let analyzing = PhaseSpan {
+            phase: JobPhase::Analyzing,
+            duration: DurationMs(60_000),
+        };
+        match run % LEDGER_SHAPES {
+            0 => vec![
+                analyzing,
+                PhaseSpan {
+                    phase: JobPhase::Encoding,
+                    duration: DurationMs(1_000 + run),
+                },
+            ],
+            5 | 6 => vec![analyzing],
+            _ => Vec::new(),
+        }
+    }
+
+    fn finish_ledger_run(state: &mut DurableState, id: u64, content: u64, outcome: ItemOutcome) {
+        use crate::{ClaimId, DurableDelta, QueueItemId, SourceFacts, fold, test_support};
+
+        let (input, _) = ledger_sizes(content);
+        let source = key(&format!("work-{content}"));
+        let media = meta(VideoCodec::Hevc, input);
+        let mut finished = run(id, &source.0, outcome.clone());
+        finished.spec.source = Some(test_support::prepared_source(SourceFacts::from_media(
+            source.clone(),
+            &media,
+        )));
+        state
+            .records
+            .entry(source)
+            .or_insert_with(|| FileRecord::new(media, UnixMillis(10)));
+        state.conversion_runs.insert(RunId(id), finished);
+        fold(
+            state,
+            &DurableDelta::ItemFinished {
+                stage: crate::TerminalStage::Prepared,
+                item_id: QueueItemId(id),
+                claim_id: ClaimId(id),
+                run_id: RunId(id),
+                outcome,
+                at: UnixMillis(FINISHED.0 + id),
+                phase_spans: if id == content {
+                    ledger_spans(id)
+                } else {
+                    Vec::new()
+                },
+            },
+        );
+    }
+
+    fn mixed_ledger() -> DurableState {
+        let mut state = DurableState::default();
+        for id in 1..=LEDGER_RUNS {
+            let (input, output) = ledger_sizes(id);
+            if id % LEDGER_SHAPES <= 4 {
+                let mut transaction = committed_output(id, input, output);
+                let final_identity = ArtifactIdentity {
+                    content_key: key(&format!("output-{id}")),
+                    destructive: identity(output),
+                };
+                if id % LEDGER_SHAPES == 2 {
+                    transaction.replacement = Replacement::RetireOriginal;
+                    transaction.state = OutputState::Retired { final_identity };
+                } else {
+                    transaction.state = OutputState::Committed { final_identity };
+                }
+                state.outputs.insert(RunId(id), transaction);
+            }
+            finish_ledger_run(&mut state, id, id, ledger_outcome(id));
+        }
+        for content in (1..=LEDGER_RUNS).step_by(4) {
+            let outcome = if content % 8 == 1 {
+                ItemOutcome::Stopped
+            } else {
+                ItemOutcome::Failed(FailureFacts::new(FailureKind::EncodeRun, "boom"))
+            };
+            finish_ledger_run(&mut state, LEDGER_RUNS + content, content, outcome);
+        }
+        state
+    }
+
+    /// Analysis rows and History pages are separate projections of one
+    /// ledger. Each must report the same measured bytes, CRF and encode time
+    /// for a run, and a later unsuccessful run of the same content must not
+    /// move the row to evidence History does not show for the measured run.
+    #[test]
+    fn analysis_and_history_agree_on_every_run_of_a_mixed_ledger() -> Result<(), String> {
+        use crate::{
+            AppState, ApplicableLevel, ConversionSummary, HistoryBrowseFacts, ScanFacts,
+            project_row_status,
+        };
+
+        let state = AppState {
+            durable: mixed_ledger(),
+            ..AppState::default()
+        };
+        let mut measured = 0_u64;
+        for id in 1..=LEDGER_RUNS {
+            let (input, output) = ledger_sizes(id);
+            let source = key(&format!("work-{id}"));
+            let observation = state
+                .durable
+                .observe_run(RunId(id))
+                .ok_or_else(|| format!("run {id} has no History observation"))?;
+            observation
+                .validate()
+                .map_err(|error| format!("run {id}: {error}"))?;
+            let facts = HistoryBrowseFacts::of(&Observation::Native(Box::new(observation)));
+            let status = project_row_status(
+                &state,
+                ScanFacts::Scanned {
+                    content_key: &source,
+                    metadata: &meta(VideoCodec::Hevc, input),
+                },
+            );
+            let shape = id % LEDGER_SHAPES;
+            let row = match status.applicable {
+                ApplicableLevel::Converted {
+                    summary:
+                        ConversionSummary::Encoded {
+                            input_size,
+                            output_size,
+                            encoding_time,
+                            crf,
+                            source_run,
+                            ..
+                        },
+                } if shape <= 2 => Some((input_size, output_size, encoding_time, crf, source_run)),
+                ApplicableLevel::Converted {
+                    summary:
+                        ConversionSummary::Remuxed {
+                            input_size,
+                            output_size,
+                            source_run,
+                            ..
+                        },
+                } if shape == 3 || shape == 4 => {
+                    Some((input_size, output_size, None, None, source_run))
+                }
+                ApplicableLevel::Converted { .. } => {
+                    return Err(format!("run {id} has the wrong conversion summary"));
+                }
+                _ => None,
+            };
+            let Some((input_size, output_size, encoding_time, crf, source_run)) = row else {
+                if shape <= 4 {
+                    return Err(format!("run {id} lost its conversion summary"));
+                }
+                assert_eq!((facts.before, facts.after), (Some(input), None), "run {id}");
+                assert_eq!((facts.change, facts.took), (None, None), "run {id}");
+                continue;
+            };
+            measured += 1;
+            assert_eq!(source_run, RunId(id), "run {id}");
+            assert_eq!(
+                (input_size, output_size),
+                (Some(input), Some(output)),
+                "run {id}"
+            );
+            assert_eq!(
+                (input_size, output_size),
+                (facts.before, facts.after),
+                "run {id}"
+            );
+            assert_eq!(
+                encoding_time.map(|duration| duration.0),
+                facts.took,
+                "run {id}"
+            );
+            assert_eq!(facts.took, (shape == 0).then_some(1_000 + id), "run {id}");
+            if shape <= 2 {
+                assert_eq!(crf, facts.crf, "run {id}");
+                assert!(crf.is_some(), "run {id}");
+            } else {
+                assert_eq!(facts.crf, None, "run {id}");
+            }
+        }
+        assert_eq!(measured, LEDGER_RUNS / LEDGER_SHAPES * 5);
+        Ok(())
+    }
+
     #[test]
     fn phase_durations_are_absent_without_a_span_and_sum_repeated_spans() {
         let spans = vec![
