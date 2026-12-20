@@ -10,7 +10,7 @@ use row::Row;
 use crfty_core::{
     AnalysisActivity, AnalysisDirectoryFailure, AnalysisGeneration, AnalysisGenerationId,
     AnalysisRow, AnalysisRowEntry, AnalysisRowId, ApplicableLevel, ConversionSummary,
-    ReuseStanding, RowEligibility, display_file_name,
+    ReuseStanding, RowEligibility, display_file_name, queue_projection::Status,
 };
 #[cfg(test)]
 use crfty_core::{AnalysisFileScan, AnalysisRowStatus, AnalysisScanFailure, VideoMeta};
@@ -20,7 +20,8 @@ use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
 use crate::{
     app::Actions,
     display::{
-        MISSING, codec, duration, opt_bytes, show_prediction, signed_bytes, skip_kind, status,
+        MISSING, codec, opt_bytes, outcome, outcome_color, show_measurements, show_prediction,
+        show_video_facts, signed_bytes, skip_kind, status,
     },
     runtime::Model,
     ui::{Palette, palette, section, table},
@@ -384,6 +385,7 @@ enum Level {
     Scanned,
     Predicted,
     Converted,
+    Remuxed,
 }
 
 impl Level {
@@ -401,7 +403,10 @@ impl Level {
             }) => Self::Stale,
             Some(ApplicableLevel::Scanned { .. }) => Self::Scanned,
             Some(ApplicableLevel::Analyzed { .. }) => Self::Predicted,
-            Some(ApplicableLevel::Converted { .. }) => Self::Converted,
+            Some(ApplicableLevel::Converted { summary }) => match summary {
+                ConversionSummary::Encoded { .. } => Self::Converted,
+                ConversionSummary::Remuxed { .. } => Self::Remuxed,
+            },
         }
     }
 
@@ -421,7 +426,8 @@ impl Level {
             Self::Stale => "Scanned · stale",
             Self::Scanned => "Scanned",
             Self::Predicted => "Predicted",
-            Self::Converted => "Converted",
+            Self::Converted => outcome(Status::Converted),
+            Self::Remuxed => outcome(Status::Remuxed),
         }
     }
 
@@ -429,7 +435,8 @@ impl Level {
         match self {
             Self::FolderUnreadable | Self::ScanFailed => colors.danger,
             Self::Stale => colors.warning,
-            Self::Converted => colors.success,
+            Self::Converted => outcome_color(Status::Converted, colors),
+            Self::Remuxed => outcome_color(Status::Remuxed, colors),
             Self::Predicted => colors.active,
             Self::Discovered => colors.muted,
             Self::Scanned => colors.text,
@@ -520,16 +527,28 @@ fn show_details(ui: &mut egui::Ui, row: Row<'_>) {
         status(ui, directory_failure_description(failure), true);
     }
     if let Some(media) = row.metadata() {
-        let (width, height) = media.post_rotation_dimensions();
-        ui.label(format!(
-            "{width} × {height} · {} · {}",
-            codec(&media.codec),
-            duration(media.duration_ms)
-        ));
+        show_video_facts(
+            ui,
+            Some(media.post_rotation_dimensions()),
+            Some(&media.codec),
+            Some(media.duration_ms),
+        );
     }
     if let Some(standing) = row.standing() {
         match &standing.applicable {
             ApplicableLevel::Analyzed { prediction } => show_prediction(ui, prediction),
+            ApplicableLevel::Converted { summary } => match summary {
+                ConversionSummary::Encoded {
+                    output_size,
+                    encoding_time,
+                    ..
+                } => {
+                    show_measurements(ui, *output_size, *encoding_time);
+                }
+                ConversionSummary::Remuxed { output_size, .. } => {
+                    show_measurements(ui, *output_size, None);
+                }
+            },
             ApplicableLevel::Scanned {
                 reuse: ReuseStanding::Inapplicable,
             } => {
@@ -822,6 +841,18 @@ mod tests {
         input_size: Option<u64>,
         output_size: Option<u64>,
     ) -> AnalysisRow {
+        settled(
+            id,
+            ConversionSummary::Remuxed {
+                input_size,
+                output_size,
+                decided_at: crfty_core::UnixMillis(0),
+                source_run: crfty_core::RunId(1),
+            },
+        )
+    }
+
+    fn settled(id: u64, summary: ConversionSummary) -> AnalysisRow {
         let mut row = file(id, "settled.mkv");
         row.entry = AnalysisRowEntry::File {
             scan: AnalysisFileScan::SettledOutput {
@@ -830,14 +861,7 @@ mod tests {
                 metadata: None,
                 refresh_failure: None,
                 status: Box::new(AnalysisRowStatus {
-                    applicable: ApplicableLevel::Converted {
-                        summary: ConversionSummary::Remuxed {
-                            input_size,
-                            output_size,
-                            decided_at: crfty_core::UnixMillis(0),
-                            source_run: crfty_core::RunId(1),
-                        },
-                    },
+                    applicable: ApplicableLevel::Converted { summary },
                     historical: crfty_core::HistoricalLevel::Converted,
                     analyze: RowEligibility::Eligible,
                     convert: RowEligibility::Eligible,
@@ -845,6 +869,45 @@ mod tests {
             },
         };
         row
+    }
+
+    #[test]
+    fn inspector_replaces_a_prediction_with_only_the_available_encode_measurements() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(780., 520.))
+            .build_ui_state(
+                |ui, row| show_details(ui, Row::Local(row)),
+                analyzed(1, "settled.mkv", 8_000, 4_000),
+            );
+        harness.get_by_label_contains("Predicted output");
+        let encoded = |output_size, encoding_time| {
+            settled(
+                1,
+                ConversionSummary::Encoded {
+                    input_size: Some(8_000),
+                    output_size,
+                    encoding_time,
+                    crf: None,
+                    metric: crfty_core::QualityMetric::Vmaf,
+                    score: None,
+                    target: None,
+                    decided_at: crfty_core::UnixMillis(100_000),
+                    source_run: crfty_core::RunId(2),
+                },
+            )
+        };
+        *harness.state_mut() = encoded(Some(3_000), Some(crfty_core::DurationMs(61_000)));
+        harness.run_steps(3);
+        assert!(
+            harness
+                .query_by_label_contains("Predicted output")
+                .is_none()
+        );
+        harness.get_by_label("Measured output 3.0 KB · Measured encode time 1:01");
+
+        *harness.state_mut() = encoded(None, None);
+        harness.run_steps(3);
+        assert!(harness.query_by_label_contains("Measured").is_none());
     }
 
     #[test]

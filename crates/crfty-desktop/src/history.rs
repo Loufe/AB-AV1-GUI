@@ -17,7 +17,7 @@ use crate::{
     app::{Actions, View},
     display::{
         MISSING, codec, crf, duration, opt_bytes, outcome, outcome_color, show_measurements,
-        show_native_run_evidence, status,
+        show_native_run_evidence, show_video_facts, status,
     },
     runtime::Task,
     ui::{palette, secondary, table},
@@ -365,14 +365,12 @@ fn show_detail(ui: &mut egui::Ui, entry: &impl Record, actions: Option<&mut Acti
         ui.label("Source path unavailable");
     }
     let source = Source::of(entry.observation());
-    ui.horizontal_wrapped(|ui| {
-        if let (Some(width), Some(height)) = (source.width, source.height) {
-            ui.label(format!("{width} × {height}"));
-        }
-        if let Some(time) = source.duration {
-            ui.label(format!("Duration {}", duration(time)));
-        }
-    });
+    show_video_facts(
+        ui,
+        source.width.zip(source.height),
+        source.codec,
+        source.duration,
+    );
     match entry.observation() {
         Observation::Native(native) => match &native.outcome {
             ObservedOutcome::Failed { kind, .. } => status(ui, failure_label(*kind), true),
