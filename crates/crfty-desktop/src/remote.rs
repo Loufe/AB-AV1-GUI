@@ -145,6 +145,11 @@ fn add_notice(status: Option<&AddStatus>) -> Option<Notice> {
 }
 
 fn command_notice(request: &Request, response: &Response) -> Option<Notice> {
+    // History displays errors beside the matching search. Its reply may
+    // already be obsolete by the time the queue poll completes.
+    if matches!(request, Request::History { .. }) {
+        return None;
+    }
     match response {
         Response::Added(summary) => Some(added_notice(summary)),
         Response::FileError(error) => Some(Notice::Warning(error.to_string())),

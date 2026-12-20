@@ -75,10 +75,10 @@ fn wait_for_page(
     while Instant::now() < deadline {
         harness.step();
         let view = &harness.state().view;
-        if let Some(error) = &view.error {
-            return Err(error.clone());
+        if let Some(error) = view.results.error() {
+            return Err(error.to_owned());
         }
-        if view.results.page.as_ref().is_some_and(&ready) {
+        if view.results.page().is_some_and(&ready) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -372,8 +372,7 @@ fn desktop_restarts_a_continuation_read_at_a_new_revision() -> Result<(), Box<dy
         .state()
         .view
         .results
-        .page
-        .as_ref()
+        .page()
         .ok_or("missing first page")?
         .revision;
     let old_name = format!("movie-{last:03}.mkv");
@@ -406,8 +405,7 @@ fn desktop_restarts_a_continuation_read_at_a_new_revision() -> Result<(), Box<dy
         .state()
         .view
         .results
-        .page
-        .as_ref()
+        .page()
         .ok_or("missing refreshed page")?;
     assert!(page.entries.iter().all(|entry| entry.paths.is_none()));
     assert_eq!(
@@ -485,7 +483,7 @@ fn desktop_drops_a_pending_page_from_before_scrub_commit() -> Result<(), Box<dyn
     ) {}
     state.changed = true;
     harness.step();
-    assert!(harness.state().view.results.page.is_none());
+    assert!(harness.state().view.results.page().is_none());
     assert!(
         harness
             .query_by_label(source.to_string_lossy().as_ref())
@@ -576,7 +574,7 @@ fn desktop_discards_a_pending_page_when_search_changes_and_refreshes_after_error
     harness.step();
     let view = &harness.state().view;
     assert_eq!(view.results.search, "MOVIE-001");
-    assert!(view.results.page.is_none());
+    assert!(view.results.page().is_none());
     assert!(view.reading());
     assert_eq!(view.results.table.selection.cursor(), None);
     assert!(
@@ -596,8 +594,7 @@ fn desktop_discards_a_pending_page_when_search_changes_and_refreshes_after_error
     );
 
     let view = &mut harness.state_mut().view;
-    view.results.page = None;
-    view.error = Some("Could not read History".to_owned());
+    view.results.fail("Could not read History".to_owned());
     harness.run();
     harness.get_by_label("Could not read History");
     harness
@@ -642,8 +639,7 @@ fn history_first_paint() -> Result<(), Box<dyn std::error::Error>> {
             .state()
             .view
             .results
-            .page
-            .as_ref()
+            .page()
             .ok_or("missing History page")?;
         let label = Rows(&page.entries)
             .row_label(0)

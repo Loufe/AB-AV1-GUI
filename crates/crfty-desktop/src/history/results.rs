@@ -8,7 +8,7 @@ use fastframe_ui::TableState;
 use super::{Record, Sort, filters, show_page};
 use crate::{
     app::Actions,
-    ui::{pager, palette},
+    ui::{pager, palette, secondary},
 };
 
 pub(crate) struct Results<R, C> {
@@ -16,10 +16,26 @@ pub(crate) struct Results<R, C> {
     pub(crate) outcome: Option<HistoryOutcome>,
     pub(crate) sort: Sort,
     starts: Vec<(u64, C)>,
-    pub(super) page: Option<Page<R, C>>,
+    state: ReadState<R, C>,
     pub(super) table: TableState,
     reset_scroll: bool,
     content_id: Option<egui::Id>,
+}
+
+enum ReadState<R, C> {
+    Reading,
+    Ready(Page<R, C>),
+    Failed(String),
+}
+
+pub(crate) fn refresh(ui: &mut egui::Ui, ready: bool) -> bool {
+    secondary(
+        ui,
+        ready,
+        "Refresh History",
+        "Repeat the search from the first page",
+    )
+    .clicked()
 }
 
 pub(super) struct Page<R, C> {
@@ -38,7 +54,7 @@ impl<R, C> Default for Results<R, C> {
             outcome: None,
             sort: Sort::default(),
             starts: Vec::new(),
-            page: None,
+            state: ReadState::Reading,
             table: TableState::default(),
             reset_scroll: false,
             content_id: None,
@@ -47,6 +63,25 @@ impl<R, C> Default for Results<R, C> {
 }
 
 impl<R: Record, C> Results<R, C> {
+    pub(super) fn page(&self) -> Option<&Page<R, C>> {
+        match &self.state {
+            ReadState::Ready(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    pub(super) fn error(&self) -> Option<&str> {
+        match &self.state {
+            ReadState::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn fail(&mut self, error: String) {
+        self.starts.clear();
+        self.state = ReadState::Failed(error);
+    }
+
     pub(crate) fn cursor(&self) -> Option<&C> {
         self.starts.last().map(|(_, cursor)| cursor)
     }
@@ -74,7 +109,7 @@ impl<R: Record, C> Results<R, C> {
         {
             self.table.selection.clear();
         }
-        self.page = Some(Page {
+        self.state = ReadState::Ready(Page {
             entries,
             matched,
             revision,
@@ -88,7 +123,7 @@ impl<R: Record, C> Results<R, C> {
     /// A disconnected controller can still show the last received range.
     /// Its cursors cannot be submitted to a new server session.
     pub(crate) fn invalidate(&mut self) {
-        if let Some(page) = &mut self.page {
+        if let ReadState::Ready(page) = &mut self.state {
             page.confirmed = false;
         }
         self.starts.clear();
@@ -99,7 +134,7 @@ impl<R: Record, C> Results<R, C> {
     pub(crate) fn restart(&mut self) {
         self.starts.clear();
         self.reset_scroll = true;
-        self.page = None;
+        self.state = ReadState::Reading;
     }
 
     pub(crate) fn controls(
@@ -112,7 +147,7 @@ impl<R: Record, C> Results<R, C> {
         let (step, refresh) = ui
             .horizontal_wrapped(|ui| {
                 ui.heading("History");
-                let step = self.page.as_ref().and_then(|page| {
+                let step = self.page().and_then(|page| {
                     if page.offset == 0 && page.next.is_none() {
                         let noun = if page.matched == 1 {
                             "record"
@@ -156,7 +191,7 @@ impl<R: Record, C> Results<R, C> {
                 self.starts.pop();
             }
             pager::Step::Next => {
-                if let Some(page) = &mut self.page
+                if let ReadState::Ready(page) = &mut self.state
                     && let Some(cursor) = page.next.take()
                 {
                     self.starts.push((page.revision, cursor));
@@ -165,7 +200,7 @@ impl<R: Record, C> Results<R, C> {
         }
         self.table.selection.clear();
         self.reset_scroll = true;
-        self.page = None;
+        self.state = ReadState::Reading;
         true
     }
 
@@ -176,15 +211,19 @@ impl<R: Record, C> Results<R, C> {
             .content_id
             .take()
             .filter(|id| ui.memory(|m| m.has_focus(*id)));
-        let content = match &self.page {
-            None => {
+        let content = match &self.state {
+            ReadState::Failed(message) => ui.add(
+                egui::Label::new(egui::RichText::new(message).color(palette(ui).danger))
+                    .sense(egui::Sense::focusable_noninteractive()),
+            ),
+            ReadState::Reading => {
                 ui.spinner();
                 ui.add(
                     egui::Label::new("Reading History")
                         .sense(egui::Sense::focusable_noninteractive()),
                 )
             }
-            Some(page) if page.entries.is_empty() => {
+            ReadState::Ready(page) if page.entries.is_empty() => {
                 let (headline, help) = if self.search.is_empty() && self.outcome.is_none() {
                     (
                         "No completed work yet",
@@ -202,7 +241,7 @@ impl<R: Record, C> Results<R, C> {
                 }
                 return;
             }
-            Some(page) => show_page(
+            ReadState::Ready(page) => show_page(
                 ui,
                 &mut self.table,
                 &mut self.reset_scroll,

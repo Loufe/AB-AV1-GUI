@@ -109,6 +109,8 @@ Leave space for at least twice the input size. Searches and unusually large outp
 
 The server keeps a [source hold](QUEUE.md#stopping-and-containment) when a worker loses contact during an attempt. A timeout alone cannot establish that its process stopped. After verifying that the worker and its media processes have exited, stop the Linux service. With the same data directory and profile, run `./crfty-cli --confirm-worker-stopped RUN` on the server. Replace `RUN` with the earlier run ID in the failure message. Restart the service and explicitly retry the file. Never release a hold while the worker might still be encoding.
 
+If a History read fails, choose **Refresh History** to retry from the first page with the same search, filter and sort order. An expired page cursor restarts the search automatically.
+
 If the server cannot load its queue but can read History, choose **Browse History**. You can search, page through results and inspect records. Queue actions, Statistics, Analysis and server settings stay unavailable. Stop the service and preserve the entire data directory and any staged files before investigating. See the [repair guidance](design/history-storage.md#repair-boundary).
 
 For a clean shutdown, choose **Stop after assigned jobs**, wait for the queue to become idle, and close the workers before stopping the Linux service. After a crash, restart the service with the same data directory and library roots. Check the queue and History before retrying. Keep any retained candidate until you inspect the source conflict. Never rename a temporary file into place while the coordinator owns it.

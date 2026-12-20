@@ -1,10 +1,12 @@
 use crfty_core::Observation;
-use crfty_network::wire::{HistoryCursor, HistoryEntry, HistoryFilter, HistoryPage, Request};
+use crfty_network::wire::{
+    HistoryCursor, HistoryEntry, HistoryFilter, HistoryPage, Request, Response,
+};
 use eframe::egui;
 
-use crate::{
-    history::{Record, results::Results},
-    ui::secondary,
+use crate::history::{
+    Record,
+    results::{self, Results},
 };
 
 impl Record for HistoryEntry {
@@ -51,19 +53,30 @@ impl History {
             .receive(page.entries, page.matched, page.revision, page.next)
     }
 
+    /// Return true to restart an expired continuation. A failed first page
+    /// needs an explicit retry so a busy host cannot cause a loop.
+    pub(super) fn apply_reply(&mut self, response: Response) -> bool {
+        let message = match response {
+            Response::History(page) => return !self.receive(page),
+            Response::Rejected if self.results.cursor().is_some() => {
+                self.restart();
+                return true;
+            }
+            Response::Rejected => "The server declined the History request.",
+            Response::Unavailable => "The server could not read History.",
+            _ => "The server returned an unexpected History response.",
+        };
+        self.results.fail(message.to_owned());
+        false
+    }
+
     pub(super) fn show(&mut self, ui: &mut egui::Ui, ready: bool) -> bool {
         // Search remains editable while a previous request is in flight.
         // Workspace checks the filter and cursor before accepting that reply.
         let changed = self
             .results
             .controls(ui, ready, crfty_network::MAX_SEARCH_CHARS, |ui| {
-                secondary(
-                    ui,
-                    ready,
-                    "Refresh History",
-                    "Read the latest server results",
-                )
-                .clicked()
+                results::refresh(ui, ready)
             });
         self.results.show(ui, None);
         changed
@@ -75,7 +88,6 @@ mod tests {
     use super::*;
     use crate::remote::{View, Workspace};
     use crfty_core::{DISPLAY_PAGE_SIZE, ObservedOutcome};
-    use crfty_network::wire::Response;
     use egui_kittest::{
         Harness,
         kittest::{NodeT, Queryable},
@@ -237,8 +249,16 @@ mod tests {
         model.view = View::History;
         let old = model.history.query();
         model.history.results.search = "new".into();
-        model.receive(old, Response::History(page(1)));
-        harness(&mut model.history).get_by_label("Reading History");
+        for reply in [
+            Response::History(page(1)),
+            Response::Rejected,
+            Response::Unavailable,
+        ] {
+            assert!(crate::remote::command_notice(&old, &reply).is_none());
+            model.receive(old.clone(), reply);
+            harness(&mut model.history).get_by_label("Reading History");
+            assert!(!model.refresh);
+        }
         model.receive(model.history.query(), Response::History(page(2)));
         next_page(&mut model.history);
         model.receive(model.history.query(), Response::History(page(3)));
@@ -268,6 +288,40 @@ mod tests {
             crfty_network::MAX_SEARCH_CHARS
         );
         Ok(())
+    }
+
+    #[test]
+    fn failed_reads_stop_loading_and_retry_the_same_filter_from_the_first_page() {
+        for (reply, message) in [
+            (Response::Unavailable, "The server could not read History."),
+            (
+                Response::Rejected,
+                "The server declined the History request.",
+            ),
+        ] {
+            let mut model = Workspace::default();
+            model.view = View::History;
+            model.history.results.search = "clip".into();
+            let first = model.history.query();
+            if reply == Response::Unavailable {
+                model.history.receive(page(1));
+                next_page(&mut model.history);
+            }
+            model.receive(model.history.query(), reply);
+            assert!(!model.refresh);
+            let mut harness = harness(&mut model.history);
+            assert!(harness.query_by_label("Reading History").is_none());
+            crate::ui::check_controls(&mut harness, &[message, "Refresh History"]);
+            harness.get_by_label("Refresh History").focus();
+            harness.run_steps(2);
+            harness.key_press(egui::Key::Enter);
+            harness.run_steps(3);
+            harness.get_by_label("Reading History");
+            assert_eq!(harness.state().query(), first);
+            harness.state_mut().receive(page(2));
+            harness.run_steps(3);
+            assert!(harness.query_by_label(message).is_none());
+        }
     }
 
     #[test]

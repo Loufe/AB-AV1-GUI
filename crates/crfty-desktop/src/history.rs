@@ -44,7 +44,6 @@ pub(crate) struct HistoryView {
     task: Option<Task<BrowsePage>>,
     requested: bool,
     results: Results<Entry, Cursor>,
-    error: Option<String>,
 }
 
 impl HistoryView {
@@ -76,7 +75,7 @@ impl HistoryView {
                             page.next,
                         )
                     }
-                    Err(error) => self.error = Some(error),
+                    Err(error) => self.results.fail(error),
                 }
             }
         }
@@ -109,7 +108,7 @@ impl HistoryView {
                 Ok(task) => self.task = Some(task),
                 Err(error) => {
                     tracing::warn!(%error, "Could not start History reader");
-                    self.error = Some(error);
+                    self.results.fail(error);
                 }
             }
         }
@@ -118,10 +117,10 @@ impl HistoryView {
     fn restart(&mut self) {
         self.results.restart();
         self.requested = false;
-        self.error = None;
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: &mut Actions, can_import: bool) {
+        let failed = self.results.error().is_some();
         if self.results.controls(ui, true, usize::MAX, |ui| {
             if secondary(
                 ui,
@@ -133,19 +132,10 @@ impl HistoryView {
             {
                 import::pick(ui, actions);
             }
-            false
+            failed && results::refresh(ui, true)
         }) {
             self.requested = false;
-            self.error = None;
             ui.ctx().request_repaint();
-        }
-        if let Some(error) = &self.error {
-            status(ui, error, true);
-            if secondary(ui, true, "Refresh History", "Retry the current search.").clicked() {
-                self.restart();
-                ui.ctx().request_repaint();
-            }
-            return;
         }
         self.results.show(ui, Some(actions));
     }

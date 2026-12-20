@@ -99,21 +99,8 @@ impl Workspace {
             ) => {
                 self.refresh |= self.view == View::Analysis;
             }
-            (query @ Request::History { .. }, Response::History(page))
-                if self.history.query() == query =>
-            {
-                if !self.history.receive(page) && self.view == View::History {
-                    self.refresh = true;
-                }
-            }
-            (
-                query @ Request::History {
-                    cursor: Some(_), ..
-                },
-                Response::Rejected,
-            ) if self.history.query() == query => {
-                self.history.invalidate();
-                self.refresh |= self.view == View::History;
+            (query @ Request::History { .. }, response) if self.history.query() == query => {
+                self.refresh |= self.history.apply_reply(response) && self.view == View::History;
             }
             (Request::Statistics { .. }, Response::Statistics { native, imported }) => {
                 self.statistics = Some(Statistics { native, imported });
