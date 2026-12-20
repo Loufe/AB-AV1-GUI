@@ -299,18 +299,30 @@ pub struct RateSample<'a> {
     pub throttled: bool,
 }
 
-/// A decisive file count plus independently qualified aggregate evidence.
-/// The source facts are frozen at preparation, never joined from a later scan.
+impl RateSample<'_> {
+    /// A phase contributes time only when both durations are positive.
+    #[must_use]
+    pub fn qualified_elapsed(source_ms: u64, elapsed: DurationMs) -> Option<DurationMs> {
+        (source_ms > 0 && elapsed.0 > 0).then_some(elapsed)
+    }
+}
+
+/// The evidence a decisive observation contributes after selection by content key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StatisticsFact<'a> {
-    pub source: &'a SourceFacts,
-    pub kind: DecisiveKind,
-    pub finished_at: Option<UnixMillis>,
-    pub sizes: Option<MeasuredSizes>,
-    pub analyzing: Option<DurationMs>,
-    pub encoding: Option<DurationMs>,
-    pub quality: Option<MetricScore>,
-    pub crf: Option<Crf>,
+pub enum StatisticsFact<'a> {
+    Converted {
+        codec: &'a VideoCodec,
+        finished_at: Option<UnixMillis>,
+        sizes: Option<MeasuredSizes>,
+        analyzing: Option<DurationMs>,
+        encoding: Option<DurationMs>,
+        quality: MetricScore,
+        crf: Crf,
+    },
+    Remuxed {
+        sizes: Option<MeasuredSizes>,
+    },
+    NotWorthwhile,
 }
 
 /// A prediction and the measurement that tests it, from the same run.
@@ -593,34 +605,33 @@ impl NativeObservation {
 
     #[must_use]
     pub(crate) fn statistics_fact(&self) -> Option<StatisticsFact<'_>> {
-        let decisive = self.decisive_fact()?;
         let source = self.source.as_ref()?;
-        let search = match &self.outcome {
-            ObservedOutcome::Converted { search, .. } => Some(&search.analysis),
+        match &self.outcome {
+            ObservedOutcome::Converted { search, encode } => Some(StatisticsFact::Converted {
+                codec: &source.codec,
+                finished_at: self.finished_at,
+                sizes: encode.measurement.sizes(),
+                analyzing: self
+                    .rate_sample(Operation::Analyze)
+                    .map(|sample| sample.elapsed),
+                encoding: self
+                    .rate_sample(Operation::Convert)
+                    .map(|sample| sample.elapsed),
+                quality: MetricScore {
+                    metric: search.analysis.profile.metric,
+                    score: search.analysis.measurement.score,
+                },
+                crf: search.analysis.measurement.crf,
+            }),
+            ObservedOutcome::Remuxed { remux } => Some(StatisticsFact::Remuxed {
+                sizes: remux.measurement.sizes(),
+            }),
+            ObservedOutcome::NotWorthwhile { .. } => Some(StatisticsFact::NotWorthwhile),
             ObservedOutcome::Analyzed { .. }
-            | ObservedOutcome::Remuxed { .. }
-            | ObservedOutcome::NotWorthwhile { .. }
             | ObservedOutcome::Failed { .. }
             | ObservedOutcome::Stopped
             | ObservedOutcome::Incomplete => None,
-        };
-        Some(StatisticsFact {
-            source,
-            kind: decisive.kind,
-            finished_at: decisive.finished_at,
-            sizes: self.reduction_fact().map(|fact| fact.sizes),
-            analyzing: self
-                .rate_sample(Operation::Analyze)
-                .map(|sample| sample.elapsed),
-            encoding: self
-                .rate_sample(Operation::Convert)
-                .map(|sample| sample.elapsed),
-            quality: search.map(|analysis| MetricScore {
-                metric: analysis.profile.metric,
-                score: analysis.measurement.score,
-            }),
-            crf: search.map(|analysis| analysis.measurement.crf),
-        })
+        }
     }
 
     /// Eligible for the time cohort of `operation`: the phase ran in this
@@ -629,10 +640,7 @@ impl NativeObservation {
     /// conversions.
     #[must_use]
     pub(crate) fn rate_sample(&self, operation: Operation) -> Option<RateSample<'_>> {
-        let source = self
-            .source
-            .as_ref()
-            .filter(|source| source.duration_ms > 0)?;
+        let source = self.source.as_ref()?;
         let elapsed = match (operation, &self.outcome) {
             (
                 Operation::Analyze,
@@ -657,12 +665,9 @@ impl NativeObservation {
                 | ObservedOutcome::Incomplete,
             ) => return None,
         };
-        if elapsed.0 == 0 {
-            return None;
-        }
         Some(RateSample {
             source,
-            elapsed,
+            elapsed: RateSample::qualified_elapsed(source.duration_ms, elapsed)?,
             throttled: self.throttled,
         })
     }
@@ -1584,21 +1589,28 @@ mod tests {
         assert_eq!(pair.predicted.predicted_size, 1_000);
         assert_eq!(pair.measured.output, 3_000);
         assert_eq!(pair.encoding, DurationMs(240_000));
-        let Some(fact) = converted.statistics_fact() else {
+        let Some(StatisticsFact::Converted {
+            sizes,
+            analyzing,
+            encoding,
+            quality,
+            crf,
+            ..
+        }) = converted.statistics_fact()
+        else {
             panic!("conversion counts");
         };
-        assert_eq!(fact.kind, DecisiveKind::Converted);
         assert_eq!(
-            fact.sizes,
+            sizes,
             Some(MeasuredSizes {
                 input: 8_000,
                 output: 3_000
             })
         );
-        assert_eq!(fact.analyzing, Some(DurationMs(60_000)));
-        assert_eq!(fact.encoding, Some(DurationMs(240_000)));
-        assert!(fact.quality.is_some());
-        assert_eq!(fact.crf, Some(Crf(24_000)));
+        assert_eq!(analyzing, Some(DurationMs(60_000)));
+        assert_eq!(encoding, Some(DurationMs(240_000)));
+        assert_eq!(quality.metric, QualityMetric::Vmaf);
+        assert_eq!(crf, Crf(24_000));
     }
 
     #[test]
@@ -1613,11 +1625,12 @@ mod tests {
         assert!(observation.reduction_fact().is_none());
         assert!(observation.prediction_pair().is_none());
         assert!(observation.rate_sample(Operation::Convert).is_some());
-        let Some(fact) = observation.statistics_fact() else {
+        let Some(StatisticsFact::Converted { sizes, crf, .. }) = observation.statistics_fact()
+        else {
             panic!("recovered conversion still counts");
         };
-        assert_eq!(fact.sizes, None);
-        assert_eq!(fact.crf, Some(Crf(24_000)));
+        assert_eq!(sizes, None);
+        assert_eq!(crf, Crf(24_000));
     }
 
     #[test]

@@ -1,10 +1,8 @@
 use super::*;
 use crate::driver::{DriverEvent, DriverHandle};
-use crate::history_store::{database::Database, records};
-use crfty_core::{
-    AnalysisIntent, ExecutionSlotId, RunTotals, StatisticsAccumulator, StatisticsPayload,
-};
-use rusqlite::types::Value;
+use crate::history_store::{database::Database, store::DATABASE_FILE};
+use crfty_core::{AnalysisIntent, ExecutionSlotId};
+use reader::candidate;
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -175,62 +173,6 @@ fn populate(store: &mut HistoryStore, groups: u32) -> Result<()> {
     Ok(())
 }
 
-fn candidate(directory: &Path, skipped: u32) -> Result<StatisticsPayload> {
-    let mut database = Database::open_reader(&directory.join("history.db"))?;
-    let tx = database.transaction(false)?;
-    let db = tx.database;
-    assert!(db.one(
-        "SELECT NOT EXISTS (SELECT 1 FROM observation_paths)",
-        &[],
-        |row| Ok(row.get::<_, bool>(0)?)
-    )?);
-    let mut runs = RunTotals {
-        skipped,
-        ..RunTotals::default()
-    };
-    for (outcome, count) in db.query(
-        "SELECT outcome,count(*) FROM observations WHERE fact_tag='Native' GROUP BY outcome",
-        &[],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?)),
-    )? {
-        match outcome.as_str() {
-            "Converted" => runs.converted = count,
-            "Failed" => runs.failed = count,
-            _ => return Err("unexpected fixture outcome".into()),
-        }
-    }
-    // Keep the sort and winner list in SQLite. Native run IDs are big-endian blobs.
-    db.batch("CREATE TEMP TABLE winners AS
-        SELECT seq FROM (
-          SELECT seq, fact_native_source_content_key AS content,
-            row_number() OVER (PARTITION BY fact_native_source_content_key ORDER BY fact_native_run_id DESC) AS rank
-          FROM observations WHERE fact_tag='Native' AND outcome IN ('Converted','Remuxed','NotWorthwhile')
-        ) WHERE rank=1 ORDER BY content")?;
-    let mut totals = StatisticsAccumulator::new(-300);
-    let mut after = 0_i64;
-    loop {
-        let rows = records::read(
-            db,
-            "seq IN (SELECT seq FROM winners WHERE rowid>? ORDER BY rowid LIMIT 200)
-             ORDER BY fact_native_source_content_key",
-            &[Value::Integer(after)],
-        )?;
-        if rows.is_empty() {
-            break;
-        }
-        after += i64::try_from(rows.len())?;
-        for (_, observation) in rows {
-            totals.add_native(
-                &observation
-                    .statistics_fact()
-                    .ok_or("missing decisive observation")?,
-            );
-        }
-    }
-    tx.commit()?;
-    Ok(totals.finish(runs))
-}
-
 fn report_memory() -> Result<()> {
     #[cfg(target_os = "linux")]
     for line in std::fs::read_to_string("/proc/self/status")?.lines() {
@@ -329,7 +271,12 @@ fn verify(directory: &Path, groups: u32) -> Result<()> {
             assert_eq!(reader()?, *expected);
         }
     }
-    let mut database = Database::open_reader(&directory.join("history.db"))?;
+    let mut database = Database::open_reader(&directory.join(DATABASE_FILE))?;
+    assert!(database.one(
+        "SELECT NOT EXISTS (SELECT 1 FROM observation_paths)",
+        &[],
+        |row| Ok(row.get::<_, bool>(0)?)
+    )?);
     let page = crate::history_store::store::browse(
         &mut database,
         crate::history_store::query::SqlQuery::build(PageRequest {
@@ -416,7 +363,6 @@ fn exercise(groups: u32) -> Result<()> {
 
 #[test]
 fn native_statistics_parity() -> Result<()> {
-    // Cross a 200-row batch boundary and end on a partial page.
     exercise(101)
 }
 
@@ -431,3 +377,8 @@ fn terminal_retention() -> Result<()> {
 
 #[path = "retention_tests/probes.rs"]
 mod probes;
+
+#[path = "retention_tests/cases.rs"]
+mod cases;
+#[path = "retention_tests/reader.rs"]
+mod reader;

@@ -82,7 +82,7 @@ impl Database {
         self.queries.get()
     }
 
-    fn read(&self, sql: &str) -> Result<CachedStatement<'_>> {
+    pub(super) fn read(&self, sql: &str) -> Result<CachedStatement<'_>> {
         #[cfg(test)]
         self.queries.set(self.queries.get() + 1);
         self.connection

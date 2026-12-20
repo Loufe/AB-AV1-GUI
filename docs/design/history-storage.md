@@ -81,7 +81,7 @@ Process aborts before and after COMMIT exercise application atomicity and restar
 
 ## Completed runs and native Statistics
 
-Keep the full operational ledger under journal schema 35. Compaction shortens replay but preserves the same live state. Deleting a run when its History row commits would break snapshot validation and could release a source still in use. The [SQLite comparison](#statistics-measurements) also shows why moving the existing reader onto the driver would increase stalls.
+Keep the full operational ledger under journal schema 35. Compaction shortens replay but preserves the same live state. Deleting a run when its History row commits would break snapshot validation and could release a source still in use. Keep the [SQLite scan](#statistics-measurements) off the driver so other commands can proceed during a read.
 
 ### Retention decision
 
@@ -129,27 +129,31 @@ The [release workload](../../crates/crfty-engine/src/history_store/retention_tes
 
 The [store](../../crates/crfty-engine/src/history_store/operational.rs) retains one validated replay and returns another to the [driver](../../crates/crfty-engine/src/driver.rs). The driver moves that state into the reducer and clones it for the initial subscriber. The event forwarder transfers ownership to the desktop or host read model. A new view snapshot can overlap the old one. Recovery can also request a transient copy when work is active. A native Statistics request builds a temporary vector of reportable observations, selects decisive facts by content and counts runs on the writer thread.
 
-The experimental reader uses one read transaction. It counts native outcomes in SQL and ranks decisive rows by descending run ID within each content key. A temporary SQLite table orders the winners by content key. The reader decodes up to 200 observations with children at a time and uses the same core accumulator. The sort, temporary table and accumulator samples still grow with the data. The comparison supplies a skip count from the idle snapshot outside the timed read. It tests aggregate equivalence on a fixed revision, without simulating concurrent commits.
+The [experimental reader](../../crates/crfty-engine/src/history_store/retention_tests/reader.rs) selects 13 columns in one statement. SQLite orders native rows by content key and descending run ID. The reader counts every run and gives the first decisive row per key to the same core accumulator as the driver. The sort and accumulator samples still grow with the data. The reader resolves column names once and decodes typed fields directly. It skips child records and the full observation mapping used for History details.
+
+The comparison supplies a skip count from the idle snapshot outside the timed read. It tests aggregate equivalence on a fixed revision. A production reader would need to read the skip count and observations at the same revision under concurrent commits.
 
 A Debian 13 release build ran on four virtual CPUs on a Ryzen 5 5600X with tmpfs and the OS file cache intact. Each restart used a fresh process. Startup covers driver open through delivery of its first snapshot. Idle resident memory includes all three copies, SQLite, the test harness and allocator overhead. It excludes fixture creation and desktop rendering. Each restart and compaction is a single sample.
 
 | Measurement | Log restart | Compacted restart |
 | --- | ---: | ---: |
-| Operational payload, bytes | 193,416,459 | 133,058,792 |
-| Startup, seconds | 1.81 | 1.02 |
-| Resident memory before startup, KiB | 5,300 | 5,208 |
-| Idle resident memory, KiB | 651,588 | 666,068 |
+| Operational payload, bytes | 193,956,459 | 133,058,792 |
+| Startup, seconds | 2.79 | 1.44 |
+| Resident memory before startup, KiB | 5,092 | 5,280 |
+| Idle resident memory, KiB | 651,696 | 666,268 |
 | Subscriber snapshot as JSON, bytes | 133,059,048 | 133,059,048 |
-| Native Statistics, median of five | 51.43 ms | 40.77 ms |
-| Settings wait during native Statistics, median | 46.35 ms | 35.66 ms |
-| SQLite reader, median of three | 849.02 ms | 830.48 ms |
-| Settings wait during SQLite read, median | 35 µs | 28 µs |
+| Native Statistics, median of five | 65.15 ms | 81.31 ms |
+| Settings wait during native Statistics, median | 58.65 ms | 72.78 ms |
+| SQLite reader, median of three | 66.20 ms | 61.75 ms |
+| Settings wait during SQLite read, median | 41 µs | 33 µs |
 
-Compacting the loaded replay took 1.07 seconds including validation and commit. The subscriber snapshot still contained 83,038,124 bytes of runs and 13,093,525 bytes of output transactions. Those serialized sizes show where the bytes went. They do not measure heap allocations or imply all those records can be dropped.
+Compacting the loaded replay took 1.49 seconds including validation and commit. The subscriber snapshot still contained 83,038,124 bytes of runs and 13,093,525 bytes of output transactions. Those serialized sizes show where the bytes went. They do not measure heap allocations or imply all those records can be dropped.
 
-After the first idle check, a second thread requested committed settings about 5 ms into each operation. Its round trip measures how long another command waited for the writer, including scheduling. The separate reader kept that median below 0.04 ms but took 16 to 21 times as long to answer. This supports keeping SQL scans off the writer. A read outside the driver would need a consistent boundary for skipped runs and observations.
+A second thread requested committed settings about 5 ms into each operation. Its round trip includes scheduling and any wait for the writer. The separate reader kept that median below 0.05 ms. Scheduling on the shared VM affects both paths. The measurements support running the scan off the writer and give no clear speed advantage to either path.
 
-Run `cargo test --release --locked -p crfty-engine --lib terminal_retention -- --ignored --nocapture` to repeat. Linux also reports resident memory. The regular `native_statistics_parity` test crosses a batch boundary with 505 runs.
+The previous experiment rebuilt 20,000 complete observations from 160 columns plus child records. It took 830 ms after compaction in the original measurement and 1,010 ms in a repeat on this VM. Those times include Rust mapping and validation. A separate probe on the same fixture tested an index covering all selected columns in scan order. It cut the compacted median from 62 ms to 34 ms and added 4,210,688 bytes. The probe built the index after loading the fixture, so it gives no evidence about the cost of maintaining it on every write. The schema remains unchanged.
+
+Run `cargo test --release --locked -p crfty-engine --lib terminal_retention -- --ignored --nocapture` to repeat. Linux also reports resident memory. The regular `native_statistics_parity` test compares both paths across restarts with 505 runs. The [mixed cases](../../crates/crfty-engine/src/history_store/retention_tests/cases.rs) cover retries, remuxes, missing evidence, translated rows and out-of-order finishes.
 
 ## Engine evidence and open choices
 

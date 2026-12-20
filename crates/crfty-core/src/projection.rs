@@ -25,8 +25,10 @@ const MILLIS_PER_HOUR: f64 = 3_600_000.0;
 fn collect_stat_facts(observations: &[crate::NativeObservation]) -> Vec<crate::StatisticsFact<'_>> {
     let mut facts = BTreeMap::new();
     for observation in observations {
-        if let Some(fact) = observation.statistics_fact() {
-            facts.insert(&fact.source.content_key, fact);
+        if let Some(key) = observation.content_key()
+            && let Some(fact) = observation.statistics_fact()
+        {
+            facts.insert(key, fact);
         }
     }
     facts.into_values().collect()
@@ -124,7 +126,7 @@ fn statistics_from_observations(
 ) -> StatisticsPayload {
     let mut accumulator = StatisticsAccumulator::new(utc_offset_minutes);
     for fact in collect_stat_facts(observations) {
-        accumulator.add_native(&fact);
+        accumulator.add_native(fact);
     }
     accumulator.finish(runs)
 }
@@ -209,25 +211,33 @@ impl StatisticsAccumulator {
         }
     }
 
-    pub fn add_native(&mut self, fact: &crate::StatisticsFact<'_>) {
-        match fact.kind {
-            crate::DecisiveKind::Converted => self.add_converted(ConvertedStatisticsInput {
-                finished_at: fact.finished_at,
-                codec: Some(&fact.source.codec),
-                sizes: fact.sizes,
-                analyzing_ms: fact.analyzing.map_or(0, |duration| duration.0),
-                encoding_ms: fact.encoding.map(|duration| duration.0),
-                quality: fact.quality,
-                crf: fact.crf,
+    pub fn add_native(&mut self, fact: crate::StatisticsFact<'_>) {
+        match fact {
+            crate::StatisticsFact::Converted {
+                codec,
+                finished_at,
+                sizes,
+                analyzing,
+                encoding,
+                quality,
+                crf,
+            } => self.add_converted(ConvertedStatisticsInput {
+                finished_at,
+                codec: Some(codec),
+                sizes,
+                analyzing_ms: analyzing.map_or(0, |duration| duration.0),
+                encoding_ms: encoding.map(|duration| duration.0),
+                quality: Some(quality),
+                crf: Some(crf),
             }),
-            crate::DecisiveKind::Remuxed => {
+            crate::StatisticsFact::Remuxed { sizes } => {
                 self.remuxed_files = self.remuxed_files.saturating_add(1);
-                if let Some(sizes) = fact.sizes {
+                if let Some(sizes) = sizes {
                     self.remux_reduction =
                         self.remux_reduction.saturating_add(sizes.reduction_bytes());
                 }
             }
-            crate::DecisiveKind::NotWorthwhile { .. } => {
+            crate::StatisticsFact::NotWorthwhile => {
                 self.not_worthwhile_files = self.not_worthwhile_files.saturating_add(1);
             }
         }
@@ -589,12 +599,17 @@ mod tests {
         };
         let model = EstimationModel::from_observations(&observations);
         let target = meta(VideoCodec::Hevc, 10_000);
-        let Some(fact) = last.statistics_fact() else {
+        let Some(crate::StatisticsFact::Converted {
+            analyzing,
+            encoding,
+            ..
+        }) = last.statistics_fact()
+        else {
             panic!("a throttled conversion remains a Statistics fact");
         };
         for (operation, measured) in [
-            (Operation::Analyze, fact.analyzing),
-            (Operation::Convert, fact.encoding),
+            (Operation::Analyze, analyzing),
+            (Operation::Convert, encoding),
         ] {
             let Some(sample) = last.rate_sample(operation) else {
                 panic!("a measured phase has a rate sample");

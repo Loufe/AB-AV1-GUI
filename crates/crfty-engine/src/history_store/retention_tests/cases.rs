@@ -65,3 +65,35 @@ fn statistics_keep_decisive_files_separate_from_retry_counts() -> Result<()> {
     assert_eq!(candidate(directory.path(), 0)?, *expected);
     Ok(())
 }
+
+#[test]
+fn latest_run_wins_even_when_recorded_first_without_sizes() -> Result<()> {
+    let (directory, mut store) = history()?;
+    let mut latest: crfty_core::NativeObservation = serde_json::from_str(include_str!(
+        "../../../../crfty-core/tests/fixtures/observations/native/valid/converted_recovered_without_sizes.json"
+    ))?;
+    let mut older: crfty_core::NativeObservation = serde_json::from_str(include_str!(
+        "../../../../crfty-core/tests/fixtures/observations/native/valid/converted_recovered_with_promoted_sizes.json"
+    ))?;
+    latest.run_id = RunId(u64::MAX);
+    let source = latest.source.as_mut().ok_or("missing source")?;
+    source.duration_ms = 0;
+    older.source = latest.source.clone();
+    let imported = serde_json::from_str(include_str!(
+        "../../../../crfty-core/tests/fixtures/observations/translated/valid/converted_with_sizes_and_quality.json"
+    ))?;
+    for observation in [
+        Observation::Native(Box::new(latest)),
+        Observation::Native(Box::new(older)),
+        Observation::Translated(imported),
+    ] {
+        store.record(observation, None, false)?;
+    }
+
+    let stats = candidate(directory.path(), 0)?;
+    assert_eq!(stats.runs.converted, 2);
+    assert_eq!(stats.converted_files, 1);
+    assert_eq!(stats.sized_converted_files, 0);
+    assert_eq!(stats.total_time_ms, 0);
+    Ok(())
+}
