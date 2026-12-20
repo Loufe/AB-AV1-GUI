@@ -163,8 +163,8 @@ fn record_pages(directory: &Path, pathless_last: bool) -> Result<u64, Box<dyn st
 }
 
 #[test]
-fn detached_history_query_cannot_cross_an_engine_restart() -> Result<(), Box<dyn std::error::Error>>
-{
+fn detached_history_queries_cannot_cross_an_engine_restart()
+-> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let last = record_pages(directory.path(), false)?;
     let engine = start_engine(directory.path())?;
@@ -190,7 +190,15 @@ fn detached_history_query_cannot_cross_an_engine_restart() -> Result<(), Box<dyn
         page(&client),
         Err(crfty_engine::history_store::HistoryReadError::EngineStopped)
     ));
+    assert!(matches!(
+        client.read_statistics(0),
+        Err(crfty_engine::history_store::HistoryReadError::EngineStopped)
+    ));
     assert_eq!(page(&replacement.commands)?.matched, last);
+    assert_eq!(
+        u64::from(replacement.commands.read_statistics(0)?.native.runs.stopped),
+        last
+    );
     replacement.shutdown()?;
     Ok(())
 }

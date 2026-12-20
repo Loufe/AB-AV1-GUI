@@ -726,20 +726,39 @@ pub struct RunTotals {
 
 impl RunTotals {
     pub(crate) fn count(&mut self, outcome: &ItemOutcome) {
+        use crate::HistoryOutcome;
+        self.count_recorded(match outcome {
+            ItemOutcome::Analyzed => HistoryOutcome::Analyzed,
+            ItemOutcome::Converted(_) => HistoryOutcome::Converted,
+            ItemOutcome::Remuxed(_) => HistoryOutcome::Remuxed,
+            ItemOutcome::NotWorthwhile { .. } => HistoryOutcome::NotWorthwhile,
+            ItemOutcome::Stopped => HistoryOutcome::Stopped,
+            ItemOutcome::Incomplete => HistoryOutcome::Incomplete,
+            ItemOutcome::Skipped { .. } => {
+                self.skipped = self.skipped.saturating_add(1);
+                return;
+            }
+            ItemOutcome::Failed(_) => HistoryOutcome::Failed,
+        });
+    }
+
+    /// A prepared skip has no observation and is counted separately.
+    pub fn count_recorded(&mut self, outcome: crate::HistoryOutcome) {
+        use crate::HistoryOutcome;
         let counter = match outcome {
-            ItemOutcome::Analyzed => &mut self.analyzed,
-            ItemOutcome::Converted(_) => &mut self.converted,
-            ItemOutcome::Remuxed(_) => &mut self.remuxed,
-            ItemOutcome::NotWorthwhile { .. } => &mut self.not_worthwhile,
-            ItemOutcome::Stopped => &mut self.stopped,
-            ItemOutcome::Incomplete => &mut self.incomplete,
-            ItemOutcome::Skipped { .. } => &mut self.skipped,
-            ItemOutcome::Failed(_) => &mut self.failed,
+            HistoryOutcome::Analyzed => &mut self.analyzed,
+            HistoryOutcome::Converted => &mut self.converted,
+            HistoryOutcome::Remuxed => &mut self.remuxed,
+            HistoryOutcome::NotWorthwhile => &mut self.not_worthwhile,
+            HistoryOutcome::Stopped => &mut self.stopped,
+            HistoryOutcome::Incomplete => &mut self.incomplete,
+            HistoryOutcome::Failed => &mut self.failed,
         };
         *counter = counter.saturating_add(1);
     }
 }
 
+#[cfg(test)]
 pub(crate) fn run_totals(state: &DurableState) -> RunTotals {
     let mut runs = RunTotals::default();
     for run in state.conversion_runs.values() {

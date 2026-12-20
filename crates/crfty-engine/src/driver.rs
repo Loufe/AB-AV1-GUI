@@ -535,16 +535,6 @@ impl CommandSender {
         }
     }
 
-    pub(crate) fn request_statistics(
-        &self,
-        utc_offset_minutes: i32,
-    ) -> Reply<Box<crfty_core::StatisticsPayload>> {
-        match self.submit(Command::RequestStatistics { utc_offset_minutes })? {
-            SuccessReply::Statistics(value) => Ok(value),
-            other => Err(unexpected_reply(other)),
-        }
-    }
-
     pub(crate) fn request_view_snapshot(&self) -> Result<bool, SubmitError> {
         self.try_send(DriverCommand::Batch(BatchCommand::PublishViewSnapshot))
     }

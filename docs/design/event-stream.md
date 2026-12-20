@@ -25,9 +25,9 @@ Ordinary ephemeral events precede durable events within an applied command. Fina
 
 The desktop accepts one control operation and one file operation at a time. File pickers, folder expansion, import preparation, and log scrubbing run away from rendering and can overlap a control operation. Workers publish results through channels and request a repaint. The desktop owns the threads until they settle. The driver remains the single writer.
 
-Direct and Analysis enqueue return typed summaries after commit. The Statistics view requests native totals from the driver and imported totals from the engine's read-only History reader. A History change or fresh snapshot clears the displayed Statistics and invalidates any older reply. The view requests a new result when it is visible.
+Direct and Analysis enqueue return typed summaries after commit. The Statistics view requests native and imported totals together from the engine’s read-only History reader. A History change, prepared skip or fresh snapshot clears the displayed Statistics and invalidates any older reply. Staging an output or releasing a reservation leaves both reports current. The view requests a new result when it is visible.
 
-A History worker requests up to 50 observations per page from SQLite. Each read uses one read-only transaction for the page, its details and its revision. A query change, a terminal queue update, a History write or a fresh snapshot invalidates the pending result. A database revision change between pages restarts browsing at the first page.
+A History worker requests up to 50 observations per page from SQLite. Each read uses one read-only transaction for the page, its details and its revision. A query change, a newly recorded observation, another History write or a fresh snapshot invalidates the pending result. A database revision change between pages restarts browsing at the first page.
 
 Queue drag and keyboard reorder submit the complete pending order. Dispatched items keep their positions. A queue revision change invalidates an in-flight drag and a clear confirmation. If membership changes after a reorder is submitted, the reducer rejects the stale order. The desktop keeps the driver's committed order visible, drops vanished keys from the selection, and keeps focus and the cursor on surviving selections.
 

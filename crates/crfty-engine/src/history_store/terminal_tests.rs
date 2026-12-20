@@ -458,7 +458,7 @@ fn invalid_media_and_verdicts_preserve_the_committed_generation_and_history() ->
 }
 
 #[test]
-fn scans_and_skips_leave_history_empty_after_compaction() -> Result<()> {
+fn skips_survive_compaction_without_observations_or_revision_changes() -> Result<()> {
     use crfty_core::{MediaSkipReason, PolicySkipReason, TerminalStage};
 
     for reason in [
@@ -491,6 +491,7 @@ fn scans_and_skips_leave_history_empty_after_compaction() -> Result<()> {
             phase_spans: Vec::new(),
         });
         store.append_operations(&preparation, true)?;
+        assert_eq!(store::metadata(&store.database, "skipped_runs")?, 1);
         store.compact_operations(SessionState::Idle, UnixMillis(100))?;
         drop(store);
 
@@ -509,7 +510,28 @@ fn scans_and_skips_leave_history_empty_after_compaction() -> Result<()> {
                 .and_then(crfty_core::ConversionRun::outcome),
             Some(&outcome)
         );
+        assert_eq!(store::metadata(&reopened.database, "skipped_runs")?, 1);
     }
+    Ok(())
+}
+
+#[test]
+fn durable_skip_count_can_exceed_the_statistics_display_range() -> Result<()> {
+    let (directory, mut store) = history()?;
+    let prior = u64::from(u32::MAX);
+    store.database.execute(
+        "UPDATE history_meta SET skipped_runs=?",
+        &[rusqlite::types::Value::Blob(prior.to_be_bytes().to_vec())],
+    )?;
+    let mut deltas = prepared_source();
+    deltas.push(terminal(ItemOutcome::Skipped {
+        reason: TerminalSkipReason::OutputExists,
+    }));
+    store.append_operations(&deltas, false)?;
+    assert_eq!(store::metadata(&store.database, "skipped_runs")?, prior + 1);
+    let report =
+        crate::history_store::statistics::read(&directory.path().join(store::DATABASE_FILE), 0)?;
+    assert_eq!(report.native.runs.skipped, u32::MAX);
     Ok(())
 }
 

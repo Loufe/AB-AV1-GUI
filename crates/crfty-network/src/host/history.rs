@@ -77,13 +77,16 @@ impl Host {
     }
 
     pub(super) fn statistics(&self, offset: i32) -> Response {
-        let read = self.commands.read_statistics(offset).and_then(|native| {
-            let imported = self.commands.read_imported_statistics(offset)?;
-            Ok(Response::Statistics { native, imported })
-        });
-        read.unwrap_or_else(|error| {
-            tracing::warn!(%error, "Server could not read statistics for a controller");
-            Response::Unavailable
-        })
+        match self.commands.read_statistics(offset) {
+            Ok(statistics) => Response::Statistics {
+                native: statistics.native,
+                imported: statistics.imported,
+            },
+            Err(HistoryReadError::InvalidUtcOffset) => Response::Rejected,
+            Err(error) => {
+                tracing::warn!(%error, "Server could not read statistics for a controller");
+                Response::Unavailable
+            }
+        }
     }
 }

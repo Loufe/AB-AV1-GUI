@@ -7,8 +7,8 @@ use std::{
 
 use crfty_core::{
     Command, ExecutionSlotId, ImportCandidate, ItemOutcome, LocatedTool, LocatedTools,
-    OutputTarget, SessionCommand, SessionState, ToolAvailability, ToolRevisions, ToolSource,
-    ToolVerification, UnixMillis, WorkerCommand,
+    OutputTarget, SessionCommand, SessionState, TerminalSkipReason, ToolAvailability,
+    ToolRevisions, ToolSource, ToolVerification, UnixMillis, WorkerCommand,
 };
 use crfty_engine::history_store::HistoryStore;
 
@@ -101,15 +101,24 @@ fn run() -> Result<(), Box<dyn Error>> {
             let mut journal = journal::RunJournal::default();
             journal::begin_session(
                 |command| journal.submit(command),
-                vec![fixtures::conversion(
-                    "synthetic.mkv".into(),
-                    OutputTarget::Replace,
-                )],
+                ["synthetic.mkv", "skip-one.mkv", "skip-two.mkv"]
+                    .map(|path| fixtures::conversion(path.into(), OutputTarget::Replace))
+                    .into(),
                 availability(),
             )?;
             let job = prepare_run(&mut journal)?;
             store.append_operations(&std::mem::take(&mut journal.operations), true)?;
             stop_run(&mut journal, &job)?;
+            for _ in 0..2 {
+                let job = prepare_run(&mut journal)?;
+                journal.submit(journal::terminal(
+                    &job,
+                    ItemOutcome::Skipped {
+                        reason: TerminalSkipReason::OutputExists,
+                    },
+                    None,
+                ))?;
+            }
             store
                 .append_operations_with_commit_hook(&journal.operations, true, || boundary(&cut))?;
         }

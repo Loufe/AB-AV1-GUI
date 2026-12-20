@@ -1,5 +1,6 @@
 use crfty_core::StatisticsPayload;
 use crfty_core::queue_projection::Status;
+use crfty_engine::history_store::Statistics;
 use eframe::egui;
 use egui_plot::{Bar, BarChart, HoverPosition, Line, Plot};
 
@@ -9,11 +10,6 @@ use crate::{
     runtime::Model,
     ui::{palette, tool},
 };
-
-pub(crate) struct Statistics {
-    pub(crate) native: Box<StatisticsPayload>,
-    pub(crate) imported: Option<Box<StatisticsPayload>>,
-}
 
 #[derive(Default)]
 pub(crate) struct StatisticsView {
@@ -122,10 +118,10 @@ impl StatisticsView {
     fn request(&mut self, ui: &egui::Ui, model: &Model, actions: &mut Actions) {
         let utc_offset_minutes = jiff::ZonedDateTime::now().offset().seconds() / 60;
         if actions.statistics_command(ui.ctx(), model.read.revisions.statistics, move |sender| {
-            Ok(Completion::Statistics(Statistics {
-                native: sender.read_statistics(utc_offset_minutes)?,
-                imported: sender.read_imported_statistics(utc_offset_minutes)?,
-            }))
+            sender
+                .read_statistics(utc_offset_minutes)
+                .map(Completion::Statistics)
+                .map_err(|error| error.to_string())
         }) {
             self.requested_revision = Some(model.read.revisions.statistics);
         }

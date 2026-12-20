@@ -457,6 +457,21 @@ pub enum DurableDelta {
     Output(OutputDelta),
 }
 
+impl DurableDelta {
+    /// A prepared skip changes run totals without producing an observation.
+    #[must_use]
+    pub fn is_prepared_skip(&self) -> bool {
+        matches!(
+            self,
+            Self::ItemFinished {
+                stage: TerminalStage::Prepared,
+                outcome: ItemOutcome::Skipped { .. },
+                ..
+            }
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DurableState {
     /// Highest durably allocated queue ID, retained after removal.

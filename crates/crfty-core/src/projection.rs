@@ -1,5 +1,5 @@
 //! Statistics aggregates over History's qualified observation facts.
-//! The reducer returns [`StatisticsPayload`] directly to the requesting view.
+//! The History reader supplies native decisions and imported facts separately.
 //!
 //! Semantics deliberately diverge from the Python application where V2
 //! behavior was an accident of loose `None` handling; the projection ADR
@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Crf, DurableState, MeasuredSizes, MetricScore, QualityMetric, UnixMillis, VideoCodec};
+use crate::{Crf, MeasuredSizes, MetricScore, QualityMetric, UnixMillis, VideoCodec};
 
 const MILLIS_PER_DAY: i128 = 86_400_000;
 const MILLIS_PER_MINUTE: i128 = 60_000;
@@ -19,20 +19,6 @@ const REDUCTION_BIN_COUNT: usize = 10;
 const REDUCTION_BIN_WIDTH_PERCENT: f64 = 10.0;
 const BYTES_PER_GB: f64 = 1_000_000_000.0;
 const MILLIS_PER_HOUR: f64 = 3_600_000.0;
-
-/// The latest decisive observation per content, with aggregate eligibility
-/// already decided by History. Later failures never erase a decisive fact.
-fn collect_stat_facts(observations: &[crate::NativeObservation]) -> Vec<crate::StatisticsFact<'_>> {
-    let mut facts = BTreeMap::new();
-    for observation in observations {
-        if let Some(key) = observation.content_key()
-            && let Some(fact) = observation.statistics_fact()
-        {
-            facts.insert(key, fact);
-        }
-    }
-    facts.into_values().collect()
-}
 
 /// Average and range of one aggregated value; absent when no samples exist.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -106,29 +92,6 @@ pub struct StatisticsPayload {
     pub first_epoch_day: Option<i64>,
     pub last_epoch_day: Option<i64>,
     pub runs: crate::RunTotals,
-}
-
-/// Compute the full Statistics answer for the requester's timezone offset.
-#[must_use]
-pub(crate) fn statistics(state: &DurableState, utc_offset_minutes: i32) -> StatisticsPayload {
-    let observations = crate::observations(state);
-    statistics_from_observations(
-        &observations,
-        crate::observation::run_totals(state),
-        utc_offset_minutes,
-    )
-}
-
-fn statistics_from_observations(
-    observations: &[crate::NativeObservation],
-    runs: crate::RunTotals,
-    utc_offset_minutes: i32,
-) -> StatisticsPayload {
-    let mut accumulator = StatisticsAccumulator::new(utc_offset_minutes);
-    for fact in collect_stat_facts(observations) {
-        accumulator.add_native(fact);
-    }
-    accumulator.finish(runs)
 }
 
 /// Aggregate translated facts independently of native runs.
@@ -451,11 +414,39 @@ mod tests {
     use crate::estimation::EstimationModel;
     use crate::test_support::{finished_run, key, live, meta};
     use crate::{
-        DurationMs, FailureFacts, FailureKind, FileRecord, ImportOrigin, ItemOutcome, Observation,
-        ObservedOutcome, Operation, QualityScore, RecordKey, RemuxCompletion, RunId, RunTotals,
-        TranslatedObservation, TranslatedOutcome, TranslatedQuality, TranslatedSource, Verdict,
-        VerdictKind,
+        DurableState, DurationMs, FailureFacts, FailureKind, FileRecord, ImportOrigin, ItemOutcome,
+        Observation, ObservedOutcome, Operation, QualityScore, RecordKey, RemuxCompletion, RunId,
+        RunTotals, TranslatedObservation, TranslatedOutcome, TranslatedQuality, TranslatedSource,
+        Verdict, VerdictKind,
     };
+
+    fn statistics(state: &DurableState, offset: i32) -> StatisticsPayload {
+        statistics_from_observations(
+            &crate::observations(state),
+            crate::observation::run_totals(state),
+            offset,
+        )
+    }
+
+    fn statistics_from_observations(
+        observations: &[crate::NativeObservation],
+        runs: RunTotals,
+        offset: i32,
+    ) -> StatisticsPayload {
+        let mut facts = BTreeMap::new();
+        for observation in observations {
+            if let Some(key) = observation.content_key()
+                && let Some(fact) = observation.statistics_fact()
+            {
+                facts.insert(key, fact);
+            }
+        }
+        let mut accumulator = StatisticsAccumulator::new(offset);
+        for fact in facts.into_values() {
+            accumulator.add_native(fact);
+        }
+        accumulator.finish(runs)
+    }
 
     const DAY_MS: u64 = 86_400_000;
 
