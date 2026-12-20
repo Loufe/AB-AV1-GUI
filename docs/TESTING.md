@@ -78,7 +78,9 @@ On a clean Windows and Linux desktop, follow the install instructions and tool s
 
 ### Check imported records
 
-Use a synthetic V2 export containing a pathless decision and repeated keys. Import it from History while the queue is idle. Check the inserted, duplicate and conflict counts. Restart and retry the export. Expect zero insertions and unchanged native Statistics. Verify that translated rows have no file actions. The [SQLite scenarios](../crates/crfty-engine/tests/history_storage.rs) check browsing and revision changes. The [crash tests](../crates/crfty-engine/tests/history_storage_crash.rs) interrupt the writer on each side of commit and retry the same batch.
+The [installed desktop check](../.github/scripts/accept-desktop.ps1) uses the native file picker to import a synthetic V2 export with a named conversion, a pathless analysis, a duplicate and a conflict. It checks the import counts and the converted file's size coverage in imported Statistics. It scrubs History in Settings, restarts the app and imports the same export again. Expect zero additions, three duplicates and one conflict. After shutdown, the [fixture](../crates/crfty-engine/tests/support/installed_desktop.rs) checks that both original observations retain their facts and recording order. Neither has a path. Only the initial import and scrub advance the History revision.
+
+For a manual check, import into a library with synthetic native conversions. Verify that native Statistics stay unchanged and translated rows have no file actions. The [SQLite scenarios](../crates/crfty-engine/tests/history_storage.rs) check browsing and revision changes. The [crash tests](../crates/crfty-engine/tests/history_storage_crash.rs) interrupt the writer on each side of commit and retry the same batch.
 
 ### Inspect retained output after restart
 

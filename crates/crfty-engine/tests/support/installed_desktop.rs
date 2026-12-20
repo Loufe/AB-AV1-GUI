@@ -17,6 +17,7 @@ use crfty_core::{
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, EngineStartError, ToolsConfig},
     driver::DriverEvent,
+    history_import::load_import_file,
     history_store::{Direction, Order, PageRequest, workload},
     tools::{discovery::DiscoveryEnvironment, executable_revision},
 };
@@ -48,6 +49,7 @@ pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
             Ok(())
         }
         Some("verify-degraded") => workload::verify_degraded_history(&data),
+        Some("verify-import") => verify_import(config, &next_path(&mut arguments)?),
         Some("seed" | "seed-headless") => {
             let ab_av1 = next_path(&mut arguments)?;
             let ffmpeg = next_path(&mut arguments)?;
@@ -354,6 +356,36 @@ fn verify_workflow(
     println!(
         "Verified Settings, native AV1 output and prediction selection across two pathless runs"
     );
+    Ok(())
+}
+
+fn verify_import(config: EngineConfig, export: &Path) -> Result<(), Box<dyn Error>> {
+    let records = load_import_file(export)?;
+    let [first, second, _duplicate, _conflict] = records.as_slice() else {
+        return Err("unexpected import fixture".into());
+    };
+    let engine = EngineRuntime::start(config)?;
+    let page = engine.history_reader().browse(PageRequest {
+        order: Order::Recorded,
+        direction: Direction::Ascending,
+        outcomes: None,
+        search: None,
+        after: None,
+        limit: 2,
+    })?;
+    engine.shutdown()?;
+    // Only the original import and scrub can advance the revision.
+    if page.matched != 2 || page.entries.len() != 2 || page.revision != 2 {
+        return Err("expected two records and two changes after import, scrub and retry".into());
+    }
+    for (entry, (seq, expected)) in page.entries.iter().zip([(1, first), (2, second)]) {
+        if entry.seq != seq
+            || entry.paths.is_some()
+            || !matches!(&entry.observation, Observation::Translated(row) if **row == expected.observation)
+        {
+            return Err(format!("imported record {seq} changed or regained a path").into());
+        }
+    }
     Ok(())
 }
 
