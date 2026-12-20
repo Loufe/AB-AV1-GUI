@@ -601,6 +601,7 @@ impl eframe::App for Desktop {
 
 impl Desktop {
     fn render(&mut self, ui: &mut egui::Ui) {
+        let start_requested = self.view == View::Queue && crate::ui::keys::start_requested(ui);
         let summary = self.queue.summary(&self.model);
         self.chrome(ui, &summary);
         let frame = egui::Frame::central_panel(ui.style())
@@ -622,9 +623,13 @@ impl Desktop {
                 }
             }
             match self.view {
-                View::Queue => self
-                    .queue
-                    .show(ui, &self.model, &summary, &mut self.actions),
+                View::Queue => self.queue.show(
+                    ui,
+                    &self.model,
+                    &summary,
+                    &mut self.actions,
+                    start_requested,
+                ),
                 View::Analysis => self.analysis.show(ui, &self.model, &mut self.actions),
                 View::History if self.actions.controller.history().is_some() => self.history.show(
                     ui,
@@ -858,9 +863,13 @@ mod tests {
                         }
                         _ => {
                             let summary = desktop.queue.summary(&desktop.model);
-                            desktop
-                                .queue
-                                .show(ui, &desktop.model, &summary, &mut desktop.actions);
+                            desktop.queue.show(
+                                ui,
+                                &desktop.model,
+                                &summary,
+                                &mut desktop.actions,
+                                false,
+                            );
                         }
                     }
                 },

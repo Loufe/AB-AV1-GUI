@@ -61,7 +61,7 @@ pub(crate) fn local_queue_actions(
                 let summary = desktop.queue.summary(&desktop.model);
                 desktop
                     .queue
-                    .show(ui, &desktop.model, &summary, &mut desktop.actions);
+                    .show(ui, &desktop.model, &summary, &mut desktop.actions, false);
             },
             desktop,
         );
@@ -528,6 +528,64 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
     Ok(())
 }
 
+fn pending_queue(
+    root: &Path,
+    engine: EngineRuntime,
+) -> Result<egui_kittest::Harness<'static, Desktop>, Box<dyn std::error::Error>> {
+    let added = engine.commands.queue_add_paths(
+        vec![
+            file(root, "one.mkv")?,
+            file(root, "two.mkv")?,
+            file(root, "three.mkv")?,
+        ],
+        Operation::Analyze,
+        AnalysisIntent::ReuseIfFresh,
+    )?;
+    assert_eq!(added.added, 3);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 660.0))
+        .build_ui_state(
+            |ui, desktop: &mut Desktop| {
+                desktop.poll(ui.ctx());
+                desktop.render(ui);
+            },
+            desktop(engine),
+        );
+    wait_until(|| {
+        harness.step();
+        order(harness.state()).len() == 3 && harness.state().model.writable()
+    })?;
+    Ok(harness)
+}
+
+#[test]
+fn start_shortcut_cannot_confirm_queue_removal() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::ui::keys;
+    use egui_kittest::kittest::Queryable;
+
+    let directory = tempfile::tempdir()?;
+    let engine = EngineRuntime::start(config(directory.path()))?;
+    let mut harness = pending_queue(directory.path(), engine)?;
+    let original = order(harness.state());
+    harness.get_by_label("More").click();
+    harness.run_steps(3);
+    harness.get_by_label("Clear queue…").click();
+    harness.run_steps(3);
+    harness.get_by_label("Clear queue").focus();
+    harness.run_steps(3);
+    assert!(harness.get_by_label("Clear queue").is_focused());
+    harness.key_press_modifiers(keys::START.modifiers, keys::START.logical_key);
+    harness.run_steps(3);
+    assert!(harness.get_by_label("Clear queue").is_focused());
+    assert_eq!(order(harness.state()), original);
+    harness.key_press(egui::Key::Enter);
+    wait_until(|| {
+        harness.step();
+        order(harness.state()).is_empty()
+    })?;
+    Ok(())
+}
+
 #[test]
 fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -540,29 +598,7 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
     let root = directory.path();
     let engine = EngineRuntime::start(config(root))?;
     let commands = engine.commands.clone();
-    let added = commands.queue_add_paths(
-        vec![
-            file(root, "one.mkv")?,
-            file(root, "two.mkv")?,
-            file(root, "three.mkv")?,
-        ],
-        Operation::Analyze,
-        AnalysisIntent::ReuseIfFresh,
-    )?;
-    assert_eq!(added.added, 3);
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(1000.0, 660.0))
-        .build_ui_state(
-            |ui, desktop: &mut Desktop| {
-                desktop.poll(ui.ctx());
-                desktop.render(ui);
-            },
-            desktop(engine),
-        );
-    wait_until(|| {
-        harness.step();
-        order(harness.state()).len() == 3
-    })?;
+    let mut harness = pending_queue(root, engine)?;
     harness
         .get_by_role_and_label(egui::Role::Row, "two.mkv, Analyze, Pending")
         .click();

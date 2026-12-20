@@ -76,6 +76,8 @@ Add, remove, unpatched retry, and reorder remain available during a session with
 
 Core's `queue_actions`, `item_actions` and selection predicates decide which queue commands a view offers. The reducer gates each command on the same rule its verdict reads, and it still validates every submission. Local buttons, menus, keyboard shortcuts, dragging and the edit dialog read these verdicts. The server computes them from its whole queue and ships them with each queue page and row. A controller therefore enables the same actions without reading other pages. Connection readiness, an outstanding request or an open dialog can still disable an action, but never enable one.
 
+In Queue, **Ctrl+Enter** starts work only when **Start queue** is available and no menu or dialog is open. It cannot activate another focused button or confirm a queue removal. Press **Enter** alone to activate the focused button.
+
 | Action | Offered when |
 |---|---|
 | Start queue | The session is idle, an item is pending, no run is settling and media tools are located. The first unmet condition names the blocker. The reducer accepts a Start with nothing pending, which ends at once, so views do not offer it. |

@@ -185,6 +185,53 @@ fn cancellation_targets_only_the_current_assignment() -> Result<(), String> {
 }
 
 #[test]
+fn start_shortcut_never_activates_the_server_browser_or_drain() -> Result<(), String> {
+    use crate::ui::keys;
+
+    for session in [SessionState::Idle, SessionState::Running] {
+        let mut client = controller()?;
+        let (record, requests) = std::sync::mpsc::channel();
+        client.page = served(
+            &queue(&[(12, "Episode 01.mkv", QueueItemState::Queued)]),
+            &session,
+        );
+        client.requests = Requests::start(move |request| {
+            let _ = record.send(request.clone());
+            match request {
+                Request::View { .. } => Ok(Response::View(page())),
+                _ => Ok(Response::Accepted),
+            }
+        })?;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(780., 520.))
+            .build_ui_state(
+                |ui, window: &mut Window| window.render(ui),
+                Window::new(&egui::Context::default(), client, "home".into(), false),
+            );
+        let idle = session == SessionState::Idle;
+        let label = if idle {
+            "Add from server…"
+        } else {
+            crate::queue::DRAIN_LABEL
+        };
+        harness.get_by_label(label).focus();
+        harness.run_steps(3);
+        assert!(harness.get_by_label(label).is_focused());
+        harness.key_press_modifiers(keys::START.modifiers, keys::START.logical_key);
+        harness.run_steps(3);
+        assert!(harness.state().controller.browser.is_none());
+        drop(harness);
+        let sent: Vec<_> = requests.into_iter().collect();
+        if idle {
+            assert_eq!(sent, [Request::Start, Request::View { offset: 0 }]);
+        } else {
+            assert!(sent.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_single_analysis_job_cannot_move_or_convert_without_an_output() -> Result<(), String> {
     let client = controller()?;
     for edit in [

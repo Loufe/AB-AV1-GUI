@@ -222,7 +222,11 @@ pub(crate) fn navigation_buttons(ui: &mut Ui, current: View) -> Option<View> {
         let selected = current == view;
         let label = RichText::new(view.label()).color(if selected { p.accent } else { p.text });
         let button = ui
-            .add(egui::Button::new(label).frame_when_inactive(false))
+            .add(
+                egui::Button::new(label)
+                    .selected(selected)
+                    .frame_when_inactive(false),
+            )
             .on_hover_text(keys::hint(ui, shortcut, view.label()));
         if selected {
             ui.painter().hline(
@@ -271,7 +275,32 @@ fn appearance(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    #[test]
+    fn blocked_start_shortcut_does_not_activate_focused_navigation() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(780., 520.))
+            .build_ui_state(
+                |ui, desktop: &mut Desktop| desktop.render(ui),
+                Desktop::default(),
+            );
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Settings")
+            .focus();
+        harness.run_steps(3);
+        harness.key_down_modifiers(keys::START.modifiers, keys::START.logical_key);
+        harness.run_steps(2);
+        harness.key_press_modifiers(keys::START.modifiers, keys::START.logical_key);
+        harness.run_steps(3);
+        assert!(harness.state().view == View::Queue);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(harness.state().view == View::Settings);
+    }
 
     #[test]
     fn navigation_fits_minimum_window_and_shortcuts_reach_every_view() {
@@ -295,6 +324,14 @@ mod tests {
                     harness.key_press_modifiers(shortcut.modifiers, shortcut.logical_key);
                     harness.run_steps(2);
                     assert!(harness.state().view == view);
+                    for (candidate, _) in NAV {
+                        let button =
+                            harness.get_by_role_and_label(egui::Role::Button, candidate.label());
+                        assert_eq!(
+                            button.accesskit_node().toggled(),
+                            Some((candidate == view).into())
+                        );
+                    }
                 }
                 let notices = harness.get_by_label("Notices (0)").rect();
                 assert!(edge <= notices.left(), "{edge} vs {notices:?}");

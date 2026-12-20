@@ -52,6 +52,7 @@ impl Window {
 
     pub(super) fn render(&mut self, ui: &mut egui::Ui) {
         let controller = &mut self.controller;
+        let start_requested = controller.workspace.view == View::Queue && keys::start_requested(ui);
         if controller.browser.is_none() {
             egui::Panel::top("remote-navigation").show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -166,7 +167,14 @@ impl Window {
             }
             let ready = controller.available() && controller.can_query(controller.workspace.view);
             let request = match controller.workspace.view {
-                View::Queue => queue(ui, controller, ready, &self.contribution, self.show_worker),
+                View::Queue => queue(
+                    ui,
+                    controller,
+                    ready,
+                    &self.contribution,
+                    self.show_worker,
+                    start_requested,
+                ),
                 View::Analysis => controller.workspace.analysis.show(
                     ui,
                     ready,
@@ -205,6 +213,7 @@ fn queue(
     ready: bool,
     contribution: &Contribution,
     show_worker: bool,
+    start_requested: bool,
 ) -> Option<Request> {
     let colors = palette(ui);
     let can_start = ready && controller.allows(&Request::Start);
@@ -240,8 +249,7 @@ fn queue(
         if view.session == SessionState::Idle {
             let enabled = can_start;
             let hint = keys::hint(ui, keys::START, "Process pending files on the server");
-            if primary(ui, enabled, "Start queue", &hint).clicked()
-                || (enabled && keys::pressed(ui, keys::START))
+            if primary(ui, enabled, "Start queue", &hint).clicked() || (enabled && start_requested)
             {
                 request = Some(Request::Start);
             }
