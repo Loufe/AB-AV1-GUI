@@ -181,36 +181,42 @@ function Set-PathClipboard([string] $Value) {
     }
 }
 
-function Get-WorkflowFolderDialog {
+function Get-FileDialog([string] $Title) {
     if ($IsWindows) {
-        $dialog = [DesktopInput]::FindWindow("#32770", "Choose folders to analyze")
+        $dialog = [DesktopInput]::FindWindow("#32770", $Title)
         if ($dialog -ne [IntPtr]::Zero) { return $dialog }
     } else {
         $PSNativeCommandUseErrorActionPreference = $false
-        xdotool search --onlyvisible --limit 1 --name '^Choose folders to analyze$'
+        xdotool search --onlyvisible --limit 1 --name "^$Title$"
     }
 }
 
+function Set-ExplorerPath($Dialog, [string] $Shortcut, [string] $Path) {
+    # Explorer creates the dialog before it accepts input. Enter on the
+    # file list could open a different item, so confirm the pasted value.
+    $null = [DesktopInput]::SetForegroundWindow($Dialog)
+    Wait-Until { [DesktopInput]::GetDlgItem($Dialog, 1) -ne [IntPtr]::Zero } 10 "the picker confirmation button"
+    Wait-Until {
+        $keyboard.SendKeys($Shortcut)
+        Start-Sleep -Milliseconds 200
+        $keyboard.SendKeys('^a')
+        Set-PathClipboard $Path
+        [DesktopInput]::Paste()
+        Set-Clipboard -Value 'waiting for path selection'
+        $keyboard.SendKeys('^a^c')
+        Start-Sleep -Milliseconds 150
+        (Get-Clipboard -Raw) -eq $Path
+    } 10 "the selected path in the native picker"
+    $keyboard.SendKeys('{ENTER}')
+}
+
 function Select-WorkflowFolder([string] $Path, [string] $Capture) {
-    Wait-Until { Get-WorkflowFolderDialog } 15 "the native Analysis folder picker"
-    $dialog = Get-WorkflowFolderDialog
+    $title = "Choose folders to analyze"
+    Wait-Until { Get-FileDialog $title } 15 "the native Analysis folder picker"
+    $dialog = Get-FileDialog $title
     if ($IsWindows) {
-        # The dialog handle exists before Explorer can accept address-bar shortcuts.
-        $null = [DesktopInput]::SetForegroundWindow($dialog)
+        Set-ExplorerPath $dialog '%d' $Path
         $idOk = 1
-        Wait-Until { [DesktopInput]::GetDlgItem($dialog, $idOk) -ne [IntPtr]::Zero } 10 "Select Folder"
-        Wait-Until {
-            $keyboard.SendKeys('%d')
-            Start-Sleep -Milliseconds 200
-            Set-PathClipboard $Path
-            [DesktopInput]::Paste()
-            # Enter with focus on the folder list can accept the wrong directory.
-            Set-Clipboard -Value 'waiting for the address bar'
-            $keyboard.SendKeys('^a^c')
-            Start-Sleep -Milliseconds 150
-            (Get-Clipboard -Raw) -eq $Path
-        } 10 "the workflow path in the folder picker address bar"
-        $keyboard.SendKeys('{ENTER}')
         Start-Sleep -Milliseconds 750
         $null = Wait-DesktopText $dialog 'workflow media' $Capture
         # Explorer keeps keyboard focus in the breadcrumbs after navigation.
@@ -224,7 +230,27 @@ function Select-WorkflowFolder([string] $Path, [string] $Capture) {
         $null = Wait-DesktopText $dialog "Conversion\.mkv" $Capture
         xdotool windowfocus $dialog key --clearmodifiers alt+o
     }
-    Wait-Until { !(Get-WorkflowFolderDialog) } 10 "the native folder picker to accept the selection"
+    Wait-Until { !(Get-FileDialog $title) } 10 "the native folder picker to accept the selection"
+}
+
+function Import-HistoryFile($Process, [string] $Path, [int] $Added, [int] $Duplicates, [string] $Capture) {
+    $window = Get-AppWindow $Process
+    if ($IsWindows) { $null = [DesktopInput]::ShowWindow($window, 3) }
+    Send-AppKey $Process '^3' 'ctrl+3'
+    $title = "Import V2 History"
+    Click-DesktopText $window $title $Capture
+    Wait-Until { Get-FileDialog $title } 15 "the native History file picker"
+    $dialog = Get-FileDialog $title
+    if ($IsWindows) {
+        Set-ExplorerPath $dialog '%n' $Path
+    } else {
+        Set-PathClipboard $Path
+        xdotool windowfocus $dialog key --clearmodifiers ctrl+l sleep 0.2 key ctrl+v sleep 0.3 key Return
+    }
+    Wait-Until { !(Get-FileDialog $title) } 10 "the native file picker to accept the export"
+    foreach ($count in "Added $Added", "Duplicates $Duplicates", "Conflicts 1") {
+        $null = Wait-DesktopText $window $count $Capture
+    }
 }
 
 function Complete-InteractiveWorkflow($Process, [string] $DataDirectory, $Tools) {
@@ -321,6 +347,38 @@ try {
     $null = Wait-DesktopText (Get-AppWindow $app) "$recordCount records" (Join-Path $results "degraded-history.png")
     Close-App $app
     & $fixture installed-desktop verify-degraded $degradedData
+
+    $importData = Join-Path $Root "import data"
+    New-Item -ItemType Directory -Path $importData | Out-Null
+    $export = Join-Path $Root "synthetic export.json"
+    @'
+{"import_version":2,"records":[
+  {"record_key":"0000000000000001","status":"converted","path":"/synthetic/Review.mkv","size":5000,"output_size":2000},
+  {"record_key":"0000000000000002","status":"analyzed","search_time_ms":65000},
+  {"record_key":"0000000000000002","status":"analyzed","search_time_ms":65000},
+  {"record_key":"0000000000000001","status":"converted","output_size":9999}
+]}
+'@ | Set-Content -LiteralPath $export -Encoding utf8NoBOM
+    $app = Open-App -DataDirectory $importData
+    Wait-ForWriter $app $importData
+    Import-HistoryFile $app $export -Added 2 -Duplicates 1 -Capture (Join-Path $results "history-import.png")
+    $window = Get-AppWindow $app
+    Send-AppKey $app '^4' 'ctrl+4'
+    $statistics = Join-Path $results "imported-statistics.png"
+    $null = Wait-DesktopText $window 'Imported V2 History' $statistics
+    $null = Wait-DesktopText $window 'Sizes recorded for 1 of 1' $statistics
+    Send-AppKey $app '^5' 'ctrl+5'
+    $capture = Join-Path $results "history-scrub.png"
+    Click-DesktopText $window 'Privacy & data' $capture
+    Click-DesktopText $window 'Scrub existing History' $capture
+    Click-DesktopText $window 'Scrub History' $capture
+    $null = Wait-DesktopText $window 'Removed paths from 1 History record' $capture
+    Close-App $app
+    $app = Open-App -DataDirectory $importData
+    Wait-ForWriter $app $importData
+    Import-HistoryFile $app $export -Added 0 -Duplicates 3 -Capture (Join-Path $results "history-retry.png")
+    Close-App $app
+    & $fixture installed-desktop verify-import $importData $export
 
     $tools = & (Join-Path $PSScriptRoot "install-media-tools.ps1") (Join-Path $Root "media tools été 動画")
     if ($IsLinux) {
