@@ -1,4 +1,4 @@
-use crfty_engine::driver::read_model::ReportRevisions;
+use crfty_engine::{driver::read_model::ReportRevisions, history_store::Statistics};
 use crfty_network::wire::{Request, Response, ServerSettings};
 use eframe::egui;
 use fastframe_ui::TableState;
@@ -7,7 +7,7 @@ use super::{analysis::Analysis, history::History};
 use crate::{
     app::View,
     settings,
-    statistics::{Statistics, StatisticsView},
+    statistics::StatisticsView,
     ui::{palette, primary, secondary},
 };
 

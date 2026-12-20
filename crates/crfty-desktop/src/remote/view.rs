@@ -138,9 +138,9 @@ impl Window {
             if controller.page.health == Health::Degraded {
                 ui.colored_label(
                     colors.warning,
-                    "The server couldn’t load the queue. Only History is available.",
+                    "The server couldn’t load the queue. History and Statistics are available.",
                 );
-                if controller.workspace.view != View::History {
+                if !super::available_when_degraded(controller.workspace.view) {
                     if secondary(
                         ui,
                         true,

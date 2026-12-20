@@ -9,7 +9,8 @@ use crfty_core::{
     queue_projection::{AddSummary, queue_add_summary},
 };
 use crfty_engine::{
-    coordinator::UserCommandSender, driver::read_model::ReadHealth, os_actions::OsActionError,
+    coordinator::UserCommandSender, driver::read_model::ReadHealth, history_store::Statistics,
+    os_actions::OsActionError,
 };
 use eframe::egui;
 
@@ -19,7 +20,7 @@ use crate::{
     queue::QueueView,
     runtime::{Model, NoticeSeverity, Task, accepted, controller::Controller},
     settings::{PathField, SettingsView},
-    statistics::{Statistics, StatisticsView},
+    statistics::StatisticsView,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]

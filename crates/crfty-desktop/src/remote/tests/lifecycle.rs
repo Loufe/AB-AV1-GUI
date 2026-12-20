@@ -94,7 +94,7 @@ fn import_and_scrub_refresh_reports_even_when_the_queue_is_unchanged()
 }
 
 #[test]
-fn future_journal_keeps_scrubbed_history_browsable_without_enabling_queue_commands()
+fn future_journal_keeps_history_and_statistics_readable_without_enabling_queue_commands()
 -> Result<(), Box<dyn std::error::Error>> {
     use crfty_core::DISPLAY_PAGE_SIZE;
     let directory = tempfile::tempdir()?;
@@ -139,6 +139,11 @@ fn future_journal_keeps_scrubbed_history_browsable_without_enabling_queue_comman
         .get_by_role_and_label(egui::Role::Button, "Refresh History")
         .click();
     wait_for(&mut harness, &first_page)?;
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num4);
+    wait_for(&mut harness, "Imported V2 History")?;
+    harness.get_by_label("Files converted");
+    assert!(!harness.state().controller.allows(&Request::Start));
     drop(harness);
     owner.shutdown()?;
     workload::verify_degraded_history(directory.path())

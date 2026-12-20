@@ -111,7 +111,7 @@ The server keeps a [source hold](QUEUE.md#stopping-and-containment) when a worke
 
 If a History read fails, choose **Refresh History** to retry from the first page with the same search, filter and sort order. An expired page cursor restarts the search automatically.
 
-If the server cannot load its queue but can read History, choose **Browse History**. You can search, page through results and inspect records. Queue actions, Statistics, Analysis and server settings stay unavailable. Stop the service and preserve the entire data directory and any staged files before investigating. See the [repair guidance](design/history-storage.md#repair-boundary).
+If the server cannot load its queue but can read History, choose **Browse History** to search, page through results and inspect records. Open **Statistics** to see totals for native and imported records. Queue actions, Analysis and server settings stay unavailable. Stop the service and preserve the entire data directory and any staged files before investigating. See the [repair guidance](design/history-storage.md#repair-boundary).
 
 For a clean shutdown, choose **Stop after assigned jobs**, wait for the queue to become idle, and close the workers before stopping the Linux service. After a crash, restart the service with the same data directory and library roots. Check the queue and History before retrying. Keep any retained candidate until you inspect the source conflict. Never rename a temporary file into place while the coordinator owns it.
 

@@ -30,7 +30,7 @@ fn local_desktop(
 }
 
 #[test]
-fn keyboard_can_browse_scrubbed_history_with_a_future_queue_snapshot()
+fn keyboard_can_browse_scrubbed_history_and_statistics_with_a_future_queue_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     workload::seed_degraded_history(directory.path())?;
@@ -75,6 +75,13 @@ fn keyboard_can_browse_scrubbed_history_with_a_future_queue_snapshot()
     harness.get_by_label("Record 1  ·  Converted");
     assert!(harness.query_by_label("Open source").is_none());
     assert!(harness.query_by_label("Show source folder").is_none());
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num4);
+    wait_for(&mut harness, |harness| {
+        harness.query_by_label("Imported V2 History").is_some()
+    })?;
+    harness.get_by_label("Files converted");
+    assert!(harness.query_by_label("Recorded runs").is_none());
     drop(harness);
     workload::verify_degraded_history(directory.path())
 }

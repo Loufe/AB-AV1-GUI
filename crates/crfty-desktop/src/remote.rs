@@ -56,6 +56,10 @@ struct Update {
     notice: Option<Notice>,
 }
 
+fn available_when_degraded(view: View) -> bool {
+    matches!(view, View::History | View::Statistics)
+}
+
 fn read_page(reply: Result<Response, RequestError>) -> Result<QueueView, RequestError> {
     match reply? {
         Response::View(page) => Ok(page),
@@ -212,7 +216,7 @@ impl Controller {
     fn can_query(&self, view: View) -> bool {
         self.disconnected.is_none()
             && (self.page.health == Health::Ready
-                || (self.page.health == Health::Degraded && view == View::History))
+                || (self.page.health == Health::Degraded && available_when_degraded(view)))
     }
 
     fn contribution_client(&self) -> Option<&Arc<Client>> {
@@ -262,6 +266,7 @@ impl Controller {
             }
             Request::View { .. } => true,
             Request::History { .. } => self.can_query(View::History),
+            Request::Statistics { .. } => self.can_query(View::Statistics),
             Request::BasicScan { generation, .. }
             | Request::CancelScan { generation }
             | Request::Enqueue { generation, .. } => {
@@ -327,7 +332,7 @@ impl Controller {
         if self.disconnected.is_some() {
             tracing::info!("Controller reconnected");
         }
-        // A degraded host can serve History for the lifetime of this connection.
+        // A degraded host can serve reports for the lifetime of this connection.
         // Reset cursors on the transition, never on each subsequent queue poll.
         if restarted || self.disconnected.is_some() || page.health != self.page.health {
             self.browser = None;

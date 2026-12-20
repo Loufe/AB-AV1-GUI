@@ -8,13 +8,14 @@ use std::{
     time::Duration,
 };
 
-use crfty_engine::driver::{
-    CommandError, DriverEvent, Reply,
-    read_model::{ReadChanges, ReadHealth, ReadModel, ReadNotice},
+use crfty_engine::{
+    driver::{
+        CommandError, DriverEvent, Reply,
+        read_model::{ReadChanges, ReadHealth, ReadModel, ReadNotice},
+    },
+    history_store::Statistics,
 };
 use eframe::egui;
-
-use crate::statistics::Statistics;
 
 const MAX_EVENTS_PER_FRAME: usize = 256;
 const NOTICE_LIMIT: usize = 8;
@@ -316,9 +317,12 @@ mod tests {
             sender.submit_session(SessionCommand::Start),
             Err(CommandError::Rejected { .. })
         ));
-        let statistics = sender.read_statistics(60)?;
-        assert_eq!(statistics.utc_offset_minutes, 60);
-        assert_eq!(statistics.converted_files, 0);
+        let statistics = sender
+            .read_statistics(60)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(statistics.native.utc_offset_minutes, 60);
+        assert_eq!(statistics.native.converted_files, 0);
+        assert!(statistics.imported.is_none());
         engine.shutdown().map_err(|error| error.to_string())?;
 
         let engine = EngineRuntime::start(config).map_err(|error| error.to_string())?;
