@@ -253,6 +253,19 @@ function Import-HistoryFile($Process, [string] $Path, [int] $Added, [int] $Dupli
     }
 }
 
+function Invoke-HistoryScrub($Process, [string] $Capture, [string] $CountPattern) {
+    $window = Get-AppWindow $Process
+    Send-AppKey $Process '^5' 'ctrl+5'
+    Click-DesktopText $window 'Privacy & data' $Capture
+    Click-DesktopText $window 'Scrub existing History' $Capture
+    $null = Wait-DesktopText $window 'Remove paths from existing History' $Capture
+    # The dialog opens on Cancel. Tab moves to the destructive action.
+    Send-AppKey $Process '{TAB}' 'Tab'
+    Start-Sleep -Milliseconds 300
+    Send-AppKey $Process '{ENTER}' 'Return'
+    $null = Wait-DesktopText $window "Removed paths from $CountPattern History record" $Capture
+}
+
 function Complete-InteractiveWorkflow($Process, [string] $DataDirectory, $Tools) {
     $window = Get-AppWindow $Process
     # Fit the entire action bar on the hosted Windows display.
@@ -345,6 +358,9 @@ try {
     Wait-ForWriter $app $degradedData
     Send-AppKey $app '^3' 'ctrl+3'
     $null = Wait-DesktopText (Get-AppWindow $app) "$recordCount records" (Join-Path $results "degraded-history.png")
+    Invoke-HistoryScrub $app (Join-Path $results "degraded-scrub.png") '[1-9][0-9]*'
+    Send-AppKey $app '^3' 'ctrl+3'
+    $null = Wait-DesktopText (Get-AppWindow $app) "$recordCount records" (Join-Path $results "degraded-scrubbed-history.png")
     Close-App $app
     & $fixture installed-desktop verify-degraded $degradedData
 
@@ -367,12 +383,7 @@ try {
     $statistics = Join-Path $results "imported-statistics.png"
     $null = Wait-DesktopText $window 'Imported V2 History' $statistics
     $null = Wait-DesktopText $window 'Sizes recorded for 1 of 1' $statistics
-    Send-AppKey $app '^5' 'ctrl+5'
-    $capture = Join-Path $results "history-scrub.png"
-    Click-DesktopText $window 'Privacy & data' $capture
-    Click-DesktopText $window 'Scrub existing History' $capture
-    Click-DesktopText $window 'Scrub History' $capture
-    $null = Wait-DesktopText $window 'Removed paths from 1 History record' $capture
+    Invoke-HistoryScrub $app (Join-Path $results "history-scrub.png") '1'
     Close-App $app
     $app = Open-App -DataDirectory $importData
     Wait-ForWriter $app $importData

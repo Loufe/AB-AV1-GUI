@@ -224,8 +224,10 @@ fn degraded_privacy_changes_and_confirmed_scrub_preserve_the_journal()
     harness.run_steps(3);
     harness.get_by_label_contains("Paths in the queue, run records and backups remain unchanged.");
     crate::ui::check_controls(&mut harness, &["Cancel", "Scrub History"]);
-    harness.get_by_label("Scrub History").focus();
+    assert!(harness.get_by_label("Cancel").is_focused());
+    harness.key_press(egui::Key::Tab);
     harness.run_steps(3);
+    assert!(harness.get_by_label("Scrub History").is_focused());
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
     harness.run_steps(3);
     assert!(harness.get_by_label("Scrub History").is_focused());
@@ -358,7 +360,11 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
     harness.step();
     harness.get_by_label("Scrub existing History…").click();
     harness.run();
-    harness.get_by_label("Scrub History").click();
+    assert!(harness.get_by_label("Cancel").is_focused());
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(3);
+    assert!(harness.get_by_label("Scrub History").is_focused());
+    harness.key_press(egui::Key::Enter);
     wait_for(&mut harness, |harness| {
         harness
             .query_by_label("Removed paths from 1 History record.")
