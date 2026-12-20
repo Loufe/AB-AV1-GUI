@@ -42,6 +42,8 @@ The [project plan](../PLAN.md) caps search collection as a share of search time.
 
 **Policy.** Five percent aggregate. It admits the window pass across every measured content class with margin for host variance, and it refuses the spatial pass as measured alongside it. It also refuses whole-file demux on high-bitrate sources: a surviving packet collector must bound its reads instead of scaling with container bytes. Applying that selection pressure is what the cap is for.
 
+**Measured.** On hosted Windows, the first [separate FFmpeg preset probe](history-environment-runtime-research.md#compatibility-oracle-and-storage) took 6.95% of the combined time for three synthetic searches. File-cache residency was unknown. This invocation alone exceeded the aggregate allowance, so initial History collection omits it.
+
 **Read from source.** Retaining the sample and attempt facts ab-av1 already streams to the adapter adds no process and no pass, so its stage cost is negligible by construction; its cost is storage, covered below.
 
 ### Lifecycle boundaries: 1 ms, no sampling
@@ -60,9 +62,7 @@ The content-feature pass runs with Analyze and never during Basic Scan, so the s
 
 **Measured.** The constant-time environment reads are microseconds: the parallelism estimate about 23 µs, the limit and pressure file bundle about 65 µs.
 
-**Policy.** Allow ten milliseconds total on the startup critical path. Startup collection adds no file read or process launch. If selected, the compatibility probe waits for first claim. Charge it once per session and configuration against the aggregate search budget. Until verification succeeds the corresponding evidence stays absent.
-
-**Measured.** The [compatibility experiment](history-environment-runtime-research.md#compatibility-oracle-and-storage) ran FFmpeg on one generated frame. On hosted Windows its first invocation consumed 6.95% of three synthetic searches, exceeding the entire 5% allowance. File-cache residency was unknown. A warm repeat cannot establish the first-use cost.
+**Policy.** Allow ten milliseconds total on the startup critical path. Startup collection adds no file read or process launch.
 
 ### Browsing: one tripwire for the whole surface
 
@@ -78,7 +78,7 @@ Each tripwire above measures against a representative workload, and no such fixt
 
 ## Freeze outcome
 
-- The 5% aggregate share, the periodic-sampling prohibition, the scan and startup shape rules, and the probe at first claim are recorded in `docs/PLAN.md`.
+- The [project plan](../PLAN.md) records the 5% aggregate share, the periodic-sampling prohibition and the scan and startup rules.
 - The absolute millisecond values above survive as spike pass-or-fail thresholds only; they are documented targets, never shipped mechanisms.
 - The browsing tripwire stays first paint alone, and storage stays deliberately unbudgeted; neither carries a recorded decision beyond this note.
 
