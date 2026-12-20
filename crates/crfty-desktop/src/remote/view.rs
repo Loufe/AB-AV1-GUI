@@ -138,7 +138,7 @@ impl Window {
             if controller.page.health == Health::Degraded {
                 ui.colored_label(
                     colors.warning,
-                    "The server couldn’t load the queue. History and Statistics are available.",
+                    "The server couldn’t load the queue. History, Statistics and privacy settings are available.",
                 );
                 if !super::available_when_degraded(controller.workspace.view) {
                     if secondary(
@@ -195,7 +195,7 @@ impl Window {
                 View::Settings => controller.workspace.settings(
                     ui,
                     ready,
-                    controller.page.queue.session.allows_execution_settings(),
+                    super::processing_lock(&controller.page),
                 ),
             };
             if let Some(browser) = &controller.browser {

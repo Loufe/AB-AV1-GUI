@@ -44,7 +44,7 @@ pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
     };
     match mode.to_str() {
         Some("seed-degraded") => {
-            workload::seed_degraded_history(&data)?;
+            workload::seed_degraded_history_with_paths(&data)?;
             println!("{}", crfty_core::DISPLAY_PAGE_SIZE + 1);
             Ok(())
         }

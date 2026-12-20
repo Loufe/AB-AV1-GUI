@@ -602,10 +602,9 @@ impl eframe::App for Desktop {
 
 impl Desktop {
     fn render(&mut self, ui: &mut egui::Ui) {
-        // The queue shortcut must never activate a focused reset confirmation in another view.
-        let start_requested = (self.view == View::Queue
-            || matches!(self.actions.journal_reset, journal_reset::State::Confirm))
-            && crate::ui::keys::start_requested(ui);
+        // Consume the queue shortcut before egui can activate a focused
+        // destructive confirmation in another view.
+        let start_requested = crate::ui::keys::start_requested(ui);
         let summary = self.queue.summary(&self.model);
         self.chrome(ui, &summary);
         let frame = egui::Frame::central_panel(ui.style())

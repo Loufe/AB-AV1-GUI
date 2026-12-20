@@ -186,7 +186,7 @@ Scrubbing removes readable path data from the current records and leaves everyth
 
 Scrubbing is idempotent. Scrubbing an already-scrubbed store changes nothing, and a scrubbed store is a valid store rather than a degraded one.
 
-To scrub existing entries, open **Settings → Privacy & data → Scrub existing History** and confirm. The writer deletes path rows in one transaction and reports how many records had paths removed. The desktop reloads History after the scrub. A pathless row has no source file actions. Paths used for operational work are kept separately. Filesystem blocks, backups, and snapshots may retain bytes already written.
+To scrub existing entries, open **Settings → Privacy & data → Scrub existing History** and confirm. The writer deletes path rows in one transaction and reports how many records had paths removed. The desktop reloads History after the scrub. A pathless row has no source file actions. This also works when the queue cannot load. Scrubbing leaves the operational journal intact, including paths in the queue and past runs. Filesystem blocks, backups, and snapshots may retain bytes already written.
 
 Log scrubbing is a different mechanism under a different contract (ADR-014, scrub paths inside the log sink) and is not governed by this rule.
 

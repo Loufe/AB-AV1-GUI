@@ -168,6 +168,87 @@ fn attached_window_can_browse_history_but_cannot_reset_the_host_queue()
 }
 
 #[test]
+fn degraded_privacy_changes_and_confirmed_scrub_preserve_the_journal()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    workload::seed_degraded_history_with_paths(directory.path())?;
+    let mut harness = local_desktop(directory.path(), View::Queue)?;
+    wait_for(&mut harness, |harness| {
+        harness.query_by_label(RESET).is_some()
+    })?;
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num5);
+    harness.run_steps(3);
+    for (category, locked) in [
+        ("Media tools", "Recheck tool locations"),
+        ("Files & output", "Browse for Starting folder…"),
+        ("Privacy & data", "Browse for Log folder…"),
+    ] {
+        harness.get_by_label(category).click();
+        harness.run_steps(3);
+        assert!(harness.get_by_label(locked).accesskit_node().is_disabled());
+    }
+
+    let mut expected = harness.state().model.read.snapshot.settings.clone();
+    expected.privacy.anonymize_logs = true;
+    expected.privacy.anonymize_history = true;
+    for label in [
+        "Mask recognized file paths",
+        "Omit file paths from new History entries and imports",
+    ] {
+        harness.get_by_label(label).click();
+        harness.run_steps(3);
+    }
+    harness.get_by_label("Save settings").focus();
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Enter);
+    wait_for(&mut harness, |harness| {
+        harness.state().model.read.snapshot.settings == expected
+            && harness.query_by_label("Settings saved").is_some()
+    })?;
+    assert!(!harness.state().model.writable());
+
+    harness.get_by_label("Scrub existing logs…").focus();
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    harness.get_by_label("Scrub logs");
+    assert!(harness.get_by_label("Cancel").is_focused());
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Scrub logs").is_none());
+    assert!(harness.state().actions.files.is_none());
+
+    harness.get_by_label("Scrub existing History…").focus();
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    harness.get_by_label_contains("Paths in the queue, run records and backups remain unchanged.");
+    crate::ui::check_controls(&mut harness, &["Cancel", "Scrub History"]);
+    assert!(harness.get_by_label("Cancel").is_focused());
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(3);
+    assert!(harness.get_by_label("Scrub History").is_focused());
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(harness.get_by_label("Scrub History").is_focused());
+    harness.key_press(egui::Key::Enter);
+    wait_for(&mut harness, |harness| {
+        harness
+            .query_by_label_contains("Removed paths from")
+            .is_some()
+    })?;
+    assert!(!harness.state().model.writable());
+    drop(harness);
+    workload::verify_degraded_history(directory.path())?;
+    let mut reopened = local_desktop(directory.path(), View::Settings)?;
+    wait_for(&mut reopened, |harness| {
+        harness.query_by_label(RESET).is_some()
+    })?;
+    assert_eq!(reopened.state().model.read.snapshot.settings, expected);
+    Ok(())
+}
+
+#[test]
 fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_record()
 -> Result<(), Box<dyn std::error::Error>> {
     const SOURCE: &str = "/tmp/imported-source.mkv";
@@ -279,7 +360,11 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
     harness.step();
     harness.get_by_label("Scrub existing History…").click();
     harness.run();
-    harness.get_by_label("Scrub History").click();
+    assert!(harness.get_by_label("Cancel").is_focused());
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(3);
+    assert!(harness.get_by_label("Scrub History").is_focused());
+    harness.key_press(egui::Key::Enter);
     wait_for(&mut harness, |harness| {
         harness
             .query_by_label("Removed paths from 1 History record.")

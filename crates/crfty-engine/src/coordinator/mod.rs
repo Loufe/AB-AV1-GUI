@@ -542,7 +542,7 @@ pub enum ScrubFailure {
 impl std::fmt::Display for ScrubFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::Unavailable => "History is read-only or the engine has stopped.",
+            Self::Unavailable => "The engine is shutting down or has stopped.",
             Self::Uncertain => "Could not confirm the History scrub. You can safely retry.",
         })
     }

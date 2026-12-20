@@ -78,6 +78,35 @@ fn settings_change_is_typed_config_state_with_a_write_effect() {
 }
 
 #[test]
+fn privacy_edits_preserve_current_preferences_without_rediscovery_or_journal_work() {
+    let mut state = AppState {
+        session: SessionState::Running,
+        ..AppState::default()
+    };
+    state.settings.output.overwrite_existing = true;
+    state.settings.hardware_decode = false;
+    state.settings.log_folder = Some("synthetic-logs".into());
+    state.settings.tools.ffprobe = Some(std::env::temp_dir().join("fixture-ffprobe"));
+
+    let mut expected = state.settings.clone();
+    expected.privacy.anonymize_logs = true;
+    expected.privacy.anonymize_history = true;
+    let applied = apply_ok(
+        &mut state,
+        Command::Settings(SettingsCommand::SetPrivacy {
+            privacy: expected.privacy.clone(),
+        }),
+    );
+    assert_eq!(state.settings, expected);
+    assert!(applied.durable.is_none());
+    assert!(applied.ephemeral.is_empty());
+    assert_eq!(
+        applied.effects,
+        vec![Effect::WriteSettings { settings: expected }]
+    );
+}
+
+#[test]
 fn active_sessions_lock_execution_settings_but_allow_other_preferences() {
     let edits: [fn(&mut Settings); 5] = [
         |s| s.scan_extensions.clear(),

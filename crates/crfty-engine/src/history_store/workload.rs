@@ -23,6 +23,18 @@ const FUTURE_SNAPSHOT: &[u8] = b"{\"schema_version\":999,\"record\":{\"FutureSna
 
 /// Leave a second page of scrubbed History behind an unsupported queue snapshot.
 pub fn seed_degraded_history(directory: &std::path::Path) -> Result<()> {
+    let mut store = seed_future_journal(directory)?;
+    if store.scrub()?.observations_scrubbed == 0 {
+        return Err("expected paths to scrub".into());
+    }
+    Ok(())
+}
+
+pub fn seed_degraded_history_with_paths(directory: &std::path::Path) -> Result<()> {
+    seed_future_journal(directory).map(drop)
+}
+
+fn seed_future_journal(directory: &std::path::Path) -> Result<super::HistoryStore> {
     let corpus = Corpus::load()?;
     let records = (0..=crfty_core::DISPLAY_PAGE_SIZE)
         .map(|index| corpus.translated(index))
@@ -31,9 +43,6 @@ pub fn seed_degraded_history(directory: &std::path::Path) -> Result<()> {
     store
         .import(records, true)
         .map_err(|e| format!("seed History: {e:?}"))?;
-    if store.scrub()?.observations_scrubbed == 0 {
-        return Err("expected paths to scrub".into());
-    }
     store
         .database
         .batch("UPDATE history_meta SET journal_version=999")?;
@@ -41,7 +50,7 @@ pub fn seed_degraded_history(directory: &std::path::Path) -> Result<()> {
         "INSERT INTO operational_snapshot(singleton,record) VALUES(1,?)",
         &[rusqlite::types::Value::Blob(FUTURE_SNAPSHOT.to_vec())],
     )?;
-    Ok(())
+    Ok(store)
 }
 
 pub fn verify_degraded_history(directory: &std::path::Path) -> Result<()> {
