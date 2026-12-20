@@ -1,3 +1,5 @@
+mod format;
+
 use std::path::PathBuf;
 
 use crate::journal::{
