@@ -17,7 +17,7 @@ const MIN_MATCHING_KEYS: usize = 5;
 const MIN_EFFECTIVE_KEYS: f64 = 5.0;
 const MAX_INTERVAL_RATIO: f64 = 4.0;
 
-#[derive(Debug, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Input {
     pub(super) codec: VideoCodec,

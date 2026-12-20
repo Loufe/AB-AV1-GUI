@@ -26,6 +26,13 @@ fn counts(works: usize, keys: usize, rows: usize, input_rows: usize, input_works
     })
 }
 
+fn paired_counts(works: usize, keys: usize, missing: usize, conflicts: usize) -> Value {
+    json!({
+        "works": works, "content_keys": keys,
+        "missing_input_keys": missing, "conflicting_input_keys": conflicts
+    })
+}
+
 #[test]
 fn reports_only_aggregate_counts_for_the_included_manifests() -> Result<(), String> {
     let empty = counts(0, 0, 0, 0, 0);
@@ -169,11 +176,11 @@ fn support_minimum_uses_unique_works_within_each_cohort() -> Result<(), String> 
     }
     assert_eq!(
         result.pointer("/matched_inputs/0/holdout"),
-        Some(&json!({"works": 29, "content_keys": 30}))
+        Some(&paired_counts(29, 30, 11, 0))
     );
     assert_eq!(
         result.pointer("/matched_inputs/1/holdout"),
-        Some(&json!({"works": 30, "content_keys": 31}))
+        Some(&paired_counts(30, 31, 9, 0))
     );
     Ok(())
 }
@@ -227,9 +234,9 @@ fn matches_exact_stage_inputs_across_manifests_without_exposing_keys() -> Result
         Some(&json!([{
             "left": {"manifest": 1, "executor": "e1", "tools": "t1"},
             "right": {"manifest": 2, "executor": "e2", "tools": "t2"},
-            "train": {"works": 1, "content_keys": 1},
-            "validation": {"works": 1, "content_keys": 2},
-            "holdout": {"works": 0, "content_keys": 0}
+            "train": paired_counts(1, 1, 0, 0),
+            "validation": paired_counts(1, 2, 0, 0),
+            "holdout": paired_counts(0, 0, 1, 0)
         }]))
     );
 
@@ -240,10 +247,46 @@ fn matches_exact_stage_inputs_across_manifests_without_exposing_keys() -> Result
         }
     }
     let mismatched = report([first()?, changed])?;
-    for partition in ["train", "validation", "holdout"] {
+    for (partition, missing, conflicts) in
+        [("train", 0, 1), ("validation", 0, 2), ("holdout", 1, 0)]
+    {
         assert_eq!(
             mismatched.pointer(&format!("/matched_inputs/0/{partition}")),
-            Some(&json!({"works": 0, "content_keys": 0}))
+            Some(&paired_counts(0, 0, missing, conflicts))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_conflicting_repeat_cannot_hide_behind_an_exact_match() -> Result<(), String> {
+    let paired = include_str!("../fixtures/paired-manifest.json");
+    for reverse in [false, true] {
+        let mut second = fixture(paired)?;
+        second
+            .manifest
+            .captures
+            .retain(|capture| capture.work == "w9");
+        for mut repeat in fixture(paired)?.manifest.captures {
+            match repeat.id.as_str() {
+                "p2" => repeat.input.as_mut().ok_or("missing input")?.width += 1,
+                "p3" => repeat.input = None,
+                _ => continue,
+            }
+            repeat.id.push_str("-repeat");
+            second.manifest.captures.push(repeat);
+        }
+        if reverse {
+            second.manifest.captures.reverse();
+        }
+        let mut benchmarks = [fixture(include_str!("../fixtures/manifest.json"))?, second];
+        if reverse {
+            benchmarks.reverse();
+        }
+        let result = report(benchmarks)?;
+        assert_eq!(
+            result.pointer("/matched_inputs/0/validation"),
+            Some(&paired_counts(1, 1, 0, 1))
         );
     }
     Ok(())
