@@ -18,4 +18,10 @@ Local refreshes retain stable row IDs within a generation. A replacement clears 
 
 The [connected Analysis tests](../../crates/crfty-desktop/src/remote/tests.rs) exercise keyboard submission of a new search for a stale prediction. Enter sends no command during recovery. After the server confirms the page, Analyze queues only the selected file in that generation.
 
-The connected Linux app also opened a synthetic 50,000-file library using the native renderer. The server returned a 50-row page, with the folder total and all-files action scope visible at 780 × 520. The native check used X11 with software OpenGL. The accessibility checks exercise the generated AccessKit tree and actions. The installed app omits the [native AccessKit bridge](../adr/006-use-a-native-desktop-frontend.md), so operating-system screen readers cannot inspect that tree. Speech remains unverified.
+The connected Linux app also opened a synthetic 50,000-file library using the native renderer. The server returned a 50-row page, with the folder total and all-files action scope visible at 780 × 520. The native check used X11 with software OpenGL.
+
+## Native accessibility
+
+A Linux development build ran under Xvfb with software OpenGL and a private D-Bus session. A client of the Assistive Technology Service Provider Interface (`AT-SPI`) found no application controls with the [AccessKit bridge](../adr/006-use-a-native-desktop-frontend.md) disabled. With the bridge enabled, the client could read all five navigation buttons. After Ctrl+3 it reported History as pressed and Queue as released.
+
+The [synthetic store](../../crates/crfty-engine/src/history_store/workload.rs) contained 51 scrubbed records and an unreadable queue snapshot. The client found the **Conversion history** table, the search field, a pathless row and the range **1–50 of 51 records**. Invoking the **Next page** action through the accessibility bus exposed **51–51 of 51 records** and **Record 1 · Path unavailable, Converted**. The store verification passed after shutdown. This check covers Linux control discovery and activation. Windows UI Automation and screen-reader speech on both platforms still require [installed checks](../TESTING.md#check-native-accessibility).

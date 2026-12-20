@@ -76,6 +76,12 @@ The final restart checks stopped, interrupted, failed, analyzed and converted re
 
 On a clean Windows and Linux desktop, follow the install instructions and tool setup in the [README](../README.md). Use a clean data directory and a synthetic folder. Check keyboard focus after replacing a folder and apply a range selection. Reorder a pending block and use **Stop after assigned jobs** with pending work still queued. Verify the packaged app opens and converts with hardware OpenGL. Record the archive hash with the results.
 
+### Check native accessibility
+
+Start the screen reader before launching the installed desktop. Use a synthetic library. With Narrator on Windows or Orca on Linux, switch views with Ctrl+1 through Ctrl+5. Check that the reader identifies the current view, the focused control and each selected row. In Queue, focus a navigation button with Start unavailable. Ctrl+Enter must leave that button alone. Plain Enter must activate it.
+
+With more than 50 scrubbed records, open History and use the reader to activate **Next page**. Check the announced range, record number and outcome against the visible page. Change the search during a refresh and check that focus stays in the search field. Record the build, platform, reader and any missing or repeated announcements separately from the [Linux accessibility check](design/ui-verdicts.md#native-accessibility).
+
 ### Check imported records
 
 The [installed desktop check](../.github/scripts/accept-desktop.ps1) uses the native file picker to import a synthetic V2 export with a named conversion, a pathless analysis, a duplicate and a conflict. It checks the import counts and the converted file's size coverage in imported Statistics. It scrubs History in Settings, restarts the app and imports the same export again. Expect zero additions, three duplicates and one conflict. After shutdown, the [fixture](../crates/crfty-engine/tests/support/installed_desktop.rs) checks that both original observations retain their facts and recording order. Neither has a path. Only the initial import and scrub advance the History revision.

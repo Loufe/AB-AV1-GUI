@@ -1,6 +1,6 @@
 ---
 status: accepted
-date: 2026-12-10
+date: 2026-12-19
 ---
 
 # Use a native desktop frontend
@@ -28,13 +28,16 @@ Chosen option: **egui with eframe and Fastframe's table**. Fastframe can express
 
 The desktop submits typed engine commands in process and drains an ordered channel. It applies the core folds directly. It owns only the view and interaction state. Commands that block run on owned workers, which settle before the engine shuts down.
 
+Enable eframe's AccessKit bridge in the desktop build. The widget harness can inspect egui's tree on its own, but assistive clients need a native adapter to read that tree and invoke its actions. The [Linux desktop check](../design/ui-verdicts.md#native-accessibility) found no application controls without the bridge.
+
 ### Consequences
 
 * Good: Commands, results, and deltas use the same Rust types on both sides of the desktop boundary
 * Good: Filesystem and media work can run while the window remains responsive
 * Good: The frontend supports a Mesa software OpenGL path on Linux
 * Bad: Native graphics drivers and desktop portals remain part of installation testing
-* Bad: The desktop build omits the native AccessKit bridge, so operating-system screen readers cannot inspect its widget tree. Widget tree tests check labels, and installed desktop tests check keyboard behaviour.
+* Good: The desktop exposes the same widget semantics to Linux accessibility services and Windows UI Automation
+* Bad: Native accessibility adds platform dependencies. Testing the widget tree alone cannot verify how screen readers announce controls and changes of focus.
 
 ## More information
 

@@ -41,12 +41,18 @@ jobs:
             echo 'Rust lint allowances are forbidden; use a narrow #[expect(..., reason = "...")] instead.'
             exit 1
           fi
-      - name: Check the command-line dependency tree
+      - name: Check the command-line and desktop dependency trees
         shell: bash
         run: |
           cargo tree --locked -p crfty-cli --edges normal,build --prefix none > cli-dependencies.txt
           if grep -E '^(crfty-desktop|eframe|egui|fastframe-ui|winit|rfd) ' cli-dependencies.txt; then
             echo "The command-line binary must build without desktop dependencies."
+            exit 1
+          fi
+          # Widget tests can read egui's tree even when the shipped app lacks a native bridge.
+          cargo tree --locked -p crfty-desktop --edges normal --prefix none > desktop-dependencies.txt
+          if ! grep -E '^accesskit_(windows|unix) ' desktop-dependencies.txt; then
+            echo "The desktop must include the native AccessKit adapter for this platform."
             exit 1
           fi
       - name: Run Clippy
