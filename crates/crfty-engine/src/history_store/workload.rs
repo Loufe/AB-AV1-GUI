@@ -19,6 +19,17 @@ pub const TRANSLATED: u64 = 15_000;
 pub const BROWSE_MATCHES: u64 = 44_750;
 const EPOCH: u64 = 1_758_153_600_000;
 
+/// Keep the SQL schema and observations readable while simulating a newer
+/// writer. Consume the locked fixture so the next reader must reopen it.
+pub fn stage_future_snapshot(store: super::HistoryStore) -> Result<()> {
+    let future = b"{\"schema_version\":999,\"record\":{\"FutureSnapshot\":{}}}\n";
+    store.database.execute(
+        "INSERT INTO operational_snapshot(singleton,record) VALUES(1,?)",
+        &[rusqlite::types::Value::Blob(future.to_vec())],
+    )?;
+    Ok(())
+}
+
 pub fn report_durability_settings(store: &super::HistoryStore) -> super::Result<()> {
     println!("SQLite {}", rusqlite::version());
     for pragma in [

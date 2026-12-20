@@ -131,7 +131,27 @@ impl Window {
                 }
                 return;
             }
-            let ready = controller.available() && controller.page.health == Health::Ready;
+            if controller.page.health == Health::Degraded {
+                ui.colored_label(
+                    colors.warning,
+                    "The server couldn’t load the queue. Only History is available.",
+                );
+                if controller.workspace.view != View::History {
+                    if secondary(
+                        ui,
+                        true,
+                        "Browse History",
+                        "View recorded results on the server",
+                    )
+                    .clicked()
+                    {
+                        controller.workspace.navigate(View::History);
+                        ui.ctx().request_repaint();
+                    }
+                    return;
+                }
+            }
+            let ready = controller.available() && controller.can_query(controller.workspace.view);
             let request = match controller.workspace.view {
                 View::Queue => queue(ui, controller, ready, &self.contribution, self.show_worker),
                 View::Analysis => controller.workspace.analysis.show(

@@ -1,6 +1,9 @@
 //! Exercise the connected window and Linux host against a temporary History store.
 
-use crfty_engine::coordinator::{EngineConfig, EngineRuntime, ToolsConfig};
+use crfty_engine::{
+    coordinator::{EngineConfig, EngineOwner, EngineRuntime, ToolsConfig, UserCommandSender},
+    history_store::{HistoryStore, OperationalState, workload},
+};
 use crfty_network::host::Host;
 
 use super::*;
@@ -19,6 +22,37 @@ fn wait_for(harness: &mut Harness<'_, Window>, label: &str) -> Result<(), String
     }
 }
 
+fn connected(
+    directory: &std::path::Path,
+    view: View,
+) -> Result<(Harness<'static, Window>, UserCommandSender, EngineOwner), Box<dyn std::error::Error>>
+{
+    let engine = EngineRuntime::start(EngineConfig {
+        data_dir: directory.to_path_buf(),
+        config_path: directory.join("config.json"),
+        tools: ToolsConfig::Discover(Default::default()),
+        execution: Default::default(),
+    })?;
+    let commands = engine.commands.clone();
+    let (owner, connection) = engine.into_parts();
+    let host = Host::start(connection)?;
+    let mut client = controller()?;
+    client.requests = Requests::start(move |request| Ok(host.handle(request)))?;
+    client.workspace.view = view;
+    client.refresh_at = Some(Instant::now());
+    client.page.health = Health::Starting;
+    let harness = Harness::builder()
+        .with_size(egui::vec2(780., 520.))
+        .build_ui_state(
+            |ui, window: &mut Window| {
+                window.poll(ui.ctx());
+                window.render(ui);
+            },
+            Window::new(&egui::Context::default(), client, "home".into(), false),
+        );
+    Ok((harness, commands, owner))
+}
+
 #[test]
 fn import_and_scrub_refresh_reports_even_when_the_queue_is_unchanged()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -28,29 +62,7 @@ fn import_and_scrub_refresh_reports_even_when_the_queue_is_unchanged()
         &export,
         r#"{"import_version":2,"records":[{"record_key":"0000000000000001","status":"converted","path":"/tmp/fixture.mkv"}]}"#,
     )?;
-    let engine = EngineRuntime::start(EngineConfig {
-        data_dir: directory.path().to_path_buf(),
-        config_path: directory.path().join("config.json"),
-        tools: ToolsConfig::Discover(Default::default()),
-        execution: Default::default(),
-    })?;
-    let commands = engine.commands.clone();
-    let (owner, connection) = engine.into_parts();
-    let host = Host::start(connection)?;
-    let mut client = controller()?;
-    client.requests = Requests::start(move |request| Ok(host.handle(request)))?;
-    client.workspace.view = View::Statistics;
-    client.refresh_at = Some(Instant::now());
-    client.page.health = Health::Starting;
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(780., 520.))
-        .build_ui_state(
-            |ui, window: &mut Window| {
-                window.poll(ui.ctx());
-                window.render(ui);
-            },
-            Window::new(&egui::Context::default(), client, "home".into(), false),
-        );
+    let (mut harness, commands, owner) = connected(directory.path(), View::Statistics)?;
     wait_for(&mut harness, "No conversions yet")?;
     commands
         .import_history(&export)
@@ -78,5 +90,68 @@ fn import_and_scrub_refresh_reports_even_when_the_queue_is_unchanged()
     assert!(harness.query_by_label("Open source").is_none());
     drop(harness);
     owner.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn future_journal_keeps_scrubbed_history_browsable_without_enabling_queue_commands()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crfty_core::DISPLAY_PAGE_SIZE;
+    let directory = tempfile::tempdir()?;
+    let corpus = workload::Corpus::load()?;
+    let records = (0..=DISPLAY_PAGE_SIZE)
+        .map(|index| corpus.translated(index))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut store = HistoryStore::open(directory.path())?;
+    store
+        .import(records, true)
+        .map_err(|e| format!("seed History: {e:?}"))?;
+    assert!(store.scrub()?.observations_scrubbed > 0);
+    workload::stage_future_snapshot(store)?;
+
+    let (mut harness, commands, owner) = connected(directory.path(), View::Queue)?;
+    wait_for(&mut harness, "Browse History")?;
+    assert!(harness.query_by_label("Start queue").is_none());
+    harness
+        .get_by_role_and_label(egui::Role::Button, "Browse History")
+        .click();
+    let total = DISPLAY_PAGE_SIZE + 1;
+    let first_page = format!("1–{DISPLAY_PAGE_SIZE} of {total} records");
+    wait_for(&mut harness, &first_page)?;
+    let client = &harness.state().controller;
+    assert_eq!(client.page.health, Health::Degraded);
+    assert!(!client.allows(&Request::Start));
+    assert!(!client.allows(&Request::Settings));
+    assert!(
+        commands
+            .submit_session(crfty_core::SessionCommand::Start)
+            .is_err()
+    );
+    assert!(matches!(
+        commands.scrub_history(),
+        Err(crfty_engine::coordinator::ScrubFailure::Unavailable)
+    ));
+
+    harness
+        .get_by_role_and_label(egui::Role::Button, "Next page")
+        .click();
+    wait_for(&mut harness, &format!("{total}–{total} of {total} records"))?;
+    // A routine queue poll cannot reset this page or its server cursor.
+    harness.state_mut().controller.refresh_at = Some(Instant::now());
+    wait_for(&mut harness, &format!("{total}–{total} of {total} records"))?;
+    let row = "Record 1 · Path unavailable, Converted";
+    harness.get_by_role_and_label(egui::Role::Row, row).click();
+    wait_for(&mut harness, "Source path unavailable")?;
+    assert!(harness.query_by_label("Open source").is_none());
+    harness
+        .get_by_role_and_label(egui::Role::Button, "Refresh History")
+        .click();
+    wait_for(&mut harness, &first_page)?;
+    drop(harness);
+    owner.shutdown()?;
+    let mut reopened = HistoryStore::open(directory.path())?;
+    assert!(
+        matches!(reopened.operations()?, OperationalState::Unavailable { reason, .. } if reason == "unsupported journal schema 999")
+    );
     Ok(())
 }

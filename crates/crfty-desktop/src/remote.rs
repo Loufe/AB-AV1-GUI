@@ -204,6 +204,12 @@ impl Controller {
         self.disconnected.is_none() && !self.requests.busy() && !self.workspace.refresh
     }
 
+    fn can_query(&self, view: View) -> bool {
+        self.disconnected.is_none()
+            && (self.page.health == Health::Ready
+                || (self.page.health == Health::Degraded && view == View::History))
+    }
+
     fn allows(&self, request: &Request) -> bool {
         if self.requests.busy() {
             return false;
@@ -246,6 +252,7 @@ impl Controller {
                     }
             }
             Request::View { .. } => true,
+            Request::History { .. } => self.can_query(View::History),
             Request::BasicScan { generation, .. }
             | Request::CancelScan { generation }
             | Request::Enqueue { generation, .. } => {
@@ -302,10 +309,6 @@ impl Controller {
             }
         };
         let restarted = self.page.namespace != page.namespace;
-        if restarted {
-            self.browser = None;
-            self.workspace.server_restarted();
-        }
         if self.adding
             && let Some(notice) = add_notice(page.add.as_ref().filter(|_| !restarted))
         {
@@ -315,10 +318,15 @@ impl Controller {
         if self.disconnected.is_some() {
             tracing::info!("Controller reconnected");
         }
-        if page.health != Health::Ready {
+        // A degraded host can serve History for the lifetime of this connection.
+        // Reset cursors on the transition, never on each subsequent queue poll.
+        if restarted || self.disconnected.is_some() || page.health != self.page.health {
             self.browser = None;
-            self.workspace.invalidate();
-        } else if restarted || self.disconnected.is_some() || self.page.health != Health::Ready {
+            if restarted {
+                self.workspace.server_restarted();
+            } else {
+                self.workspace.invalidate();
+            }
             self.workspace.refresh = self.workspace.view != View::Queue;
         } else if let Some(reply) = update.reply {
             match reply {
@@ -378,8 +386,7 @@ impl Controller {
         let Some(deadline) = self.refresh_at else {
             return;
         };
-        if self.disconnected.is_none()
-            && self.page.health == Health::Ready
+        if self.can_query(self.workspace.view)
             && self.browser.is_none()
             && std::mem::take(&mut self.workspace.refresh)
         {
