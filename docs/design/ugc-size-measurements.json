@@ -1,0 +1,299 @@
+{
+  "study": "ugc-size-pilot",
+  "tools": {
+    "ab_av1": "sha256-c4b48724eb67d758c0de47123caca28750ff977a30de1567ab179c1638b6bb4c",
+    "ffmpeg": "sha256-7d357f2ed72562056e8101d88b32ec6108913f393201d333a5e85a1eb01c13eb",
+    "ffprobe": "sha256-d6bfd774b0101d004d84e1c8cba7e60ae9dc22dffa555503c5f9fd54f0fc9094"
+  },
+  "captures": [
+    {
+      "id": "c1",
+      "work": "ytugc-LyricVideo_1080P-1d75",
+      "source_sha256": "36e543340cf1cc8f48b658ed3bcc9cc7fa140e3b23097b3f70c80c0698ea5304",
+      "source_width": 1920,
+      "source_height": 1080,
+      "output_sha256": "e28329e5a16d92afaa637ee3b4890f06a7034ad27062e0111fb5500154c6e075",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "7a66dc98a777b86ea2c5bcd9138b45895ef3dba9b080f230d8b96f98e1dcfd2d", "si_mean": 98.237083, "mafd_mean": 0.00513},
+        {"seek_s": 2.3333333, "frames_sha256": "57e4075e5a36e2d936fdf16a4cd373893a1b4c12871769ab4997f66693707266", "si_mean": 98.25, "mafd_mean": 0.0}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 31.543918619495276, "predicted_encode_seconds": 1.0, "predicted_encode_size": 1112788, "type": "sample-encode-done", "vmaf": 96.63053131103516},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 9.922804344271816, "predicted_encode_seconds": 1.0, "predicted_encode_size": 350051, "type": "sample-encode-done", "vmaf": 93.89765167236328},
+        {"crf": 70.0, "from_cache": false, "predicted_encode_percent": 1.3033476039509995, "predicted_encode_seconds": 1.0, "predicted_encode_size": 45979, "type": "sample-encode-done", "vmaf": 60.275917053222656},
+        {"crf": 58.5, "from_cache": false, "predicted_encode_percent": 8.441592400552034, "predicted_encode_seconds": 1.0, "predicted_encode_size": 297798, "type": "sample-encode-done", "vmaf": 92.83106231689453},
+        {"crf": 59.5, "from_cache": false, "predicted_encode_percent": 7.560748296361295, "predicted_encode_seconds": 2.0, "predicted_encode_size": 266724, "type": "sample-encode-done", "vmaf": 92.04672241210938},
+        {"crf": 60.25, "from_cache": false, "predicted_encode_percent": 6.700657784276044, "predicted_encode_seconds": 2.0, "predicted_encode_size": 236382, "type": "sample-encode-done", "vmaf": 91.23119354248047},
+        {"crf": 60.75, "from_cache": false, "predicted_encode_percent": 6.351975417177479, "predicted_encode_seconds": 2.0, "predicted_encode_size": 224081, "type": "sample-encode-done", "vmaf": 90.76921081542969},
+        {"crf": 60.75, "from_cache": false, "predicted_encode_percent": 6.351975417177479, "predicted_encode_seconds": 2.0, "predicted_encode_size": 224081, "type": "crf-search-done", "vmaf": 90.76921081542969}
+      ]
+    },
+    {
+      "id": "c2",
+      "work": "ytugc-CoverSong_1080P-1963",
+      "source_sha256": "8e80e447424aeafff6ab4e42f4de10142877581644e2d57c3b2021833a55666e",
+      "source_width": 1920,
+      "source_height": 1080,
+      "output_sha256": "2ebe3972df50fc67bcf714ef3176769c2d612ba6bb9f33c24d636d5a8db7e2a1",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "f6000640903fdb5139e3d977ec5f8230b5b3de9f5a3107d8c70e3087ab8341ad", "si_mean": 93.29375, "mafd_mean": 0.011957},
+        {"seek_s": 2.3333333, "frames_sha256": "d68a3daa8dc080178b7c792ad670f8d5018df9440252624bedf0060f6e78513c", "si_mean": 93.02, "mafd_mean": 0.006783}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 11.601247688284591, "predicted_encode_seconds": 1.0, "predicted_encode_size": 342604, "type": "sample-encode-done", "vmaf": 95.59297180175781},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 4.339333366946967, "predicted_encode_seconds": 1.0, "predicted_encode_size": 128148, "type": "sample-encode-done", "vmaf": 92.5064926147461},
+        {"crf": 70.0, "from_cache": false, "predicted_encode_percent": 1.1140429669385015, "predicted_encode_seconds": 1.0, "predicted_encode_size": 32900, "type": "sample-encode-done", "vmaf": 58.44869613647461},
+        {"crf": 58.0, "from_cache": false, "predicted_encode_percent": 4.044404855053654, "predicted_encode_seconds": 1.0, "predicted_encode_size": 119438, "type": "sample-encode-done", "vmaf": 91.8614501953125},
+        {"crf": 58.75, "from_cache": false, "predicted_encode_percent": 3.818197549815094, "predicted_encode_seconds": 1.0, "predicted_encode_size": 112758, "type": "sample-encode-done", "vmaf": 91.2491683959961},
+        {"crf": 59.25, "from_cache": false, "predicted_encode_percent": 3.660773698701082, "predicted_encode_seconds": 1.0, "predicted_encode_size": 108109, "type": "sample-encode-done", "vmaf": 91.07420349121094},
+        {"crf": 59.5, "from_cache": false, "predicted_encode_percent": 3.6163290052667585, "predicted_encode_seconds": 1.0, "predicted_encode_size": 106796, "type": "sample-encode-done", "vmaf": 90.89299011230469},
+        {"crf": 59.5, "from_cache": false, "predicted_encode_percent": 3.6163290052667585, "predicted_encode_seconds": 1.0, "predicted_encode_size": 106796, "type": "crf-search-done", "vmaf": 90.89299011230469}
+      ]
+    },
+    {
+      "id": "c3",
+      "work": "ytugc-Animation_1080P-5dd8",
+      "source_sha256": "047b48e88a57e63e051b615ca2319867d933b712f3b7fa6b2be4a690233ff397",
+      "source_width": 1920,
+      "source_height": 1080,
+      "output_sha256": "cb55310bb0d46e7c89d5040a95352bf9b29e6228d13a3d9904f5f92525cec0d5",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "14edd66d315c64c888fc84c50407b6eaa37bf4bbdd6786c190abd7c70cfcf8d5", "si_mean": 142.62, "mafd_mean": 0.014174},
+        {"seek_s": 2.3333333, "frames_sha256": "346908398e27493785f249a2117f2d257370e9547fc2d973974e60eda8c64b22", "si_mean": 142.475, "mafd_mean": 0.001348}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 33.38406314172572, "predicted_encode_seconds": 1.0, "predicted_encode_size": 594768, "type": "sample-encode-done", "vmaf": 96.73582458496094},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 16.05189909960945, "predicted_encode_seconds": 1.0, "predicted_encode_size": 285979, "type": "sample-encode-done", "vmaf": 94.46757507324219},
+        {"crf": 70.0, "from_cache": false, "predicted_encode_percent": 3.2200537075065228, "predicted_encode_seconds": 1.0, "predicted_encode_size": 57368, "type": "sample-encode-done", "vmaf": 60.48590850830078},
+        {"crf": 58.75, "from_cache": false, "predicted_encode_percent": 14.313867539640606, "predicted_encode_seconds": 1.0, "predicted_encode_size": 255015, "type": "sample-encode-done", "vmaf": 93.77899169921875},
+        {"crf": 60.0, "from_cache": false, "predicted_encode_percent": 13.053211828724256, "predicted_encode_seconds": 1.0, "predicted_encode_size": 232555, "type": "sample-encode-done", "vmaf": 92.9844970703125},
+        {"crf": 61.0, "from_cache": false, "predicted_encode_percent": 11.894633062253863, "predicted_encode_seconds": 1.0, "predicted_encode_size": 211914, "type": "sample-encode-done", "vmaf": 91.71101379394531},
+        {"crf": 61.5, "from_cache": false, "predicted_encode_percent": 11.266157189779232, "predicted_encode_seconds": 1.0, "predicted_encode_size": 200717, "type": "sample-encode-done", "vmaf": 91.12089538574219},
+        {"crf": 61.5, "from_cache": false, "predicted_encode_percent": 11.266157189779232, "predicted_encode_seconds": 1.0, "predicted_encode_size": 200717, "type": "crf-search-done", "vmaf": 91.12089538574219}
+      ]
+    },
+    {
+      "id": "c4",
+      "work": "ytugc-Lecture_1080P-1709",
+      "source_sha256": "e7412e9192877813c510af7776115dbac911df6aec7f43e51ce04b4bf6973f75",
+      "source_width": 1920,
+      "source_height": 1080,
+      "output_sha256": "cde6ce324ee5f7c970229c33ce81995dc417f8ba1a46dcfde2ee39e09d64ef23",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "a78200df3401aa12e9532c8db9ec47614ba56ce105c15606458b73ab36b2eb9d", "si_mean": 163.652083, "mafd_mean": 0.196174},
+        {"seek_s": 2.3333333, "frames_sha256": "b5ecce7c0064364d011582b43321b34a090359c5a88beb6050ce677ecbf8c6a9", "si_mean": 164.179167, "mafd_mean": 0.177261}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 5.723640562880046, "predicted_encode_seconds": 1.0, "predicted_encode_size": 183586, "type": "sample-encode-done", "vmaf": 95.01799011230469},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 2.5051254807476466, "predicted_encode_seconds": 1.0, "predicted_encode_size": 80352, "type": "sample-encode-done", "vmaf": 93.07853698730469},
+        {"crf": 70.0, "from_cache": false, "predicted_encode_percent": 1.1374576617831187, "predicted_encode_seconds": 1.0, "predicted_encode_size": 36484, "type": "sample-encode-done", "vmaf": 75.67144775390625},
+        {"crf": 59.25, "from_cache": false, "predicted_encode_percent": 2.240433683013334, "predicted_encode_seconds": 1.0, "predicted_encode_size": 71862, "type": "sample-encode-done", "vmaf": 92.47064971923828},
+        {"crf": 60.75, "from_cache": false, "predicted_encode_percent": 2.012218846804244, "predicted_encode_seconds": 1.0, "predicted_encode_size": 64542, "type": "sample-encode-done", "vmaf": 91.89848327636719},
+        {"crf": 61.75, "from_cache": false, "predicted_encode_percent": 1.8499743102424815, "predicted_encode_seconds": 2.0, "predicted_encode_size": 59338, "type": "sample-encode-done", "vmaf": 91.12687683105469},
+        {"crf": 62.25, "from_cache": false, "predicted_encode_percent": 1.7180337109478274, "predicted_encode_seconds": 1.0, "predicted_encode_size": 55106, "type": "sample-encode-done", "vmaf": 90.22453308105469},
+        {"crf": 62.25, "from_cache": false, "predicted_encode_percent": 1.7180337109478274, "predicted_encode_seconds": 1.0, "predicted_encode_size": 55106, "type": "crf-search-done", "vmaf": 90.22453308105469}
+      ]
+    },
+    {
+      "id": "c5",
+      "work": "ytugc-HowTo_1080P-7f18",
+      "source_sha256": "8e190c879cce3752f7dee0f032bd79fda67eab19e16cd31be6199280275bc21c",
+      "source_width": 1920,
+      "source_height": 1080,
+      "output_sha256": "e58c5f509680882cbb43784fde1375444bd8d62fad3af6ebe25f3154d24738ec",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "3b70f557a9e9f04d4f0c037a26f6164b72fcc9ce80e76531dbc098ce21fa9bc2", "si_mean": 4.20125, "mafd_mean": 0.788435},
+        {"seek_s": 2.3333333, "frames_sha256": "9e6cac4ee8cf5c9b30739727c3243c5563ffce981958d0a7729a4b52e8f76228", "si_mean": 36.881667, "mafd_mean": 0.003087}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 8.72139104698483, "predicted_encode_seconds": 1.0, "predicted_encode_size": 294674, "type": "sample-encode-done", "vmaf": 92.03160095214844},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 3.123877173510914, "predicted_encode_seconds": 1.0, "predicted_encode_size": 105548, "type": "sample-encode-done", "vmaf": 80.28527069091797},
+        {"crf": 40.75, "from_cache": false, "predicted_encode_percent": 7.385867554568997, "predicted_encode_seconds": 1.0, "predicted_encode_size": 249550, "type": "sample-encode-done", "vmaf": 91.21400451660156},
+        {"crf": 42.5, "from_cache": false, "predicted_encode_percent": 6.758179800221976, "predicted_encode_seconds": 1.0, "predicted_encode_size": 228342, "type": "sample-encode-done", "vmaf": 90.150634765625},
+        {"crf": 42.5, "from_cache": false, "predicted_encode_percent": 6.758179800221976, "predicted_encode_seconds": 1.0, "predicted_encode_size": 228342, "type": "crf-search-done", "vmaf": 90.150634765625}
+      ]
+    },
+    {
+      "id": "c6",
+      "work": "ytugc-Vlog_2160P-255c",
+      "source_sha256": "92224438f28614fb09fe0e925305160e7656fad4605a671f3672c69b59a8f099",
+      "source_width": 3840,
+      "source_height": 2160,
+      "output_sha256": "a27ef11671165b4de226731e3260ed7621c2aceb29c4b79d9544b906bad001e6",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "d2e23ba9c602c9cbb94475e529bc1692093eb8398c9c4496a1b1bf52cc5ec62c", "si_mean": 84.274583, "mafd_mean": 2.350043},
+        {"seek_s": 2.3333333, "frames_sha256": "8e4828fa00214e045ca62693ff58dd0c57972ffe157153ede0902e906841c92e", "si_mean": 87.809167, "mafd_mean": 2.21513}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 8.497643075406689, "predicted_encode_seconds": 9.0, "predicted_encode_size": 8157470, "type": "sample-encode-done", "vmaf": 96.63739776611328},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 3.0561385490510404, "predicted_encode_seconds": 9.0, "predicted_encode_size": 2933797, "type": "sample-encode-done", "vmaf": 88.96229553222656},
+        {"crf": 54.25, "from_cache": false, "predicted_encode_percent": 3.683549030835758, "predicted_encode_seconds": 9.0, "predicted_encode_size": 3536091, "type": "sample-encode-done", "vmaf": 90.61759948730469},
+        {"crf": 55.25, "from_cache": false, "predicted_encode_percent": 3.4642609805558977, "predicted_encode_seconds": 10.0, "predicted_encode_size": 3325581, "type": "sample-encode-done", "vmaf": 90.1744613647461},
+        {"crf": 55.25, "from_cache": false, "predicted_encode_percent": 3.4642609805558977, "predicted_encode_seconds": 10.0, "predicted_encode_size": 3325581, "type": "crf-search-done", "vmaf": 90.1744613647461}
+      ]
+    },
+    {
+      "id": "c7",
+      "work": "ytugc-Gaming_2160P-348d",
+      "source_sha256": "7d07eea5c000e6c8a21d6d813a5bf3ad090e1d0f37b39deddde4bdb7c999fd7b",
+      "source_width": 3840,
+      "source_height": 2160,
+      "output_sha256": "7df525fbfdf59e41c92e03abdf9640ecd27a5c315d9f86d76774199e3ad302c4",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "e84b63a3bbc9cce6362966770f645a3bb8c76d6173957d6a7e606286f3dc4e2a", "si_mean": 169.665417, "mafd_mean": 0.816652},
+        {"seek_s": 2.3333333, "frames_sha256": "78237caa81b4dff6ee75d7f5f00b47578019c3a63778727f9bae293f73eb6523", "si_mean": 194.429167, "mafd_mean": 0.001435}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 21.543094657199042, "predicted_encode_seconds": 5.0, "predicted_encode_size": 1719570, "type": "sample-encode-done", "vmaf": 99.84701538085938},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 8.82505567453215, "predicted_encode_seconds": 4.0, "predicted_encode_size": 704416, "type": "sample-encode-done", "vmaf": 97.55049133300781},
+        {"crf": 70.0, "from_cache": false, "predicted_encode_percent": 2.6966955708620812, "predicted_encode_seconds": 4.0, "predicted_encode_size": 215250, "type": "sample-encode-done", "vmaf": 80.18307495117188},
+        {"crf": 62.75, "from_cache": false, "predicted_encode_percent": 4.765368426563295, "predicted_encode_seconds": 4.0, "predicted_encode_size": 380372, "type": "sample-encode-done", "vmaf": 92.83890533447266},
+        {"crf": 64.5, "from_cache": false, "predicted_encode_percent": 3.922512341760929, "predicted_encode_seconds": 4.0, "predicted_encode_size": 313095, "type": "sample-encode-done", "vmaf": 89.38996887207031},
+        {"crf": 64.25, "from_cache": false, "predicted_encode_percent": 3.9767695285463005, "predicted_encode_seconds": 4.0, "predicted_encode_size": 317426, "type": "sample-encode-done", "vmaf": 89.57624816894531},
+        {"crf": 64.0, "from_cache": false, "predicted_encode_percent": 4.055706618435912, "predicted_encode_seconds": 4.0, "predicted_encode_size": 323727, "type": "sample-encode-done", "vmaf": 90.04554748535156},
+        {"crf": 64.0, "from_cache": false, "predicted_encode_percent": 4.055706618435912, "predicted_encode_seconds": 4.0, "predicted_encode_size": 323727, "type": "crf-search-done", "vmaf": 90.04554748535156}
+      ]
+    },
+    {
+      "id": "c8",
+      "work": "ytugc-Sports_2160P-4201",
+      "source_sha256": "cc8f1aaa6440f8e9a89f6a36403db7b10851a43bd874e7459b54016cf1b1c16c",
+      "source_width": 3840,
+      "source_height": 2160,
+      "output_sha256": "4ab75c4f3fa1dd6d4621a99030706eceb1a09d01f3866328380d427f24e11b69",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "bda1153c1c3ec6a0e0e424ef8c06b33e7bb57c95d5621ff9516c209e34a232b4", "si_mean": 100.980417, "mafd_mean": 0.053826},
+        {"seek_s": 2.3333333, "frames_sha256": "5242d0a9a1238a5fcdea4a902740d96b699435f0b8b0e1d3f7be371c39fd2c81", "si_mean": 8.17, "mafd_mean": 1.234}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 5.374665830484822, "predicted_encode_seconds": 4.0, "predicted_encode_size": 251106, "type": "sample-encode-done", "vmaf": 97.57614135742188},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 1.74750590214532, "predicted_encode_seconds": 4.0, "predicted_encode_size": 81644, "type": "sample-encode-done", "vmaf": 94.53053283691406},
+        {"crf": 70.0, "from_cache": false, "predicted_encode_percent": 0.7197299674873663, "predicted_encode_seconds": 4.0, "predicted_encode_size": 33626, "type": "sample-encode-done", "vmaf": 88.12596130371094},
+        {"crf": 66.25, "from_cache": false, "predicted_encode_percent": 0.8034623065348467, "predicted_encode_seconds": 4.0, "predicted_encode_size": 37538, "type": "sample-encode-done", "vmaf": 89.591796875},
+        {"crf": 65.5, "from_cache": false, "predicted_encode_percent": 0.8529054821993866, "predicted_encode_seconds": 4.0, "predicted_encode_size": 39848, "type": "sample-encode-done", "vmaf": 90.29289245605469},
+        {"crf": 65.5, "from_cache": false, "predicted_encode_percent": 0.8529054821993866, "predicted_encode_seconds": 4.0, "predicted_encode_size": 39848, "type": "crf-search-done", "vmaf": 90.29289245605469}
+      ]
+    },
+    {
+      "id": "c9",
+      "work": "ytugc-Gaming_2160P-673d",
+      "source_sha256": "64bd52751e68b205c744b0d9b00f2dad35ca61ac8ab131024a869ba9df73ad80",
+      "source_width": 3840,
+      "source_height": 2160,
+      "output_sha256": "dc4bb285a3480eeed615e57cb3737cc052a96d1b3b6c970beaaedaed360f711e",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "d495cd70b7ee62f0b9026e99a339b69d0ebca605c0c30096f84c1090fbd2f2a5", "si_mean": 85.071667, "mafd_mean": 0.266478},
+        {"seek_s": 2.3333333, "frames_sha256": "3d7b581e3cc64cba4f1b7bba7672fb1badf9c3cc1af4a3e1454acb4d075080fd", "si_mean": 85.09625, "mafd_mean": 0.34787}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 7.472250167486635, "predicted_encode_seconds": 5.0, "predicted_encode_size": 1885388, "type": "sample-encode-done", "vmaf": 99.10185241699219},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 2.471026318150732, "predicted_encode_seconds": 6.0, "predicted_encode_size": 623486, "type": "sample-encode-done", "vmaf": 96.72481536865234},
+        {"crf": 70.0, "from_cache": false, "predicted_encode_percent": 0.5141911037567418, "predicted_encode_seconds": 5.0, "predicted_encode_size": 129740, "type": "sample-encode-done", "vmaf": 77.9339828491211},
+        {"crf": 61.75, "from_cache": false, "predicted_encode_percent": 1.497202109206042, "predicted_encode_seconds": 5.0, "predicted_encode_size": 377772, "type": "sample-encode-done", "vmaf": 94.10484313964844},
+        {"crf": 63.75, "from_cache": false, "predicted_encode_percent": 0.9879729852697368, "predicted_encode_seconds": 5.0, "predicted_encode_size": 249284, "type": "sample-encode-done", "vmaf": 90.12850189208984},
+        {"crf": 63.75, "from_cache": false, "predicted_encode_percent": 0.9879729852697368, "predicted_encode_seconds": 5.0, "predicted_encode_size": 249284, "type": "crf-search-done", "vmaf": 90.12850189208984}
+      ]
+    },
+    {
+      "id": "c10",
+      "work": "ytugc-Sports_2160P-6b28",
+      "source_sha256": "cbe437444e8dd049b8764e3c4e0c4e9fa95502a22393bc1ec994e6581b7c14db",
+      "source_width": 3840,
+      "source_height": 2160,
+      "output_sha256": "5ca706fab17dd2066ec53a3b4e61867a7129a1e546408dd6e4b97e828239bd18",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "2a3818e6d592ae1246a1e01c41baa9e7850495380ba93773a09d205fb5fc61b4", "si_mean": 119.69125, "mafd_mean": 1.003391},
+        {"seek_s": 2.3333333, "frames_sha256": "c6c2baf13812c5b800206f20f0952e0631182a553b53e8e9132755db375d1e5d", "si_mean": 109.559583, "mafd_mean": 0.309348}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 7.277592523191632, "predicted_encode_seconds": 6.0, "predicted_encode_size": 2043861, "type": "sample-encode-done", "vmaf": 95.805908203125},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 2.028622648663072, "predicted_encode_seconds": 6.0, "predicted_encode_size": 569725, "type": "sample-encode-done", "vmaf": 88.29631805419922},
+        {"crf": 52.5, "from_cache": false, "predicted_encode_percent": 2.745102009114886, "predicted_encode_seconds": 6.0, "predicted_encode_size": 770943, "type": "sample-encode-done", "vmaf": 90.93225860595703},
+        {"crf": 54.0, "from_cache": false, "predicted_encode_percent": 2.5101128119147287, "predicted_encode_seconds": 6.0, "predicted_encode_size": 704948, "type": "sample-encode-done", "vmaf": 90.2358169555664},
+        {"crf": 54.25, "from_cache": false, "predicted_encode_percent": 2.4745036208035653, "predicted_encode_seconds": 5.0, "predicted_encode_size": 694947, "type": "sample-encode-done", "vmaf": 90.13233947753906},
+        {"crf": 54.25, "from_cache": false, "predicted_encode_percent": 2.4745036208035653, "predicted_encode_seconds": 5.0, "predicted_encode_size": 694947, "type": "crf-search-done", "vmaf": 90.13233947753906}
+      ]
+    },
+    {
+      "id": "c11",
+      "work": "ytugc-Lecture_1080P-1969",
+      "source_sha256": "66cbf591860a6734ad45cd05e9dd49c3f539bafabfb0b7465c3bc2f53cb70ed9",
+      "source_width": 1920,
+      "source_height": 1080,
+      "output_sha256": "dd0e576191697b5426802dda6825f98fc07dac0dc1f74a1b7a6494d83861243a",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "29c4004ddaa5c529a3add77f76723577ebfde6c2a3780ddb3e00150e592090bc", "si_mean": 188.0625, "mafd_mean": 0.04687},
+        {"seek_s": 2.3333333, "frames_sha256": "3371d143f49d2aac2e244c099bc81b22e3372da0b7373139049ada88b166a7cd", "si_mean": 188.045417, "mafd_mean": 0.027435}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 25.79502204187163, "predicted_encode_seconds": 1.0, "predicted_encode_size": 1171678, "type": "sample-encode-done", "vmaf": 96.56257629394531},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 11.501489125246794, "predicted_encode_seconds": 1.0, "predicted_encode_size": 522428, "type": "sample-encode-done", "vmaf": 93.77943420410156},
+        {"crf": 70.0, "from_cache": false, "predicted_encode_percent": 2.9121601034197924, "predicted_encode_seconds": 1.0, "predicted_encode_size": 132278, "type": "sample-encode-done", "vmaf": 65.81271362304688},
+        {"crf": 58.75, "from_cache": false, "predicted_encode_percent": 10.189147966740816, "predicted_encode_seconds": 1.0, "predicted_encode_size": 462818, "type": "sample-encode-done", "vmaf": 92.9688491821289},
+        {"crf": 60.0, "from_cache": false, "predicted_encode_percent": 9.193873363591372, "predicted_encode_seconds": 1.0, "predicted_encode_size": 417610, "type": "sample-encode-done", "vmaf": 92.10983276367188},
+        {"crf": 60.75, "from_cache": false, "predicted_encode_percent": 8.617024461810233, "predicted_encode_seconds": 1.0, "predicted_encode_size": 391408, "type": "sample-encode-done", "vmaf": 91.3503189086914},
+        {"crf": 61.25, "from_cache": false, "predicted_encode_percent": 8.200976429375308, "predicted_encode_seconds": 1.0, "predicted_encode_size": 372510, "type": "sample-encode-done", "vmaf": 90.738037109375},
+        {"crf": 61.25, "from_cache": false, "predicted_encode_percent": 8.200976429375308, "predicted_encode_seconds": 1.0, "predicted_encode_size": 372510, "type": "crf-search-done", "vmaf": 90.738037109375}
+      ]
+    },
+    {
+      "id": "c12",
+      "work": "ytugc-HowTo_1080P-03fd",
+      "source_sha256": "55353de6c4b3689be6eb0577bd95fdf0f2324e11896fe35e1f205c6be207cd25",
+      "source_width": 1920,
+      "source_height": 1080,
+      "output_sha256": "31c8cae98fc9a40830b635dad90e03b8399af9a13fcbbdf9ec62728d15ab9eae",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "66a6db00ba765dff1dbc2fa6e2d0988c0401560a0c3a37d7ea3dc0d52269ae52", "si_mean": 39.675833, "mafd_mean": 0.466217},
+        {"seek_s": 2.3333333, "frames_sha256": "bf39bdeaf16642a7180667483f748525ecb041ddadbeea8470522a6f088ce4b8", "si_mean": 42.4175, "mafd_mean": 0.648391}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 6.3534762398421565, "predicted_encode_seconds": 1.0, "predicted_encode_size": 284982, "type": "sample-encode-done", "vmaf": 89.20259094238281},
+        {"crf": 18.0, "from_cache": false, "predicted_encode_percent": 24.32625489081363, "predicted_encode_seconds": 1.0, "predicted_encode_size": 1091142, "type": "sample-encode-done", "vmaf": 95.92878723144531},
+        {"crf": 35.25, "from_cache": false, "predicted_encode_percent": 7.38984940195521, "predicted_encode_seconds": 1.0, "predicted_encode_size": 331468, "type": "sample-encode-done", "vmaf": 90.55962371826172},
+        {"crf": 36.25, "from_cache": false, "predicted_encode_percent": 6.896342618912261, "predicted_encode_seconds": 1.0, "predicted_encode_size": 309332, "type": "sample-encode-done", "vmaf": 90.0478515625},
+        {"crf": 36.25, "from_cache": false, "predicted_encode_percent": 6.896342618912261, "predicted_encode_seconds": 1.0, "predicted_encode_size": 309332, "type": "crf-search-done", "vmaf": 90.0478515625}
+      ]
+    },
+    {
+      "id": "c13",
+      "work": "ytugc-Animation_2160P-6f3b",
+      "source_sha256": "5d4eacab28788f666350d5104d6c9f49507ffdcdd0ddb3784c99b24c7115cb72",
+      "source_width": 3032,
+      "source_height": 2304,
+      "output_sha256": "3e90082315d46466d4fee55034cd0049098a4ff97270121f328c22fc40e9b33a",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "74fe86aa8b9c9503a0c26dc3e4a0813b403d7179e4dbe8ad2dbe0a4419f8c3f8", "si_mean": 28.82625, "mafd_mean": 2.722522},
+        {"seek_s": 2.3333333, "frames_sha256": "653db0f4226a423750595369aae5c0e3238c28ed0a5d31a14941b24ac06c474f", "si_mean": 35.0725, "mafd_mean": 3.341522}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 10.75882946518668, "predicted_encode_seconds": 5.0, "predicted_encode_size": 1215468, "type": "sample-encode-done", "vmaf": 95.3455810546875},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 2.541611344203091, "predicted_encode_seconds": 5.0, "predicted_encode_size": 287136, "type": "sample-encode-done", "vmaf": 75.53952026367188},
+        {"crf": 42.75, "from_cache": false, "predicted_encode_percent": 7.430063554446156, "predicted_encode_seconds": 5.0, "predicted_encode_size": 839404, "type": "sample-encode-done", "vmaf": 91.98823547363281},
+        {"crf": 44.5, "from_cache": false, "predicted_encode_percent": 6.56526280383097, "predicted_encode_seconds": 5.0, "predicted_encode_size": 741704, "type": "sample-encode-done", "vmaf": 90.69192504882812},
+        {"crf": 45.0, "from_cache": false, "predicted_encode_percent": 6.326464496255776, "predicted_encode_seconds": 5.0, "predicted_encode_size": 714726, "type": "sample-encode-done", "vmaf": 90.21937561035156},
+        {"crf": 45.0, "from_cache": false, "predicted_encode_percent": 6.326464496255776, "predicted_encode_seconds": 5.0, "predicted_encode_size": 714726, "type": "crf-search-done", "vmaf": 90.21937561035156}
+      ]
+    },
+    {
+      "id": "c14",
+      "work": "ytugc-Gaming_2160P-2b92",
+      "source_sha256": "2968f327a85dc9e517f4af3e3c34dc146761ed2a1d7ad1e855a31f2535052321",
+      "source_width": 4096,
+      "source_height": 2160,
+      "output_sha256": "8cfb174749af9df40f27a9dd2b5ad09905a5820144a91e85c84ad82fe51d624b",
+      "windows": [
+        {"seek_s": 0.6666667, "frames_sha256": "e28f401a827727d526f3244c4fea0cca9e5f0d72351211a29f7cc28b6b199fe3", "si_mean": 102.85125, "mafd_mean": 1.681696},
+        {"seek_s": 2.3333333, "frames_sha256": "6b67215dbb48b66e46787a1ec3da760db3ee773c9dd9850bbfb9dff03d10b9a6", "si_mean": 117.64625, "mafd_mean": 1.839609}
+      ],
+      "events": [
+        {"crf": 37.5, "from_cache": false, "predicted_encode_percent": 10.581138194180593, "predicted_encode_seconds": 7.0, "predicted_encode_size": 5245092, "type": "sample-encode-done", "vmaf": 95.76212310791016},
+        {"crf": 57.0, "from_cache": false, "predicted_encode_percent": 2.3664860299349977, "predicted_encode_seconds": 6.0, "predicted_encode_size": 1173072, "type": "sample-encode-done", "vmaf": 84.6337890625},
+        {"crf": 47.5, "from_cache": false, "predicted_encode_percent": 4.93576726310155, "predicted_encode_seconds": 6.0, "predicted_encode_size": 2446670, "type": "sample-encode-done", "vmaf": 91.16746520996094},
+        {"crf": 49.25, "from_cache": false, "predicted_encode_percent": 4.320530763983511, "predicted_encode_seconds": 7.0, "predicted_encode_size": 2141696, "type": "sample-encode-done", "vmaf": 90.22701263427734},
+        {"crf": 49.5, "from_cache": false, "predicted_encode_percent": 4.272877139142815, "predicted_encode_seconds": 7.0, "predicted_encode_size": 2118074, "type": "sample-encode-done", "vmaf": 90.12818908691406},
+        {"crf": 49.5, "from_cache": false, "predicted_encode_percent": 4.272877139142815, "predicted_encode_seconds": 7.0, "predicted_encode_size": 2118074, "type": "crf-search-done", "vmaf": 90.12818908691406}
+      ]
+    }
+  ]
+}

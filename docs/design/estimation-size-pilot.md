@@ -2,6 +2,8 @@
 
 The [offline evaluator](../ESTIMATION_REPLAY.md#try-the-public-size-pilot) can replay this small, video-only experiment without downloading media. It exercises the video packet basis, model support and settled file scoring. One validation work cannot establish accuracy or calibration. No held-out work enters this experiment.
 
+The [YouTube video pilot](ugc-size-pilot.md) applies the same search and encode profile to 14 other works at their source dimensions, including 1080p and 4K.
+
 ## Sources and grouping
 
 Use the following order. The five conference clips from the [Xiph test collection](https://media.xiph.org/video/derf/) form one conservative source group, `vidyo`. The [Blender films](https://studio.blender.org/films/) have distinct work IDs. The fixed hash split assigns `vidyo` and `elephantsdream` to training and `caminandes` to validation. All inputs share one Linux executor and tool profile for this size check. The pilot excludes timing labels.
