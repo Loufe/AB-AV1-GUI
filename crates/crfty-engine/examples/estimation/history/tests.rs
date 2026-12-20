@@ -321,6 +321,41 @@ fn an_impossible_encode_decoder_does_not_disqualify_the_search_phase() -> TestRe
 }
 
 #[test]
+fn a_probe_token_scopes_the_claim_but_cannot_identify_the_executed_encoder() -> TestResult {
+    for target in [Target::SearchMs, Target::EncodeMs, Target::OutputBytes] {
+        for copied_token in [false, true] {
+            let (benchmark, mut bindings, mut native) = fixture(target)?;
+            let group = bindings.tools.first_mut().ok_or("missing tool cohort")?;
+            let token = format!("probe:{}", "a".repeat(32));
+            group.claim.profile.revisions.encoder.clone_from(&token);
+            native.revisions.encoder.clone_from(&token);
+            let (search, _) = conversion(&mut native)?;
+            search.analysis.profile.revisions.encoder.clone_from(&token);
+            if copied_token {
+                group.executed.encoder.clone_from(&token);
+                let run = bindings.runs.first_mut().ok_or("missing run")?;
+                let verified = run.verified.as_mut().ok_or("missing verification")?;
+                verified.executed.encoder = token;
+            }
+            let outcome = replay(&benchmark, bindings, native)?;
+            if copied_token {
+                assert!(matches!(
+                    outcome.label,
+                    Label::Excluded(Reason::UnverifiedContext)
+                ));
+                assert_eq!(outcome.reference, None);
+            } else {
+                assert!(matches!(
+                    outcome.label,
+                    Label::Phase { .. } | Label::Size { .. }
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn matching_claims_alone_cannot_establish_execution_comparability() -> TestResult {
     for fault in [
         "unknown",

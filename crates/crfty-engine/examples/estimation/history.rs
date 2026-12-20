@@ -190,6 +190,7 @@ impl Run {
         // Claims may carry a probe token. Only the independent execution
         // record can establish which FFmpeg and encoder actually ran.
         if verified.executor != capture.executor
+            || verified.executed.probe_token().is_some()
             || verified.executed != group.executed
             || verified.executed.ab_av1 != native.revisions.ab_av1
             || native.revisions != profile.revisions
