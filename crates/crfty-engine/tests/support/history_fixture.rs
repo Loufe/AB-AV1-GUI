@@ -97,6 +97,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             io::stdin().lock().read_line(&mut line)?;
             abort_at("released");
         }
+        "reset" => {
+            store.reset_unavailable_journal_with_commit_hook(UnixMillis(300), || boundary(&cut))?;
+        }
         "terminal" => {
             let mut journal = journal::RunJournal::default();
             journal::begin_session(
