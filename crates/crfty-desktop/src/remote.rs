@@ -57,7 +57,17 @@ struct Update {
 }
 
 fn available_when_degraded(view: View) -> bool {
-    matches!(view, View::History | View::Statistics)
+    matches!(view, View::History | View::Statistics | View::Settings)
+}
+
+fn processing_lock(page: &QueueView) -> Option<&'static str> {
+    if page.health == Health::Degraded {
+        Some("Only privacy settings can change while the queue is unavailable.")
+    } else if !page.queue.session.allows_execution_settings() {
+        Some(crate::settings::SETTINGS_LOCKED)
+    } else {
+        None
+    }
 }
 
 fn read_page(reply: Result<Response, RequestError>) -> Result<QueueView, RequestError> {
@@ -267,6 +277,12 @@ impl Controller {
             Request::View { .. } => true,
             Request::History { .. } => self.can_query(View::History),
             Request::Statistics { .. } => self.can_query(View::Statistics),
+            Request::Settings => self.can_query(View::Settings),
+            Request::SaveSettings(changes) => {
+                self.can_query(View::Settings)
+                    && (processing_lock(&self.page).is_none()
+                        || self.workspace.privacy_only(changes))
+            }
             Request::BasicScan { generation, .. }
             | Request::CancelScan { generation }
             | Request::Enqueue { generation, .. } => {
@@ -379,7 +395,7 @@ impl Controller {
                 "The queue changed. Select the finished job again.".into(),
             ));
         }
-        if !page.queue.session.allows_execution_settings() {
+        if processing_lock(&page).is_some() {
             self.workspace.restore_locked_edits();
         }
         self.page = page;

@@ -240,6 +240,32 @@ pub struct ServerSettings {
     pub privacy: crfty_core::PrivacySettings,
 }
 
+impl From<&crfty_core::Settings> for ServerSettings {
+    fn from(settings: &crfty_core::Settings) -> Self {
+        Self {
+            scan_extensions: settings.scan_extensions.clone(),
+            hardware_decode: settings.hardware_decode,
+            background_analysis_cores: settings.background_analysis_cores,
+            privacy: settings.privacy.clone(),
+        }
+    }
+}
+
+impl ServerSettings {
+    /// A privacy save must not also change or restore stale processing settings.
+    pub fn same_processing(&self, other: &Self) -> bool {
+        let Self {
+            scan_extensions,
+            hardware_decode,
+            background_analysis_cores,
+            privacy: _,
+        } = self;
+        *scan_extensions == other.scan_extensions
+            && *hardware_decode == other.hardware_decode
+            && *background_analysis_cores == other.background_analysis_cores
+    }
+}
+
 /// An opaque token for a host cursor, whose sort key can contain a filename.
 pub type HistoryCursor = String;
 
