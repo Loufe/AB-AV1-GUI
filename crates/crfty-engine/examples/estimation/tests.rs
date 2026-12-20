@@ -11,7 +11,7 @@ pub(super) fn fixture() -> Result<(Benchmark, Vec<Outcome>), String> {
 #[test]
 fn size_uses_measured_video_and_target_carried_bytes() -> Result<(), String> {
     let (benchmark, outcomes) = fixture()?;
-    let scopes = benchmark.replay(Split::Validation, outcomes)?;
+    let scopes = benchmark.plan(Split::Validation)?.replay(outcomes)?;
     let [scope] = scopes.as_slice() else {
         return Err("expected one scope".into());
     };
@@ -49,7 +49,7 @@ fn wrong_cohort_or_later_training_rows_cannot_supply_support() -> Result<(), Str
             "executor" => target.executor = "other".into(),
             _ => target.horizon = 2,
         }
-        for scope in benchmark.replay(Split::Validation, outcomes)? {
+        for scope in benchmark.plan(Split::Validation)?.replay(outcomes)? {
             assert!(scope.ladder_rows.is_empty());
         }
     }
@@ -60,7 +60,7 @@ fn wrong_cohort_or_later_training_rows_cannot_supply_support() -> Result<(), Str
 fn validation_rejects_missing_duplicate_and_sealed_outcomes() -> Result<(), String> {
     let (benchmark, mut outcomes) = fixture()?;
     outcomes.pop();
-    assert!(benchmark.replay(Split::Validation, outcomes).is_err());
+    assert!(benchmark.plan(Split::Validation)?.replay(outcomes).is_err());
     for id in ["c1", "c9"] {
         let (_, mut outcomes) = fixture()?;
         outcomes.push(Outcome {
@@ -68,7 +68,7 @@ fn validation_rejects_missing_duplicate_and_sealed_outcomes() -> Result<(), Stri
             id: id.into(),
             label: Label::Excluded(Reason::MissingMeasurement),
         });
-        assert!(benchmark.replay(Split::Validation, outcomes).is_err());
+        assert!(benchmark.plan(Split::Validation)?.replay(outcomes).is_err());
     }
     Ok(())
 }
@@ -100,7 +100,10 @@ fn reject_cross_work_keys_future_inputs_and_unmatched_observations() -> Result<(
             }
         }
         assert!(
-            benchmark.replay(Split::Validation, outcomes).is_err(),
+            benchmark
+                .plan(Split::Validation)
+                .and_then(|plan| plan.replay(outcomes))
+                .is_err(),
             "{field}"
         );
     }
@@ -122,13 +125,18 @@ fn phase_labels_and_size_labels_are_not_interchangeable() -> Result<(), String> 
     {
         input.carried = 0;
     }
-    assert!(benchmark.replay(Split::Validation, fixture()?.1).is_err());
+    assert!(
+        benchmark
+            .plan(Split::Validation)?
+            .replay(fixture()?.1)
+            .is_err()
+    );
     for outcome in &mut outcomes {
         if let Label::Size { sequence, .. } = outcome.label {
             outcome.label = Label::Phase { sequence, ms: 300 };
         }
     }
-    let scopes = benchmark.replay(Split::Validation, outcomes)?;
+    let scopes = benchmark.plan(Split::Validation)?.replay(outcomes)?;
     assert!(scopes.iter().any(|s| !s.ladder_rows.is_empty()));
     Ok(())
 }
@@ -152,7 +160,7 @@ fn validation_rows_never_train_a_later_holdout_capture() -> Result<(), String> {
             video: 500,
         },
     });
-    let replay = benchmark.join(Split::Holdout, outcomes)?;
+    let replay = benchmark.plan(Split::Holdout)?.join(outcomes)?;
     assert_eq!(replay.targets.len(), 1);
     assert_eq!(
         replay.training.keys().copied().collect::<Vec<_>>(),
@@ -167,7 +175,7 @@ fn prepared_reference_needs_a_positive_value_and_matching_target() -> Result<(),
     let (benchmark, mut outcomes) = fixture()?;
     outcomes.first_mut().ok_or("missing row")?.reference =
         std::num::NonZeroU64::new(10).map(Reference::ForegroundEncodeMs);
-    assert!(benchmark.replay(Split::Validation, outcomes).is_err());
+    assert!(benchmark.plan(Split::Validation)?.replay(outcomes).is_err());
     Ok(())
 }
 
@@ -178,7 +186,7 @@ fn public_clip_replay_abstains_but_keeps_the_comparator_and_search_reference() -
         .map_err(|e| e.to_string())?;
     let outcomes = serde_json::from_str(include_str!("fixtures/pilot-validation.json"))
         .map_err(|e| e.to_string())?;
-    let scopes = benchmark.replay(Split::Validation, outcomes)?;
+    let scopes = benchmark.plan(Split::Validation)?.replay(outcomes)?;
     let scope = scopes.first().ok_or("missing scope")?;
     assert_eq!(scope.abstentions.get(&Abstention::WideInterval), Some(&1));
     let report = serde_json::to_value(&scope.metrics).map_err(|e| e.to_string())?;

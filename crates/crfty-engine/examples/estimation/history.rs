@@ -14,7 +14,7 @@ use crfty_core::{
 use crfty_engine::history_store::read_estimation_snapshot;
 use serde::Deserialize;
 
-use super::{Benchmark, Capture, Label, Outcome, Reason, Reference, Split, Target, split};
+use super::{Capture, Label, Outcome, Reason, Reference, ReplayPlan, Target};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,11 +61,10 @@ struct Streams {
 impl Bindings {
     pub(super) fn outcomes(
         self,
-        benchmark: &Benchmark,
-        partition: Split,
+        plan: &ReplayPlan<'_>,
         directory: &Path,
     ) -> Result<Vec<Outcome>, String> {
-        benchmark.validate()?;
+        let benchmark = plan.benchmark;
         if self.profile != benchmark.profile {
             return Err("History bindings name a different profile".into());
         }
@@ -81,15 +80,9 @@ impl Bindings {
                 return Err("missing executed revision or duplicate tool cohort".into());
             }
         }
-        let mut captures: BTreeMap<_, _> = benchmark
-            .manifest
-            .captures
-            .iter()
-            .filter(|capture| {
-                let group = split(&capture.work);
-                group == Split::Train || group == partition
-            })
-            .map(|capture| (capture.id.as_str(), capture))
+        let mut captures: BTreeMap<_, _> = plan
+            .captures()
+            .map(|(capture, _)| (capture.id.as_str(), capture))
             .collect();
         let mut requests = BTreeMap::new();
         let mut sequences = BTreeSet::new();
@@ -197,6 +190,7 @@ impl Run {
         // Claims may carry a probe token. Only the independent execution
         // record can establish which FFmpeg and encoder actually ran.
         if verified.executor != capture.executor
+            || verified.executed.probe_token().is_some()
             || verified.executed != group.executed
             || verified.executed.ab_av1 != native.revisions.ab_av1
             || native.revisions != profile.revisions

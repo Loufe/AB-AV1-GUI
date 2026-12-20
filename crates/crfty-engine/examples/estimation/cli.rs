@@ -77,20 +77,18 @@ pub(super) fn run(args: &[OsString], writer: impl Write) -> Result<(), String> {
         }
         _ => rest,
     };
+    let plan = benchmark.plan(partition)?;
     let (evidence, outcomes) = match sources {
         [file] if file != "--history" && file != "--expect-manifest" => {
             ("prepared", load(Path::new(file), "outcomes")?)
         }
         [flag, file, directory] if flag == "--history" => {
             let bindings: history::Bindings = load(Path::new(file), "History bindings")?;
-            (
-                "history",
-                bindings.outcomes(&benchmark, partition, Path::new(directory))?,
-            )
+            ("history", bindings.outcomes(&plan, Path::new(directory))?)
         }
         _ => return Err(USAGE.into()),
     };
-    let scopes = benchmark.replay(partition, outcomes)?;
+    let scopes = plan.replay(outcomes)?;
     report(
         writer,
         ReplayReport {
@@ -152,6 +150,43 @@ mod tests {
         Ok(())
     }
 
+    fn rejected_before_evidence(mode: &str, path: &Path, digest: Option<&str>, reason: &str) {
+        let absent = path.with_file_name("absent").into_os_string();
+        for history in [false, true] {
+            let mut args = vec![mode.into(), path.as_os_str().to_owned()];
+            if let Some(digest) = digest {
+                args.extend(["--expect-manifest".into(), digest.into()]);
+            }
+            if history {
+                args.extend(["--history".into(), absent.clone(), absent.clone()]);
+            } else {
+                args.push(absent.clone());
+            }
+            assert_eq!(run(&args, std::io::sink()), Err(reason.into()));
+        }
+    }
+
+    #[test]
+    fn invalid_inputs_or_absent_partition_leave_outcomes_and_bindings_unopened()
+    -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let path = dir.path().join("manifest.json");
+        let validation = include_str!("fixtures/history-manifest.json");
+        for (mode, missing) in [
+            ("holdout", validation.to_owned()),
+            ("validation", validation.replace("w9", "w10")),
+        ] {
+            fs::write(&path, &missing).map_err(|e| e.to_string())?;
+            rejected_before_evidence(mode, &path, None, "no captures in requested partition");
+
+            let invalid =
+                include_str!("fixtures/manifest.json").replace("video_bytes", "predicted_size");
+            fs::write(&path, &invalid).map_err(|e| e.to_string())?;
+            rejected_before_evidence(mode, &path, None, "stage inputs do not match the target");
+        }
+        Ok(())
+    }
+
     #[test]
     fn changed_manifest_is_rejected_before_opening_either_evidence_source() -> Result<(), String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -161,19 +196,12 @@ mod tests {
         let mut changed = original.to_vec();
         changed.push(b'\n');
         fs::write(&path, changed).map_err(|e| e.to_string())?;
-        for extra in [&["absent"][..], &["--history", "absent", "absent"][..]] {
-            let mut args = vec![
-                "holdout".into(),
-                path.clone().into_os_string(),
-                "--expect-manifest".into(),
-                frozen.digest.clone().into(),
-            ];
-            args.extend(extra.iter().map(OsString::from));
-            assert_eq!(
-                run(&args, std::io::sink()),
-                Err("manifest digest mismatch before reading evidence".into())
-            );
-        }
+        rejected_before_evidence(
+            "holdout",
+            &path,
+            Some(&frozen.digest),
+            "manifest digest mismatch before reading evidence",
+        );
         Ok(())
     }
 }
