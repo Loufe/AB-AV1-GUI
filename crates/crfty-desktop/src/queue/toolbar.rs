@@ -20,6 +20,7 @@ impl QueueView {
         model: &Model,
         summary: &QueueSummary,
         actions: &mut Actions,
+        start_requested: bool,
     ) {
         let queue = &model.read.snapshot.durable.queue;
         let control = model.writable() && actions.can_control();
@@ -83,7 +84,7 @@ impl QueueView {
                                 && self.edit.is_none()
                                 && self.confirm.is_none()
                                 && self.review.is_none()
-                                && keys::pressed(ui, keys::START))
+                                && start_requested)
                         {
                             session(ui, actions, SessionCommand::Start);
                         }

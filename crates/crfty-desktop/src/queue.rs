@@ -120,13 +120,14 @@ impl QueueView {
         model: &Model,
         summary: &QueueSummary,
         actions: &mut Actions,
+        start_requested: bool,
     ) {
         let queue = &model.read.snapshot.durable.queue;
         let control = model.writable() && actions.can_control();
         if queue.is_empty() && matches!(self.confirm, Some(QueueCommandConfirmation::Clear(_))) {
             self.confirm = None;
         }
-        self.toolbar(ui, model, summary, actions);
+        self.toolbar(ui, model, summary, actions, start_requested);
         self.confirm_action(ui, model, &summary.actions, actions);
         let active = summary.active.as_slice();
         if !active.is_empty() {
@@ -811,7 +812,7 @@ mod tests {
             .build_ui_state(
                 |ui, (view, model): &mut (QueueView, Model)| {
                     let summary = view.summary(model);
-                    view.show(ui, model, &summary, &mut actions);
+                    view.show(ui, model, &summary, &mut actions, false);
                 },
                 (view, model),
             );
@@ -855,7 +856,7 @@ mod tests {
             .build_ui_state(
                 |ui, (view, model): &mut (QueueView, Model)| {
                     let summary = view.summary(model);
-                    view.show(ui, model, &summary, &mut actions);
+                    view.show(ui, model, &summary, &mut actions, false);
                 },
                 (QueueView::default(), model),
             );
@@ -1032,7 +1033,7 @@ mod tests {
                 |ui, (view, model): &mut (QueueView, Model)| {
                     model.drain_events(&receive, ui.ctx());
                     let summary = view.summary(model);
-                    view.show(ui, model, &summary, &mut actions);
+                    view.show(ui, model, &summary, &mut actions, false);
                 },
                 (QueueView::default(), model),
             );

@@ -100,7 +100,7 @@ fn queue_inspects_prediction_and_measurement_only_for_the_completed_attempt()
                 .build_ui_state(
                     |ui, (view, model): &mut (QueueView, Model)| {
                         let summary = view.summary(model);
-                        view.show(ui, model, &summary, &mut actions);
+                        view.show(ui, model, &summary, &mut actions, false);
                     },
                     (QueueView::default(), converted()),
                 );
@@ -193,7 +193,7 @@ fn queue_offers_cancellation_for_an_assigned_run_and_dismisses_a_stale_confirmat
                 .build_ui_state(
                     |ui, (view, model): &mut (QueueView, Model)| {
                         let summary = view.summary(model);
-                        view.show(ui, model, &summary, &mut actions);
+                        view.show(ui, model, &summary, &mut actions, false);
                     },
                     (view, model),
                 );
@@ -302,7 +302,7 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
                 .build_ui_state(
                     |ui, (view, model): &mut (QueueView, Model)| {
                         let summary = view.summary(model);
-                        view.show(ui, model, &summary, &mut actions);
+                        view.show(ui, model, &summary, &mut actions, false);
                     },
                     (view, model),
                 );
@@ -401,7 +401,7 @@ fn retry_conflict_selects_the_existing_job() -> Result<(), &'static str> {
         .build_ui_state(
             |ui, (view, model): &mut (QueueView, Model)| {
                 let summary = view.summary(model);
-                view.show(ui, model, &summary, &mut actions);
+                view.show(ui, model, &summary, &mut actions, false);
             },
             (view, model),
         );

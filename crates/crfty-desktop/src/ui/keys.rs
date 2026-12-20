@@ -18,25 +18,40 @@ pub(crate) const QUIT: Binding = Binding::new(Modifiers::COMMAND, Key::Q);
 pub(crate) fn hint(ui: &egui::Ui, binding: Binding, description: &str) -> String {
     format!("{description}  ·  {}", ui.ctx().format_shortcut(&binding))
 }
+
+fn shortcuts_available(ui: &egui::Ui) -> bool {
+    ui.memory(|memory| memory.top_modal_layer().is_none()) && !egui::Popup::is_any_open(ui.ctx())
+}
+
 pub(crate) fn pressed(ui: &egui::Ui, binding: Binding) -> bool {
-    ui.memory(|memory| memory.top_modal_layer().is_none())
-        && !egui::Popup::is_any_open(ui.ctx())
-        && ui.input_mut(|input| {
-            let Some(index) = input.events.iter().position(|event| {
-                matches!(
-                    event,
-                    egui::Event::Key {
-                        key: pressed,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: held,
-                        ..
-                    } if *pressed == binding.logical_key && held.matches_exact(binding.modifiers)
-                )
-            }) else {
+    shortcuts_available(ui) && take_press(ui, binding)
+}
+
+/// egui activates a focused button on Enter regardless of modifiers. Reserve
+/// the queue shortcut before rendering any widgets, even when Start is blocked.
+pub(crate) fn start_requested(ui: &egui::Ui) -> bool {
+    take_press(ui, START) && shortcuts_available(ui)
+}
+
+fn take_press(ui: &egui::Ui, binding: Binding) -> bool {
+    ui.input_mut(|input| {
+        let mut pressed = false;
+        input.events.retain(|event| {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = event
+                && *key == binding.logical_key
+                && modifiers.matches_exact(binding.modifiers)
+            {
+                pressed |= !repeat;
                 return false;
-            };
-            input.events.remove(index);
+            }
             true
-        })
+        });
+        pressed
+    })
 }
