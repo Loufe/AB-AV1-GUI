@@ -60,10 +60,22 @@ fn page(store: &mut HistoryStore) -> Result<crfty_engine::history_store::Page> {
     Ok(store.page(page_request())?)
 }
 
+fn skipped_runs(directory: &Path) -> Result<u64> {
+    let db = rusqlite::Connection::open_with_flags(
+        directory.join("history.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    Ok(u64::from_be_bytes(db.query_row(
+        "SELECT skipped_runs FROM history_meta WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )?))
+}
+
 #[test]
-fn process_abort_keeps_terminal_and_history_all_or_none() -> Result<()> {
+fn process_abort_keeps_terminals_history_and_skip_count_all_or_none() -> Result<()> {
     for cut in ["before", "after"] {
-        let (_directory, mut store) = crash("terminal", cut)?;
+        let (directory, mut store) = crash("terminal", cut)?;
         let OperationalState::Ready(replay) = store.operations()? else {
             return Err("operations unavailable after abort".into());
         };
@@ -82,7 +94,18 @@ fn process_abort_keeps_terminal_and_history_all_or_none() -> Result<()> {
             }
         );
         assert_eq!(observation.is_some(), cut == "after");
-        assert_eq!(replay.state.runtime_id_high_water, 2);
+        let skips = replay
+            .state
+            .conversion_runs
+            .values()
+            .filter(|run| matches!(run.outcome(), Some(ItemOutcome::Skipped { .. })))
+            .count();
+        assert_eq!(skips, if cut == "after" { 2 } else { 0 });
+        assert_eq!(skipped_runs(directory.path())?, u64::try_from(skips)?);
+        assert_eq!(
+            replay.state.runtime_id_high_water,
+            if cut == "after" { 6 } else { 2 }
+        );
         let page = page(&mut store)?;
         assert_eq!(page.revision, u64::from(cut == "after"));
         assert_eq!(page.matched, u64::from(cut == "after"));
@@ -92,6 +115,21 @@ fn process_abort_keeps_terminal_and_history_all_or_none() -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+#[test]
+fn upgrades_preserve_the_skip_count_without_creating_observations() -> Result<()> {
+    use crfty_engine::history_store::workload::upgrade::{self, Change};
+
+    for change in [Change::Throttling, Change::Metric] {
+        let (directory, store) = crash("terminal", "after")?;
+        change.stage(store)?;
+        upgrade::migrate(directory.path(), |_| {})?;
+        assert_eq!(skipped_runs(directory.path())?, 2);
+        let mut store = HistoryStore::open(directory.path())?;
+        assert_eq!(page(&mut store)?.ids, [ObservationId::Native(RunId(2))]);
+    }
     Ok(())
 }
 

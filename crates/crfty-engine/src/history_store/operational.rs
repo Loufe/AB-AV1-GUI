@@ -1,8 +1,9 @@
 use rusqlite::types::Value;
 
 use crfty_core::{
-    AppState, DurableDelta, JournalEnvelope, JournalReplay, JournalRow, Observation, UnixMillis,
-    apply_durable_transition, compaction_quiescent, encode_record, encode_snapshot, replay,
+    AppState, DurableDelta, ItemOutcome, JournalEnvelope, JournalReplay, JournalRow, Observation,
+    TerminalStage, UnixMillis, apply_durable_transition, compaction_quiescent, encode_record,
+    encode_snapshot, replay,
 };
 
 use crate::driver::DriverTransition;
@@ -116,6 +117,7 @@ impl HistoryStore {
             return Ok(());
         }
         let mut inserted = false;
+        let mut skipped = 0;
         for transition in transitions {
             let (delta, recording) = match transition {
                 Pending::Direct(delta, record_paths) => {
@@ -159,6 +161,13 @@ impl HistoryStore {
                     packed,
                 )?;
                 inserted = true;
+            } else if let DurableDelta::ItemFinished {
+                stage: TerminalStage::Prepared,
+                outcome: ItemOutcome::Skipped { .. },
+                ..
+            } = delta
+            {
+                skipped += 1;
             }
             previous.next_sequence = crfty_core::JournalSequence(next_sequence);
             previous.valid_prefix_len = previous.valid_prefix_len.saturating_add(record_len);
@@ -166,6 +175,16 @@ impl HistoryStore {
         }
         if inserted {
             store::advance_revision(transaction.database)?;
+        }
+        // Skips count toward run totals but have no observation or browse revision.
+        if skipped > 0 {
+            let total = store::metadata(transaction.database, "skipped_runs")?
+                .checked_add(skipped)
+                .ok_or_else(|| StoreError("History skipped run count exhausted".to_owned()))?;
+            transaction.database.execute(
+                "UPDATE history_meta SET skipped_runs=? WHERE singleton=1",
+                &[Value::Blob(number::unsigned(total))],
+            )?;
         }
         transaction.database.execute(
             "UPDATE history_meta SET runtime_high_water=?, operation_next_sequence=? WHERE singleton=1",
