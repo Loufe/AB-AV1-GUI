@@ -1,0 +1,334 @@
+{
+  "study": "public-default-window-cost",
+  "timing_units": "milliseconds",
+  "collector_round_zero": "warm-up",
+  "search_arguments": [
+    "--stdout-format",
+    "json",
+    "--encoder",
+    "libsvtav1",
+    "--pix-format",
+    "yuv420p10le",
+    "--keyint",
+    "240",
+    "--scd",
+    "false",
+    "--cache",
+    "false",
+    "--preset",
+    "6",
+    "--sample-duration",
+    "20000ms",
+    "--min-vmaf",
+    "95",
+    "--max-encoded-percent",
+    "80"
+  ],
+  "tools": {
+    "ab_av1": "sha256-c4b48724eb67d758c0de47123caca28750ff977a30de1567ab179c1638b6bb4c",
+    "ffmpeg": "sha256-7d357f2ed72562056e8101d88b32ec6108913f393201d333a5e85a1eb01c13eb",
+    "ffprobe": "sha256-d6bfd774b0101d004d84e1c8cba7e60ae9dc22dffa555503c5f9fd54f0fc9094"
+  },
+  "works": {
+    "elephantsdream": {
+      "download_sha256": "09fab6518f8fe8afd67e3129559ff13b9f38f31ab83925b81ae7058ac7091872",
+      "source_sha256": "5fe4e42a4c6893f40c90d841ac3e638d7b68d31b04d4a91f22b2bb5071d8c2d6",
+      "duration_seconds": 75.25,
+      "copy_check": [
+        {
+          "requested_s": 27,
+          "requested_frames": 480,
+          "ab_av1_decoded_frames": 480,
+          "ab_av1_frames_sha256": "821c0ea06729d179e2e323b6016c35a6f13207d6dec30c3e8531c18abe37613b",
+          "reproduced_frames_sha256": "821c0ea06729d179e2e323b6016c35a6f13207d6dec30c3e8531c18abe37613b",
+          "direct_frames_sha256": "e71f7d0ec3fa11192bc0796ec1e1a90819ab2ffba73266f3eb69adbab68b932c",
+          "direct_matches": false,
+          "frames": 480,
+          "si_mean": 24.063104,
+          "mafd_mean": 0.46066,
+          "direct_si_mean": 24.197854,
+          "direct_mafd_mean": 0.43919
+        }
+      ],
+      "collector_rounds_0_to_5": {
+        "direct_combined": {
+          "wall_ms": [
+            3381.597,
+            3588.023,
+            3537.631,
+            3811.183,
+            3489.38,
+            3562.809
+          ],
+          "cpu_ms": [
+            3842.4,
+            4079.888,
+            4035.149,
+            4319.181,
+            3921.602,
+            4011.477
+          ]
+        },
+        "copy_decode": {
+          "wall_ms": [
+            267.189,
+            258.739,
+            267.938,
+            267.405,
+            296.645,
+            266.839
+          ],
+          "cpu_ms": [
+            440.059,
+            434.842,
+            460.182,
+            441.861,
+            470.588,
+            455.051
+          ]
+        },
+        "copy_resize": {
+          "wall_ms": [
+            265.521,
+            268.822,
+            292.845,
+            292.565,
+            298.622,
+            282.676
+          ],
+          "cpu_ms": [
+            590.126,
+            589.983,
+            640.452,
+            663.608,
+            620.789,
+            599.822
+          ]
+        },
+        "copy_combined": {
+          "wall_ms": [
+            3529.104,
+            3472.137,
+            3618.131,
+            3541.355,
+            3620.588,
+            3798.554
+          ],
+          "cpu_ms": [
+            4010.851,
+            3953.477,
+            4131.244,
+            4013.565,
+            4080.216,
+            4286.352
+          ]
+        }
+      },
+      "search": {
+        "wall_ms": 107894.657,
+        "cpu_ms": 332283.736,
+        "host_cpu_some_ms": 46538.712,
+        "exit_code": 1,
+        "events": [
+          {
+            "crf": 37.5,
+            "from_cache": false,
+            "predicted_encode_percent": 3.413439819120488,
+            "predicted_encode_seconds": 22.0,
+            "predicted_encode_size": 1045851,
+            "type": "sample-encode-done",
+            "vmaf": 79.82117462158203
+          },
+          {
+            "crf": 18.0,
+            "from_cache": false,
+            "predicted_encode_percent": 14.25088157041594,
+            "predicted_encode_seconds": 21.0,
+            "predicted_encode_size": 4366359,
+            "type": "sample-encode-done",
+            "vmaf": 89.70106506347656
+          },
+          {
+            "crf": 5.0,
+            "from_cache": false,
+            "predicted_encode_percent": 139.7551753907089,
+            "predicted_encode_seconds": 25.0,
+            "predicted_encode_size": 42819893,
+            "type": "sample-encode-done",
+            "vmaf": 96.1482925415039
+          },
+          {
+            "crf": 7.25,
+            "from_cache": false,
+            "predicted_encode_percent": 74.04350740055644,
+            "predicted_encode_seconds": 24.0,
+            "predicted_encode_size": 22686352,
+            "type": "sample-encode-done",
+            "vmaf": 94.77022552490234
+          },
+          {
+            "crf": 6.75,
+            "from_cache": false,
+            "predicted_encode_percent": 82.26907303095501,
+            "predicted_encode_seconds": 31.0,
+            "predicted_encode_size": 25206601,
+            "type": "sample-encode-done",
+            "vmaf": 95.01996612548828
+          },
+          {
+            "crf": 7.0,
+            "from_cache": false,
+            "predicted_encode_percent": 79.1188442451023,
+            "predicted_encode_seconds": 27.0,
+            "predicted_encode_size": 24241395,
+            "type": "sample-encode-done",
+            "vmaf": 94.92088317871094
+          },
+          {
+            "message": "Failed to find a suitable crf",
+            "type": "crf-search-error"
+          }
+        ]
+      }
+    },
+    "caminandes": {
+      "download_sha256": "2e54abfb18dcb0a25d41e7b5d97fd51b226cec58d2fbcad101cf6deecea8c48b",
+      "source_sha256": "468e6743c674689a728726bbe4bb4b2a65bd8702a89f021af26a8bb4d450eebd",
+      "duration_seconds": 146.041667,
+      "copy_check": [
+        {
+          "requested_s": 63,
+          "requested_frames": 480,
+          "ab_av1_decoded_frames": 480,
+          "ab_av1_frames_sha256": "dc0ebf8d6299ea5c41ee7d7f4dbe6d2e4192c328e9d69d457d997b1f71833191",
+          "reproduced_frames_sha256": "dc0ebf8d6299ea5c41ee7d7f4dbe6d2e4192c328e9d69d457d997b1f71833191",
+          "direct_frames_sha256": "8af1973c9de8eeb5334c4c80857508938cf4cb9818da283fe560453c1680c639",
+          "direct_matches": false,
+          "frames": 480,
+          "si_mean": 79.496167,
+          "mafd_mean": 0.644353,
+          "direct_si_mean": 79.609313,
+          "direct_mafd_mean": 0.610248
+        }
+      ],
+      "collector_rounds_0_to_5": {
+        "direct_combined": {
+          "wall_ms": [
+            3932.839,
+            3907.0,
+            3928.064,
+            3869.974,
+            3705.258,
+            4028.536
+          ],
+          "cpu_ms": [
+            7147.934,
+            7066.01,
+            7170.56,
+            7054.096,
+            6733.231,
+            7253.782
+          ]
+        },
+        "copy_decode": {
+          "wall_ms": [
+            1797.582,
+            1885.527,
+            1784.316,
+            1900.039,
+            1810.401,
+            1861.518
+          ],
+          "cpu_ms": [
+            3100.641,
+            3229.889,
+            3061.988,
+            3260.06,
+            3092.392,
+            3192.493
+          ]
+        },
+        "copy_resize": {
+          "wall_ms": [
+            1823.311,
+            1965.752,
+            1872.418,
+            1908.9,
+            1898.807,
+            1892.042
+          ],
+          "cpu_ms": [
+            3393.029,
+            3562.702,
+            3510.446,
+            3468.622,
+            3453.885,
+            3547.141
+          ]
+        },
+        "copy_combined": {
+          "wall_ms": [
+            3917.526,
+            4055.301,
+            4011.904,
+            3955.803,
+            3746.407,
+            3948.91
+          ],
+          "cpu_ms": [
+            6974.386,
+            7260.886,
+            7140.705,
+            7125.155,
+            6719.71,
+            6975.253
+          ]
+        }
+      },
+      "search": {
+        "wall_ms": 86983.343,
+        "cpu_ms": 245322.952,
+        "host_cpu_some_ms": 41993.343,
+        "exit_code": 0,
+        "events": [
+          {
+            "crf": 37.5,
+            "from_cache": false,
+            "predicted_encode_percent": 11.206053423116485,
+            "predicted_encode_seconds": 130.0,
+            "predicted_encode_size": 14116820,
+            "type": "sample-encode-done",
+            "vmaf": 93.78189086914062
+          },
+          {
+            "crf": 18.0,
+            "from_cache": false,
+            "predicted_encode_percent": 74.73628397659222,
+            "predicted_encode_seconds": 126.0,
+            "predicted_encode_size": 94148993,
+            "type": "sample-encode-done",
+            "vmaf": 96.19964599609375
+          },
+          {
+            "crf": 27.75,
+            "from_cache": false,
+            "predicted_encode_percent": 27.94448409720416,
+            "predicted_encode_seconds": 101.0,
+            "predicted_encode_size": 35203049,
+            "type": "sample-encode-done",
+            "vmaf": 95.08451843261719
+          },
+          {
+            "crf": 27.75,
+            "from_cache": false,
+            "predicted_encode_percent": 27.94448409720416,
+            "predicted_encode_seconds": 101.0,
+            "predicted_encode_size": 35203049,
+            "type": "crf-search-done",
+            "vmaf": 95.08451843261719
+          }
+        ]
+      }
+    }
+  }
+}

@@ -363,6 +363,8 @@ The [public video benchmark](public-window-cost.md) repeated the measurement on 
 
 All nine reproduced stream copies matched the corresponding retained ab-av1 samples by decoded frame hash. None of the nine direct seeks matched its sample. The three FourPeople copies contained the same frame sequence, giving seven distinct sequences across nine requests. Keep each request for cost accounting. Require verified frame identity before pairing a feature with a sample, and count repeated frames only once when assessing distinct content.
 
+With [default 20 s windows](public-window-cost.md#default-20-s-windows), Elephants Dream and Caminandes each yielded one 480-frame sample. Both reproduced copies matched again. Direct seeks changed SI and MAFD on both works. Copying and filtering took a median 3.618 s and 3.956 s respectively. The separate FFmpeg build and single search per work limit comparisons across window lengths.
+
 ## Evidence selection and qualification
 
 | Evidence | Owning stage and budget | Selection |

@@ -1,8 +1,8 @@
 # Public video collection cost
 
-This benchmark compares the independent cost of collecting spatial information (SI) and mean absolute frame difference (MAFD) with the ab-av1 searches the features would inform. It uses three public source works at their downloaded resolutions and frame rates. It also checks whether direct decoding at the requested seeks gives the frames that ab-av1 receives from its stream copies. The [generated multi-window fixture](history-content-window-fixture.md) uses regular keyframes.
+This benchmark compares the independent cost of collecting spatial information (SI) and mean absolute frame difference (MAFD) with the ab-av1 searches the features would inform. It uses three public source works at their downloaded resolutions and frame rates for short windows and the two longer works for [default 20 s windows](#default-20-s-windows). It also checks whether direct decoding at the requested seeks gives the frames that ab-av1 receives from its stream copies. The [generated multi-window fixture](history-content-window-fixture.md) uses regular keyframes.
 
-## Measured cost
+## Three 2 s windows
 
 The copy-and-filter collector consumed **2.43% of search wall time** across the three works. The sum of per-work medians was 4.562 s for collection and 187.539 s for search. The paired round shares ranged from 2.18% to 2.91%, and the two successful works alone yielded 2.33%. The [5% cap](history-collection-budgets.md#quality-search-5-percent-aggregate) covers the sum of all added collectors. This measurement covers one collector on this workload.
 
@@ -22,15 +22,15 @@ Each search ran four trials in every repetition. Search medians and ranges cover
 | Caminandes | 62.76 / 130.21 | 53.15–68.06 | CRF 30 | 1.90% |
 | FourPeople | 93.19 / 198.36 | 87.68–105.94 | CRF 28.75 | 2.61% |
 
-This workload covers short software-decoded windows on one Linux host and one toolchain. VMAF auto-scaling scores the 540p and 720p sources at 1080p and affects the search denominator. The benchmark leaves 20 s windows, faster search profiles, 4K compressed media, hardware decoding, cold storage, and network storage unmeasured. Predictive value and estimator eligibility depend on a separate [held-out comparison](estimation.md#metrics-and-acceptance).
+VMAF auto-scaling scores the 540p and 720p sources at 1080p and affects the search denominator. Both workloads leave multiple 20 s windows per source, faster search profiles, 4K compressed media, hardware decoding, cold storage, and network storage unmeasured. Predictive value and estimator eligibility depend on a separate [held-out comparison](estimation.md#metrics-and-acceptance).
 
-## Window identity
+### Window identity
 
 All nine reproduced stream copies matched the ordered decoded frame hashes from ab-av1's kept source samples and produced identical per-frame SI and MAFD values. The direct decodes matched zero of the nine frame sequences. These checks compare decoded pictures before VMAF scaling or cadence conversion. Requested seek times alone did not establish window identity on these sources.
 
 FourPeople had one packet marked as a keyframe, at 0 s. Its three copied windows each contained the first 120 decoded frames, even though the requested seeks were 1, 4, and 7 s. The nine requests therefore yielded seven distinct frame sequences across the workload. The [measurement records](public-window-cost.json) include the cost of all nine copies and decodes, along with terminal messages, frame hashes and window means.
 
-## Sources and search profile
+### Sources and search profile
 
 Download Elephants Dream, Caminandes and FourPeople and verify the [pilot checksums](estimation-size-pilot.md#sources-and-grouping). Extract the MP4 files from their archives and use all three downloaded videos as-is. This preserves the original keyframe placement. The four-second pilot transcodes used a one-second keyframe grid.
 
@@ -48,7 +48,7 @@ The explicit three two-second requests replace the automatic sample count and 20
 
 The workload counts each invocation at its fixed requested target. It keeps the Elephants Dream searches that ended with a typed no-suitable-CRF response at the joint VMAF and size limits. Application fallback targets and downstream encoding are outside these measurements.
 
-## Replay
+### Replay
 
 On Linux use tmpfs scratch. Put the pinned FFmpeg and ffprobe binaries on `PATH` and set `AB_AV1` to the pinned binary. Use an absolute media path and a fresh temporary directory for each invocation. Disable Rust logging with `RUST_LOG=off`.
 
@@ -81,3 +81,25 @@ For the copy-and-decode and copy-and-resize baselines, replace the graph with `$
 Run one collector warm-up and five retained collector rounds. The warm-up work order is Elephants Dream, Caminandes, FourPeople. The warm-up mode order is direct, copy and combined, copy and decode, copy and resize. Rotate each starting position by one each round. In rounds 1 through 3 run a fresh search after the four collectors for the current file. Read source media and create sample artifacts on tmpfs throughout. Divide the sum of per-work collector medians by the sum of per-work search medians for the workload share, using the full cost of the matching collector pass.
 
 For window verification outside timing, run `sample-encode` with the same profile, `--crf 35` and `--keep` in a fresh temporary directory. Replay the three stream copies independently. Compare the decoded frames of each reproduced copy with its kept source sample and the directly decoded window using the [frame-hash procedure](history-content-window-fixture.md#search-encode-and-verify). Substitute the frame counts and seek times in the table above for the generated fixture’s values. Expect the direct comparison to differ. Keep the frame hash order and exclude timestamps, which can change during remuxing. Compare the complete per-frame SI and MAFD output from each reproduced copy with its kept source sample before aggregating those values.
+
+## Default 20 s windows
+
+Automatic sampling selected one 480-frame window per work at 24 fps. FourPeople runs for only 10.017 s and would trigger a full pass. Both reproduced stream copies matched their retained ab-av1 samples by ordered frame hash and by complete per-frame filter output. Direct seeks changed both feature means on each work. The [measurement records](public-default-window-cost.json) include all three frame sequence hashes per request, both sets of means, collector timings and search events.
+
+Collector columns give median wall and child CPU time in milliseconds over five rounds after warm-up. Each copy-based mode includes a fresh stream copy and one decode.
+
+| Work | Seek (s) | Copy and decode | Copy and resize | Copy and combined | Copy and combined wall range | Direct combined |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Elephants Dream | 27 | 267 / 455 | 293 / 621 | 3,618 / 4,080 | 3,472–3,799 | 3,563 / 4,035 |
+| Caminandes | 63 | 1,862 / 3,192 | 1,899 / 3,510 | 3,956 / 7,125 | 3,746–4,055 | 3,907 / 7,066 |
+
+The sum of the two copy-and-combined medians was 7.574 s, **3.89%** of 194.878 s across two complete searches. One search per work gives no measure of search variability. These observations alone cannot establish compliance with the 5% aggregate budget. The denominator includes the typed no-suitable-CRF outcome and excludes an interrupted Elephants Dream attempt that returned no terminal event.
+
+| Work | Trials | Search wall / CPU (s) | Terminal outcome | Collector share |
+| --- | ---: | ---: | --- | ---: |
+| Elephants Dream | 6 | 107.89 / 332.28 | No suitable CRF | 3.35% |
+| Caminandes | 3 | 86.98 / 245.32 | CRF 27.75 | 4.55% |
+
+To replay, use the [commands above](#replay) with ab-av1 0.11.7 and FFmpeg and ffprobe `n8.1.4-43-gfc652537fd-20261219`. Remove `--samples 3` and set `--sample-duration 20000ms` for both search and verification. Use the seeks in the collector table and `frames=480`. Hash the ordered lowercase frame digests joined by newlines with SHA-256, omitting the final newline. Average SI across all 480 frames and MAFD across the 479 transitions.
+
+Run the four collector modes serially on the same Linux VM and tmpfs setup, alternating the starting work and rotating the starting mode as above. After all six rounds and verification, run one uncached search per work in table order. No local builds ran during measurement. The FFmpeg build and search repetition count differ from the short-window study. Keep the two sets of timings separate.
