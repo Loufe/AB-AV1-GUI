@@ -728,39 +728,47 @@ fn distribution(ui: &mut egui::Ui, statistics: &StatisticsPayload, height: f32) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
 
-    fn unsized_conversion() -> Result<StatisticsPayload, &'static str> {
+    pub(crate) fn unsized_conversion() -> Result<StatisticsPayload, &'static str> {
+        unsized_conversions([None])
+    }
+
+    fn unsized_conversions(
+        codecs: impl IntoIterator<Item = Option<crfty_core::VideoCodec>>,
+    ) -> Result<StatisticsPayload, &'static str> {
         use crfty_core::{
             ImportedFact, ImportedKind, ImportedStatistics, QualityMetric, TranslatedQuality,
             TranslatedSource,
         };
         let mut totals = ImportedStatistics::new(0);
-        totals.add(&ImportedFact {
-            search_duration: None,
-            source: &TranslatedSource {
-                audio: None,
-                bitrate_bps: None,
-                codec: None,
-                width: None,
-                height: None,
-                duration_ms: None,
-                size_bytes: None,
-            },
-            metric: QualityMetric::Vmaf,
-            updated_at: None,
-            kind: ImportedKind::Converted {
-                quality: TranslatedQuality {
-                    crf: None,
-                    score: None,
-                    target: None,
+        for codec in codecs {
+            totals.add(&ImportedFact {
+                search_duration: None,
+                source: &TranslatedSource {
+                    audio: None,
+                    bitrate_bps: None,
+                    codec,
+                    width: None,
+                    height: None,
+                    duration_ms: None,
+                    size_bytes: None,
                 },
-                sizes: None,
-                encode_duration: None,
-            },
-        });
+                metric: QualityMetric::Vmaf,
+                updated_at: None,
+                kind: ImportedKind::Converted {
+                    quality: TranslatedQuality {
+                        crf: None,
+                        score: None,
+                        target: None,
+                    },
+                    sizes: None,
+                    encode_duration: None,
+                },
+            });
+        }
         totals.finish().ok_or("missing statistics")
     }
 
@@ -834,6 +842,51 @@ mod tests {
         harness.get_by_label("Native").click();
         harness.run_steps(3);
         harness.get_by_label("Converted  3");
+        Ok(())
+    }
+
+    #[test]
+    fn codec_panel_reads_every_codec_and_the_unknown_remainder_with_counts_and_shares()
+    -> Result<(), &'static str> {
+        use crfty_core::VideoCodec;
+
+        let codecs = [
+            (Some(VideoCodec::H264), 9),
+            (Some(VideoCodec::Other("mpeg2video".to_owned())), 4),
+            (Some(VideoCodec::Hevc), 2),
+            (None, 5),
+        ];
+        let data = Statistics {
+            native: Box::new(unsized_conversions(
+                codecs
+                    .into_iter()
+                    .flat_map(|(codec, count)| std::iter::repeat_n(codec, count)),
+            )?),
+            imported: None,
+        };
+        let mut view = StatisticsView::default();
+        let harness = Harness::builder()
+            .with_size(egui::vec2(1280., 900.))
+            .build_ui(|ui| {
+                view.dashboard(ui, Some(&data), true);
+            });
+        harness.get_by_label("Source codecs");
+        for (name, count, share) in [
+            ("H.264", "9", "45.0%"),
+            ("mpeg2video", "4", "20.0%"),
+            ("HEVC", "2", "10.0%"),
+            ("Unknown", "5", "25.0%"),
+        ] {
+            let row = harness.get_by_label(name).rect();
+            let beside = |text: &str| {
+                harness.query_all_by_label(text).any(|node| {
+                    let rect = node.rect();
+                    rect.left() > row.right() && row.y_range().contains(rect.center().y)
+                })
+            };
+            assert!(beside(count), "{name} count {count}");
+            assert!(beside(share), "{name} share {share}");
+        }
         Ok(())
     }
 

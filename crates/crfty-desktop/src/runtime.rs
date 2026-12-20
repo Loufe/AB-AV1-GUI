@@ -365,6 +365,97 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_finished_run_invalidates_history_statistics_and_analysis_in_one_drain()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crfty_core::{
+            AnalysisActivity, AnalysisDelta, AnalysisDisplayText, AnalysisFileScan,
+            AnalysisGeneration, AnalysisGenerationId, AnalysisRow, AnalysisRowEntry, AnalysisRowId,
+            AnalysisSnapshot, ClaimId, DurableDelta, ItemOutcome, QueueItemId, RunId,
+            TerminalStage, UnixMillis,
+        };
+
+        let generation = AnalysisGenerationId(1);
+        let file = |name: &str| {
+            let display = AnalysisDisplayText {
+                text: name.to_owned(),
+                lossy: false,
+            };
+            AnalysisRow {
+                id: AnalysisRowId(2),
+                parent: None,
+                entry: AnalysisRowEntry::File {
+                    scan: AnalysisFileScan::Discovered,
+                },
+                display_name: display.clone(),
+                display_path: display,
+            }
+        };
+        let mut model = Model::default();
+        let (sender, events) = mpsc::channel();
+        let context = egui::Context::default();
+        sender.send(DriverEvent::Snapshot(AppSnapshot::default()))?;
+        sender.send(DriverEvent::Ephemeral(EphemeralDelta::Analysis(
+            AnalysisDelta::Reset {
+                snapshot: Box::new(AnalysisSnapshot {
+                    current: Some(AnalysisGeneration {
+                        id: generation,
+                        roots: Vec::new(),
+                        activity: AnalysisActivity::Ready,
+                        rows: [(AnalysisRowId(2), file("before.mkv"))].into(),
+                    }),
+                }),
+            },
+        )))?;
+        model.drain_events(&events, &context);
+        model.history_browse_changed = false;
+        model.statistics = Some(Statistics {
+            native: Box::new(crate::statistics::tests::unsized_conversion()?),
+            imported: None,
+        });
+        let revisions = model.read.revisions;
+        let queue_revision = model.queue_revision;
+
+        // A recorded run publishes its terminal durable before the Analysis
+        // standing derived from it.
+        sender.send(DriverEvent::Durable(DurableDelta::ItemFinished {
+            stage: TerminalStage::Prepared,
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
+            run_id: RunId(1),
+            outcome: ItemOutcome::Analyzed,
+            at: UnixMillis(1),
+            phase_spans: Vec::new(),
+        }))?;
+        sender.send(DriverEvent::Ephemeral(EphemeralDelta::Analysis(
+            AnalysisDelta::RowsUpserted {
+                generation,
+                rows: vec![file("after.mkv")],
+            },
+        )))?;
+        assert!(matches!(
+            model.drain_events(&events, &context),
+            EventDrain::CaughtUp
+        ));
+        assert!(model.history_browse_changed);
+        assert!(model.statistics.is_none());
+        assert_ne!(model.read.revisions.history, revisions.history);
+        assert_ne!(model.read.revisions.statistics, revisions.statistics);
+        assert_ne!(model.read.revisions.analysis, revisions.analysis);
+        assert_ne!(model.queue_revision, queue_revision);
+        assert_eq!(
+            model
+                .read
+                .analysis
+                .current
+                .as_ref()
+                .and_then(|current| current.rows.get(&AnalysisRowId(2)))
+                .map(|row| row.display_name.text.as_str()),
+            Some("after.mkv")
+        );
+        Ok(())
+    }
+
     fn settle(
         engine: &EngineRuntime,
         wake: &mpsc::Receiver<()>,

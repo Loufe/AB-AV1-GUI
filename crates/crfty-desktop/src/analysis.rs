@@ -1042,6 +1042,55 @@ mod tests {
     }
 
     #[test]
+    fn unscanned_files_read_dashes_where_scanned_files_show_codec_and_sizes() {
+        use crate::ui::cell_text;
+
+        let mut model = Model::default();
+        model.read.analysis.current = Some(AnalysisGeneration {
+            id: AnalysisGenerationId(1),
+            roots: Vec::new(),
+            activity: AnalysisActivity::Ready,
+            rows: [
+                file(1, "discovered.mkv"),
+                analyzed(2, "predicted.mkv", 8_000_000, 6_000_000),
+            ]
+            .into_iter()
+            .map(|row| (row.id, row))
+            .collect(),
+        });
+        let harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 520.0))
+            .build_ui_state(
+                |ui, (view, model, actions): &mut (AnalysisView, Model, Actions)| {
+                    view.show(ui, model, actions);
+                },
+                (AnalysisView::default(), model, Actions::default()),
+            );
+        let discovered = "discovered.mkv, Discovered, —";
+        for column in ["Codec", "Input", "Output", "Saved", "Reduction"] {
+            assert_eq!(
+                cell_text(&harness, discovered, column).as_deref(),
+                Some(MISSING),
+                "{column}"
+            );
+        }
+        let predicted = "predicted.mkv, Analyzed · predicted, 6.0 MB, 2.0 MB saved";
+        for (column, value) in [
+            ("Codec", "H.264"),
+            ("Input", "8.0 MB"),
+            ("Output", "6.0 MB"),
+            ("Saved", "2.0 MB"),
+            ("Reduction", "25.0%"),
+        ] {
+            assert_eq!(
+                cell_text(&harness, predicted, column).as_deref(),
+                Some(value),
+                "{column}"
+            );
+        }
+    }
+
+    #[test]
     fn keyboard_selection_survives_live_rows_and_stream_recovery()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut model = Model::default();

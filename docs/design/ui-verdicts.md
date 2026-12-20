@@ -20,6 +20,14 @@ The [connected Analysis tests](../../crates/crfty-desktop/src/remote/tests.rs) e
 
 The connected Linux app also opened a synthetic 50,000-file library using the native renderer. The server returned a 50-row page, with the folder total and all-files action scope visible at 780 × 520. The native check used X11 with software OpenGL.
 
+## Cross-view checks
+
+The [queue rejection test](../../crates/crfty-desktop/src/app/stream_tests.rs) rejects a stale reorder while the History table has keyboard focus. History keeps its focus and names the failing view. Returning to Queue shows the reason and the surviving selection. The same module checks that History reads nothing until it becomes the active view. One finished run marks History, Statistics and Analysis for refresh in a single [event drain](../../crates/crfty-desktop/src/runtime.rs).
+
+The [connected reconnect test](../../crates/crfty-desktop/src/remote/tests.rs) makes a selection in Queue, Analysis and History in one window before the link fails. Queue clears its selection. Analysis enables the selected scan again once the server confirms the same generation. History restarts at its first page and keeps table focus.
+
+The [ledger comparison](../../crates/crfty-core/src/observation.rs) folds 45,000 runs with live and recovered encodes, remuxes, unsuccessful outcomes and later failed retries. Each Analysis row and History record must report the same bytes, CRF and encode time. The Statistics, History and Analysis tests read codec counts and shares, the unknown remainder, units and the missing-value dash from table cells in the accessibility tree. These checks use the egui harness and synthetic state. Installed builds, Windows UI Automation and screen-reader speech still need the checks below.
+
 ## Native accessibility
 
 A Linux development build ran under Xvfb with software OpenGL and a private D-Bus session. A client of the Assistive Technology Service Provider Interface (`AT-SPI`) found no application controls with the [AccessKit bridge](../adr/006-use-a-native-desktop-frontend.md) disabled. With the bridge enabled, the client could read all five navigation buttons. After Ctrl+3 it reported History as pressed and Queue as released.
