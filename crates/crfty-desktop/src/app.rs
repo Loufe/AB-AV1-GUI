@@ -1,4 +1,5 @@
 pub(crate) mod chrome;
+mod journal_reset;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -52,6 +53,7 @@ pub(crate) enum Completion {
     Queued(AddSummary),
     HistoryImport(Result<ImportSummary, &'static str>),
     Statistics(Statistics),
+    JournalReset,
 }
 
 impl Completion {
@@ -107,6 +109,7 @@ pub(crate) struct Actions {
     control: Option<ActionTask>,
     files: Option<ActionTask>,
     feedback: BTreeMap<View, Feedback>,
+    journal_reset: journal_reset::State,
     // Drop action tasks before the engine owner.
     controller: Controller,
 }
@@ -306,6 +309,7 @@ impl Actions {
                     show_result(Err(message.to_owned()));
                 }
                 Ok(Completion::Statistics(statistics)) => model.statistics = Some(statistics),
+                Ok(Completion::JournalReset) => self.journal_reset = journal_reset::State::Restart,
                 Err(error) => {
                     show_result(Err(error));
                     model.notice(
@@ -478,11 +482,7 @@ impl Desktop {
                 ui.label("Refreshing engine state…");
             }
             ReadHealth::Fatal(message) => crate::display::status(ui, message, true),
-            ReadHealth::Degraded(reason) => crate::display::status(
-                ui,
-                &format!("Queue and conversion are unavailable. {reason}"),
-                true,
-            ),
+            ReadHealth::Degraded(reason) => self.actions.degraded(ui, self.view, reason),
         }
     }
 
@@ -602,7 +602,10 @@ impl eframe::App for Desktop {
 
 impl Desktop {
     fn render(&mut self, ui: &mut egui::Ui) {
-        let start_requested = self.view == View::Queue && crate::ui::keys::start_requested(ui);
+        // The queue shortcut must never activate a focused reset confirmation in another view.
+        let start_requested = (self.view == View::Queue
+            || matches!(self.actions.journal_reset, journal_reset::State::Confirm))
+            && crate::ui::keys::start_requested(ui);
         let summary = self.queue.summary(&self.model);
         self.chrome(ui, &summary);
         let frame = egui::Frame::central_panel(ui.style())

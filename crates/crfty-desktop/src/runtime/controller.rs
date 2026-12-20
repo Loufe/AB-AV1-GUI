@@ -66,8 +66,12 @@ impl Controller {
         }
     }
 
-    pub(crate) fn needs_stop(&self, model: &Model) -> bool {
+    pub(crate) fn owns_engine(&self) -> bool {
         matches!(self, Self::Connected { owner: Some(_), .. })
+    }
+
+    pub(crate) fn needs_stop(&self, model: &Model) -> bool {
+        self.owns_engine()
             && model.read.session != SessionState::Idle
             && !matches!(model.read.health, ReadHealth::Fatal(_))
     }
