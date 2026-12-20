@@ -389,6 +389,22 @@ On hosted Windows, ab-av1 reported version 0.11.7 and FFmpeg reported build `n8.
 
 Exclude the extra FFmpeg invocation from initial History collection. The probe exceeded the [search budget](history-collection-budgets.md) on the Windows fixture. Its diagnostic text describes only the synthetic encode and cannot verify the encoder and settings used for the actual search. The existing tool capability check stays in place.
 
+#### Windows launch reads after a remount
+
+The [Windows experiment](https://github.com/Loufe/AB-AV1-GUI/actions/runs/50592549473/job/156109440181) timed the existing [SVT capability check](../../crates/crfty-engine/src/tools/probe.rs) in isolation. This check encodes a single synthetic frame at preset 8. The [disposable harness](https://github.com/Loufe/AB-AV1-GUI/commit/4437b059f57dcd03678fa59954b1f231cc007bc9) copied only FFmpeg to a fresh 512 MiB NTFS virtual disk. Its SHA-256 was `639a0e6acd74cb423631ae2acfc7e6bb16ae9fdf817689dc0b6c01782c327f36`. Warm the launcher once from the original path, then mount the copy read-only for each pair and dismount it afterwards.
+
+Measure wall time from process start through exit. Sample the logical volume's cumulative read bytes before and after an idle interval, then after each launch. Allow two seconds for each counter refresh outside the timer. Each mount reported 278,016 bytes before the idle interval. Idle and repeat deltas were zero in all five pairs.
+
+| Pair | First launch (ms) | First read (bytes) | Repeat (ms) |
+| --- | ---: | ---: | ---: |
+| 1 | 226.03 | 19,150,848 | 65.04 |
+| 2 | 207.20 | 19,000,320 | 64.83 |
+| 3 | 211.20 | 19,000,320 | 65.02 |
+| 4 | 198.61 | 19,008,512 | 69.87 |
+| 5 | 206.68 | 19,008,512 | 65.76 |
+
+The median first launch took 207.20 ms against 65.04 ms on repeat. The read deltas verify a cold launch at the guest volume boundary. They include filesystem and background activity on that volume. They cannot establish host cache residency, physical device traffic or cold system libraries. The experiment isolates the existing executable launch. It excludes terminal collection, so keep it outside the incremental History budget.
+
 #### Terminal payload and SQLite write
 
 The Linux storage spike used disposable synthetic records on a Debian x86-64 guest with four allowed logical CPUs, Linux 6.12.121, `gcc` 14.2.0, Rust 1.100.1, and the engine's bundled SQLite 3.54.1. It compared the guest's ext4 volume with writable tmpfs on the same host. The two media ran in a quiet slot without concurrent project encodes, searches, or builds. Host storage, cache residency, and externally imposed limits were unverified.
