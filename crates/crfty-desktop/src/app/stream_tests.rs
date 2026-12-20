@@ -16,7 +16,7 @@ use super::*;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn config(directory: &Path) -> EngineConfig {
+pub(super) fn config(directory: &Path) -> EngineConfig {
     EngineConfig {
         data_dir: directory.to_path_buf(),
         config_path: directory.join("config.json"),
