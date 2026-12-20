@@ -389,6 +389,22 @@ On hosted Windows, ab-av1 reported version 0.11.7 and FFmpeg reported build `n8.
 
 Exclude the extra FFmpeg invocation from initial History collection. The probe exceeded the [search budget](history-collection-budgets.md) on the Windows fixture. Its diagnostic text describes only the synthetic encode and cannot verify the encoder and settings used for the actual search. The existing tool capability check stays in place.
 
+#### Windows launch reads after a remount
+
+The [Windows experiment](https://github.com/Loufe/AB-AV1-GUI/actions/runs/50592549473/job/156109440181) timed the existing [SVT capability check](../../crates/crfty-engine/src/tools/probe.rs) in isolation. This check encodes a single synthetic frame at preset 8. The [disposable harness](https://github.com/Loufe/AB-AV1-GUI/commit/4437b059f57dcd03678fa59954b1f231cc007bc9) copied only FFmpeg to a fresh 512 MiB virtual disk formatted with the New Technology File System (NTFS). Its SHA-256 was `639a0e6acd74cb423631ae2acfc7e6bb16ae9fdf817689dc0b6c01782c327f36`. Warm the launcher once from the original path, then mount the copy read-only for each pair and dismount it afterwards.
+
+Measure wall time from process start through exit. Sample the logical volume's cumulative read bytes before and after an idle interval, then after each launch. Allow two seconds for each counter refresh outside the timer. Each mount reported 278,016 bytes before the idle interval. Idle and repeat deltas were zero in all five pairs.
+
+| Pair | First launch (ms) | First read (bytes) | Repeat (ms) |
+| --- | ---: | ---: | ---: |
+| 1 | 226.03 | 19,150,848 | 65.04 |
+| 2 | 207.20 | 19,000,320 | 64.83 |
+| 3 | 211.20 | 19,000,320 | 65.02 |
+| 4 | 198.61 | 19,008,512 | 69.87 |
+| 5 | 206.68 | 19,008,512 | 65.76 |
+
+The median first launch took 207.20 ms against 65.04 ms on repeat. The read deltas verify a cold launch at the guest volume boundary. They include filesystem and background activity on that volume. They cannot establish host cache residency, physical device traffic or cold system libraries. The experiment isolates the existing executable launch. It excludes terminal collection, so keep it outside the incremental History budget.
+
 #### Terminal payload and SQLite write
 
 The Linux storage spike used disposable synthetic records on a Debian x86-64 guest with four allowed logical CPUs, Linux 6.12.121, `gcc` 14.2.0, Rust 1.100.1, and the engine's bundled SQLite 3.54.1. It compared the guest's ext4 volume with writable tmpfs on the same host. The two media ran in a quiet slot without concurrent project encodes, searches, or builds. Host storage, cache residency, and externally imposed limits were unverified.
@@ -434,6 +450,25 @@ Discard 12 warmup trials. For each of the remaining 120 trials subtract that tri
 | Windows | 527 | 6.227 / 8.056 | 20.8 / 24.5 | −0.058 / +2.159 |
 
 Commit variation dominates the added statement. The Windows 527-byte arm had a negative median difference and a maximum increase of 63.787 ms. This spread prevents a reliable speed comparison between payload lengths. The experiment covers the first terminal in each database. It cannot establish cold executable startup, recurring checkpoints, storage performance on user machines or the aggregate cost of collection during a search.
+
+#### Terminal writes during analysis
+
+The [disposable test](https://github.com/Loufe/AB-AV1-GUI/commit/ba8a5f66f0c3fc3c41d7cd8dfa5828a0118fda81) ran one real Analyze search per fresh database through the engine and supervisor. Both runners reported ab-av1 0.11.7 and FFmpeg `n8.1.4-43-gfc652537fd-20261219`. The fixture generated a two-second 1280×720, 24 fps FFV1 clip with audio. The search requested software decode, preset 12, VMAF 80 and a single one-second sample. Run `cargo +stable test --locked -p crfty-engine --all-features --test ab_av1_real_media measured_analyze_terminal -- --ignored --nocapture --test-threads=1` with the workflow's media tools. The test alternates which mode runs first. Exclude the warmup pair to leave eight pairs per runner.
+
+Both modes used the same SQLite schema with `journal_mode=WAL` and `synchronous=FULL`. The control wrote the usual terminal. Enabled mode also serialized a versioned attempt with ordinal, requested decoder and target, completion, elapsed microseconds and source-specific counters. Windows reused the settled Job query for user and kernel CPU, faults, read and write operations and transfer bytes. Ubuntu measured changes in `getrusage(RUSAGE_CHILDREN)` over the search for user and system CPU, minor and major faults, block operations and context switches. These process-wide Linux counters require isolation from other child exits. Concurrent searches still need accounting at the owned reap.
+
+Collection time sums the enabled start and finish intervals. It includes reading and mapping counters, encoding compact JSON and handing off the payload. On Windows the timer includes field extraction from the existing Job query and excludes the query itself. Extra statement time includes copying and binding the payload, looking up the observation by identity and inserting one linked row. Transaction time spans the normal terminal batch through commit and includes that statement when enabled. Values are medians. The final column also gives the full range of paired differences.
+
+The [36 timing records](analyze-terminal-cost.csv) retain execution order. Pair zero is the warmup. Sum `begin_ns` and `finish_ns` on enabled runs to reproduce collection time. The disabled rows use zero for the absent payload, SQL and CPU fields. For each median, average the two middle values.
+
+| Runner | Payload (bytes) | Collection (µs) | Extra statement (µs) | Transaction control / enabled (ms) | Enabled minus control (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Ubuntu 26.04](https://github.com/Loufe/AB-AV1-GUI/actions/runs/50592212755/job/156108415740) | 313 | 43.7 | 35.2 | 2.598 / 2.704 | +0.088 (−0.028 to +109.271) |
+| [Windows Server 2025](https://github.com/Loufe/AB-AV1-GUI/actions/runs/50592212755/job/156108415442) | 287 | 38.2 | 48.6 | 10.158 / 10.346 | +0.031 (−5.775 to +3.260) |
+
+Even including warmup, each measured collection boundary took at most 42.4 µs on Ubuntu and 79.6 µs on Windows, below the [1 ms cap](history-collection-budgets.md). Summed collection took 0.351 ms across 33.37 s of measured enabled searches on Ubuntu and 0.311 ms across 45.69 s on Windows. Search time spans supervisor launch through protocol classification. Two measured enabled Ubuntu transactions took 56.7 and 111.9 ms despite extra statement times below 46 µs. Eight pairs cannot isolate the cause of the long commits.
+
+After shutdown, every database reopened with the same native observation as journal replay, the requested preset and decoder, a search duration and valid foreign keys. Enabled databases returned exactly one byte-identical payload with positive CPU time. Controls returned none. This fixture covers one successful attempt with fixed tool configuration. The results do not establish costs across fallback chains, verified execution groups, sustained checkpoint pressure or a representative workload.
 
 ### Privacy and selection gates
 

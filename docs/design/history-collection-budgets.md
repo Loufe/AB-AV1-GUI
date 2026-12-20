@@ -40,7 +40,9 @@ The [project plan](../PLAN.md) caps search collection as a share of search time.
 
 **Derived.** The share form is stable for decode-bound passes because they and the search scale with the same drivers, sample count and pixel rate. It is not stable for whole-file demux, whose cost scales with container bytes and storage speed, so the packet pass as designed blows through any search-relative ceiling on high-bitrate sources. Excluding that byte-bound outlier, the worst measured packet-plus-window total stays 3.94 percent, on the shortest successful search.
 
-**Policy.** Five percent aggregate. It admits the window pass across every measured content class with margin for host variance, and it refuses the spatial pass as measured alongside it. It also refuses whole-file demux on high-bitrate sources: a surviving packet collector must bound its reads instead of scaling with container bytes. Applying that selection pressure is what the cap is for.
+**Policy.** All added collectors together must stay below 5% of search wall time over the benchmark workload. A packet collector must bound its reads to qualify on high-bitrate sources.
+
+**Measured.** The [matched default windows](public-window-cost.md#hosted-default-windows) used 2.46–4.00% across two searches per runner and tool group. One Windows search reached 4.86% for the window collector alone. These measurements leave little room on that input and cannot establish a margin across hosts.
 
 **Measured.** On hosted Windows, the first [separate FFmpeg preset probe](history-environment-runtime-research.md#compatibility-oracle-and-storage) took 6.95% of the combined time for three synthetic searches. File-cache residency was unknown. This invocation alone exceeded the aggregate allowance, so initial History collection omits it.
 
@@ -50,7 +52,7 @@ The [project plan](../PLAN.md) caps search collection as a share of search time.
 
 **Measured.** A Windows Job accounting query took under a microsecond, Linux terminal usage arrives with the reap the supervisor already performs, and the claim-time system snapshot bundle read in about 65 µs.
 
-**Policy.** One millisecond per boundary, three orders of magnitude above the cited reads, so it never binds a selected boundary collector. Its content is the shape constraint: collection happens at the discrete lifecycle boundaries named above, never as a polling loop. Polling is where cost, missed short attempts, and misattribution live, and admitting a sampled collector means reopening this cap, not stretching it. The measured reads were warm-cache; the two orders of headroom under the cap are what absorb cold-cache behaviour, which no fixture has established.
+**Policy.** Allow one millisecond per boundary. Take one reading at the event. Polling can miss short attempts or attribute work to the wrong attempt and would require a new budget. The largest measured boundary in the [integrated Analyze experiment](history-environment-runtime-research.md#terminal-writes-during-analysis) took 79.6 µs. The [Windows remount experiment](history-environment-runtime-research.md#windows-launch-reads-after-a-remount) measures executable launch cost. Cold reads of the accounting data remain unmeasured.
 
 ### Basic Scan: nothing the scan is not already doing
 
@@ -70,7 +72,7 @@ First History paint under 100 ms at 50,000 records is decided in `docs/PLAN.md` 
 
 ## Storage is a cost these caps do not bind
 
-The original corpus kept about one in six attempt observations. Retaining every attempt would multiply the durable rows per search. The [terminal payload experiment](history-environment-runtime-research.md#terminal-payload-and-sqlite-write) measures one candidate payload. The freeze sets no storage threshold. Measure bytes per search on the representative workload once field selection fixes the observation shape and before shipping the collector.
+The original corpus kept about one in six attempt observations. Retaining every attempt would multiply the durable rows per search. The [terminal payload experiment](history-environment-runtime-research.md#terminal-payload-and-sqlite-write) models retry chains. The [integrated Analyze runs](history-environment-runtime-research.md#terminal-writes-during-analysis) measure a single successful attempt through the supervisor and SQLite commit on Ubuntu and Windows. The freeze sets no storage threshold. Measure bytes per search on the representative workload once field selection fixes the observation shape and before shipping the collector.
 
 ## The workload every tripwire assumes
 

@@ -1,0 +1,46 @@
+{
+  "target": "output_bytes",
+  "profile": "vmaf90-svt11-video",
+  "manifest": {
+    "revision": "ugc-size-pilot-v1",
+    "stage_inputs": [
+      "codec",
+      "width",
+      "height",
+      "video_bytes",
+      "carried_bytes"
+    ],
+    "captures": [
+      {"id": "c1", "work": "ytugc-LyricVideo_1080P-1d75", "key": "sha256-119d77d78266ab559023b034d25fb41adc623c3bcb4fbdc11e817d42240179c3", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 0, "input": {"codec": "H264", "width": 1920, "height": 1080, "basis": 3526518, "carried": 0}},
+      {"id": "c2", "work": "ytugc-CoverSong_1080P-1963", "key": "sha256-f49babdcc6894a707f51c11f2c14d38e0dd552f0bf800e1685b1028aca715ae9", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 1, "input": {"codec": "H264", "width": 1920, "height": 1080, "basis": 2951939, "carried": 0}},
+      {"id": "c3", "work": "ytugc-Animation_1080P-5dd8", "key": "sha256-b0a2da2acba35d609e18c3a107d030de7faf1c3d5e3ccf1a9fd9e36b28fc8db1", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 2, "input": {"codec": "H264", "width": 1920, "height": 1080, "basis": 1780375, "carried": 0}},
+      {"id": "c4", "work": "ytugc-Lecture_1080P-1709", "key": "sha256-1816a64a00ab5672dc83685dda532b04dbd7950cc77525ccbc3783d5bd662d44", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 3, "input": {"codec": "H264", "width": 1920, "height": 1080, "basis": 3217053, "carried": 0}},
+      {"id": "c5", "work": "ytugc-HowTo_1080P-7f18", "key": "sha256-df48f0ff6a96179ca4952bc512a954780572857ff0acede310735b3897d369b4", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 4, "input": {"codec": "H264", "width": 1920, "height": 1080, "basis": 3874858, "carried": 0}},
+      {"id": "c6", "work": "ytugc-Vlog_2160P-255c", "key": "sha256-4a9523be2508040c6c9b4f253b78b4cdabfcd0dd790fed1250a62a50be655c3f", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 5, "input": {"codec": "H264", "width": 3840, "height": 2160, "basis": 95995255, "carried": 0}},
+      {"id": "c7", "work": "ytugc-Gaming_2160P-348d", "key": "sha256-80f331c5c7c9b6dc2fa7e7e5439c679f8bd6701b89301df42637a6cb91bcafde", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 6, "input": {"codec": "H264", "width": 3840, "height": 2160, "basis": 7980659, "carried": 0}},
+      {"id": "c8", "work": "ytugc-Sports_2160P-4201", "key": "sha256-e9d655ae21b9e84be87a2dbfa86b9d752775f09dff6cd76fee4b50e0239dc8e2", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 7, "input": {"codec": "H264", "width": 3840, "height": 2160, "basis": 8564043, "carried": 0}},
+      {"id": "c9", "work": "ytugc-Gaming_2160P-673d", "key": "sha256-284c772bbe9f7923d84604f486eb1a9bc3ada2c115a056c8b25a89fbe6541b2c", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 8, "input": {"codec": "H264", "width": 3840, "height": 2160, "basis": 28543236, "carried": 0}},
+      {"id": "c10", "work": "ytugc-Sports_2160P-6b28", "key": "sha256-d0fa491d2a33a4f417eab015abfccb8c0eabff12634dd5e27e9aa5f10c5ed440", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 9, "input": {"codec": "H264", "width": 3840, "height": 2160, "basis": 28082714, "carried": 0}},
+      {"id": "c11", "work": "ytugc-Lecture_1080P-1969", "key": "sha256-4d819e87d591b1e6c78efddafa7e627a4a6f144e51b03de9b37a7d51ff9840ec", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 10, "input": {"codec": "H264", "width": 1920, "height": 1080, "basis": 5373797, "carried": 0}},
+      {"id": "c12", "work": "ytugc-HowTo_1080P-03fd", "key": "sha256-be2b6626d275c00133b8b55229e612f013f8e215d9def5828bdc61dad6d06e73", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 11, "input": {"codec": "H264", "width": 1920, "height": 1080, "basis": 4531664, "carried": 0}},
+      {"id": "c13", "work": "ytugc-Animation_2160P-6f3b", "key": "sha256-6bfa23cba436b43ae6facf3660191247dcc4cdd35272eee7851de7432f16bd01", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 12, "input": {"codec": "H264", "width": 3032, "height": 2304, "basis": 11570953, "carried": 0}},
+      {"id": "c14", "work": "ytugc-Gaming_2160P-2b92", "key": "sha256-f33acd854fa156ac3a82ae0bcf0de57960987169091b824c25ab99af8f1ce165", "executor": "linux-ugc", "tools": "ffmpeg-8-1-4-ab-0-11-7", "horizon": 13, "input": {"codec": "H264", "width": 4096, "height": 2160, "basis": 50155494, "carried": 0}}
+    ],
+    "observations": [
+      {"sequence": 1, "work": "ytugc-LyricVideo_1080P-1d75", "provenance": "native"},
+      {"sequence": 2, "work": "ytugc-CoverSong_1080P-1963", "provenance": "native"},
+      {"sequence": 3, "work": "ytugc-Animation_1080P-5dd8", "provenance": "native"},
+      {"sequence": 4, "work": "ytugc-Lecture_1080P-1709", "provenance": "native"},
+      {"sequence": 5, "work": "ytugc-HowTo_1080P-7f18", "provenance": "native"},
+      {"sequence": 6, "work": "ytugc-Vlog_2160P-255c", "provenance": "native"},
+      {"sequence": 7, "work": "ytugc-Gaming_2160P-348d", "provenance": "native"},
+      {"sequence": 8, "work": "ytugc-Sports_2160P-4201", "provenance": "native"},
+      {"sequence": 9, "work": "ytugc-Gaming_2160P-673d", "provenance": "native"},
+      {"sequence": 10, "work": "ytugc-Sports_2160P-6b28", "provenance": "native"},
+      {"sequence": 11, "work": "ytugc-Lecture_1080P-1969", "provenance": "native"},
+      {"sequence": 12, "work": "ytugc-HowTo_1080P-03fd", "provenance": "native"},
+      {"sequence": 13, "work": "ytugc-Animation_2160P-6f3b", "provenance": "native"},
+      {"sequence": 14, "work": "ytugc-Gaming_2160P-2b92", "provenance": "native"}
+    ]
+  }
+}

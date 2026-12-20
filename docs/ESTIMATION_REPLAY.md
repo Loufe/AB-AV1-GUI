@@ -16,6 +16,8 @@ cargo run --locked -p crfty-engine --example estimation -- validation \
 
 The audit counts six training keys from just two works, one validation work and no holdout works. Validation reports one `wide_interval` abstention. The measured file has a valid label, but the training rates vary too much to predict its size.
 
+For the [14-work size pilot](design/ugc-size-pilot.md), replace `pilot-manifest.json` and `pilot-validation.json` with `ugc-manifest.json` and `ugc-validation.json`. The [post-search comparison](design/ugc-search-comparison.md) also uses the measured window features, which are unavailable before search. The [source roster](design/ugc-source-works.md) records the unmeasured candidates separately.
+
 ## Prepare the manifest
 
 Freeze one [manifest](../crates/crfty-engine/examples/estimation/fixtures/manifest.json) per target and intended profile. Keep the evaluator revision, configuration and the mapping from opaque IDs to verified cohorts with the benchmark. Use only pseudonyms made of ASCII letters, digits, underscores and hyphens, starting with a letter or digit. A syntactically valid ID cannot prove independence, anonymity or comparable execution.

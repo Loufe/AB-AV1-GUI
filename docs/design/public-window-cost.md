@@ -103,3 +103,20 @@ The sum of the two copy-and-combined medians was 7.574 s, **3.89%** of 194.878 s
 To replay, use the [commands above](#replay) with ab-av1 0.11.7 and FFmpeg and ffprobe `n8.1.4-43-gfc652537fd-20261219`. Remove `--samples 3` and set `--sample-duration 20000ms` for both search and verification. Use the seeks in the collector table and `frames=480`. Hash the ordered lowercase frame digests joined by newlines with SHA-256, omitting the final newline. Average SI across all 480 frames and MAFD across the 479 transitions.
 
 Run the four collector modes serially on the same Linux VM and tmpfs setup, alternating the starting work and rotating the starting mode as above. After all six rounds and verification, run one uncached search per work in table order. No local builds ran during measurement. The FFmpeg build and search repetition count differ from the short-window study. Keep the two sets of timings separate.
+
+## Hosted default windows
+
+The [hosted experiment](https://github.com/Loufe/AB-AV1-GUI/actions/runs/50592127555) repeated the two 20 s requests on Ubuntu 24.04 and Windows. Each runner used its temporary filesystem for both inputs and scratch. On each runner the [measurement script](https://github.com/Loufe/AB-AV1-GUI/commit/003b6c9dd33a3de00b2c349e8e716775e1720281) ran FFmpeg `n8.1.4-43-gfc652537fd-20261219` followed by `n9.1-55-g7b14643730-20261219` with ab-av1 0.11.7. The [records](hosted-window-cost.json) identify every executable and source by SHA-256. The script checks the release archive digests before extraction. A future rolling release requires a new measurement group.
+
+All eight combinations of runner, build and work reproduced the ordered 480 frames and complete filter output from the corresponding retained sample. The SI and MAFD series also matched across all four groups for each work. Both direct seeks reproduced the earlier direct frame hashes and disagreed with the retained samples. Each Elephants Dream search ended without a suitable CRF after six trials. Each Caminandes search selected CRF 27.75 after three trials. The reported VMAF scores matched across builds. Projected size percentages differed slightly.
+
+| Runner | FFmpeg | Elephants Dream (s) | Caminandes (s) | Both searches (s) | Collector share |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Ubuntu | 8.1 | 2.099 | 2.447 | 184.521 | 2.46% |
+| Ubuntu | 9.1 | 2.105 | 2.483 | 179.084 | 2.56% |
+| Windows | 8.1 | 2.265 | 2.688 | 128.036 | 3.87% |
+| Windows | 9.1 | 2.306 | 2.790 | 127.330 | 4.00% |
+
+The work columns give median collector wall time. Alternate the work order for six rounds, starting with Elephants Dream. Sum copy and filter time within a round. Exclude round zero and take the median of the remaining five sums per work. Check the filter output of every timed pass against the retained sample. Divide the sum of medians by the combined wall time of one uncached search per work. The trial arrays preserve report order. The feature hash covers the UTF-8 JSON serialization of the two numeric series in SI and MAFD order, including the initialization value. The metadata hash covers the full filter output with LF endings.
+
+On Windows with FFmpeg 9.1, Caminandes alone used 4.86% of search time. The [5% budget](history-collection-budgets.md#quality-search-5-percent-aggregate) covers all added collectors together. These two warm sources cannot establish that budget for other profiles or storage. Fixed build order, single searches and different host hardware limit timing comparisons. The executable hashes identify the selected tools. They do not attest the loaded encoder or isolate an operating system effect.

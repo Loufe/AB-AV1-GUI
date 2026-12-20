@@ -365,6 +365,8 @@ All nine reproduced stream copies matched the corresponding retained ab-av1 samp
 
 With [default 20 s windows](public-window-cost.md#default-20-s-windows), Elephants Dream and Caminandes each yielded one 480-frame sample. Both reproduced copies matched again. Direct seeks changed SI and MAFD on both works. Copying and filtering took a median 3.618 s and 3.956 s respectively. The separate FFmpeg build and single search per work limit comparisons across window lengths.
 
+The [hosted comparison](public-window-cost.md#hosted-default-windows) reproduced both frame sequences and feature series on Windows and Ubuntu with FFmpeg 8.1 and 9.1. The combined collector share varied from 2.46% to 4.00%. Use the [size pilot](ugc-size-pilot.md) and its [post-search comparison](ugc-search-comparison.md) for prediction error on separate source works.
+
 ## Evidence selection and qualification
 
 | Evidence | Owning stage and budget | Selection |

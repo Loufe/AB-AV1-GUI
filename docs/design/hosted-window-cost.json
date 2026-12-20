@@ -1,0 +1,330 @@
+{
+  "study": "hosted-default-windows",
+  "round_columns": [
+    "copy_ms",
+    "filter_ms"
+  ],
+  "trial_columns": [
+    "crf",
+    "vmaf",
+    "predicted_encode_percent"
+  ],
+  "sources": {
+    "elephantsdream": "5fe4e42a4c6893f40c90d841ac3e638d7b68d31b04d4a91f22b2bb5071d8c2d6",
+    "caminandes": "468e6743c674689a728726bbe4bb4b2a65bd8702a89f021af26a8bb4d450eebd"
+  },
+  "measurements": {
+    "ubuntu": [
+      {
+        "build": "8.1",
+        "version": "n8.1.4-43-gfc652537fd-20261219",
+        "ffmpeg": "7d357f2ed72562056e8101d88b32ec6108913f393201d333a5e85a1eb01c13eb",
+        "ffprobe": "d6bfd774b0101d004d84e1c8cba7e60ae9dc22dffa555503c5f9fd54f0fc9094",
+        "ab_av1": "c4b48724eb67d758c0de47123caca28750ff977a30de1567ab179c1638b6bb4c",
+        "runs": [
+          {
+            "work": "elephantsdream",
+            "retained": {
+              "frames": "821c0ea06729d179e2e323b6016c35a6f13207d6dec30c3e8531c18abe37613b",
+              "features": "8920df52c9337cad0fef48468e7694f28c11d154ca854380c2ce8b8b08ec861e",
+              "si": 24.063104,
+              "mafd": 0.46066,
+              "metadata": "ee92b4d752ef9641c7479dd9ed7339704ca5f5b48e6ce1037975f47ded9ec338"
+            },
+            "direct": {
+              "frames": "e71f7d0ec3fa11192bc0796ec1e1a90819ab2ffba73266f3eb69adbab68b932c",
+              "features": "5a97875f254d15ac838ab6bd253372d501b52ebc26ebb576f0d69b1a7fde8d1b",
+              "si": 24.197854,
+              "mafd": 0.43919,
+              "metadata": "bdd9eeacd4756c59fde84d02fb9e92e0fd235fc667fb89665e38c78e0eaaae45"
+            },
+            "rounds": [
+              [21.403,2080.5],
+              [20.753,2077.042],
+              [20.861,2118.49],
+              [20.665,2072.207],
+              [21.008,2078.059],
+              [20.163,2078.749]
+            ],
+            "search_ms": 104956.363,
+            "trials": [
+              [37.5,79.82117462158203,3.413439819120488],
+              [18,89.70106506347656,14.25088157041594],
+              [5,96.1482925415039,139.7551753907089],
+              [7.25,94.77022552490234,74.04350740055644],
+              [6.75,95.01996612548828,82.26907303095501],
+              [7,94.92088317871094,79.1188442451023]
+            ],
+            "terminal": "crf-search-error"
+          },
+          {
+            "work": "caminandes",
+            "retained": {
+              "frames": "dc0ebf8d6299ea5c41ee7d7f4dbe6d2e4192c328e9d69d457d997b1f71833191",
+              "features": "efbf29e38d20123039a10b4a92a8678f6eabc67852a8b298188317177f2b58cc",
+              "si": 79.496167,
+              "mafd": 0.644353,
+              "metadata": "14bf2d8e07817385644dc5d03d4177f11601fc0dc9c66061ca5dd812cdc6baab"
+            },
+            "direct": {
+              "frames": "8af1973c9de8eeb5334c4c80857508938cf4cb9818da283fe560453c1680c639",
+              "features": "50da852b6b0dfedc9e06b5f87976330bac29881e3c38b02ce2db29de9bb1116c",
+              "si": 79.609313,
+              "mafd": 0.610248,
+              "metadata": "a5f8f8894820209bbe32fabaa3a0a1fae8cf67e6c642ce7bc9a00a6436d6d5dc"
+            },
+            "rounds": [
+              [32.097,2412.582],
+              [31.444,2408.154],
+              [34.607,2487.863],
+              [31.787,2414.931],
+              [31.75,2419.413],
+              [31.497,2390.298]
+            ],
+            "search_ms": 79564.579,
+            "trials": [
+              [37.5,93.78189086914062,11.206053423116485],
+              [18,96.19964599609375,74.73628397659222],
+              [27.75,95.08451843261719,27.94448409720416]
+            ],
+            "terminal": "crf-search-done",
+            "crf": 27.75
+          }
+        ]
+      },
+      {
+        "build": "9.1",
+        "version": "n9.1-55-g7b14643730-20261219",
+        "ffmpeg": "dc9a8fe49cc66043ebf1d05ebd47bdff0a80441771b9e4250a20bfc46cffc1c9",
+        "ffprobe": "f930f40b069230da7da86d396202ddb8d02036f5eab79514573c124b740600ae",
+        "ab_av1": "c4b48724eb67d758c0de47123caca28750ff977a30de1567ab179c1638b6bb4c",
+        "runs": [
+          {
+            "work": "elephantsdream",
+            "retained": {
+              "frames": "821c0ea06729d179e2e323b6016c35a6f13207d6dec30c3e8531c18abe37613b",
+              "features": "8920df52c9337cad0fef48468e7694f28c11d154ca854380c2ce8b8b08ec861e",
+              "si": 24.063104,
+              "mafd": 0.46066,
+              "metadata": "ee92b4d752ef9641c7479dd9ed7339704ca5f5b48e6ce1037975f47ded9ec338"
+            },
+            "direct": {
+              "frames": "e71f7d0ec3fa11192bc0796ec1e1a90819ab2ffba73266f3eb69adbab68b932c",
+              "features": "5a97875f254d15ac838ab6bd253372d501b52ebc26ebb576f0d69b1a7fde8d1b",
+              "si": 24.197854,
+              "mafd": 0.43919,
+              "metadata": "bdd9eeacd4756c59fde84d02fb9e92e0fd235fc667fb89665e38c78e0eaaae45"
+            },
+            "rounds": [
+              [21.408,2081.34],
+              [21.109,2083.967],
+              [21.56,2088.786],
+              [21.581,2120.055],
+              [21.37,2082.692],
+              [21.5,2081.828]
+            ],
+            "search_ms": 101659.301,
+            "trials": [
+              [37.5,79.82117462158203,3.413468553463041],
+              [18,89.70106506347656,14.251001534362699],
+              [5,96.1482925415039,139.7563518500274],
+              [7.25,94.77022552490234,74.04413069893526],
+              [6.75,95.01996612548828,82.26976557216015],
+              [7,94.92088317871094,79.11951026767584]
+            ],
+            "terminal": "crf-search-error"
+          },
+          {
+            "work": "caminandes",
+            "retained": {
+              "frames": "dc0ebf8d6299ea5c41ee7d7f4dbe6d2e4192c328e9d69d457d997b1f71833191",
+              "features": "efbf29e38d20123039a10b4a92a8678f6eabc67852a8b298188317177f2b58cc",
+              "si": 79.496167,
+              "mafd": 0.644353,
+              "metadata": "14bf2d8e07817385644dc5d03d4177f11601fc0dc9c66061ca5dd812cdc6baab"
+            },
+            "direct": {
+              "frames": "8af1973c9de8eeb5334c4c80857508938cf4cb9818da283fe560453c1680c639",
+              "features": "50da852b6b0dfedc9e06b5f87976330bac29881e3c38b02ce2db29de9bb1116c",
+              "si": 79.609313,
+              "mafd": 0.610248,
+              "metadata": "a5f8f8894820209bbe32fabaa3a0a1fae8cf67e6c642ce7bc9a00a6436d6d5dc"
+            },
+            "rounds": [
+              [32.316,2450.401],
+              [33.203,2449.51],
+              [33.499,2410.845],
+              [32.154,2423.987],
+              [32.699,2484.577],
+              [31.871,2455.417]
+            ],
+            "search_ms": 77425.056,
+            "trials": [
+              [37.5,93.78189086914062,11.206105481508263],
+              [18,96.19964599609375,74.73663116847186],
+              [27.75,95.08451843261719,27.944613914977307]
+            ],
+            "terminal": "crf-search-done",
+            "crf": 27.75
+          }
+        ]
+      }
+    ],
+    "windows": [
+      {
+        "build": "8.1",
+        "version": "n8.1.4-43-gfc652537fd-20261219",
+        "ffmpeg": "639a0e6acd74cb423631ae2acfc7e6bb16ae9fdf817689dc0b6c01782c327f36",
+        "ffprobe": "917f38dc9a94b53387d63e220c17365462026fb9c6691a70617803febc518527",
+        "ab_av1": "a3a9534d2adecabc4861acf632d0f64741f56e2050d52032a5307bebb4fbdcc9",
+        "runs": [
+          {
+            "work": "elephantsdream",
+            "retained": {
+              "frames": "821c0ea06729d179e2e323b6016c35a6f13207d6dec30c3e8531c18abe37613b",
+              "features": "8920df52c9337cad0fef48468e7694f28c11d154ca854380c2ce8b8b08ec861e",
+              "si": 24.063104,
+              "mafd": 0.46066,
+              "metadata": "ee92b4d752ef9641c7479dd9ed7339704ca5f5b48e6ce1037975f47ded9ec338"
+            },
+            "direct": {
+              "frames": "e71f7d0ec3fa11192bc0796ec1e1a90819ab2ffba73266f3eb69adbab68b932c",
+              "features": "5a97875f254d15ac838ab6bd253372d501b52ebc26ebb576f0d69b1a7fde8d1b",
+              "si": 24.197854,
+              "mafd": 0.43919,
+              "metadata": "bdd9eeacd4756c59fde84d02fb9e92e0fd235fc667fb89665e38c78e0eaaae45"
+            },
+            "rounds": [
+              [37.486,2247.518],
+              [33.277,2200.621],
+              [37.243,2215.309],
+              [36.04,2242.989],
+              [34.774,2230.21],
+              [33.162,2267.157]
+            ],
+            "search_ms": 72335.456,
+            "trials": [
+              [37.5,79.82117462158203,3.413439819120488],
+              [18,89.70106506347656,14.25088157041594],
+              [5,96.1482925415039,139.7551753907089],
+              [7.25,94.77022552490234,74.04350740055644],
+              [6.75,95.01996612548828,82.26907303095501],
+              [7,94.92088317871094,79.1188442451023]
+            ],
+            "terminal": "crf-search-error"
+          },
+          {
+            "work": "caminandes",
+            "retained": {
+              "frames": "dc0ebf8d6299ea5c41ee7d7f4dbe6d2e4192c328e9d69d457d997b1f71833191",
+              "features": "efbf29e38d20123039a10b4a92a8678f6eabc67852a8b298188317177f2b58cc",
+              "si": 79.496167,
+              "mafd": 0.644353,
+              "metadata": "14bf2d8e07817385644dc5d03d4177f11601fc0dc9c66061ca5dd812cdc6baab"
+            },
+            "direct": {
+              "frames": "8af1973c9de8eeb5334c4c80857508938cf4cb9818da283fe560453c1680c639",
+              "features": "50da852b6b0dfedc9e06b5f87976330bac29881e3c38b02ce2db29de9bb1116c",
+              "si": 79.609313,
+              "mafd": 0.610248,
+              "metadata": "a5f8f8894820209bbe32fabaa3a0a1fae8cf67e6c642ce7bc9a00a6436d6d5dc"
+            },
+            "rounds": [
+              [50.166,2733.661],
+              [53.702,2622.363],
+              [47.971,2676.632],
+              [50.143,2635.757],
+              [49.203,2720.762],
+              [48.76,2639.473]
+            ],
+            "search_ms": 55700.582,
+            "trials": [
+              [37.5,93.78189086914062,11.206053423116485],
+              [18,96.19964599609375,74.73628397659222],
+              [27.75,95.08451843261719,27.94448409720416]
+            ],
+            "terminal": "crf-search-done",
+            "crf": 27.75
+          }
+        ]
+      },
+      {
+        "build": "9.1",
+        "version": "n9.1-55-g7b14643730-20261219",
+        "ffmpeg": "29ff4a6585fa35e812eb7637f92279ea6a90e8e5d2f1e9f052e78d4b5db43836",
+        "ffprobe": "ff2fd77873361c989c850b90fe2f0b5ed453fcf3f1514271b967aeaf46cdccba",
+        "ab_av1": "a3a9534d2adecabc4861acf632d0f64741f56e2050d52032a5307bebb4fbdcc9",
+        "runs": [
+          {
+            "work": "elephantsdream",
+            "retained": {
+              "frames": "821c0ea06729d179e2e323b6016c35a6f13207d6dec30c3e8531c18abe37613b",
+              "features": "8920df52c9337cad0fef48468e7694f28c11d154ca854380c2ce8b8b08ec861e",
+              "si": 24.063104,
+              "mafd": 0.46066,
+              "metadata": "ee92b4d752ef9641c7479dd9ed7339704ca5f5b48e6ce1037975f47ded9ec338"
+            },
+            "direct": {
+              "frames": "e71f7d0ec3fa11192bc0796ec1e1a90819ab2ffba73266f3eb69adbab68b932c",
+              "features": "5a97875f254d15ac838ab6bd253372d501b52ebc26ebb576f0d69b1a7fde8d1b",
+              "si": 24.197854,
+              "mafd": 0.43919,
+              "metadata": "bdd9eeacd4756c59fde84d02fb9e92e0fd235fc667fb89665e38c78e0eaaae45"
+            },
+            "rounds": [
+              [33.782,2303.581],
+              [33.552,2360.345],
+              [35.531,2322.764],
+              [34.979,2237.627],
+              [33.824,2272.075],
+              [35.711,2255.986]
+            ],
+            "search_ms": 69911.855,
+            "trials": [
+              [37.5,79.82117462158203,3.413468553463041],
+              [18,89.70106506347656,14.251001534362699],
+              [5,96.1482925415039,139.7563518500274],
+              [7.25,94.77022552490234,74.04413069893526],
+              [6.75,95.01996612548828,82.26976557216015],
+              [7,94.92088317871094,79.11951026767584]
+            ],
+            "terminal": "crf-search-error"
+          },
+          {
+            "work": "caminandes",
+            "retained": {
+              "frames": "dc0ebf8d6299ea5c41ee7d7f4dbe6d2e4192c328e9d69d457d997b1f71833191",
+              "features": "efbf29e38d20123039a10b4a92a8678f6eabc67852a8b298188317177f2b58cc",
+              "si": 79.496167,
+              "mafd": 0.644353,
+              "metadata": "14bf2d8e07817385644dc5d03d4177f11601fc0dc9c66061ca5dd812cdc6baab"
+            },
+            "direct": {
+              "frames": "8af1973c9de8eeb5334c4c80857508938cf4cb9818da283fe560453c1680c639",
+              "features": "50da852b6b0dfedc9e06b5f87976330bac29881e3c38b02ce2db29de9bb1116c",
+              "si": 79.609313,
+              "mafd": 0.610248,
+              "metadata": "a5f8f8894820209bbe32fabaa3a0a1fae8cf67e6c642ce7bc9a00a6436d6d5dc"
+            },
+            "rounds": [
+              [55.954,2730.564],
+              [49.425,2747.725],
+              [51.416,2869.648],
+              [51.659,2687.881],
+              [52.059,2666.064],
+              [50.362,2739.759]
+            ],
+            "search_ms": 57417.925,
+            "trials": [
+              [37.5,93.78189086914062,11.206105481508263],
+              [18,96.19964599609375,74.73663116847186],
+              [27.75,95.08451843261719,27.944613914977307]
+            ],
+            "terminal": "crf-search-done",
+            "crf": 27.75
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -180,15 +180,40 @@ fn prepared_reference_needs_a_positive_value_and_matching_target() -> Result<(),
 }
 
 #[test]
-fn public_clip_replay_abstains_but_keeps_the_comparator_and_search_reference() -> Result<(), String>
-{
-    let benchmark: Benchmark = serde_json::from_str(include_str!("fixtures/pilot-manifest.json"))
-        .map_err(|e| e.to_string())?;
-    let outcomes = serde_json::from_str(include_str!("fixtures/pilot-validation.json"))
-        .map_err(|e| e.to_string())?;
+fn public_clip_replay_keeps_both_references_when_the_interval_is_too_wide() -> Result<(), String> {
+    check_size_replay(
+        include_str!("fixtures/pilot-manifest.json"),
+        include_str!("fixtures/pilot-validation.json"),
+        BTreeMap::from([(Tier::CodecResolution, 1)]),
+    )
+}
+
+#[test]
+fn source_dimension_replay_falls_back_to_codec_for_the_unseen_resolution() -> Result<(), String> {
+    check_size_replay(
+        include_str!("fixtures/ugc-manifest.json"),
+        include_str!("fixtures/ugc-validation.json"),
+        BTreeMap::from([(Tier::CodecResolution, 3), (Tier::Codec, 1)]),
+    )
+}
+
+fn check_size_replay(
+    manifest: &str,
+    labels: &str,
+    tiers: BTreeMap<Tier, usize>,
+) -> Result<(), String> {
+    let benchmark: Benchmark = serde_json::from_str(manifest).map_err(|e| e.to_string())?;
+    let outcomes = serde_json::from_str(labels).map_err(|e| e.to_string())?;
     let scopes = benchmark.plan(Split::Validation)?.replay(outcomes)?;
-    let scope = scopes.first().ok_or("missing scope")?;
-    assert_eq!(scope.abstentions.get(&Abstention::WideInterval), Some(&1));
+    let [scope] = scopes.as_slice() else {
+        return Err("expected one scope".into());
+    };
+    let rows: usize = tiers.values().sum();
+    assert_eq!(scope.ladder_rows, tiers);
+    assert_eq!(
+        scope.abstentions,
+        BTreeMap::from([(Abstention::WideInterval, rows)])
+    );
     let report = serde_json::to_value(&scope.metrics).map_err(|e| e.to_string())?;
     assert_eq!(
         report
@@ -198,10 +223,8 @@ fn public_clip_replay_abstains_but_keeps_the_comparator_and_search_reference() -
     );
     for method in ["comparator", "post_search"] {
         assert_eq!(
-            report
-                .pointer(&format!("/{method}/returned/rows"))
-                .and_then(|n| n.as_u64()),
-            Some(1)
+            report.pointer(&format!("/{method}/returned/rows")),
+            Some(&serde_json::json!(rows))
         );
     }
     Ok(())
