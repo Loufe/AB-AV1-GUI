@@ -58,3 +58,5 @@ The median comparator multiplies input video bytes by the median training video 
 | Gaming 2b92 | 454,605 | 2,118,074 | 1,787,096 | 1,788,445 | −1.36967 | +0.16916 |
 
 The comparator underestimated all four files. Search overestimated all four, with the largest miss on the lecture at 3.83 times its settled size. The evaluator's median absolute log error was 1.20855 for the comparator and 0.16916 for search. The small validation set, deliberate selection by download size and short video-only renditions limit these comparisons.
+
+The [post-search comparison](ugc-search-comparison.md) tests corrections to the raw projection using these same windows and settled files.

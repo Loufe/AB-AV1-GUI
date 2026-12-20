@@ -40,7 +40,9 @@ The [project plan](../PLAN.md) caps search collection as a share of search time.
 
 **Derived.** The share form is stable for decode-bound passes because they and the search scale with the same drivers, sample count and pixel rate. It is not stable for whole-file demux, whose cost scales with container bytes and storage speed, so the packet pass as designed blows through any search-relative ceiling on high-bitrate sources. Excluding that byte-bound outlier, the worst measured packet-plus-window total stays 3.94 percent, on the shortest successful search.
 
-**Policy.** Five percent aggregate. It admits the window pass across every measured content class with margin for host variance, and it refuses the spatial pass as measured alongside it. It also refuses whole-file demux on high-bitrate sources: a surviving packet collector must bound its reads instead of scaling with container bytes. Applying that selection pressure is what the cap is for.
+**Policy.** All added collectors together must stay below 5% of search wall time over the benchmark workload. A packet collector must bound its reads to qualify on high-bitrate sources.
+
+**Measured.** The [matched default windows](public-window-cost.md#hosted-default-windows) used 2.46–4.00% across two searches per runner and tool group. One Windows search reached 4.86% for the window collector alone. These measurements leave little room on that input and cannot establish a margin across hosts.
 
 **Measured.** On hosted Windows, the first [separate FFmpeg preset probe](history-environment-runtime-research.md#compatibility-oracle-and-storage) took 6.95% of the combined time for three synthetic searches. File-cache residency was unknown. This invocation alone exceeded the aggregate allowance, so initial History collection omits it.
 

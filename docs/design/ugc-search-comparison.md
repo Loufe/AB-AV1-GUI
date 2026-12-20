@@ -12,3 +12,18 @@ Use the [public roster](ugc-source-works.md) and the four validation requests in
 4. Keep fractional byte predictions for scoring. Report coverage, signed log error and absolute log error against the reference on the same works. Use equal work weights and the [evaluation protocol](estimation.md#metrics-and-acceptance) for the median. List individual errors because the lower middle value of four errors can obscure a large miss.
 
 This comparison separates a general correction to the terminal prediction from choosing similar historical works by content. Four validation works can reveal failure modes. They cannot qualify a collector, an interval or a production estimator.
+
+## Validation errors
+
+The [size pilot](ugc-size-pilot.md) yielded 14 successful searches and 28 distinct samples. Join the [window records](ugc-size-measurements.json) and [settled labels](../../crates/crfty-engine/examples/estimation/fixtures/ugc-validation.json) by capture ID. Each reference equals the final search event's `predicted_encode_size`. Every method returned all four predictions. The table gives signed log errors, with positive values for overestimates. The last row summarizes absolute errors.
+
+| Validation work | Raw search | All eligible | SI | MAFD | SI and MAFD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lecture 1969 | +1.3431 | +0.1256 | +0.0564 | +0.0564 | +0.0564 |
+| HowTo 03fd | +0.2226 | −0.9949 | −0.9949 | −0.8988 | −0.8988 |
+| Animation 6f3b | +0.0554 | −0.5753 | −0.5586 | −0.5586 | −0.5586 |
+| Gaming 2b92 | +0.1692 | −0.4616 | −0.4616 | −0.4449 | −0.4616 |
+| Median signed | +0.1692 | −0.5753 | −0.5586 | −0.5586 | −0.5586 |
+| Median absolute | 0.1692 | 0.4616 | 0.4616 | 0.4449 | 0.4616 |
+
+The unmodified search had the smallest absolute error on three works. Each correction reduced the largest miss, on the lecture, and turned the other three overestimates into larger underestimates. Selecting neighbours by MAFD reduced median absolute error by about 4% relative to using all five eligible works. SI alone and the joint selection left that median unchanged. All four corrections performed worse than raw search on the median. Keep the raw projection and leave automatic window collection off. This pilot evaluates one correction rule on short validation clips. It does not establish the predictive value of these features for other rules or full-length sources.
