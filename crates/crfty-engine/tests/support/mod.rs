@@ -9,6 +9,7 @@ use std::{
     collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
+    process::Command,
     sync::{Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
@@ -46,8 +47,18 @@ pub fn tool_file_name(tool: &str) -> String {
 }
 
 pub fn install_contract_tool(directory: &Path, tool: &str) -> io::Result<PathBuf> {
+    install_tool(directory, tool, contract_fixture())
+}
+
+pub fn ffmpeg_relay(directory: &Path, target: &Path) -> io::Result<Command> {
+    let relay = Path::new(env!("CARGO_BIN_EXE_crfty-media-relay"));
+    let mut command = Command::new(install_tool(directory, "ffmpeg", relay)?);
+    command.env("CRFTY_RELAY_FFMPEG", target);
+    Ok(command)
+}
+
+fn install_tool(directory: &Path, tool: &str, fixture: &Path) -> io::Result<PathBuf> {
     let destination = directory.join(tool_file_name(tool));
-    let fixture = contract_fixture();
     // A concurrent fork can inherit a writable copy descriptor until exec,
     // causing ETXTBSY when another test starts a copied fixture.
     #[cfg(unix)]

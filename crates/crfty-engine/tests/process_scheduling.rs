@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 #![cfg(all(feature = "contract-test-fixture", any(windows, target_os = "linux")))]
 
+pub mod support;
+
 use std::{
     error::Error,
     fs,
@@ -51,14 +53,7 @@ fn concurrent_background_trees_share_one_cpu_and_stop_on_cancellation() -> Resul
     let directory = tempfile::tempdir()?;
     let source = CancellationSource::new();
     let fixture = env!("CARGO_BIN_EXE_crfty-process-fixture");
-    let alias = directory.path().join(if cfg!(windows) {
-        "ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    });
-    fs::copy(env!("CARGO_BIN_EXE_crfty-media-relay"), &alias)?;
-    let mut relay = Command::new(alias);
-    relay.env("CRFTY_RELAY_FFMPEG", fixture);
+    let relay = support::ffmpeg_relay(directory.path(), Path::new(fixture))?;
     let (first, first_report, first_heartbeat) =
         launch_tree(Command::new(fixture), directory.path(), "first", &source);
     let (second, second_report, second_heartbeat) =

@@ -1,16 +1,16 @@
 #![forbid(unsafe_code)]
 #![cfg(feature = "contract-test-fixture")]
+
+pub mod support;
+
 use crfty_engine::job::CancellationSource;
 use crfty_engine::process_supervisor::{ProcessLimits, ProcessTerminal, run};
-use std::{fs, path::Path, process::Command, time::Duration};
+use std::time::Duration;
 
 #[test]
 fn relay_preserves_tool_output_and_exit_status() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
-    let mut relay = ffmpeg_relay(
-        directory.path(),
-        Path::new(env!("CARGO_BIN_EXE_crfty-contract-fixture")),
-    )?;
+    let mut relay = support::ffmpeg_relay(directory.path(), support::contract_fixture())?;
     let report = run(
         relay.arg("--relay-exit"),
         &CancellationSource::new().token(),
@@ -26,22 +26,10 @@ fn relay_preserves_tool_output_and_exit_status() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-fn ffmpeg_relay(directory: &Path, target: &Path) -> std::io::Result<Command> {
-    let alias = directory.join(if cfg!(windows) {
-        "ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    });
-    fs::copy(env!("CARGO_BIN_EXE_crfty-media-relay"), &alias)?;
-    let mut command = Command::new(alias);
-    command.env("CRFTY_RELAY_FFMPEG", target);
-    Ok(command)
-}
-
 #[cfg(windows)]
 #[test]
 fn supervisor_and_relay_hide_console_windows() -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::windows::process::CommandExt;
+    use std::{os::windows::process::CommandExt, process::Command};
     use windows::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
     const PROBE: &str = r#"
@@ -70,7 +58,7 @@ public static extern IntPtr GetConsoleWindow();
 
     for command in [
         Command::new(&powershell),
-        ffmpeg_relay(directory.path(), &powershell)?,
+        support::ffmpeg_relay(directory.path(), &powershell)?,
     ] {
         let report = run(
             &mut probe(command),
