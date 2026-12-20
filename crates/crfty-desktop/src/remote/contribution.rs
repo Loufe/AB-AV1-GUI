@@ -194,7 +194,7 @@ impl Contribution {
         }
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui, client: &Arc<Client>) -> bool {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, client: Option<&Arc<Client>>) -> bool {
         if let Some(worker) = &self.worker {
             let snapshot = &worker.snapshot;
             ui.label(match snapshot.shutdown {
@@ -226,7 +226,7 @@ impl Contribution {
                     ui.close();
                 }
             });
-        } else {
+        } else if let Some(client) = client {
             let label = if self.unavailable {
                 ui.colored_label(palette(ui).warning, "Contribution unavailable");
                 "Retry contribution"

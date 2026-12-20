@@ -210,6 +210,10 @@ impl Controller {
                 || (self.page.health == Health::Degraded && view == View::History))
     }
 
+    fn contribution_client(&self) -> Option<&Arc<Client>> {
+        (self.page.health != Health::Degraded).then_some(&self.client)
+    }
+
     fn allows(&self, request: &Request) -> bool {
         if self.requests.busy() {
             return false;

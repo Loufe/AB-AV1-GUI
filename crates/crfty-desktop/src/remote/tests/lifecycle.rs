@@ -2,7 +2,7 @@
 
 use crfty_engine::{
     coordinator::{EngineConfig, EngineOwner, EngineRuntime, ToolsConfig, UserCommandSender},
-    history_store::{HistoryStore, OperationalState, workload},
+    history_store::workload,
 };
 use crfty_network::host::Host;
 
@@ -98,20 +98,12 @@ fn future_journal_keeps_scrubbed_history_browsable_without_enabling_queue_comman
 -> Result<(), Box<dyn std::error::Error>> {
     use crfty_core::DISPLAY_PAGE_SIZE;
     let directory = tempfile::tempdir()?;
-    let corpus = workload::Corpus::load()?;
-    let records = (0..=DISPLAY_PAGE_SIZE)
-        .map(|index| corpus.translated(index))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut store = HistoryStore::open(directory.path())?;
-    store
-        .import(records, true)
-        .map_err(|e| format!("seed History: {e:?}"))?;
-    assert!(store.scrub()?.observations_scrubbed > 0);
-    workload::stage_future_snapshot(store)?;
+    workload::seed_degraded_history(directory.path())?;
 
     let (mut harness, commands, owner) = connected(directory.path(), View::Queue)?;
     wait_for(&mut harness, "Browse History")?;
     assert!(harness.query_by_label("Start queue").is_none());
+    assert!(harness.query_by_label("Contribute").is_none());
     harness
         .get_by_role_and_label(egui::Role::Button, "Browse History")
         .click();
@@ -149,9 +141,5 @@ fn future_journal_keeps_scrubbed_history_browsable_without_enabling_queue_comman
     wait_for(&mut harness, &first_page)?;
     drop(harness);
     owner.shutdown()?;
-    let mut reopened = HistoryStore::open(directory.path())?;
-    assert!(
-        matches!(reopened.operations()?, OperationalState::Unavailable { reason, .. } if reason == "unsupported journal schema 999")
-    );
-    Ok(())
+    workload::verify_degraded_history(directory.path())
 }

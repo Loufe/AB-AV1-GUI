@@ -19,14 +19,52 @@ pub const TRANSLATED: u64 = 15_000;
 pub const BROWSE_MATCHES: u64 = 44_750;
 const EPOCH: u64 = 1_758_153_600_000;
 
-/// Keep the SQL schema and observations readable while simulating a newer
-/// writer. Consume the locked fixture so the next reader must reopen it.
-pub fn stage_future_snapshot(store: super::HistoryStore) -> Result<()> {
-    let future = b"{\"schema_version\":999,\"record\":{\"FutureSnapshot\":{}}}\n";
+const FUTURE_SNAPSHOT: &[u8] = b"{\"schema_version\":999,\"record\":{\"FutureSnapshot\":{}}}\n";
+
+/// Leave a second page of scrubbed History behind an unsupported queue snapshot.
+pub fn seed_degraded_history(directory: &std::path::Path) -> Result<()> {
+    let corpus = Corpus::load()?;
+    let records = (0..=crfty_core::DISPLAY_PAGE_SIZE)
+        .map(|index| corpus.translated(index))
+        .collect::<Result<Vec<_>>>()?;
+    let mut store = super::HistoryStore::open(directory)?;
+    store
+        .import(records, true)
+        .map_err(|e| format!("seed History: {e:?}"))?;
+    if store.scrub()?.observations_scrubbed == 0 {
+        return Err("expected paths to scrub".into());
+    }
     store.database.execute(
         "INSERT INTO operational_snapshot(singleton,record) VALUES(1,?)",
-        &[rusqlite::types::Value::Blob(future.to_vec())],
+        &[rusqlite::types::Value::Blob(FUTURE_SNAPSHOT.to_vec())],
     )?;
+    Ok(())
+}
+
+pub fn verify_degraded_history(directory: &std::path::Path) -> Result<()> {
+    let mut store = super::HistoryStore::open(directory)?;
+    let snapshot = store
+        .database
+        .one("SELECT record FROM operational_snapshot", &[], |row| {
+            Ok(row.get::<_, Vec<u8>>(0)?)
+        })?;
+    if snapshot != FUTURE_SNAPSHOT
+        || !matches!(store.operations()?, super::OperationalState::Unavailable { reason, .. } if reason == "unsupported journal schema 999")
+    {
+        return Err("unsupported operational snapshot changed".into());
+    }
+    let corpus = Corpus::load()?;
+    for index in 0..=crfty_core::DISPLAY_PAGE_SIZE {
+        let expected = corpus.translated(index)?.observation;
+        let id = crfty_core::ObservationId::Translated(expected.id());
+        let record = store.detail(&id)?.ok_or("missing scrubbed record")?;
+        if record.paths.is_some()
+            || record.seq != index + 1
+            || record.observation != Observation::Translated(Box::new(expected))
+        {
+            return Err(format!("scrubbed record {index} changed").into());
+        }
+    }
     Ok(())
 }
 

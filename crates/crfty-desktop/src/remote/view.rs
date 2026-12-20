@@ -33,8 +33,8 @@ impl Window {
     ) -> Self {
         Density::default().apply(ctx);
         let mut contribution = Contribution::new(name);
-        if contribute {
-            contribution.start(ctx, Arc::clone(&controller.client));
+        if contribute && let Some(client) = controller.contribution_client() {
+            contribution.start(ctx, Arc::clone(client));
         }
         Self {
             contribution,
@@ -69,7 +69,10 @@ impl Window {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if self.contribution.controls(ui, &controller.client) {
+                    if self
+                        .contribution
+                        .controls(ui, controller.contribution_client())
+                    {
                         self.show_worker = true;
                     }
                     if self.contribution.has_details() {
@@ -147,6 +150,16 @@ impl Window {
                     {
                         controller.workspace.navigate(View::History);
                         ui.ctx().request_repaint();
+                    }
+                    if controller.workspace.view == View::Queue
+                        && self.show_worker
+                        && self.contribution.has_details()
+                    {
+                        self.contribution.details(
+                            ui,
+                            &controller.page,
+                            controller.disconnected.is_some(),
+                        );
                     }
                     return;
                 }
