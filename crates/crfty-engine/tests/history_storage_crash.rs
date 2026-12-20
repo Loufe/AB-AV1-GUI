@@ -291,7 +291,45 @@ fn interrupted_upgrades_preserve_scrubbed_facts_import_keys_and_reservations() -
                 .import(vec![next], false)
                 .map_err(|error| format!("next import: {error:?}"))?;
             assert_eq!(store.detail(&next_id)?.ok_or("missing new import")?.seq, 5);
+            verify_next_reservation(directory.path(), store, replay.state)?;
         }
     }
+    Ok(())
+}
+
+fn verify_next_reservation(
+    directory: &Path,
+    mut store: HistoryStore,
+    durable: crfty_core::DurableState,
+) -> Result<()> {
+    use crfty_core::{AppState, ClaimId, DurableDelta, ResourceFacts, SessionState};
+
+    let mut state = AppState {
+        durable,
+        session: SessionState::Running,
+        ..Default::default()
+    };
+    let applied = crfty_core::apply_with_resources(
+        &mut state,
+        crfty_core::Command::ReserveNext(Default::default()),
+        &ResourceFacts::new(),
+    )
+    .map_err(|rejection| rejection.reason)?;
+    let delta = applied.durable.ok_or("missing reservation delta")?;
+    let DurableDelta::ItemReserved { job } = &delta else {
+        return Err("expected a reservation after upgrade".into());
+    };
+    // The last released reservation has no History row but still consumed IDs 5 and 6.
+    assert_eq!((job.claim_id, job.run_id), (ClaimId(7), RunId(8)));
+    store.append_operations(&[delta], true)?;
+    drop(store);
+
+    let mut reopened = HistoryStore::open(directory)?;
+    let OperationalState::Ready(replay) = reopened.operations()? else {
+        return Err("new reservation did not replay".into());
+    };
+    assert_eq!(replay.state, state.durable);
+    assert_eq!(replay.next_sequence.0, 12);
+    assert!(reopened.detail(&ObservationId::Native(RunId(8)))?.is_none());
     Ok(())
 }
