@@ -53,9 +53,33 @@ The offline evaluator and core tests share the median-rate ladder. The shipped v
 
 V2 estimated time from duration-scaled rates grouped by codec and resolution. Its size formula learned whole-file reduction and multiplied it by video-only bytes. The historical audio share then reduced the forecast again. V2 also inferred output audio metadata from an unused conversion setting while the encode copied audio. Its output audio codec is unavailable as a measured import fact.
 
-[Content research](history-content-evidence-research.md) reports sevenfold and fourteenfold spreads in search-predicted size among segments of a single work that share codec, dimensions, and frame rate. These are differences in search predictions, with no demonstrated relationship to the held-out error bounds above. The corpus confirms the need to group by source work and to gate pre-search size estimates on measured settled encodes.
+### Size prediction
 
-[Runtime research](history-environment-runtime-research.md) documents why tools, profiles, host capacity, and stage availability matter. The current History shape leaves execution comparability and the video-stream basis unresolved for production estimation. No accuracy data is claimed from deterministic fixtures.
+Keep the unmodified ab-av1 projection after search. The [14-work pilot](ugc-size-pilot.md) used ten training works and four validation works selected by download size. Each rendition lasted four seconds and contained video only. The [replay](../ESTIMATION_REPLAY.md#try-the-public-size-pilot) and [post-search comparison](ugc-search-comparison.md) scored settled file bytes. Lower median absolute log error is better.
+
+| Stage | Method | Predictions returned | Median absolute log error |
+| --- | --- | ---: | ---: |
+| Before search | Historical candidate | 0 of 4 | Unavailable |
+| Before search | Median comparator | 4 of 4 | 1.2085 |
+| After search | Raw ab-av1 projection | 4 of 4 | 0.1692 |
+| After search | Correction using all eligible works | 4 of 4 | 0.4616 |
+| After search | Correction using motion alone | 4 of 4 | 0.4449 |
+
+The pre-search candidate withheld all four predictions because the training intervals spanned factors of 4.64 and 6.26, above the fourfold limit. Its accuracy remains unknown. After search, every correction reduced the largest miss and increased the other three errors. These results give no reason to relax the interval limit or enable automatic window collection.
+
+[Segment comparisons](history-content-evidence-research.md) found sevenfold and fourteenfold spreads in predicted sizes within individual works at the same codec, dimensions and frame rate. These spreads describe predictions. Measuring error requires settled outputs, and all segments from one work belong in the same partition.
+
+The [source roster](ugc-source-works.md) assigns 42 candidate works to holdout. No holdout outcomes entered the pilot. The combined group can lose only two works before falling below the 40-work minimum. Neither resolution alone reaches that minimum. Distinct creator labels and checksums cannot establish independence, and at least 30 qualifying works must have predictions from both methods.
+
+### Collection costs
+
+| Measurement | Finding | Limit |
+| --- | --- | --- |
+| [Default 20 s windows](public-window-cost.md#hosted-default-windows) | All eight copies matched the retained frames. Collection used 2.46–4.00% of search time across two works per platform and build. | The 5% allowance covers all collectors together. One Windows search reached 4.86% for this collector alone. |
+| [36 integrated Analyze runs](history-environment-runtime-research.md#terminal-writes-during-analysis) | Median collection took 43.7 µs on Ubuntu and 38.2 µs on Windows. | The Linux counters required an isolated search. Two Ubuntu commits exceeded 50 ms even though the extra SQL statement took under 46 µs in each. |
+| [Windows capability check](history-environment-runtime-research.md#windows-launch-reads-after-a-remount) | Median launch time was 207 ms after remount and 65 ms on repeat. | Read counters establish activity at the guest volume. Host cache residency remains unknown. |
+
+The [additional preset probe](history-environment-runtime-research.md#compatibility-oracle-and-storage) stays out of History collection. It alone consumed 6.95% of three synthetic searches on Windows and could not verify which encoder ran the actual search. Timing comparisons still require [independent execution evidence](../ESTIMATION_REPLAY.md#replay-native-observations).
 
 ## Bounded storage reads
 

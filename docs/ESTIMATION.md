@@ -38,6 +38,8 @@ The candidate is a kernel-weighted quantile estimator. It uses phase millisecond
 
 The [offline replay](ESTIMATION_REPLAY.md) accepts prepared evidence or [native History bindings](ESTIMATION_REPLAY.md#replay-native-observations). The [evaluation protocol](design/estimation.md#evaluation-protocol) is the release gate for each historical target and supported execution cohort. An untested or failing cohort stays absent. Search predictions and live ETA remain independently usable.
 
+The [measured results](design/estimation.md#evidence-available-today) explain why pre-search size estimates remain unavailable and why the app keeps ab-av1's projection unchanged after search.
+
 ## Verdict register
 
 | Verdict | Durable rule |
