@@ -403,7 +403,7 @@ impl ScrubTarget {
             ),
         };
         egui::Modal::new(egui::Id::unique("confirm-scrub")).show(ui.ctx(), |ui| {
-            ui.set_max_width(460.);
+            ui.set_max_width(460.0);
             ui.heading(title);
             ui.label(detail);
             ui.horizontal(|ui| {

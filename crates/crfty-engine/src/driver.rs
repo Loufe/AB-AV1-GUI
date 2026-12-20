@@ -231,7 +231,8 @@ impl HistoryWrite {
                 result.send(reset).is_err()
             }
             Self::Scrub { result } => {
-                let scrubbed = if degraded || state.closing {
+                // Scrubbing touches only History path rows and their revision.
+                let scrubbed = if state.closing {
                     Err(ScrubFailure::Unavailable)
                 } else {
                     store
@@ -788,7 +789,7 @@ impl DriverHandle {
                 runtime_high_water,
                 ..
             } => {
-                tracing::error!(%reason, "operational state unavailable; writes suspended");
+                tracing::error!(%reason, "operational state unavailable; queue writes suspended");
                 let durable = DurableState {
                     runtime_id_high_water: runtime_high_water,
                     ..DurableState::default()
@@ -1187,8 +1188,12 @@ fn process_batch(
             }
         };
         explicit_shutdown |= matches!(command, Command::System(SystemCommand::Shutdown));
+        let independent_of_journal = matches!(
+            command,
+            Command::System(_) | Command::Settings(crfty_core::SettingsCommand::SetPrivacy { .. })
+        );
         let applied = match degraded {
-            Some(reason) if !matches!(command, Command::System(_)) => Err(Rejection::new(reason)),
+            Some(reason) if !independent_of_journal => Err(Rejection::new(reason)),
             _ => apply_with_resources(state, command, &resources).map(Routed::from),
         };
         applied_batch.push((reply, applied));

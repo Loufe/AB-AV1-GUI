@@ -575,33 +575,77 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
     Ok(())
 }
 
-/// Over a corrupt journal an import cannot be made durable; history commands
-/// fall under the degraded gate's blanket rejection.
 #[test]
-#[expect(clippy::expect_used, reason = "test assertion")]
-fn history_writes_are_rejected_while_degraded() {
-    let directory = support::temp_dir("import-degraded").expect("temporary directory");
+fn damaged_journal_allows_privacy_edits_and_scrub_but_rejects_other_writes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
     let path = directory.path();
-    let driver =
-        DriverHandle::start(path, directory.path().join("config.json")).expect("seed driver");
-    driver
-        .commands
-        .submit(add("synthetic.mkv"))
-        .expect("seed queue");
-    driver.shutdown().expect("shutdown seed driver");
-    damage_operational_records(path);
-    let engine = EngineRuntime::start(import_config(path)).expect("degraded engine");
     let file = path.join("import.json");
-    fs::write(&file, IMPORT_JSON).expect("synthetic import");
+    fs::write(&file, IMPORT_JSON)?;
+    let engine = EngineRuntime::start(import_config(path))?;
+    engine
+        .commands
+        .import_history(&file)
+        .map_err(|error| format!("{error:?}"))?;
+    engine.shutdown()?;
+    let driver = DriverHandle::start(path, path.join("config.json"))?;
+    driver.commands.submit(add("synthetic.mkv"))?;
+    driver.shutdown()?;
+    damage_operational_records(path);
+
+    let start = || EngineRuntime::start(import_config(path));
+    let engine = start()?;
+    let commands = &engine.commands;
+    let mut settings = commands.read_settings()?;
+    settings.privacy.anonymize_history = true;
+    settings.privacy.anonymize_logs = true;
+    let mut mixed = settings.clone();
+    mixed.hardware_decode = !mixed.hardware_decode;
+    mixed.log_folder = Some(path.join("other"));
+    for change in [
+        SettingsCommand::Set {
+            settings: mixed.clone(),
+        },
+        SettingsCommand::SetPreferences { settings: mixed },
+        SettingsCommand::SetToolPath {
+            tool: crfty_core::MediaTool::Ffprobe,
+            path: None,
+        },
+    ] {
+        assert!(matches!(
+            commands.submit_settings(change),
+            Err(CommandError::Rejected { .. })
+        ));
+    }
+    assert_eq!(commands.read_settings()?, Settings::default());
+    commands.submit_settings(SettingsCommand::SetPrivacy {
+        privacy: settings.privacy.clone(),
+    })?;
+    assert_eq!(commands.read_settings()?, settings);
     assert!(matches!(
-        engine.commands.import_history(&file),
+        commands.import_history(&file),
         Err(crfty_engine::coordinator::ImportFailure::Unavailable)
     ));
-    assert_eq!(
-        engine.commands.scrub_history(),
-        Err(crfty_engine::coordinator::ScrubFailure::Unavailable)
-    );
-    engine.shutdown().expect("degraded shutdown");
+
+    let before = commands.read_statistics(0)?;
+    assert_eq!(commands.scrub_history()?.observations_scrubbed, 1);
+    assert_eq!(commands.scrub_history()?.observations_scrubbed, 0);
+    while !matches!(
+        engine.events.recv_timeout(Duration::from_secs(3))?,
+        DriverEvent::HistoryChanged
+    ) {}
+    assert_eq!(commands.read_statistics(0)?, before);
+    engine.shutdown()?;
+
+    let reopened = start()?;
+    assert_eq!(reopened.commands.read_settings()?, settings);
+    assert_eq!(reopened.commands.scrub_history()?.observations_scrubbed, 0);
+    assert!(matches!(
+        reopened.commands.submit_queue(QueueCommand::Clear),
+        Err(CommandError::Rejected { .. })
+    ));
+    reopened.shutdown()?;
+    Ok(())
 }
 
 #[test]

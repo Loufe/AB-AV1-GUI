@@ -77,6 +77,9 @@ pub enum SettingsCommand {
     SetPreferences {
         settings: Settings,
     },
+    SetPrivacy {
+        privacy: crate::PrivacySettings,
+    },
     SetToolPath {
         tool: MediaTool,
         path: Option<PathBuf>,
@@ -1059,6 +1062,10 @@ fn apply_settings(state: &AppState, command: SettingsCommand) -> Result<Applied,
             settings.tools.clone_from(&state.settings.tools);
             settings
         }
+        SettingsCommand::SetPrivacy { privacy } => Settings {
+            privacy,
+            ..state.settings.clone()
+        },
         SettingsCommand::SetToolPath { tool, path } => {
             let mut settings = state.settings.clone();
             match tool {
