@@ -38,8 +38,8 @@ fn abort_fixture(directory: &Path, action: &str, cut: &str) -> Result<()> {
     Ok(())
 }
 
-fn page(store: &mut HistoryStore) -> Result<crfty_engine::history_store::Page> {
-    Ok(store.page(PageRequest {
+fn page_request() -> PageRequest<'static> {
+    PageRequest {
         order: Order::Recorded,
         direction: Direction::Ascending,
         outcomes: Some(
@@ -53,7 +53,11 @@ fn page(store: &mut HistoryStore) -> Result<crfty_engine::history_store::Page> {
         search: None,
         after: None,
         limit: 100,
-    })?)
+    }
+}
+
+fn page(store: &mut HistoryStore) -> Result<crfty_engine::history_store::Page> {
+    Ok(store.page(page_request())?)
 }
 
 #[test]
@@ -213,8 +217,22 @@ fn interrupted_upgrades_preserve_scrubbed_facts_import_keys_and_reservations() -
                 .import(vec![imported.clone()], true)
                 .map_err(|error| format!("seed import: {error:?}"))?;
             assert_eq!(store.scrub()?.observations_scrubbed, 3);
+            // The filename cursor must cross from a later named import into
+            // the scrubbed group, including its descending sequence ties.
+            let named = corpus.translated(6)?;
+            let named_id = ObservationId::Translated(named.observation.id());
+            store
+                .import(vec![named.clone()], true)
+                .map_err(|error| format!("named import: {error:?}"))?;
+            let first = store.page(PageRequest {
+                order: Order::File,
+                limit: 1,
+                ..page_request()
+            })?;
+            assert_eq!(first.ids, [named_id]);
+            let cursor = first.next.ok_or("missing filename cursor")?;
             let expected = page(&mut store)?;
-            assert_eq!(expected.ids.len(), 3);
+            assert_eq!(expected.ids.len(), 4);
             let details = expected
                 .ids
                 .iter()
@@ -223,7 +241,9 @@ fn interrupted_upgrades_preserve_scrubbed_facts_import_keys_and_reservations() -
             assert!(
                 details
                     .iter()
-                    .all(|entry| entry.as_ref().is_some_and(|e| e.paths.is_none()))
+                    .flatten()
+                    .map(|entry| entry.paths.is_some())
+                    .eq([false, false, false, true])
             );
             change.stage(store)?;
             abort_fixture(directory.path(), "upgrade", cut)?;
@@ -239,9 +259,25 @@ fn interrupted_upgrades_preserve_scrubbed_facts_import_keys_and_reservations() -
             assert_eq!(replay.next_sequence.0, 11);
             assert!(store.detail(&ObservationId::Native(RunId(6)))?.is_none());
             let report = store
-                .import(vec![imported], true)
+                .import(vec![imported, named], true)
                 .map_err(|error| format!("retry import: {error:?}"))?;
-            assert_eq!((report.inserted, report.duplicates), (0, 1));
+            assert_eq!((report.inserted, report.duplicates), (0, 2));
+            let continued = store.page(PageRequest {
+                order: Order::File,
+                after: Some(&cursor),
+                ..page_request()
+            })?;
+            assert_eq!(continued.revision, first.revision);
+            assert_eq!(continued.matched, 4);
+            assert!(!continued.more);
+            assert_eq!(
+                continued.ids,
+                [
+                    id.clone(),
+                    ObservationId::Native(RunId(4)),
+                    ObservationId::Native(RunId(2))
+                ]
+            );
             let actual = page(&mut store)?;
             assert_eq!(actual.ids, expected.ids);
             assert_eq!(actual.revision, expected.revision);
@@ -249,12 +285,12 @@ fn interrupted_upgrades_preserve_scrubbed_facts_import_keys_and_reservations() -
                 assert_eq!(store.detail(key)?, entry);
             }
             assert_eq!(store.detail(&id)?.ok_or("missing import")?.seq, 3);
-            let next = corpus.translated(6)?;
+            let next = corpus.translated(7)?;
             let next_id = ObservationId::Translated(next.observation.id());
             store
                 .import(vec![next], false)
                 .map_err(|error| format!("next import: {error:?}"))?;
-            assert_eq!(store.detail(&next_id)?.ok_or("missing new import")?.seq, 4);
+            assert_eq!(store.detail(&next_id)?.ok_or("missing new import")?.seq, 5);
         }
     }
     Ok(())

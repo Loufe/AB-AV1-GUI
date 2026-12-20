@@ -106,14 +106,14 @@ M1 is selected by this analysis and M2 is rejected without measurement. M1 enfor
 
 ## Rehearsed changes
 
-The [test fixture](../../crates/crfty-engine/src/history_store/workload/upgrade.rs) creates two synthetic predecessor schemas by omitting columns from populated observations. Each rehearsal rebuilds the table with the production constraints and indexes. One transaction copies the facts, checks child and path references and sets the schema version. The application accepts neither synthetic version.
+The [test fixture](../../crates/crfty-engine/src/history_store/workload/upgrade.rs) creates two synthetic predecessor schemas by omitting columns from populated observations. Each rehearsal rebuilds the table with the production constraints and indexes. One transaction copies the facts, checks child and path references and sets the schema version. Before commit, the [production decoder](../../crates/crfty-engine/src/history_store/records.rs) reads the rebuilt observations in bounded batches. A mismatched identity, a gap in a child list or recording sequence, or an incorrect recording high-water mark rolls back the rebuild. The application accepts neither synthetic version.
 
 - The throttling rehearsal starts with runs that predate deliberate throttling. It sets the flag to false for native observations and leaves it absent for imports.
 - The metric rehearsal restores VMAF on native analysis profiles, conversion searches, unsuccessful fallback ranges and unqualified searches. Imported observations retain their V2 origin and units. The enclosing record names the metric once, as required by ADR-022.
 
 The [scenario runner](../../crates/crfty-engine/tests/history_storage.rs) repeats every scenario for each change. It carries cursors across upgrades and compares decoded observations, pages and prediction pairs with the fixture expectations. A separate test checks a throttled search interrupted by a source conflict.
 
-The [crash test](../../crates/crfty-engine/tests/history_storage_crash.rs) aborts a child before the transaction, after dropping the old table, just before commit and just after commit. The first three cases require a complete predecessor that can retry. The last case must open directly. Both paths check scrubbed observations, a duplicate import, the next recording sequence and a compacted reservation with no observation.
+The [crash test](../../crates/crfty-engine/tests/history_storage_crash.rs) aborts a child before the transaction, after dropping the old table, just before commit and just after commit. The first three cases require a complete predecessor that can retry. The last case must open directly. Both paths retry the original imports and continue a file-name cursor from a named observation into scrubbed records. The test checks their order, facts and remaining paths, the next recording sequence and a compacted reservation with no observation.
 
 The [volume test](../../crates/crfty-engine/tests/history_storage_workload.rs) compares all rows in both directions for observations, child facts, paths and metadata. It reuses a cursor from the original 50,000-record store. Run the smaller checks and the volume test separately.
 
