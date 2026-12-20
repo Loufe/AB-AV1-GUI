@@ -16,7 +16,7 @@ mod tests;
 pub mod workload;
 
 pub use estimation::read_estimation_snapshot;
-pub use operational::OperationalState;
+pub use operational::{JournalProblem, OperationalState};
 pub use query::{Cursor, Direction, Order, OutcomeClass, Page, PageRequest};
 pub use statistics::Statistics;
 pub use store::{

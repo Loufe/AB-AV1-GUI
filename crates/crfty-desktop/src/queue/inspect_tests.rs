@@ -24,6 +24,7 @@ fn converted() -> Model {
     };
     model.read.snapshot.durable.queue.push(QueueItem {
         id: item_id,
+        last_run: Some(run_id),
         input: input.clone(),
         parameters: crfty_core::JobParameters {
             operation: Operation::Convert,
@@ -270,6 +271,7 @@ fn review_tracks_only_pending_replacements_and_preserves_queue_selection()
             model.read.snapshot.durable.queue = (1..=5)
                 .map(|id| QueueItem {
                     id: QueueItemId(id),
+                    last_run: None,
                     input: PathBuf::from(format!("batch/synthetic-{id}.mkv")),
                     parameters: JobParameters {
                         operation: if id == 2 {

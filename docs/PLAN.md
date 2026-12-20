@@ -19,6 +19,7 @@ The delivery target is the runnable alpha defined in [the alpha delivery scope](
 - V2 History import uses the original record keys for idempotent writes under ADR-025. See `docs/HISTORY_IMPORT.md`.
 - The History logical model: immutable observations beside a deletable path row, a writer-assigned recording sequence and revision, atomic terminal recording, and bounded keyset browsing (`docs/HISTORY.md`, Logical model)
 - History survives released-version upgrades from 3.0.0; pre-release builds may require a fresh data directory. One database transaction commits operational completion and History, with exact numeric storage and persistent runtime-ID continuity (`docs/design/history-storage.md`)
+- [An explicit local reset](adr/027-discard-incompatible-operational-state.md) discards incompatible operational state while preserving History and runtime identity continuity.
 - Analysis identity pins decode mode; queue adds filter at enqueue: ADR-007, ADR-013
 - Analysis work is scoped to ephemeral generations and its paths stay engine-native: ADR-016, ADR-017
 - Path scrubbing happens inside the log sink: ADR-014
@@ -40,7 +41,6 @@ The delivery target is the runnable alpha defined in [the alpha delivery scope](
 ## Open questions
 
 - Which evidence can establish a safe repair of a damaged SQLite generation under the [repair boundary](design/history-storage.md#repair-boundary)?
-- Which future operational formats can migrate queue state, saved analyses and pending output transactions? Unsupported formats suspend writes while History stays readable.
 - Which execution cohorts and video-stream measurements qualify for estimates on a held-out corpus under the [evaluation protocol](design/estimation.md#evaluation-protocol)?
 
 Issue conventions: AGENTS.md "GitHub issues". Milestone: `v3.0`.

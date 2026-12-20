@@ -2,7 +2,7 @@ use rusqlite::types::Value;
 
 use super::{Result, StoreError, database::Database, mapping, number};
 
-pub(super) const HISTORY_SCHEMA_VERSION: i64 = 11;
+pub(super) const HISTORY_SCHEMA_VERSION: i64 = 12;
 
 pub(super) fn require_current(database: &Database) -> Result<()> {
     if version(database)? == HISTORY_SCHEMA_VERSION {
@@ -44,7 +44,9 @@ pub(super) fn initialize(writer: &mut Database) -> Result<()> {
             revision BLOB NOT NULL CHECK(length(revision) = 8),
             skipped_runs BLOB NOT NULL CHECK(length(skipped_runs) = 8),
             runtime_high_water BLOB NOT NULL CHECK(length(runtime_high_water) = 8),
-            operation_next_sequence BLOB NOT NULL CHECK(length(operation_next_sequence) = 8)
+            operation_next_sequence BLOB NOT NULL CHECK(length(operation_next_sequence) = 8),
+            journal_version INTEGER NOT NULL CHECK(typeof(journal_version)='integer' AND journal_version BETWEEN 0 AND 4294967295),
+            journal_settled INTEGER NOT NULL CHECK(journal_settled IN (0,1))
         );
         CREATE TABLE history_children (
             owner BLOB NOT NULL REFERENCES observations(seq),
@@ -70,9 +72,9 @@ pub(super) fn initialize(writer: &mut Database) -> Result<()> {
         mapping::shape_checks(true)
     ))?;
     database.execute(
-        "INSERT INTO history_meta(singleton,recording_high_water,revision,skipped_runs,runtime_high_water,operation_next_sequence)
-         VALUES(1,?1,?1,?1,?1,?1)",
-        &[Value::Blob(number::unsigned(0))],
+        "INSERT INTO history_meta(singleton,recording_high_water,revision,skipped_runs,runtime_high_water,operation_next_sequence,journal_version,journal_settled)
+         VALUES(1,?1,?1,?1,?1,?1,?2,1)",
+        &[Value::Blob(number::unsigned(0)), Value::from(crfty_core::JOURNAL_SCHEMA_VERSION)],
     )?;
     database.batch(&format!("PRAGMA user_version={HISTORY_SCHEMA_VERSION}"))?;
     transaction.commit()

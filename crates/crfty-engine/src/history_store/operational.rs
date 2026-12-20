@@ -1,8 +1,9 @@
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 
 use crfty_core::{
-    AppState, DurableDelta, JournalEnvelope, JournalReplay, JournalRow, Observation, UnixMillis,
-    apply_durable_transition, compaction_quiescent, encode_record, encode_snapshot, replay,
+    AppState, DurableDelta, DurableState, JOURNAL_SCHEMA_VERSION, JournalEnvelope, JournalReplay,
+    JournalRow, JournalSequence, Observation, UnixMillis, apply_durable_transition,
+    compaction_quiescent, encode_record, encode_snapshot, replay,
 };
 
 use crate::driver::DriverTransition;
@@ -13,9 +14,41 @@ use super::{HistoryStore, Result, StoreError, database::Database, mapping, numbe
 pub enum OperationalState {
     Ready(Box<JournalReplay>),
     Unavailable {
-        reason: String,
+        reason: JournalProblem,
         runtime_high_water: u64,
+        next_sequence: JournalSequence,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalProblem {
+    Older { version: u32, settled: bool },
+    Newer { version: u32, settled: bool },
+    Damaged(&'static str),
+}
+
+impl std::fmt::Display for JournalProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (direction, version, settled) = match self {
+            Self::Older { version, settled } => ("older", version, settled),
+            Self::Newer { version, settled } => ("newer", version, settled),
+            Self::Damaged(reason) => {
+                return write!(
+                    f,
+                    "The journal is damaged ({reason}). Unfinished work or retained files may need attention."
+                );
+            }
+        };
+        write!(
+            f,
+            "Journal version {version} is {direction} than this build supports. "
+        )?;
+        if *settled {
+            f.write_str("No outstanding work or retained files were reported. Open it with a compatible version to keep your queue.")
+        } else {
+            f.write_str("Work or retained files need attention. Open it with a compatible version to finish recovery first.")
+        }
+    }
 }
 
 enum Pending<'a> {
@@ -180,13 +213,7 @@ impl HistoryStore {
                 &[Value::Blob(number::unsigned(total))],
             )?;
         }
-        transaction.database.execute(
-            "UPDATE history_meta SET runtime_high_water=?, operation_next_sequence=? WHERE singleton=1",
-            &[
-                Value::Blob(number::unsigned(previous.state.runtime_id_high_water)),
-                Value::Blob(number::unsigned(previous.next_sequence.0)),
-            ],
-        )?;
+        stamp(transaction.database, &previous)?;
         before_commit(transaction.database)?;
         transaction.commit()?;
         self.operations = Some(previous);
@@ -221,7 +248,7 @@ impl HistoryStore {
     ) -> Result<()> {
         let prior = self.operations.take();
         let transaction = self.database.transaction(true)?;
-        let OperationalState::Ready(mut current) = (match prior {
+        let OperationalState::Ready(current) = (match prior {
             Some(current) => OperationalState::Ready(current),
             None => load(transaction.database)?,
         }) else {
@@ -239,102 +266,188 @@ impl HistoryStore {
                 "operational compaction requires a quiescent writer".to_owned(),
             ));
         }
-        let record = encode_snapshot(
-            env!("CARGO_PKG_VERSION"),
-            at,
-            current.next_sequence,
+        let verified = replace_snapshot(
+            transaction.database,
             &state.durable,
-        )
-        .map_err(|error| StoreError::context("encode operational snapshot", error))?;
-        let verified = replay(&record);
-        if let Some(corruption) = verified.corruption {
-            return Err(StoreError::context(
-                "validate operational snapshot",
-                corruption.reason,
-            ));
-        }
-        if verified.ignored_torn_tail
-            || verified.next_sequence != current.next_sequence
-            || verified.state != state.durable
-        {
-            return Err(StoreError(
-                "operational snapshot changed the durable state".to_owned(),
-            ));
-        }
-        let record_len = record.len();
-        transaction.database.execute("INSERT INTO operational_snapshot(singleton,record) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET record=excluded.record",&[Value::Blob(record)])?;
-        transaction
-            .database
-            .execute("DELETE FROM operational_log", &[])?;
+            current.next_sequence,
+            at,
+        )?;
         before_commit();
         transaction.commit()?;
-        current.state = state.durable;
-        current.valid_prefix_len = record_len;
-        current.delta_bytes = 0;
-        self.operations = Some(current);
+        self.operations = Some(Box::new(verified));
+        Ok(())
+    }
+
+    pub(crate) fn reset_unavailable_journal(&mut self, at: UnixMillis) -> Result<()> {
+        self.reset_at(at, || {})
+    }
+
+    #[cfg(feature = "contract-test-fixture")]
+    pub fn reset_unavailable_journal_with_commit_hook(
+        &mut self,
+        at: UnixMillis,
+        before_commit: impl FnOnce(),
+    ) -> Result<()> {
+        self.reset_at(at, before_commit)
+    }
+
+    fn reset_at(&mut self, at: UnixMillis, before_commit: impl FnOnce()) -> Result<()> {
+        self.operations = None;
+        let transaction = self.database.transaction(true)?;
+        let database = transaction.database;
+        let OperationalState::Unavailable {
+            runtime_high_water,
+            next_sequence,
+            ..
+        } = load(database)?
+        else {
+            return Err(StoreError("Cannot reset a readable journal".to_owned()));
+        };
+
+        // Released reservations can exceed every recorded run. Conversely a
+        // damaged counter must never cause an existing History ID to be reused.
+        let greatest_run = database.one(
+            "SELECT MAX(fact_native_run_id) FROM observations WHERE fact_tag='Native'",
+            &[],
+            |row| {
+                Ok(row
+                    .get::<_, Option<[u8; 8]>>(0)?
+                    .map(u64::from_be_bytes)
+                    .unwrap_or(0))
+            },
+        )?;
+        let state = DurableState {
+            runtime_id_high_water: runtime_high_water.max(greatest_run),
+            ..DurableState::default()
+        };
+        let verified = replace_snapshot(database, &state, next_sequence, at)?;
+        before_commit();
+        transaction.commit()?;
+        self.operations = Some(Box::new(verified));
         Ok(())
     }
 }
 
-fn load(database: &Database) -> Result<OperationalState> {
-    let high_water = store::metadata(database, "runtime_high_water")?;
-    let next_sequence = store::metadata(database, "operation_next_sequence")?;
-    let replay = match read_records(database) {
-        Ok(replay) => replay,
-        Err(error) => {
-            tracing::error!(error = %error, "could not replay History operational rows");
-            return Ok(OperationalState::Unavailable {
-                reason: error.to_string(),
-                runtime_high_water: high_water,
-            });
-        }
-    };
-    let reason = if replay.state.runtime_id_high_water != high_water {
-        Some("runtime-ID metadata disagrees with operational state".to_owned())
-    } else if replay.next_sequence.0 != next_sequence {
-        Some("sequence metadata disagrees with operational state".to_owned())
-    } else {
-        None
-    };
-    Ok(match reason {
-        Some(reason) => OperationalState::Unavailable {
-            reason,
-            runtime_high_water: high_water,
-        },
-        None => OperationalState::Ready(Box::new(replay)),
-    })
+fn stamp(database: &Database, journal: &JournalReplay) -> Result<()> {
+    database.execute(
+        "UPDATE history_meta SET runtime_high_water=?, operation_next_sequence=?,
+         journal_version=?, journal_settled=? WHERE singleton=1",
+        &[
+            Value::Blob(number::unsigned(journal.state.runtime_id_high_water)),
+            Value::Blob(number::unsigned(journal.next_sequence.0)),
+            Value::from(JOURNAL_SCHEMA_VERSION),
+            Value::from(journal.state.journal_settled()),
+        ],
+    )?;
+    Ok(())
 }
 
-fn read_records(database: &Database) -> Result<JournalReplay> {
+fn replace_snapshot(
+    database: &Database,
+    state: &DurableState,
+    sequence: JournalSequence,
+    at: UnixMillis,
+) -> Result<JournalReplay> {
+    let record = encode_snapshot(env!("CARGO_PKG_VERSION"), at, sequence, state)
+        .map_err(|error| StoreError::context("encode operational snapshot", error))?;
+    let verified = replay(&record);
+    if let Some(corruption) = verified.corruption {
+        return Err(StoreError::context(
+            "validate operational snapshot",
+            corruption.reason,
+        ));
+    }
+    if verified.ignored_torn_tail || verified.next_sequence != sequence || &verified.state != state
+    {
+        return Err(StoreError(
+            "operational snapshot changed the durable state".to_owned(),
+        ));
+    }
+    database.execute(
+        "INSERT INTO operational_snapshot(singleton,record) VALUES(1,?)
+         ON CONFLICT(singleton) DO UPDATE SET record=excluded.record",
+        &[Value::Blob(record)],
+    )?;
+    database.execute("DELETE FROM operational_log", &[])?;
+    stamp(database, &verified)?;
+    Ok(verified)
+}
+
+pub(super) fn load(database: &Database) -> Result<OperationalState> {
+    let (version, settled, runtime_high_water, next_sequence) = database.one(
+        "SELECT journal_version, journal_settled, runtime_high_water, operation_next_sequence
+         FROM history_meta WHERE singleton=1",
+        &[],
+        |row| {
+            Ok((
+                row.get::<_, u32>("journal_version")?,
+                row.get::<_, bool>("journal_settled")?,
+                u64::from_be_bytes(row.get("runtime_high_water")?),
+                u64::from_be_bytes(row.get("operation_next_sequence")?),
+            ))
+        },
+    )?;
+    let unavailable = |reason| OperationalState::Unavailable {
+        reason,
+        runtime_high_water,
+        next_sequence: JournalSequence(next_sequence),
+    };
+    if version < JOURNAL_SCHEMA_VERSION {
+        return Ok(unavailable(JournalProblem::Older { version, settled }));
+    }
+    if version > JOURNAL_SCHEMA_VERSION {
+        return Ok(unavailable(JournalProblem::Newer { version, settled }));
+    }
+
+    // Only invalid records justify offering a reset. A failed SQLite read
+    // must reach the caller as a storage error, even partway through replay.
     let mut replay = JournalReplay::empty();
-    database.query(
-        "SELECT record FROM operational_snapshot WHERE singleton=1",
-        &[],
-        |row| {
-            replay
-                .push_row(JournalRow::Snapshot, record(row)?)
-                .map_err(StoreError)
-        },
-    )?;
-    database.query(
+    for sql in [
+        "SELECT NULL AS seq,record FROM operational_snapshot WHERE singleton=1",
         "SELECT seq,record FROM operational_log ORDER BY seq ASC",
-        &[],
-        |row| {
-            let seq = row
-                .get_ref("seq")?
-                .as_blob()
-                .map_err(|error| StoreError::context("read operational sequence", error))?;
-            let sequence = crfty_core::JournalSequence(number::read_unsigned(seq)?);
-            replay
-                .push_row(JournalRow::Delta(sequence), record(row)?)
-                .map_err(StoreError)
-        },
-    )?;
-    Ok(replay)
-}
-
-fn record<'a>(row: &'a rusqlite::Row<'_>) -> Result<&'a [u8]> {
-    row.get_ref("record")?
-        .as_blob()
-        .map_err(|error| StoreError::context("read operational payload", error))
+    ] {
+        let mut statement = database.read(sql)?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let key = match row.get_ref("seq")? {
+                ValueRef::Null => JournalRow::Snapshot,
+                ValueRef::Blob(seq) if let Ok(bytes) = seq.try_into() => {
+                    JournalRow::Delta(JournalSequence(u64::from_be_bytes(bytes)))
+                }
+                _ => {
+                    return Ok(unavailable(JournalProblem::Damaged(
+                        "invalid operational sequence",
+                    )));
+                }
+            };
+            let Ok(record) = row.get_ref("record")?.as_blob() else {
+                return Ok(unavailable(JournalProblem::Damaged(
+                    "invalid operational row type",
+                )));
+            };
+            if replay.push_row(key, record).is_err() {
+                // A decoding error can quote untrusted payload text. Only log the key.
+                tracing::error!(?key, "invalid operational record");
+                return Ok(unavailable(JournalProblem::Damaged(
+                    "invalid operational row",
+                )));
+            }
+        }
+    }
+    let reason = if replay.state.runtime_id_high_water != runtime_high_water {
+        "runtime-ID metadata disagrees with operational state"
+    } else if replay.next_sequence.0 != next_sequence {
+        "sequence metadata disagrees with operational state"
+    } else if replay.state.journal_settled() != settled {
+        "settlement metadata disagrees with operational state"
+    } else {
+        return Ok(OperationalState::Ready(Box::new(replay)));
+    };
+    // A complete current-format replay can prove a counter regressed,
+    // including for reservations that never produced an observation.
+    Ok(OperationalState::Unavailable {
+        reason: JournalProblem::Damaged(reason),
+        runtime_high_water: runtime_high_water.max(replay.state.runtime_id_high_water),
+        next_sequence: JournalSequence(next_sequence.max(replay.next_sequence.0)),
+    })
 }

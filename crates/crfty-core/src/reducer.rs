@@ -1305,6 +1305,7 @@ where
         queued.insert(request.input.clone());
         adds.accepted.push(QueueItem {
             id,
+            last_run: None,
             input: request.input,
             parameters: request.parameters,
             state: QueueItemState::Queued,

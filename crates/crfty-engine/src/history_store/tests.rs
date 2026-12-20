@@ -9,8 +9,8 @@ mod facts;
 use facts::{prepared, prepared_for, stopped, stopped_for};
 
 use super::{
-    Direction, HistoryReader, HistoryStore, OperationalState, Order, OutcomeClass, PageRequest,
-    Result, StoreError, mapping, number, store,
+    Direction, HistoryReader, HistoryStore, JournalProblem, OperationalState, Order, OutcomeClass,
+    PageRequest, Result, StoreError, mapping, number, store,
 };
 
 fn history() -> std::result::Result<(tempfile::TempDir, HistoryStore), Box<dyn std::error::Error>> {
@@ -22,7 +22,7 @@ fn history() -> std::result::Result<(tempfile::TempDir, HistoryStore), Box<dyn s
 fn ready(store: &mut HistoryStore) -> Result<crfty_core::JournalReplay> {
     match store.operations()? {
         OperationalState::Ready(replay) => Ok(*replay),
-        OperationalState::Unavailable { reason, .. } => Err(StoreError(reason)),
+        OperationalState::Unavailable { reason, .. } => Err(StoreError(reason.to_string())),
     }
 }
 
@@ -509,13 +509,20 @@ fn reservation_only_ids_are_independent_of_history_and_unknown_operations_remain
         1
     );
 
+    let prior = store::metadata(&store.database, "operation_next_sequence")?;
+    store.reset_unavailable_journal(UnixMillis(12))?;
+    assert_eq!(ready(&mut store)?.next_sequence.0, prior);
+    assert!(store.append_operations(&prepared(), false).is_err());
+    store.append_operations(&prepared_for(QueueItemId(1), ClaimId(3), RunId(4)), false)?;
+    assert_eq!(ready(&mut store)?.state.runtime_id_high_water, 4);
+
     Ok(())
 }
 
 #[test]
 fn malformed_operational_rows_stop_writes_without_hiding_history()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    for corruption in 0..4 {
+    for corruption in 0..5 {
         let (_directory, mut store) = history()?;
         store.append_operations(&prepared(), true)?;
         store.append_operations(&[stopped()], true)?;
@@ -523,7 +530,11 @@ fn malformed_operational_rows_stop_writes_without_hiding_history()
         let entry = store
             .detail(&id)?
             .ok_or("missing terminal before corruption")?;
-        if corruption == 3 {
+        if corruption == 4 {
+            store
+                .database
+                .batch("UPDATE operational_log SET seq='abcdefgh' WHERE seq=zeroblob(8)")?;
+        } else if corruption == 3 {
             store.compact_operations(SessionState::Idle, UnixMillis(200))?;
             store.database.execute(
                 "INSERT INTO operational_log(seq,record) SELECT ?,record FROM operational_snapshot",
@@ -601,9 +612,7 @@ fn future_operational_versions_are_classified_before_unknown_row_shapes()
         let entry = store
             .detail(&id)?
             .ok_or("missing terminal before upgrade")?;
-        let future = Value::Blob(
-            b"{\"schema_version\":999,\"record\":{\"UnknownFutureShape\":{}}}\n".to_vec(),
-        );
+        let future = Value::Blob(vec![0xff, 0]);
         if snapshot {
             store.compact_operations(SessionState::Idle, UnixMillis(200))?;
             store
@@ -615,14 +624,24 @@ fn future_operational_versions_are_classified_before_unknown_row_shapes()
                 &[future, Value::Blob(number::unsigned(1))],
             )?;
         }
+        store
+            .database
+            .batch("UPDATE history_meta SET journal_version=999")?;
         let OperationalState::Unavailable {
             reason,
             runtime_high_water,
+            ..
         } = store.operations()?
         else {
             return Err("future operational payload was accepted".into());
         };
-        assert_eq!(reason, "unsupported journal schema 999");
+        assert_eq!(
+            reason,
+            JournalProblem::Newer {
+                version: 999,
+                settled: true
+            }
+        );
         assert_eq!(runtime_high_water, 2);
         assert!(store.append_operations(&[], true).is_err());
         assert_eq!(store.detail(&id)?, Some(entry));
@@ -651,7 +670,7 @@ fn missing_operations_and_mismatched_metadata_stop_writes_without_changing_evide
             false,
             "UPDATE history_meta SET runtime_high_water=X'0000000000000000'",
             "runtime-ID metadata disagrees with operational state",
-            0,
+            2,
         ),
     ] {
         let (directory, mut store) = history()?;
@@ -686,7 +705,7 @@ fn missing_operations_and_mismatched_metadata_stop_writes_without_changing_evide
         let before = evidence(&store)?;
         assert!(matches!(
             store.operations()?,
-            OperationalState::Unavailable { reason: actual, runtime_high_water }
+            OperationalState::Unavailable { reason: JournalProblem::Damaged(actual), runtime_high_water, .. }
                 if actual == reason && runtime_high_water == high_water
         ));
         assert!(store.append_operations(&[stopped()], true).is_err());
@@ -1067,5 +1086,116 @@ fn browse_batches_paths_and_children_in_keyset_order()
         }
         assert_eq!(offset, if limit == 1 { 1 } else { 201 });
     }
+    Ok(())
+}
+
+#[test]
+fn settlement_tracks_committed_transitions_and_disagreement_blocks_replay()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let (_directory, mut store) = history()?;
+    let settled = |store: &HistoryStore| {
+        store
+            .database
+            .one("SELECT journal_settled FROM history_meta", &[], |row| {
+                Ok(row.get::<_, bool>(0)?)
+            })
+    };
+    assert!(settled(&store)?);
+    for (transition, expected) in prepared()
+        .into_iter()
+        .chain([stopped()])
+        .zip([true, false, false, true])
+    {
+        let prior = settled(&store)?;
+        let batch = std::slice::from_ref(&transition);
+        assert!(
+            store
+                .append_operations_at(batch, true, |_| Err(StoreError("abort".to_owned())))
+                .is_err()
+        );
+        assert_eq!(settled(&store)?, prior);
+        store.append_operations(batch, true)?;
+        assert_eq!(settled(&store)?, expected);
+        assert_eq!(ready(&mut store)?.state.journal_settled(), expected);
+    }
+    assert!(store.reset_unavailable_journal(UnixMillis(5)).is_err());
+    store
+        .database
+        .batch("UPDATE history_meta SET journal_settled=0")?;
+    assert!(matches!(
+        store.operations()?,
+        OperationalState::Unavailable {
+            reason: JournalProblem::Damaged(_),
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn reset_keeps_statistics_and_recovers_a_regressed_id_floor_from_history()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let (directory, mut store) = history()?;
+    store.append_operations(&prepared(), true)?;
+    store.append_operations(&[stopped()], true)?;
+    let statistics = || super::statistics::read(&directory.path().join(store::DATABASE_FILE), 0);
+    let before = statistics()?;
+    store
+        .database
+        .batch("UPDATE history_meta SET runtime_high_water=zeroblob(8), journal_version=1")?;
+    store.reset_unavailable_journal(UnixMillis(5))?;
+    assert_eq!(ready(&mut store)?.state.runtime_id_high_water, 2);
+    assert_eq!(statistics()?, before);
+    Ok(())
+}
+
+#[test]
+fn foreign_metadata_precedes_replay_and_sql_errors_never_authorize_reset()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let (_directory, mut store) = history()?;
+    store.append_operations(&prepared(), true)?;
+    store.database.batch(
+        "UPDATE history_meta SET journal_version=1;
+                          UPDATE operational_log SET record=x'FF'",
+    )?;
+    assert!(matches!(
+        store.operations()?,
+        OperationalState::Unavailable {
+            reason: JournalProblem::Older {
+                version: 1,
+                settled: false
+            },
+            ..
+        }
+    ));
+    store.database.execute(
+        "UPDATE history_meta SET journal_version=?",
+        &[Value::from(crfty_core::JOURNAL_SCHEMA_VERSION)],
+    )?;
+    store
+        .database
+        .batch("ALTER TABLE operational_log RENAME TO inaccessible")?;
+    assert!(store.operations().is_err());
+    assert!(store.reset_unavailable_journal(UnixMillis(5)).is_err());
+    Ok(())
+}
+
+#[test]
+fn complete_replay_keeps_released_allocations_even_when_both_counters_regress()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let (_directory, mut store) = history()?;
+    let mut deltas = prepared();
+    deltas.pop();
+    deltas.push(DurableDelta::ReservationReleased {
+        item_id: QueueItemId(1),
+        claim_id: ClaimId(1),
+        run_id: RunId(2),
+    });
+    store.append_operations(&deltas, false)?;
+    store.database.batch("UPDATE history_meta SET runtime_high_water=zeroblob(8), operation_next_sequence=zeroblob(8)")?;
+    store.reset_unavailable_journal(UnixMillis(6))?;
+    let reset = ready(&mut store)?;
+    assert_eq!(reset.state.runtime_id_high_water, 2);
+    assert_eq!(reset.next_sequence.0, 3);
     Ok(())
 }

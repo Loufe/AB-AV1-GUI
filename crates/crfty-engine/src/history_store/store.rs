@@ -132,6 +132,42 @@ impl HistoryStore {
         Self::open_locked(directory, Arc::new(lock))
     }
 
+    pub(crate) fn reset_offline(
+        directory: &Path,
+        confirm: impl FnOnce(&str) -> std::result::Result<bool, String>,
+    ) -> Result<()> {
+        let lock = DataLock::acquire(directory)
+            .map_err(|error| StoreError::context("acquire History data lock", error))?;
+        if directory
+            .join("journal.jsonl")
+            .try_exists()
+            .map_err(|error| StoreError::context("inspect pre-release journal", error))?
+        {
+            return Err(StoreError(
+                "Cannot reset a pre-release file journal".to_owned(),
+            ));
+        }
+        let mut database = Database::open_existing(&directory.join(DATABASE_FILE))?;
+        schema::require_current(&database)?;
+        let transaction = database.transaction(false)?;
+        let super::OperationalState::Unavailable { reason, .. } =
+            super::operational::load(transaction.database)?
+        else {
+            return Err(StoreError("Cannot reset a readable journal".to_owned()));
+        };
+        transaction.commit()?;
+        if !confirm(&reason.to_string()).map_err(StoreError)? {
+            return Err(StoreError("Reset cancelled".to_owned()));
+        }
+        database.configure_writer()?;
+        Self {
+            database,
+            operations: None,
+            _lock: Arc::new(lock),
+        }
+        .reset_unavailable_journal(crate::clock::now_millis())
+    }
+
     pub(crate) fn open_locked(directory: &Path, lock: Arc<DataLock>) -> Result<Self> {
         let mut database = Database::open(&directory.join(DATABASE_FILE))?;
         schema::initialize(&mut database)?;

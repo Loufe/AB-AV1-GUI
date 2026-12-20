@@ -18,7 +18,11 @@ fn local_desktop(
     let engine = EngineRuntime::start(stream_tests::config(directory))?;
     let mut desktop = stream_tests::desktop(engine);
     desktop.view = view;
-    Ok(Harness::builder()
+    Ok(desktop_harness(desktop))
+}
+
+fn desktop_harness(desktop: Desktop) -> Harness<'static, Desktop> {
+    Harness::builder()
         .with_size(egui::vec2(780.0, 520.0))
         .build_ui_state(
             |ui, desktop| {
@@ -26,11 +30,14 @@ fn local_desktop(
                 desktop.render(ui);
             },
             desktop,
-        ))
+        )
 }
 
+const RESET: &str = "Reset queue data…";
+const DISCARD: &str = "Discard queue data";
+
 #[test]
-fn keyboard_can_browse_scrubbed_history_and_statistics_with_a_future_queue_snapshot()
+fn keyboard_can_cancel_reset_and_browse_scrubbed_history_and_statistics_with_a_future_queue_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     workload::seed_degraded_history(directory.path())?;
@@ -40,6 +47,14 @@ fn keyboard_can_browse_scrubbed_history_and_statistics_with_a_future_queue_snaps
             .query_by_label_contains("Queue and conversion are unavailable.")
             .is_some()
     })?;
+    harness.get_by_label(RESET).focus();
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(harness.get_by_label("Cancel").is_focused());
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(harness.query_by_label(DISCARD).is_none());
 
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num3);
     let total = DISPLAY_PAGE_SIZE + 1;
@@ -83,6 +98,72 @@ fn keyboard_can_browse_scrubbed_history_and_statistics_with_a_future_queue_snaps
     harness.get_by_label("Files converted");
     assert!(harness.query_by_label("Recorded runs").is_none());
     drop(harness);
+    workload::verify_degraded_history(directory.path())
+}
+
+#[test]
+fn reset_requires_confirmation_and_queue_stays_unavailable_until_restart()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    workload::seed_degraded_history(directory.path())?;
+    let mut harness = local_desktop(directory.path(), View::History)?;
+    wait_for(&mut harness, |harness| {
+        harness.query_by_label(RESET).is_some()
+    })?;
+    harness.get_by_label(RESET).click();
+    harness.run_steps(3);
+    crate::ui::check_controls(
+        &mut harness,
+        &["Permanently reset queue data?", "Cancel", DISCARD],
+    );
+    harness.get_by_label(DISCARD).focus();
+    harness.run_steps(3);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    harness.run_steps(3);
+    assert!(harness.get_by_label(DISCARD).is_focused());
+    harness.key_press(egui::Key::Enter);
+    wait_for(&mut harness, |harness| {
+        harness
+            .query_by_label_contains("Queue data reset. Restart CRFty")
+            .is_some()
+    })?;
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
+    harness.run_steps(3);
+    assert!(harness.state().view == View::Queue);
+    assert!(!harness.state().model.writable());
+    harness.get_by_label_contains("Queue data reset. Restart CRFty");
+    assert!(harness.query_by_label(RESET).is_none());
+    drop(harness);
+
+    let mut reopened = local_desktop(directory.path(), View::History)?;
+    let first_page = format!("1–{DISPLAY_PAGE_SIZE} of {} records", DISPLAY_PAGE_SIZE + 1);
+    wait_for(&mut reopened, |harness| {
+        harness.state().model.writable() && harness.query_by_label(&first_page).is_some()
+    })?;
+    assert!(reopened.query_by_label(RESET).is_none());
+    Ok(())
+}
+
+#[test]
+fn attached_window_can_browse_history_but_cannot_reset_the_host_queue()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    workload::seed_degraded_history(directory.path())?;
+    let (owner, connection) =
+        EngineRuntime::start(stream_tests::config(directory.path()))?.into_parts();
+    let mut desktop = Desktop {
+        view: View::History,
+        ..Desktop::default()
+    };
+    desktop.actions.controller = Controller::attach(connection, None);
+    let mut harness = desktop_harness(desktop);
+    wait_for(&mut harness, |harness| {
+        matches!(harness.state().model.read.health, ReadHealth::Degraded(_))
+            && harness.query_by_label("Next page").is_some()
+    })?;
+    assert!(harness.query_by_label(RESET).is_none());
+    drop(harness);
+    owner.shutdown()?;
     workload::verify_degraded_history(directory.path())
 }
 

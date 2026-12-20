@@ -749,6 +749,11 @@ impl UserCommandSender {
         self.inner.import(records)
     }
 
+    /// Only after explicit local confirmation. Restart to resume queue writes.
+    pub fn reset_unavailable_journal(&self) -> Result<(), String> {
+        self.inner.reset_unavailable_journal()
+    }
+
     pub fn scrub_history(&self) -> Result<ScrubReport, ScrubFailure> {
         self.inner.scrub_history()
     }

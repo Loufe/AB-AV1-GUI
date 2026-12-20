@@ -38,6 +38,7 @@ fn queue(items: &[(u64, &str, QueueItemState)]) -> DurableState {
             .iter()
             .map(|(id, name, state)| QueueItem {
                 id: QueueItemId(*id),
+                last_run: state.active_run_id(),
                 input: (*name).into(),
                 parameters: crfty_core::JobParameters {
                     operation: Operation::Analyze,

@@ -13,6 +13,7 @@ crfty-network = { path = "../crfty-network" }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+crfty-engine = { path = "../crfty-engine", features = ["contract-test-fixture"] }
 blake2 = { version = "0.10.6", default-features = false }
 serde_json.workspace = true
 tempfile = { version = "3.27.0", default-features = false }

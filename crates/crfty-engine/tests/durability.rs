@@ -1342,7 +1342,28 @@ fn degraded_operations_preserve_unsettled_output() {
         engine.commands.submit_queue(QueueCommand::Clear),
         Err(CommandError::Rejected { .. })
     ));
+    let staged_bytes = fs::read(&transaction.staging).expect("staging bytes");
+    engine
+        .commands
+        .reset_unavailable_journal()
+        .expect("confirm reset");
+    assert!(engine.commands.reset_unavailable_journal().is_err());
+    assert!(matches!(
+        engine.commands.submit_queue(QueueCommand::Clear),
+        Err(CommandError::Rejected { .. })
+    ));
     engine.shutdown().expect("engine shutdown");
+    let mut store = HistoryStore::open(data_dir).expect("reopen after reset");
+    assert!(
+        matches!(store.operations().expect("replay reset"), OperationalState::Ready(replay)
+        if replay.state.queue.is_empty() && replay.state.outputs.is_empty())
+    );
+    assert_eq!(
+        fs::read(&transaction.staging).expect("preserved staging"),
+        staged_bytes
+    );
+    assert_eq!(fs::read(input).expect("preserved source"), b"source");
+    assert!(!final_path.exists());
 }
 
 #[test]

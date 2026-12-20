@@ -137,6 +137,88 @@ fn output_requires_an_active_run_in_live_state_and_replay() -> Result<(), serde_
 }
 
 #[test]
+fn journal_tracks_a_conflict_until_removal_or_a_new_preparation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::test_support::reserve_and_prepare;
+    use crate::{FailureFacts, FailureKind, ItemOutcome, QueueCommand};
+
+    let mut state = active_state();
+    let item_id = QueueItemId(1);
+    let run_id = RunId(2);
+    assert_output_started_at_live_and_replay_boundaries(&mut state, run_id, true)?;
+    assert!(!state.durable.journal_settled());
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::Output(OutputDelta::Conflict {
+            run_id,
+            kind: ConflictKind::IdentityMismatch,
+            detail: "fixture".into(),
+        })),
+    );
+    fail_active_run(&mut state);
+    assert!(!state.durable.journal_settled());
+    let mut removed = state.clone();
+    apply_ok(
+        &mut removed,
+        Command::Queue(QueueCommand::RemoveMany {
+            item_ids: vec![item_id],
+        }),
+    );
+    assert!(removed.durable.outputs.contains_key(&run_id));
+    assert!(removed.durable.journal_settled());
+
+    apply_ok(
+        &mut state,
+        Command::Queue(QueueCommand::Retry {
+            item_id,
+            patch: None,
+        }),
+    );
+    assert!(!state.durable.journal_settled());
+    apply_ok(&mut state, Command::ReserveNext(Default::default()));
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::ReleaseReservation {
+            item_id,
+            claim_id: ClaimId(3),
+            run_id: RunId(4),
+        }),
+    );
+    let snapshot = |state: &AppState| {
+        encode_snapshot("test", UnixMillis(0), JournalSequence(0), &state.durable)
+    };
+    let restored = replay(&snapshot(&state)?);
+    assert_eq!(restored.corruption, None);
+    assert!(!restored.state.journal_settled());
+
+    reserve_and_prepare(&mut state);
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::Terminal {
+            item_id,
+            claim_id: ClaimId(5),
+            run_id: RunId(6),
+            outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
+            at: UnixMillis(3_000),
+            phase_spans: vec![],
+            final_telemetry: None,
+        }),
+    );
+    assert!(state.durable.journal_settled());
+    assert_eq!(replay(&snapshot(&state)?).state, state.durable);
+    for stale in [None, Some(run_id)] {
+        state
+            .durable
+            .queue
+            .first_mut()
+            .ok_or("missing item")?
+            .last_run = stale;
+        assert!(replay(&snapshot(&state)?).corruption.is_some());
+    }
+    Ok(())
+}
+
+#[test]
 fn snapshot_rejects_an_output_that_disagrees_with_the_prepared_source()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut state = active_state();

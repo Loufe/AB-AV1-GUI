@@ -270,6 +270,7 @@ fn only_a_matched_search_publishes_analysis_or_a_not_worthwhile_verdict()
                 attempts: attempts.clone(),
             }));
             terminal(&mut changed, ItemOutcome::Failed(failure.clone()), true)?;
+            assert!(changed.durable.journal_settled());
             assert_reusable(&changed, None);
             assert_eq!(verdict(&changed), None);
             assert!(matches!(observations(&changed.durable).as_slice(), [native]
@@ -367,6 +368,7 @@ fn assert_retained(
     terminal(&mut state, success, false)?;
     let failure = ItemOutcome::Failed(source_failure(artifact.assessment));
     terminal(&mut state, failure.clone(), true)?;
+    assert!(!state.durable.journal_settled());
     assert!(
         matches!(state.durable.queue.as_slice(), [item] if item.state == QueueItemState::Finished(failure))
     );

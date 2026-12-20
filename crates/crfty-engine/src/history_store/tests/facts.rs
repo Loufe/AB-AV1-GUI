@@ -16,6 +16,7 @@ pub(crate) fn prepared_for(
 ) -> Vec<DurableDelta> {
     let item = QueueItem {
         id: item_id,
+        last_run: None,
         input: PathBuf::from("synthetic.mkv"),
         parameters: crfty_core::JobParameters {
             operation: Operation::Convert,

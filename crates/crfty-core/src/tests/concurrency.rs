@@ -862,6 +862,7 @@ fn remote_ownership_survives_removal_readd_and_aliases_until_operator_confirmati
         state.durable.protected_inputs(RunId(4)).collect::<Vec<_>>(),
         [job.input.as_path()]
     );
+    assert!(!state.durable.journal_settled());
     apply_ok(&mut state, add_command("alias.mkv"));
     let alias = reserve(&mut state);
 

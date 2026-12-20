@@ -198,6 +198,12 @@ mod tests {
     fn queue_item(state: QueueItemState) -> QueueItem {
         QueueItem {
             id: QueueItemId(1),
+            last_run: match state {
+                QueueItemState::Claimed { run_id, .. } | QueueItemState::Running { run_id, .. } => {
+                    Some(run_id)
+                }
+                _ => None,
+            },
             input: "fixture.mkv".into(),
             parameters: crfty_core::JobParameters {
                 operation: Operation::Convert,
