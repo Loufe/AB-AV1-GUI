@@ -8,6 +8,7 @@ mod operational;
 mod query;
 mod records;
 mod schema;
+mod statistics;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ pub mod workload;
 pub use estimation::read_estimation_snapshot;
 pub use operational::OperationalState;
 pub use query::{Cursor, Direction, Order, OutcomeClass, Page, PageRequest};
+pub use statistics::Statistics;
 pub use store::{
     BrowsePage, Entry, HistoryReader, HistoryStore, ImportError, PairPage, ScrubReport,
 };
@@ -46,6 +48,7 @@ type Result<T> = std::result::Result<T, StoreError>;
 pub enum HistoryReadError {
     ForeignCursor,
     InvalidLimit,
+    InvalidUtcOffset,
     EngineStopped,
     Storage(StoreError),
 }
@@ -61,6 +64,7 @@ impl fmt::Display for HistoryReadError {
         f.write_str(match self {
             Self::ForeignCursor => "History cursor belongs to a different query.",
             Self::InvalidLimit => "History page limit must be in 1..=200.",
+            Self::InvalidUtcOffset => "UTC offset is outside a plausible range.",
             Self::EngineStopped => "The engine has stopped.",
             Self::Storage(_) => "Could not read History.",
         })

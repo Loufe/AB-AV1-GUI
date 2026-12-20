@@ -1,9 +1,8 @@
 use rusqlite::types::Value;
 
 use crfty_core::{
-    AppState, DurableDelta, ItemOutcome, JournalEnvelope, JournalReplay, JournalRow, Observation,
-    TerminalStage, UnixMillis, apply_durable_transition, compaction_quiescent, encode_record,
-    encode_snapshot, replay,
+    AppState, DurableDelta, JournalEnvelope, JournalReplay, JournalRow, Observation, UnixMillis,
+    apply_durable_transition, compaction_quiescent, encode_record, encode_snapshot, replay,
 };
 
 use crate::driver::DriverTransition;
@@ -161,12 +160,7 @@ impl HistoryStore {
                     packed,
                 )?;
                 inserted = true;
-            } else if let DurableDelta::ItemFinished {
-                stage: TerminalStage::Prepared,
-                outcome: ItemOutcome::Skipped { .. },
-                ..
-            } = delta
-            {
+            } else if delta.is_prepared_skip() {
                 skipped += 1;
             }
             previous.next_sequence = crfty_core::JournalSequence(next_sequence);

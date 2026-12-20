@@ -43,36 +43,11 @@ impl HistoryReader {
         }
     }
 
-    /// Keep one read revision across all batches without loading paths or
-    /// blocking the operational writer while the desktop aggregates facts.
-    pub(crate) fn imported_statistics(
+    pub(crate) fn statistics(
         &self,
         offset: i32,
-    ) -> Result<Option<Box<crfty_core::StatisticsPayload>>> {
-        let mut database = Database::open_reader(&self.database_path)?;
-        let transaction = database.transaction(false)?;
-
-        let mut totals = crfty_core::ImportedStatistics::new(offset);
-        let mut after = 0;
-        loop {
-            let rows = records::read(
-                transaction.database,
-                "fact_tag='Translated' AND seq>? ORDER BY seq LIMIT 200",
-                &[Value::Blob(number::unsigned(after))],
-            )?;
-            if rows.is_empty() {
-                break;
-            }
-            for (seq, observation) in rows {
-                after = seq;
-                let fact = observation
-                    .imported_fact()
-                    .ok_or_else(|| StoreError("Expected a translated observation".to_owned()))?;
-                totals.add(&fact);
-            }
-        }
-        transaction.commit()?;
-        Ok(totals.finish().map(Box::new))
+    ) -> std::result::Result<super::Statistics, HistoryReadError> {
+        super::statistics::read(&self.database_path, offset)
     }
 
     /// The rows and their path details must agree with the page revision,

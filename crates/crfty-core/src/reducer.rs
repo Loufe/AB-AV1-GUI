@@ -12,17 +12,14 @@ use crate::{
     OutputDelta, OutputTarget, OverwriteDecision, PathHash, PhaseSpan, QueueAddSkipReason,
     QueueAdmissionSkipReason, QueueItem, QueueItemId, QueueItemState, ReservedJob, RetryAction,
     RunId, ScanFacts, SessionAggregates, SessionState, Settings, SkipKind, StartRejection,
-    StatisticsPayload, Telemetry, TerminalStage, ToolAvailability, ToolPathSettings,
-    ToolVerification, UnixMillis, VideoMeta, apply_durable_transition, begin_analysis_generation,
-    clears_as_completed, compose_execution, decide_freshness, evaluate_enqueue, fold_analysis,
-    fold_config, force_stops, is_pending, is_removable, project_row_status, refresh_analysis_rows,
-    refresh_scope, retry_action, rewrites_pending_work, select_job_action, skip::tally,
-    start_rejection, statistics, stops_after_current,
+    Telemetry, TerminalStage, ToolAvailability, ToolPathSettings, ToolVerification, UnixMillis,
+    VideoMeta, apply_durable_transition, begin_analysis_generation, clears_as_completed,
+    compose_execution, decide_freshness, evaluate_enqueue, fold_analysis, fold_config, force_stops,
+    is_pending, is_removable, project_row_status, refresh_analysis_rows, refresh_scope,
+    retry_action, rewrites_pending_work, select_job_action, skip::tally, start_rejection,
+    stops_after_current,
 };
 
-/// Sanity bound for a requester-supplied UTC offset: one day in minutes.
-/// Real offsets stay within ±14 hours; anything past a day is a caller bug.
-const MAX_UTC_OFFSET_MINUTES: i32 = 1_440;
 const EXECUTION_SETTINGS_LOCKED: &str = "Processing settings are locked until the queue is idle";
 
 /// Domain command groups return [`SuccessReply::Accepted`]. Payload-bearing
@@ -62,9 +59,6 @@ pub enum Command {
     ReserveNext(ReservationFilter),
     Prepare(PrepareCommand),
     FinishSession,
-    RequestStatistics {
-        utc_offset_minutes: i32,
-    },
 }
 
 /// Session-only constraints on the next reservation. The writer always uses
@@ -372,8 +366,6 @@ pub enum Effect {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SuccessReply {
     Accepted,
-    /// [`Command::RequestStatistics`].
-    Statistics(Box<StatisticsPayload>),
     /// [`Command::AddToQueue`].
     QueueAdded(QueueAddSummary),
     /// [`Command::EnqueueAnalysis`].
@@ -517,7 +509,6 @@ pub fn apply_with_resources(
                 | Command::ReserveNext(_)
                 | Command::Prepare(_)
                 | Command::FinishSession
-                | Command::RequestStatistics { .. }
         )
     {
         return rejected("the engine is shutting down");
@@ -590,14 +581,6 @@ pub fn apply_with_resources(
             let mut applied = Applied::accepted();
             rediscover_tools(state, state.settings.tools.clone(), &mut applied)?;
             Ok(applied)
-        }
-        Command::RequestStatistics { utc_offset_minutes } => {
-            if !(-MAX_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(&utc_offset_minutes) {
-                return rejected("UTC offset is outside a plausible range");
-            }
-            Ok(Applied::replying(SuccessReply::Statistics(Box::new(
-                statistics(&state.durable, utc_offset_minutes),
-            ))))
         }
         Command::System(SystemCommand::BeginShutdown) => {
             state.closing = true;

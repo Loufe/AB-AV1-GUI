@@ -17,6 +17,5 @@ mod run_terminal;
 mod session;
 mod settings;
 mod source_continuity;
-mod statistics;
 mod tool_discovery;
 mod verdicts;

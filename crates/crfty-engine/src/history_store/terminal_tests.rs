@@ -517,7 +517,7 @@ fn skips_survive_compaction_without_observations_or_revision_changes() -> Result
 
 #[test]
 fn durable_skip_count_can_exceed_the_statistics_display_range() -> Result<()> {
-    let (_directory, mut store) = history()?;
+    let (directory, mut store) = history()?;
     let prior = u64::from(u32::MAX);
     store.database.execute(
         "UPDATE history_meta SET skipped_runs=?",
@@ -529,6 +529,9 @@ fn durable_skip_count_can_exceed_the_statistics_display_range() -> Result<()> {
     }));
     store.append_operations(&deltas, false)?;
     assert_eq!(store::metadata(&store.database, "skipped_runs")?, prior + 1);
+    let report =
+        crate::history_store::statistics::read(&directory.path().join(store::DATABASE_FILE), 0)?;
+    assert_eq!(report.native.runs.skipped, u32::MAX);
     Ok(())
 }
 

@@ -432,7 +432,8 @@ fn imported_statistics_count_each_key_across_read_pages() -> Result<(), Box<dyn 
         assert_eq!(report.inserted, inserted);
         let imported = engine
             .commands
-            .read_imported_statistics(0)?
+            .read_statistics(0)?
+            .imported
             .ok_or("missing imported statistics")?;
         assert_eq!(imported.imported_analyzed, 401);
     }
@@ -466,7 +467,7 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
             engine.commands.import_history(&file),
             Err(ImportFailure::Invalid(_))
         ));
-        assert!(engine.commands.read_imported_statistics(0)?.is_none());
+        assert!(engine.commands.read_statistics(0)?.imported.is_none());
     }
     fs::write(&file, IMPORT_JSON)?;
     let report = engine
@@ -500,11 +501,9 @@ fn keyed_import_commits_separately_and_never_restores_scrubbed_paths()
             .count(),
         1
     );
-    assert_eq!(engine.commands.read_statistics(0)?.converted_files, 0);
-    let imported = engine
-        .commands
-        .read_imported_statistics(0)?
-        .ok_or("missing imported statistics")?;
+    let statistics = engine.commands.read_statistics(0)?;
+    assert_eq!(statistics.native.converted_files, 0);
+    let imported = statistics.imported.ok_or("missing imported statistics")?;
     assert_eq!(
         (
             imported.converted_files,

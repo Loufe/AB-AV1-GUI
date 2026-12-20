@@ -591,7 +591,7 @@ fn detach_during_encode(engine: EngineRuntime, directory: &Path) -> Result<(), B
     )?;
     let (owner, connection) = engine.into_parts();
     let host = connection.commands.clone();
-    let converted = host.read_statistics(0)?.converted_files;
+    let converted = host.read_statistics(0)?.native.converted_files;
     host.queue_add_requests(add_one(
         &input,
         Operation::Convert,
@@ -607,7 +607,7 @@ fn detach_during_encode(engine: EngineRuntime, directory: &Path) -> Result<(), B
     drop(connection);
     fs::write(input.with_extension("read"), b"read")?;
     let deadline = std::time::Instant::now() + CONTRACT_EVENT_TIMEOUT;
-    while host.read_statistics(0)?.converted_files == converted {
+    while host.read_statistics(0)?.native.converted_files == converted {
         if std::time::Instant::now() >= deadline {
             return Err("detached encode did not commit".into());
         }

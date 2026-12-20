@@ -461,6 +461,12 @@ fn failed_scans_hide_diagnostics_and_history_pages_remain_bound_to_the_query() -
     assert_eq!(last.revision, first.revision);
     assert_eq!(last.entries.len(), 1);
     assert!(last.next.is_none());
+    assert_eq!(
+        host.handle(Request::Statistics {
+            utc_offset_minutes: i32::MAX
+        }),
+        Response::Rejected
+    );
     let Response::Statistics { native, imported } = host.handle(Request::Statistics {
         utc_offset_minutes: 0,
     }) else {

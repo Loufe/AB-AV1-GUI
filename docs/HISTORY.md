@@ -20,7 +20,7 @@ The [V2 exchange](HISTORY_IMPORT.md) preserves reported container bitrate, audio
 
 A History entry describes work that reached a terminal outcome: a conversion, a remux, a not-worthwhile judgment, a completed analysis, or a failed, stopped, or incomplete run. Content that was only scanned has nothing to report and gets no entry. A skipped run decided nothing and gets no entry either; its reason belongs to the queue item that was skipped.
 
-Each History row is one recorded observation, so repeated runs of a source can appear separately. Statistics derive native facts through the observation accessors and show translated observations separately under ADR-025.
+Each History row is one recorded observation, so repeated runs of a source can appear separately. Statistics reads the recorded native measurements directly and shows translated observations separately under ADR-025. Both remain available when the engine cannot replay the queue.
 
 Facts flow one way. The analysis level a file stands at, the analysis it may reuse, and its eligibility for the queue are all decided from current freshness-checked evidence about the file on disk, never from History:
 
@@ -59,13 +59,13 @@ A file's standing is the latest decisive native observation for its content, whe
 
 ### Eligibility is decided once
 
-Consumers never read run fields directly. Each obtains facts through a typed accessor on the observation that yields a value only when the observation qualifies for that purpose, and estimation decides weighting over the observations History admits. Failed, stopped, and incomplete observations are browsable evidence and yield nothing from any accessor.
+History supplies typed facts to each consumer. The Statistics reader projects these facts from the stored observation columns. Estimation decides how to weight the observations History admits. Failed, stopped, and incomplete observations are browsable evidence and yield nothing from any accessor.
 
 | Accessor | Yields when |
 | --- | --- |
 | Decisive fact | Converted, remuxed, or not worthwhile with an identified source |
 | Reduction fact | Converted or remuxed with both sizes measured |
-| Statistics fact | A decisive native fact, with sizes from the reduction accessor, times from the rate accessor, and CRF and quality from a converted fact's search |
+| Statistics fact | A decisive native fact, with measured size pairs, qualifying phase durations and the conversion search’s CRF and quality |
 | Analyze rate sample | Analyzed or converted with a positive search duration and a positive source duration |
 | Convert rate sample | Converted with a positive encode duration and a positive source duration |
 | Prediction pair | Converted with measured sizes and encode duration |
@@ -75,11 +75,11 @@ A translated observation has no content key, so every accessor except the import
 
 Source assessment is settled before evidence reaches History. Under the [source-continuity contract](design/source-continuity.md), a search publishes its analysis or a not-worthwhile verdict, and an encode or remux settles its output, only when the source matched its prepared baseline across that phase. Any other assessment ends the run as a source-conflict failure whose failure kind keeps the assessment. Search, encode, and remux evidence therefore exists only for a matched phase and carries no assessment of its own. An unassessed or mismatched phase has no representation on a decisive or analyzed observation. An analyzed run can supply an analyze rate without contributing a converted file. A later encode failure can leave a search reusable in operational state. The failed observation itself supplies no aggregate evidence.
 
-Statistics count the latest decisive native observation per content in run order. Later analyzed, failed, stopped, and incomplete observations leave that decision in place. A later decisive observation replaces the whole fact, so a recovered conversion missing its sizes does not inherit measurements from earlier work. Each fact uses source metadata frozen at preparation. Session and historical run totals use the same outcome counters. History counts prepared runs, including skipped runs in the operational summary. A reservation abandoned before preparation counts only in its live session. An unknown finish instant supplies no date or cumulative-series point; its qualified measurements still contribute to undated totals.
+Statistics count the latest decisive native observation per content in run order. Later analyzed, failed, stopped, and incomplete observations leave that decision in place. A later decisive observation replaces the whole fact, so a recovered conversion missing its sizes does not inherit measurements from earlier work. Each fact uses source metadata frozen at preparation. Session and historical run totals use the same outcome counters. History counts every prepared run that finishes. The writer adds each prepared skip to a durable count in the same transaction as the terminal event. A skip creates no observation and leaves the History page revision unchanged. A reservation abandoned before preparation counts only in its live session. An unknown finish instant supplies no date or cumulative-series point; its qualified measurements still contribute to undated totals.
 
 Input throughput pairs bytes and processing time from the same converted fact: both sizes and a positive qualified encode duration must be present. Its processing time includes any independently qualified search duration from that fact. Facts missing either side still contribute their known size or time totals, but never one side of the throughput ratio. Imported facts use the same pairing rule over their recorded sizes and encode duration.
 
-Statistics and estimation consume observation facts. A verdict alone contributes no native Statistics fact. Not-worthwhile attempts supply no rate sample. Rate samples carry the throttling flag. Statistics includes qualified measured time for throttled runs, and estimation gives that time zero weight in unthrottled cohorts. The host can throttle [background analysis](ANALYSIS.md#background-analysis). A read worker aggregates translated observations separately in pages of 200, once per imported key. Imported durations never enter native estimation.
+Statistics and estimation consume observation facts. A verdict alone contributes no native Statistics fact. Not-worthwhile attempts supply no rate sample. Rate samples carry the throttling flag. Statistics includes qualified measured time for throttled runs, and estimation gives that time zero weight in unthrottled cohorts. The host can throttle [background analysis](ANALYSIS.md#background-analysis). One read transaction covers the skip count, native measurements and translated observations. A worker aggregates translated observations separately in pages of 200, once per imported key. Imported durations never enter native estimation.
 
 ## Logical model
 
@@ -89,7 +89,7 @@ The logical model fixes what History stores and how it is read, independently of
 
 From 3.0.0 onward, History survives upgrades between released versions and remains browsable in the newer application. Pre-release builds may require a fresh data directory. The one-time V2 import remains governed by ADR-025.
 
-History migrations preserve observation identities and facts, recording sequences, revision, and the absence of scrubbed paths. An unsupported operational payload must leave History reads available while operational writes stop. Whether queue state, saved analyses, and pending output transactions also survive release upgrades remains open; identity continuity and safe handling of pending output are required before operational work resumes. The selected authority and the remaining storage proof obligations are specified in [History storage](design/history-storage.md).
+History migrations preserve observation identities and facts, recording sequences, the prepared skip count, revision and the absence of scrubbed paths. An unsupported operational payload must leave History reads available while operational writes stop. Whether queue state, saved analyses, and pending output transactions also survive release upgrades remains open; identity continuity and safe handling of pending output are required before operational work resumes. The selected authority and the remaining storage proof obligations are specified in [History storage](design/history-storage.md).
 
 ### Identity, ownership, and cardinality
 

@@ -32,7 +32,7 @@ pub struct ReadChanges {
     /// The queue membership or pending order may have changed.
     pub queue: bool,
     pub history: bool,
-    pub output: bool,
+    pub skipped_run: bool,
     pub analysis: bool,
     pub tools: bool,
     pub session: bool,
@@ -41,7 +41,7 @@ pub struct ReadChanges {
 
 impl ReadChanges {
     pub fn statistics(&self) -> bool {
-        self.history || self.output
+        self.history || self.skipped_run
     }
 }
 
@@ -101,12 +101,14 @@ impl ReadModel {
                     | DurableDelta::QueueRetried { .. }
                     | DurableDelta::ItemReserved { .. }
                     | DurableDelta::ReservationReleased { .. } => changes.queue = true,
-                    DurableDelta::ItemFinished { .. } => {
+                    DurableDelta::ItemFinished { stage, .. } => {
                         changes.queue = true;
-                        changes.history = true;
+                        changes.skipped_run = delta.is_prepared_skip();
+                        changes.history = *stage != crfty_core::TerminalStage::Reservation
+                            && !changes.skipped_run;
                     }
-                    DurableDelta::Output(_) => changes.output = true,
-                    DurableDelta::QueueEdited { .. }
+                    DurableDelta::Output(_)
+                    | DurableDelta::QueueEdited { .. }
                     | DurableDelta::MediaObserved { .. }
                     | DurableDelta::ItemPrepared { .. }
                     | DurableDelta::RemoteSettled { .. }
@@ -310,16 +312,17 @@ mod tests {
             at: UnixMillis(1000),
             phase_spans: Vec::new(),
         }));
-        assert!(changes.queue && changes.history);
+        assert!(changes.queue && !changes.history && !changes.statistics());
         assert_eq!(
             model.snapshot.durable.queue,
             [queue_item(QueueItemState::Finished(ItemOutcome::Stopped))]
         );
+        assert_eq!(model.revisions, initial);
+        let changes = model.apply(DriverEvent::HistoryChanged);
+        assert!(changes.history && !changes.queue);
         assert_ne!(model.revisions.history, initial.history);
         assert_ne!(model.revisions.statistics, initial.statistics);
         assert_eq!(model.revisions.analysis, initial.analysis);
-        let changes = model.apply(DriverEvent::HistoryChanged);
-        assert!(changes.history && !changes.queue);
 
         let settings = Settings {
             hardware_decode: false,

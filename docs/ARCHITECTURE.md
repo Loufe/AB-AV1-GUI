@@ -41,7 +41,7 @@ Crates split by dependency boundary under ADR-001. The synchronous driver and re
 | Delivery sequence | `docs/PLAN.md` |
 | Working research and design notes | `docs/design/` |
 
-The engine commits the operational row log and terminal observations together in SQLite (ADR-004). The desktop still derives History and Statistics from operational state. [History](HISTORY.md) defines the observations and query contracts. [History storage](design/history-storage.md) describes the database and recovery behaviour.
+The engine commits the operational row log and terminal observations together in SQLite (ADR-004). The desktop and server read History and Statistics from SQLite on workers. A Statistics request sees native runs, prepared skips and imported evidence in one read transaction. [History](HISTORY.md) defines the observations and query contracts. [History storage](design/history-storage.md) describes the database and recovery behaviour.
 
 ## Media tools
 

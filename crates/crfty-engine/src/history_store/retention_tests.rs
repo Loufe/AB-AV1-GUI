@@ -1,8 +1,9 @@
 use super::*;
 use crate::driver::{DriverEvent, DriverHandle};
+use crate::history_store::statistics;
 use crate::history_store::{database::Database, store::DATABASE_FILE};
 use crfty_core::{AnalysisIntent, ExecutionSlotId};
-use reader::candidate;
+use crfty_core::{StatisticsAccumulator, StatisticsPayload};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -200,6 +201,36 @@ fn timed<T>(driver: &DriverHandle, label: &str, read: impl FnOnce() -> Result<T>
     })
 }
 
+// The ledger provides an independent test oracle for the SQL projection.
+// Its run order can differ from the order in which terminals commit.
+fn from_ledger(state: &crfty_core::DurableState) -> Result<StatisticsPayload> {
+    let mut session = crfty_core::SessionAggregates::default();
+    for run in state.conversion_runs.values() {
+        if let Some(outcome) = run.outcome() {
+            session.absorb(outcome, &[]);
+        }
+    }
+    let mut decisions = std::collections::BTreeMap::new();
+    let observations: Vec<_> = crfty_core::observations(state)
+        .into_iter()
+        .map(|native| Observation::Native(Box::new(native)))
+        .collect();
+    for observation in &observations {
+        if let Some(fact) = observation.statistics_fact() {
+            let key = observation
+                .decisive_fact()
+                .ok_or("missing content key")?
+                .content_key;
+            decisions.insert(key, fact);
+        }
+    }
+    let mut totals = StatisticsAccumulator::new(-300);
+    for fact in decisions.into_values() {
+        totals.add_native(fact);
+    }
+    Ok(totals.finish(session.runs))
+}
+
 fn verify(directory: &Path, groups: u32) -> Result<()> {
     report_memory()?;
     let started = Instant::now();
@@ -227,17 +258,7 @@ fn verify(directory: &Path, groups: u32) -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
         driver.commands.committed_settings()?;
     }
-    let stats = || {
-        timed(&driver, "statistics", || {
-            Ok(driver.commands.request_statistics(-300)?)
-        })
-    };
-    let expected = stats()?;
-    if groups == GROUPS {
-        for _ in 1..5 {
-            assert_eq!(stats()?, expected);
-        }
-    }
+    let expected = from_ledger(&snapshot.durable)?;
     assert_eq!(expected.runs.converted, groups * 3);
     assert_eq!(expected.runs.failed, groups);
     assert_eq!(expected.runs.skipped, groups);
@@ -250,26 +271,19 @@ fn verify(directory: &Path, groups: u32) -> Result<()> {
         expected.total_output_bytes,
         u64::from(groups) * 2 * OUTPUT_BYTES
     );
-    let skips = snapshot
-        .durable
-        .conversion_runs
-        .values()
-        .filter(|run| matches!(run.outcome(), Some(ItemOutcome::Skipped { .. })))
-        .count();
-    let skipped = u32::try_from(skips)?;
-    assert_eq!(skipped, groups);
     println!(
         "snapshot bytes {}, runs {}, outputs {}",
         serde_json::to_vec(&snapshot)?.len(),
         serde_json::to_vec(&snapshot.durable.conversion_runs)?.len(),
         serde_json::to_vec(&snapshot.durable.outputs)?.len()
     );
-    let reader = || timed(&driver, "reader", || candidate(directory, skipped));
-    assert_eq!(reader()?, *expected);
-    if groups == GROUPS {
-        for _ in 1..3 {
-            assert_eq!(reader()?, *expected);
-        }
+    let samples = if groups == GROUPS { 5 } else { 1 };
+    for _ in 0..samples {
+        let report = timed(&driver, "statistics", || {
+            Ok(statistics::read(&directory.join(DATABASE_FILE), -300)?)
+        })?;
+        assert_eq!(*report.native, expected);
+        assert!(report.imported.is_none());
     }
     let mut database = Database::open_reader(&directory.join(DATABASE_FILE))?;
     assert!(database.one(
@@ -380,5 +394,3 @@ mod probes;
 
 #[path = "retention_tests/cases.rs"]
 mod cases;
-#[path = "retention_tests/reader.rs"]
-mod reader;

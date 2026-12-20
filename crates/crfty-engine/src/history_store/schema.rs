@@ -91,7 +91,8 @@ pub(super) fn create_observations(database: &Database) -> Result<()> {
             {facts},
             {}
         );
-        CREATE INDEX history_pairs ON observations(pair_eligible,seq);",
+        CREATE INDEX history_pairs ON observations(pair_eligible,seq);
+        CREATE INDEX history_translated ON observations(seq) WHERE fact_tag='Translated';",
         mapping::shape_checks(false),
     ))?;
     for column in [

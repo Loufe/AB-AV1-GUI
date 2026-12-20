@@ -35,7 +35,9 @@ use crfty_core::{
 use crate::{
     ab_av1::AbAv1Runtime,
     driver::{CommandError, CommandSender, DriverEvent, DriverHandle, Reply},
-    history_store::{BrowsePage, HistoryReadError, HistoryReader, PageRequest, ScrubReport},
+    history_store::{
+        BrowsePage, HistoryReadError, HistoryReader, PageRequest, ScrubReport, Statistics,
+    },
     tools::discovery::{self, DiscoveryEnvironment},
 };
 
@@ -741,15 +743,6 @@ impl UserCommandSender {
         self.inner.submit_tools(command)
     }
 
-    pub fn read_statistics(
-        &self,
-        utc_offset_minutes: i32,
-    ) -> Result<Box<crfty_core::StatisticsPayload>, String> {
-        self.inner
-            .request_statistics(utc_offset_minutes)
-            .map_err(|error| error.to_string())
-    }
-
     pub fn import_history(&self, path: &Path) -> Result<crfty_core::ImportReport, ImportFailure> {
         let records =
             crate::history_import::load_import_file(path).map_err(ImportFailure::Invalid)?;
@@ -773,16 +766,13 @@ impl UserCommandSender {
         })
     }
 
-    pub fn read_imported_statistics(
-        &self,
-        offset: i32,
-    ) -> Result<Option<Box<crfty_core::StatisticsPayload>>, String> {
-        self.history_reader()
-            .map_err(|error| error.to_string())?
-            .imported_statistics(offset)
-            .map_err(|error| {
-                tracing::warn!(%error,"Could not read imported statistics");
-                "Could not read imported statistics.".to_owned()
+    pub fn read_statistics(&self, utc_offset_minutes: i32) -> Result<Statistics, HistoryReadError> {
+        self.history_reader()?
+            .statistics(utc_offset_minutes)
+            .inspect_err(|error| {
+                if let HistoryReadError::Storage(cause) = error {
+                    tracing::warn!(%cause, "Could not read Statistics");
+                }
             })
     }
 }
