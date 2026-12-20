@@ -60,19 +60,7 @@ fn journal_skip_fields_only_accept_reasons_their_stage_produces() -> Result<(), 
 #[test]
 #[expect(clippy::expect_used, reason = "test assertion")]
 fn journal_ignores_only_an_unterminated_final_record() {
-    let delta = DurableDelta::QueueAdded {
-        items: vec![crate::QueueItem {
-            id: QueueItemId(1),
-            input: PathBuf::from("one.mkv"),
-            parameters: crate::JobParameters {
-                operation: Operation::Convert,
-                intent: AnalysisIntent::ReuseIfFresh,
-                output_target: OutputTarget::Replace,
-                overwrite: OverwriteDecision::FollowSettings,
-            },
-            state: QueueItemState::Queued,
-        }],
-    };
+    let delta = queue_added_delta(1, "one.mkv");
     let first = JournalEnvelope {
         sequence: JournalSequence(0),
         delta: &delta,
@@ -99,19 +87,7 @@ fn journal_ignores_only_an_unterminated_final_record() {
 fn journal_degrades_on_nonfinal_corruption() {
     let first = JournalEnvelope {
         sequence: JournalSequence(0),
-        delta: DurableDelta::QueueAdded {
-            items: vec![crate::QueueItem {
-                id: QueueItemId(1),
-                input: PathBuf::from("one.mkv"),
-                parameters: crate::JobParameters {
-                    operation: Operation::Convert,
-                    intent: AnalysisIntent::ReuseIfFresh,
-                    output_target: OutputTarget::Replace,
-                    overwrite: OverwriteDecision::FollowSettings,
-                },
-                state: QueueItemState::Queued,
-            }],
-        },
+        delta: queue_added_delta(1, "one.mkv"),
     };
     let mut bytes = encode_record(&first).expect("first record");
     let intact_len = bytes.len();
@@ -286,6 +262,59 @@ fn compaction_size_policy_requires_floor_and_ratio_or_hard_cap() {
         COMPACTION_IDLE_MIN_JOURNAL_BYTES
     ));
     assert!(compaction_due(COMPACTION_HARD_LIMIT_BYTES, u64::MAX));
+}
+
+#[test]
+fn journal_settlement_tracks_the_reservation_through_completion() {
+    use crate::test_support::{fail_active_run, prepared_video, start_session};
+    use crate::{ExecutionSlotId, PrepareCommand, WorkerCommand};
+
+    let mut state = AppState::default();
+    assert!(state.durable.journal_settled());
+    apply_ok(&mut state, add_command("video.mkv"));
+    start_session(&mut state);
+    assert!(state.durable.journal_settled());
+    apply_ok(&mut state, Command::ReserveNext(Default::default()));
+    assert!(!state.durable.journal_settled());
+    apply_ok(
+        &mut state,
+        Command::Prepare(PrepareCommand::Local {
+            slot: ExecutionSlotId::LOCAL,
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
+            run_id: RunId(2),
+            observation: Some(Box::new(prepared_video())),
+        }),
+    );
+    assert!(!state.durable.journal_settled());
+    apply_ok(
+        &mut state,
+        Command::Worker(WorkerCommand::Started {
+            item_id: QueueItemId(1),
+            claim_id: ClaimId(1),
+            run_id: RunId(2),
+            at: UnixMillis(1_000),
+        }),
+    );
+    assert!(!state.durable.journal_settled());
+    fail_active_run(&mut state);
+    assert!(state.durable.journal_settled());
+}
+
+#[test]
+fn replay_rejects_a_fabricated_run_on_a_new_queue_item() -> Result<(), Box<dyn std::error::Error>> {
+    let mut delta = queue_added_delta(1, "one.mkv");
+    let DurableDelta::QueueAdded { items } = &mut delta else {
+        return Err("missing queue addition".into());
+    };
+    items.first_mut().ok_or("missing item")?.last_run = Some(RunId(2));
+    let result = replay(&encode_record(&JournalEnvelope {
+        sequence: JournalSequence(0),
+        delta,
+    })?);
+    assert!(result.corruption.is_some());
+    assert!(result.state.queue.is_empty());
+    Ok(())
 }
 
 #[test]

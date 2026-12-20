@@ -577,6 +577,7 @@ pub(crate) fn queue_added_delta(id: u64, name: &str) -> DurableDelta {
     DurableDelta::QueueAdded {
         items: vec![crate::QueueItem {
             id: QueueItemId(id),
+            last_run: None,
             input: PathBuf::from(name),
             parameters: crate::JobParameters {
                 operation: Operation::Convert,

@@ -84,8 +84,8 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
                 if item.id != crate::QueueItemId::next_after(high_water)? {
                     return Err("queue item id is not the next allocation");
                 }
-                if !matches!(item.state, QueueItemState::Queued) {
-                    return Err("new queue item is not queued");
+                if !matches!(item.state, QueueItemState::Queued) || item.last_run.is_some() {
+                    return Err("new queue item must be queued without a prior run");
                 }
                 item.parameters.validate()?;
                 high_water = item.id.0;
