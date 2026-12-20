@@ -44,14 +44,20 @@ cargo run --locked -p crfty-engine --example estimation -- audit \
   "$fixtures/manifest.json" "$fixtures/paired-manifest.json"
 ```
 
-`matched_inputs` compares distinct executor and tool combinations for the same target and profile. Manifest numbers start at one in command order. A match requires the same work, content key and complete, identical stage inputs. The fixtures share one training work and two validation keys from a single work. The second group lacks the holdout input, so no holdout keys match. Repeats never increase the counts. These pairs describe input coverage across environments. The scoring overlap compares methods within one group.
+`matched_inputs` compares distinct executor and tool combinations for the same target and profile. Manifest numbers start at one in command order. For each split, the audit compares keys present in both groups. They must refer to the same work.
+
+- `missing_input_keys` counts shared keys with no complete input in at least one group.
+- `conflicting_input_keys` counts shared keys with complete inputs in both groups that disagree across groups or among repeats. Check the source and measurement procedure before using these keys.
+- `content_keys` counts the remaining shared keys. Every complete input for such a key agrees. A missing repeat supplies no evidence. `works` counts distinct works among the matches.
+
+The fixtures share one training work and two validation keys from a single work. The second group lacks the holdout input, so the audit reports one missing key and no holdout matches. These pairs describe input coverage across environments. The scoring overlap compares methods within one group.
 
 For a measured corpus, use the following procedure.
 
-1. Freeze the work mapping before measuring outcomes. Include static, moving and grainy footage at 1080p and 4K. Keep related renditions together. Use the same input bytes and key across environments. Preserve missing inputs as `null`.
+1. Freeze the work mapping before measuring outcomes. Include static, moving and grainy footage at 1080p and 4K. Keep related renditions together. Verify whole-file checksums independently on each executor before assigning the same key. The [History content key](adr/019-key-durable-facts-by-sampled-content-identity.md) samples large files. Preserve missing inputs as `null`.
 2. Record the intended profile and [independently verified execution groups](design/history-environment-runtime-research.md) for each target. To isolate a tool change, repeat the same material on one executor. To isolate an executor change, hold the tool group fixed. Changing both tests only the combined effect.
 3. Audit the manifests together. Compare paired counts with the intended inputs for each split. Retain enough earlier training evidence for the [candidate](ESTIMATION.md#candidate-and-evidence-gate) in each group. Never pool groups to clear a shortfall.
-4. Freeze the audited files and evaluator revision. Keep [window measurements](design/history-content-evidence-research.md) separate from pre-search inputs. Verify frame identity before pairing samples and measure [collection cost](design/history-collection-budgets.md) independently of predictive accuracy.
+4. Freeze the audited files and evaluator revision. Keep [window measurements](design/history-content-evidence-research.md#public-video-window-checks) separate from pre-search inputs. For each paired window compare the ordered decoded frame hashes against the retained sample on each executor and across executors. Record missing or differing sequences as unpaired. Include repeated requests in [collection cost](design/history-collection-budgets.md) even when they produce identical pictures.
 
 ## Supply prepared measurements
 
