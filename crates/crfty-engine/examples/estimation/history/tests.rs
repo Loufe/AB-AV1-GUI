@@ -1,4 +1,5 @@
 use super::*;
+use crate::{Benchmark, Split};
 use crfty_core::{DurationMs, EncodeEvidence, HardwareDecoder, QualityTarget};
 use crfty_engine::history_store::HistoryStore;
 use std::{error::Error, num::NonZeroU16};
@@ -38,7 +39,7 @@ fn replay(
     let mut store = HistoryStore::open(dir.path())?;
     store.record(Observation::Native(Box::new(native)), None, false)?;
     drop(store);
-    let outcomes = bindings.outcomes(benchmark, Split::Validation, dir.path())?;
+    let outcomes = bindings.outcomes(&benchmark.plan(Split::Validation)?, dir.path())?;
     outcomes
         .into_iter()
         .next()
@@ -83,7 +84,7 @@ fn settled_size_and_post_search_reference_stay_distinct() -> TestResult {
         outcome.reference,
         std::num::NonZeroU64::new(3_100_000).map(Reference::SizeBytes)
     );
-    let summary = benchmark.replay(Split::Validation, vec![outcome])?;
+    let summary = benchmark.plan(Split::Validation)?.replay(vec![outcome])?;
     let report = serde_json::to_value(summary.first().ok_or("missing scope")?)?;
     assert_eq!(
         report
@@ -381,9 +382,11 @@ fn wrong_run_or_content_fails_the_join() -> TestResult {
 
 #[test]
 fn wrong_partition_is_rejected_before_sqlite_is_opened() -> TestResult {
-    let (benchmark, bindings, _) = fixture(Target::EncodeMs)?;
+    let (benchmark, _) = crate::tests::fixture()?;
+    let (_, mut bindings, _) = fixture(Target::OutputBytes)?;
+    bindings.runs.first_mut().ok_or("missing run")?.id = "c6".into();
     let dir = tempfile::tempdir()?;
-    let result = bindings.outcomes(&benchmark, Split::Holdout, dir.path());
+    let result = bindings.outcomes(&benchmark.plan(Split::Holdout)?, dir.path());
     assert!(matches!(result, Err(reason) if reason.contains("unexpected or repeated")));
     assert_eq!(dir.path().read_dir()?.count(), 0);
     Ok(())
@@ -431,8 +434,9 @@ fn five_earlier_native_keys_supply_both_models_without_target_predictions() -> T
     }
     drop(store);
     bindings.runs = runs;
-    let outcomes = bindings.outcomes(&benchmark, Split::Validation, dir.path())?;
-    let scopes = benchmark.replay(Split::Validation, outcomes)?;
+    let plan = benchmark.plan(Split::Validation)?;
+    let outcomes = bindings.outcomes(&plan, dir.path())?;
+    let scopes = plan.replay(outcomes)?;
     let report = serde_json::to_value(scopes.first().ok_or("missing scope")?)?;
     for method in ["candidate", "comparator"] {
         assert_eq!(

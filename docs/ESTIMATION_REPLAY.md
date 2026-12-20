@@ -32,7 +32,7 @@ Each executor and tool group needs at least 40 distinct holdout works, including
 
 If `meets_holdout_capture_minimum` is false, fill the gaps before opening the holdout. A true result still requires qualifying labels, training support, overlapping predictions and the [accuracy and coverage checks](design/estimation.md#metrics-and-acceptance).
 
-Save each `benchmarks[].manifest_blake2b_256` with the frozen configuration. For either replay mode, insert `--expect-manifest DIGEST` immediately after the manifest filename. The evaluator compares the lowercase BLAKE2b-256 digest of the exact file bytes before reading evidence. Even a line ending change matters. Preserve the evaluator revision, outcomes, bindings and tool builds separately. The digest covers only the manifest.
+Save each `benchmarks[].manifest_blake2b_256` with the frozen configuration. For either replay mode, insert `--expect-manifest DIGEST` immediately after the manifest filename. The evaluator compares the lowercase BLAKE2b-256 digest of the exact file bytes. Before opening outcomes or History bindings, both replay modes validate the manifest and require at least one capture in the requested partition. A small partition can still serve as a pilot. Even a line ending change matters. Preserve the evaluator revision, outcomes, bindings and tool builds separately. The digest covers only the manifest.
 
 ## Collect matched inputs across environments
 

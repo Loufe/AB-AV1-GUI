@@ -89,6 +89,11 @@ struct Measurement {
     reference: Option<u64>,
 }
 
+struct ReplayPlan<'a> {
+    benchmark: &'a Benchmark,
+    partition: Split,
+}
+
 struct Replay<'a> {
     training: BTreeMap<u64, Training<'a>>,
     targets: Vec<(&'a Capture, Result<Measurement, Reason>)>,
@@ -179,8 +184,33 @@ impl Benchmark {
         Ok(())
     }
 
-    fn join(&self, partition: Split, outcomes: Vec<Outcome>) -> Result<Replay<'_>, String> {
+    fn plan(&self, partition: Split) -> Result<ReplayPlan<'_>, String> {
         self.validate()?;
+        let plan = ReplayPlan {
+            benchmark: self,
+            partition,
+        };
+        if !plan.captures().any(|(_, group)| group == partition) {
+            return Err("no captures in requested partition".into());
+        }
+        Ok(plan)
+    }
+}
+
+impl<'a> ReplayPlan<'a> {
+    fn captures(&self) -> impl Iterator<Item = (&'a Capture, Split)> {
+        self.benchmark
+            .manifest
+            .captures
+            .iter()
+            .filter_map(|capture| {
+                let group = split(&capture.work);
+                (group == Split::Train || group == self.partition).then_some((capture, group))
+            })
+    }
+
+    fn join(&self, outcomes: Vec<Outcome>) -> Result<Replay<'a>, String> {
+        let target = self.benchmark.target;
         let mut labels = BTreeMap::new();
         for outcome in outcomes {
             if labels
@@ -193,15 +223,11 @@ impl Benchmark {
         let mut training = BTreeMap::new();
         let mut targets = Vec::new();
         let mut used = std::collections::BTreeSet::new();
-        for capture in &self.manifest.captures {
-            let group = split(&capture.work);
-            if group != Split::Train && group != partition {
-                continue;
-            }
+        for (capture, group) in self.captures() {
             let (label, reference) = labels
                 .remove(&capture.id)
                 .ok_or("missing outcome or exclusion")?;
-            let reference = match (self.target, reference) {
+            let reference = match (target, reference) {
                 (_, None) => None,
                 (Target::OutputBytes, Some(Reference::SizeBytes(n)))
                 | (Target::EncodeMs, Some(Reference::ForegroundEncodeMs(n)))
@@ -213,24 +239,25 @@ impl Benchmark {
             };
             let (sequence, measured, numerator) = match label {
                 Label::Excluded(reason) => {
-                    if group == partition {
+                    if group == self.partition {
                         targets.push((capture, Err(reason)));
                     }
                     continue;
                 }
-                Label::Phase { sequence, ms } if self.target != Target::OutputBytes && ms > 0 => {
+                Label::Phase { sequence, ms } if target != Target::OutputBytes && ms > 0 => {
                     (sequence, ms, ms)
                 }
                 Label::Size {
                     sequence,
                     total,
                     video,
-                } if self.target == Target::OutputBytes && video > 0 && video <= total => {
+                } if target == Target::OutputBytes && video > 0 && video <= total => {
                     (sequence, total, video)
                 }
                 _ => return Err("invalid measurement for target".into()),
             };
-            self.check_sequence(capture, sequence, &mut used)?;
+            self.benchmark
+                .check_sequence(capture, sequence, &mut used)?;
             if group == Split::Train {
                 training.insert(sequence, Training { capture, numerator });
             } else {
@@ -249,14 +276,11 @@ impl Benchmark {
         Ok(Replay { training, targets })
     }
 
-    fn replay(&self, partition: Split, outcomes: Vec<Outcome>) -> Result<Vec<Summary<'_>>, String> {
-        let Replay { training, targets } = self.join(partition, outcomes)?;
-        if targets.is_empty() {
-            return Err("no captures in requested partition".into());
-        }
+    fn replay(&self, outcomes: Vec<Outcome>) -> Result<Vec<Summary<'a>>, String> {
+        let Replay { training, targets } = self.join(outcomes)?;
         // A cohort with no labels must still appear with failing support.
         let mut scopes = BTreeMap::<_, Scope>::new();
-        for capture in &self.manifest.captures {
+        for capture in &self.benchmark.manifest.captures {
             scopes.entry(capture.cohort()).or_default();
         }
         for (capture, label) in targets {
@@ -268,7 +292,7 @@ impl Benchmark {
                     continue;
                 }
             };
-            let samples = self.manifest.horizon(capture).filter_map(|obs| {
+            let samples = self.benchmark.manifest.horizon(capture).filter_map(|obs| {
                 let row = training.get(&obs.sequence)?;
                 let peer = row.capture;
                 if peer.cohort() != capture.cohort() {
@@ -316,7 +340,7 @@ impl Benchmark {
                     excluded: scope.excluded,
                     abstentions: scope.abstentions,
                     ladder_rows: scope.tiers,
-                    absence_only_size_coverage: (self.target == Target::OutputBytes
+                    absence_only_size_coverage: (self.benchmark.target == Target::OutputBytes
                         && !scope.rows.is_empty())
                     .then_some(0.0),
                     metrics: score::score(&scope.rows, SEED)?,
