@@ -17,7 +17,7 @@ use crfty_core::{
 use crfty_engine::{
     coordinator::{EngineConfig, EngineRuntime, EngineStartError, ToolsConfig},
     driver::DriverEvent,
-    history_store::{Direction, Order, PageRequest},
+    history_store::{Direction, Order, PageRequest, workload},
     tools::{discovery::DiscoveryEnvironment, executable_revision},
 };
 
@@ -42,6 +42,12 @@ pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> Result<(), B
         execution: ExecutionSettings::production(AnalysisProfile::production(), false),
     };
     match mode.to_str() {
+        Some("seed-degraded") => {
+            workload::seed_degraded_history(&data)?;
+            println!("{}", crfty_core::DISPLAY_PAGE_SIZE + 1);
+            Ok(())
+        }
+        Some("verify-degraded") => workload::verify_degraded_history(&data),
         Some("seed" | "seed-headless") => {
             let ab_av1 = next_path(&mut arguments)?;
             let ffmpeg = next_path(&mut arguments)?;

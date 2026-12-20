@@ -312,6 +312,16 @@ try {
     Assert-CleanShutdown
     Write-Host "Missing-tools launch and exclusive writer check passed"
 
+    $degradedData = Join-Path $Root "unsupported queue"
+    New-Item -ItemType Directory -Path $degradedData | Out-Null
+    $recordCount = [int](& $fixture installed-desktop seed-degraded $degradedData)
+    $app = Open-App -DataDirectory $degradedData
+    Wait-ForWriter $app $degradedData
+    Send-AppKey $app '^3' 'ctrl+3'
+    $null = Wait-DesktopText (Get-AppWindow $app) "$recordCount records" (Join-Path $results "degraded-history.png")
+    Close-App $app
+    & $fixture installed-desktop verify-degraded $degradedData
+
     $tools = & (Join-Path $PSScriptRoot "install-media-tools.ps1") (Join-Path $Root "media tools été 動画")
     if ($IsLinux) {
         bash (Join-Path $PSScriptRoot "accept-headless.sh") (Join-Path $package "crfty-cli") $fixture (Join-Path $Root "headless data") $tools.ab_av1 $tools.ffmpeg $tools.ffprobe
