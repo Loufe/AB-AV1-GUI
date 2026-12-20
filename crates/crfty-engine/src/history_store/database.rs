@@ -51,6 +51,12 @@ impl Database {
         Ok(())
     }
 
+    pub(super) fn open_existing(path: &Path) -> Result<Self> {
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map(Self::new)
+            .map_err(|error| StoreError::context("open existing SQLite History store", error))
+    }
+
     pub(super) fn open_reader(path: &Path) -> Result<Self> {
         Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map(Self::new)

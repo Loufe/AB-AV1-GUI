@@ -89,7 +89,7 @@ The logical model fixes what History stores and how it is read, independently of
 
 From 3.0.0 onward, History survives upgrades between released versions and remains browsable in the newer application. Pre-release builds may require a fresh data directory. The one-time V2 import remains governed by ADR-025.
 
-History migrations preserve observation identities and facts, recording sequences, the prepared skip count, revision and the absence of scrubbed paths. An unsupported operational payload must leave History reads available while operational writes stop. Whether queue state, saved analyses, and pending output transactions also survive release upgrades remains open; identity continuity and safe handling of pending output are required before operational work resumes. The selected authority and the remaining storage proof obligations are specified in [History storage](design/history-storage.md).
+History migrations preserve observation identities and facts, recording sequences, the prepared skip count, revision and the absence of scrubbed paths. An unsupported operational payload must leave History reads available while operational writes stop. The user can keep the journal for a compatible build or [discard it with local confirmation](adr/027-discard-incompatible-operational-state.md). Reset preserves History and runtime identity continuity. It abandons the queue, saved analyses, verdicts and pending output transactions. The selected authority and the remaining storage proof obligations are specified in [History storage](design/history-storage.md).
 
 ### Identity, ownership, and cardinality
 

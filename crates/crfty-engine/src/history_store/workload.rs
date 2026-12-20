@@ -34,6 +34,9 @@ pub fn seed_degraded_history(directory: &std::path::Path) -> Result<()> {
     if store.scrub()?.observations_scrubbed == 0 {
         return Err("expected paths to scrub".into());
     }
+    store
+        .database
+        .batch("UPDATE history_meta SET journal_version=999")?;
     store.database.execute(
         "INSERT INTO operational_snapshot(singleton,record) VALUES(1,?)",
         &[rusqlite::types::Value::Blob(FUTURE_SNAPSHOT.to_vec())],
@@ -49,7 +52,16 @@ pub fn verify_degraded_history(directory: &std::path::Path) -> Result<()> {
             Ok(row.get::<_, Vec<u8>>(0)?)
         })?;
     if snapshot != FUTURE_SNAPSHOT
-        || !matches!(store.operations()?, super::OperationalState::Unavailable { reason, .. } if reason == "unsupported journal schema 999")
+        || !matches!(
+            store.operations()?,
+            super::OperationalState::Unavailable {
+                reason: super::JournalProblem::Newer {
+                    version: 999,
+                    settled: true
+                },
+                ..
+            }
+        )
     {
         return Err("unsupported operational snapshot changed".into());
     }

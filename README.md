@@ -21,6 +21,8 @@ Settings, the queue, and History use the OS application data directory under `io
 
 This preview stores the queue and terminal History in `history.db`. History now stores the number of skipped runs so Statistics stays available even if the queue cannot load. Upgrading from an earlier preview requires a fresh data directory. Settle pending work in the earlier preview before switching builds. Keep the earlier data directory intact and point `CRFTY_DATA_DIR` at a fresh directory.
 
+If History opens but the queue is unavailable, use a compatible build to finish recovery and keep your work. To abandon the queue, stop all workers and choose **Reset queue data…** in the local desktop, then restart CRFty. Alternatively, close CRFty on the host, run `crfty-cli --reset-journal` and type `RESET` at the prompt. This permanently discards saved analyses, verdicts and recovery references along with the queue. History and media stay unchanged. Staged files may remain on disk and completed outputs may be missing from History. [Reset](docs/design/history-storage.md#versions-and-degraded-reads) requires the current History schema.
+
 To bring over V2 records, follow the [History import guide](docs/HISTORY_IMPORT.md). Both archives include the Python converter and guide.
 
 ## Remote control

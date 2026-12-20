@@ -25,16 +25,7 @@ pub fn start_engine(
         local_slots: local_slots(std::env::var_os("CRFTY_LOCAL_SLOTS").as_deref())?,
         ..options
     };
-    let data_dir = match std::env::var_os("CRFTY_DATA_DIR") {
-        Some(path) => PathBuf::from(path),
-        None => directories::BaseDirs::new()
-            .ok_or("No application data directory")?
-            .data_dir()
-            .join(APP_ID),
-    };
-    if !data_dir.is_absolute() {
-        return Err("The CRFTY_DATA_DIR override must be an absolute path".to_owned());
-    }
+    let data_dir = data_directory()?;
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("Could not create application data directory: {error}"))?;
     let log_dir = data_dir.join("logs");
@@ -51,6 +42,29 @@ pub fn start_engine(
         wake,
     )
     .map_err(|error| error.to_string())
+}
+
+fn data_directory() -> Result<PathBuf, String> {
+    let data_dir = match std::env::var_os("CRFTY_DATA_DIR") {
+        Some(path) => PathBuf::from(path),
+        None => directories::BaseDirs::new()
+            .ok_or("No application data directory")?
+            .data_dir()
+            .join(APP_ID),
+    };
+    if !data_dir.is_absolute() {
+        return Err("The CRFTY_DATA_DIR override must be an absolute path".to_owned());
+    }
+    Ok(data_dir)
+}
+
+/// Offline local maintenance. Hold the directory lock across confirmation,
+/// without starting workers, probing tools or attempting output recovery.
+pub fn reset_unavailable_journal(
+    confirm: impl FnOnce(&str) -> Result<bool, String>,
+) -> Result<(), String> {
+    crate::history_store::HistoryStore::reset_offline(&data_directory()?, confirm)
+        .map_err(|error| error.to_string())
 }
 
 fn local_slots(value: Option<&OsStr>) -> Result<LocalSlots, &'static str> {

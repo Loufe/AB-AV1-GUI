@@ -32,7 +32,7 @@ Chosen option: **one database containing an append-only operational row log and 
 
 The terminal transaction commits the operational batch, observation and child evidence, optional path row, recording sequence, History revision, and any runtime-ID reservation. The same driver commits translated History imports in standalone transactions at its idle writer boundary (ADR-025). Only a durable commit permits publication. Ephemeral telemetry is never persisted. Compaction retains an operational snapshot and tail and leaves immutable observations intact (ADR-009). A database transaction lock does not replace the data-directory lock (ADR-008).
 
-Runtime-ID continuity must survive independently of an incompatible operational snapshot. Runs that stop after reservation receive identities without observations. Each batch commits the runtime high-water mark and the next operational sequence alongside its payload. Startup requires both values to agree with replay so a valid prefix cannot hide an absent final batch. The SQL schema version and operational payload version are separate. Unsupported operational payloads leave History readable and reject mutations. Migration or an explicit safe reset must preserve IDs and resolve pending output before work resumes.
+Runtime-ID continuity must survive independently of an incompatible operational snapshot. Runs that stop after reservation receive identities without observations. Each batch commits the runtime high-water mark and the next operational sequence alongside its payload. Startup requires both values to agree with replay so a valid prefix cannot hide an absent final batch. The SQL schema version and operational payload version are separate. Each batch also stamps the payload version and whether work and output references have settled. Unsupported operational payloads leave History readable. Only an [explicit local reset](027-discard-incompatible-operational-state.md) can discard unavailable operations.
 
 The driver opens the SQLite store under the engine lock and uses it for live commits and startup recovery. When operational validation fails with readable metadata, the driver preserves the rows, suspends edits and filesystem recovery, and exposes a read-only connection for readable History. The driver refuses startup when it cannot read the database, schema, or required metadata. The writer uses write-ahead logging with `synchronous=FULL`. [History storage](../design/history-storage.md) describes checkpointing, hardware assumptions, and executable recovery evidence.
 
@@ -43,7 +43,7 @@ The driver opens the SQLite store under the engine lock and uses it for live com
 * Good: Completion and its observation have one durability boundary
 * Good: History has an explicit schema that can migrate across released versions
 * Bad: Logical validation can detect missing operations and inconsistent metadata. Repair after database corruption needs a separate design.
-* Bad: Serialized operational payloads still need a separate release-upgrade policy
+* Bad: Discarding incompatible operational payloads loses pending work and cached analyses
 
 ## More information
 

@@ -190,6 +190,9 @@ enum CoreRequest {
 }
 
 enum HistoryWrite {
+    ResetJournal {
+        result: mpsc::SyncSender<Result<(), String>>,
+    },
     Import {
         records: Vec<crfty_core::ImportCandidate>,
         result: mpsc::SyncSender<Result<crfty_core::ImportReport, ImportFailure>>,
@@ -211,6 +214,22 @@ impl HistoryWrite {
             Self::Import { records, result } => result
                 .send(commit_import(state, store, degraded, events, records))
                 .is_err(),
+            Self::ResetJournal { result } => {
+                // This session keeps its degraded view. Only a fresh startup
+                // can establish a writer and recovery state from the new snapshot.
+                let reset = if degraded && !state.closing {
+                    store
+                        .reset_unavailable_journal(crate::clock::now_millis())
+                        .map_err(|error| {
+                            tracing::error!(%error, "Could not confirm journal reset");
+                            "Could not confirm the reset. Restart CRFty to check the queue."
+                                .to_owned()
+                        })
+                } else {
+                    Err("Journal reset is unavailable".to_owned())
+                };
+                result.send(reset).is_err()
+            }
             Self::Scrub { result } => {
                 let scrubbed = if degraded || state.closing {
                     Err(ScrubFailure::Unavailable)
@@ -562,6 +581,16 @@ impl CommandSender {
             })?
     }
 
+    pub(crate) fn reset_unavailable_journal(&self) -> Result<(), String> {
+        self.send_driver(|result| DriverCommand::History(HistoryWrite::ResetJournal { result }))
+            .map_err(|error| match error {
+                SubmitError::Disconnected => "The engine has stopped",
+                SubmitError::ReplyDisconnected => {
+                    "Reset outcome unknown. Restart CRFty to check the queue."
+                }
+            })?
+    }
+
     pub(crate) fn scrub_history(&self) -> Result<ScrubReport, ScrubFailure> {
         self.send_driver(|result| DriverCommand::History(HistoryWrite::Scrub { result }))
             .map_err(|error| match error {
@@ -757,13 +786,14 @@ impl DriverHandle {
             OperationalState::Unavailable {
                 reason,
                 runtime_high_water,
+                ..
             } => {
                 tracing::error!(%reason, "operational state unavailable; writes suspended");
                 let durable = DurableState {
                     runtime_id_high_water: runtime_high_water,
                     ..DurableState::default()
                 };
-                (durable, Some(reason))
+                (durable, Some(reason.to_string()))
             }
         };
         let state = AppState {
