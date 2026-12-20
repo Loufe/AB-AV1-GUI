@@ -60,11 +60,15 @@ fn page(store: &mut HistoryStore) -> Result<crfty_engine::history_store::Page> {
     Ok(store.page(page_request())?)
 }
 
-fn skipped_runs(directory: &Path) -> Result<u64> {
-    let db = rusqlite::Connection::open_with_flags(
+fn read_database(directory: &Path) -> rusqlite::Result<rusqlite::Connection> {
+    rusqlite::Connection::open_with_flags(
         directory.join("history.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
+    )
+}
+
+fn skipped_runs(directory: &Path) -> Result<u64> {
+    let db = read_database(directory)?;
     Ok(u64::from_be_bytes(db.query_row(
         "SELECT skipped_runs FROM history_meta WHERE singleton=1",
         [],
@@ -207,6 +211,105 @@ fn process_abort_during_compaction_preserves_operations_and_history() -> Result<
         Ok((replay.state, entries))
     };
     assert_eq!(reopen("before")?, reopen("after")?);
+    Ok(())
+}
+
+fn rows(
+    db: &rusqlite::Connection,
+    query: &str,
+) -> rusqlite::Result<Vec<Vec<rusqlite::types::Value>>> {
+    let mut statement = db.prepare(query)?;
+    let columns = statement.column_count();
+    statement
+        .query_map([], |row| (0..columns).map(|index| row.get(index)).collect())?
+        .collect()
+}
+
+#[test]
+fn process_abort_during_journal_reset_preserves_history_and_id_floors() -> Result<()> {
+    use crfty_core::{DurableState, JOURNAL_SCHEMA_VERSION};
+    use crfty_engine::history_store::workload::Corpus;
+
+    let corpus = Corpus::load()?;
+    for version in [
+        JOURNAL_SCHEMA_VERSION - 1,
+        JOURNAL_SCHEMA_VERSION,
+        JOURNAL_SCHEMA_VERSION + 1,
+    ] {
+        let (directory, mut store) = crash("terminal", "after")?;
+        let OperationalState::Ready(original) = store.operations()? else {
+            return Err("missing seed journal".into());
+        };
+        assert_eq!(store.scrub()?.observations_scrubbed, 1);
+        store
+            .import(vec![corpus.translated(4)?], true)
+            .map_err(|error| format!("seed named import: {error:?}"))?;
+        drop(store);
+
+        let path = directory.path();
+        let db = rusqlite::Connection::open(path.join("history.db"))?;
+        db.execute(
+            "UPDATE history_meta SET journal_version=?, journal_settled=0",
+            [version],
+        )?;
+        db.execute(
+            "INSERT INTO operational_snapshot(singleton,record) VALUES(1,x'ff')",
+            [],
+        )?;
+        drop(db);
+
+        let inspect = || -> Result<_> {
+            let db = read_database(path)?;
+            let history = [
+                rows(&db, "SELECT * FROM observations ORDER BY seq")?,
+                rows(
+                    &db,
+                    "SELECT * FROM history_children ORDER BY owner,list,ordinal",
+                )?,
+                rows(&db, "SELECT * FROM observation_paths ORDER BY owner")?,
+                rows(
+                    &db,
+                    "SELECT recording_high_water,revision,skipped_runs,
+                            runtime_high_water,operation_next_sequence FROM history_meta",
+                )?,
+            ];
+            let journal = [
+                rows(
+                    &db,
+                    "SELECT journal_version,journal_settled FROM history_meta",
+                )?,
+                rows(&db, "SELECT * FROM operational_snapshot")?,
+                rows(&db, "SELECT * FROM operational_log ORDER BY seq")?,
+            ];
+            Ok((history, journal))
+        };
+        let (history, journal) = inspect()?;
+        abort_fixture(path, "reset", "before")?;
+        assert!(matches!(
+            HistoryStore::open(path)?.operations()?,
+            OperationalState::Unavailable { .. }
+        ));
+        let (interrupted_history, interrupted_journal) = inspect()?;
+        assert_eq!(interrupted_history, history);
+        assert_eq!(interrupted_journal, journal);
+
+        abort_fixture(path, "reset", "after")?;
+        let OperationalState::Ready(reset) = HistoryStore::open(path)?.operations()? else {
+            return Err("committed reset did not replay".into());
+        };
+        let (committed_history, _) = inspect()?;
+        assert_eq!(committed_history, history);
+        assert_eq!(reset.next_sequence, original.next_sequence);
+        assert_eq!(reset.delta_bytes, 0);
+        // The two skips consumed IDs through 6 but left no observations.
+        assert_eq!(
+            reset.state,
+            DurableState {
+                runtime_id_high_water: 6,
+                ..Default::default()
+            }
+        );
+    }
     Ok(())
 }
 
