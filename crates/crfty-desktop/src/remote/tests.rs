@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod lifecycle;
+
 use super::*;
 use crate::ui::Density;
 use crfty_core::{
@@ -50,6 +53,8 @@ fn queue(items: &[(u64, &str, QueueItemState)]) -> DurableState {
 
 fn served(durable: &DurableState, session: &SessionState) -> QueueView {
     QueueView {
+        namespace: "host".into(),
+        revisions: Default::default(),
         queue: queue_page(
             durable,
             session,
@@ -943,13 +948,62 @@ fn remote_navigation_and_actions_fit_through_resizes() -> Result<(), String> {
 }
 
 #[test]
+fn server_restart_between_polls_discards_the_previous_reply_even_with_matching_revisions()
+-> Result<(), String> {
+    let mut client = controller()?;
+    client.workspace.view = View::Analysis;
+    client.workspace.queue.selection.set([12]);
+    client.adding = true;
+    let mut restarted = page();
+    restarted.namespace = "replacement".into();
+    restarted.add = Some(AddStatus::Running);
+    client.accept(Update {
+        page: Ok(restarted),
+        reply: Some((
+            Request::Analysis { offset: 0 },
+            Response::Analysis(Some(analysis_page("host-1"))),
+        )),
+        notice: None,
+    });
+    assert!(client.workspace.refresh);
+    assert!(!client.workspace.analysis.current("host-1"));
+    assert!(client.workspace.queue.selection.is_empty());
+    assert!(!client.adding);
+    assert!(matches!(client.notice, Some(Notice::Warning(text)) if text == UNCONFIRMED));
+    Ok(())
+}
+
+#[test]
+fn analysis_changes_refresh_idle_pages_and_leave_scans_on_the_poll_interval() -> Result<(), String>
+{
+    for scanning in [false, true] {
+        let mut client = controller()?;
+        client.workspace.view = View::Analysis;
+        let mut analysis = analysis_page("host-1");
+        if scanning {
+            analysis.activity = crfty_core::AnalysisActivity::BasicScanning;
+        }
+        client.workspace.analysis.receive(Some(analysis));
+        let mut update = page();
+        update.revisions.analysis += 1;
+        client.accept(exchange(Request::View { offset: 0 }, 0, |_| {
+            Ok(Response::View(update.clone()))
+        }));
+        assert_eq!(client.workspace.refresh, !scanning);
+        assert_eq!(client.workspace.analysis.current("host-1"), scanning);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_terminal_between_history_and_queue_reads_refreshes_once() -> Result<(), String> {
     use crfty_network::wire::HistoryPage;
     let mut client = controller()?;
     client.workspace.view = View::History;
     let mut finished = page();
-    finished.queue.pending = 0;
-    finished.queue.rows.first_mut().ok_or("missing row")?.status = Status::Analyzed;
+    // A different page can finish between polls without changing this page.
+    finished.revisions.history += 1;
+    finished.revisions.statistics += 1;
     let send = |request| match request {
         Request::History { .. } => Ok(Response::History(HistoryPage {
             entries: Vec::new(),

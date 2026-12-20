@@ -29,6 +29,10 @@ impl History {
         self.results.invalidate();
     }
 
+    pub(super) fn restart(&mut self) {
+        self.results.restart();
+    }
+
     pub(super) fn query(&self) -> Request {
         let (order, direction) = self.results.sort.order();
         Request::History {
@@ -147,6 +151,49 @@ mod tests {
         harness.get_by_label("Source path unavailable");
         assert!(harness.query_by_label("Open source").is_none());
         assert!(harness.query_by_label("Show source folder").is_none());
+    }
+
+    #[test]
+    fn a_refresh_follows_the_focused_record_without_taking_focus_from_search() {
+        let mut history = History::default();
+        history.receive(page(1));
+        let mut harness = harness(&mut history);
+        let table = "Conversion history";
+        harness
+            .get_by_role_and_label(egui::Role::Table, table)
+            .focus();
+        harness.run_steps(3);
+        harness.key_press(egui::Key::End);
+        harness.run_steps(4);
+        harness.state_mut().restart();
+        harness.run_steps(4);
+        harness.get_by_label("Reading History");
+        harness.state_mut().receive(page(2));
+        harness.run_steps(4);
+        assert!(
+            harness
+                .get_by_role_and_label(egui::Role::Table, table)
+                .is_focused()
+        );
+        harness.get_by_role_and_label(
+            egui::Role::Row,
+            &format!("clip-{DISPLAY_PAGE_SIZE}.mkv, Stopped"),
+        );
+
+        harness.state_mut().restart();
+        harness.run_steps(3);
+        let search = "Search file names";
+        harness
+            .get_by_role_and_label(egui::Role::TextInput, search)
+            .focus();
+        harness.run_steps(3);
+        harness.state_mut().receive(page(3));
+        harness.run_steps(3);
+        assert!(
+            harness
+                .get_by_role_and_label(egui::Role::TextInput, search)
+                .is_focused()
+        );
     }
 
     #[test]

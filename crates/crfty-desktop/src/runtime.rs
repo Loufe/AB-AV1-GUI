@@ -113,9 +113,7 @@ pub(crate) struct Model {
     pub(crate) read: ReadModel,
     pub(crate) statistics: Option<Statistics>,
     pub(crate) queue_revision: u64,
-    pub(crate) history_revision: u64,
     pub(crate) history_browse_changed: bool,
-    pub(crate) analysis_revision: u64,
     pub(crate) notices: VecDeque<Notice>,
     pub(crate) show_notice: bool,
 }
@@ -151,12 +149,8 @@ impl Model {
             self.queue_revision = self.queue_revision.wrapping_add(1);
         }
         self.history_browse_changed |= changes.history;
-        if changes.history || changes.output {
-            self.history_revision = self.history_revision.wrapping_add(1);
+        if changes.statistics() {
             self.statistics = None;
-        }
-        if changes.analysis {
-            self.analysis_revision = self.analysis_revision.wrapping_add(1);
         }
         match changes.notice {
             Some(ReadNotice::AbnormalShutdown) => self.notice(

@@ -39,8 +39,24 @@ pub struct ReadChanges {
     pub notice: Option<ReadNotice>,
 }
 
+impl ReadChanges {
+    pub fn statistics(&self) -> bool {
+        self.history || self.output
+    }
+}
+
+/// Compare only within one subscriber's lifetime. These count invalidations,
+/// including replacement snapshots, independently of SQLite's cursor revision.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReportRevisions {
+    pub history: u64,
+    pub statistics: u64,
+    pub analysis: u64,
+}
+
 #[derive(Default)]
 pub struct ReadModel {
+    pub revisions: ReportRevisions,
     pub health: ReadHealth,
     pub snapshot: AppSnapshot,
     pub analysis: AnalysisSnapshot,
@@ -133,6 +149,15 @@ impl ReadModel {
             DriverEvent::Degraded(report) => self.health = ReadHealth::Degraded(report),
             DriverEvent::AbnormalShutdown => changes.notice = Some(ReadNotice::AbnormalShutdown),
             DriverEvent::Fatal { message } => self.health = ReadHealth::Fatal(message),
+        }
+        if changes.history {
+            self.revisions.history = self.revisions.history.wrapping_add(1);
+        }
+        if changes.statistics() {
+            self.revisions.statistics = self.revisions.statistics.wrapping_add(1);
+        }
+        if changes.analysis {
+            self.revisions.analysis = self.revisions.analysis.wrapping_add(1);
         }
         changes
     }
@@ -275,6 +300,7 @@ mod tests {
         assert_eq!(model.health, ReadHealth::Ready);
         assert_eq!(model.snapshot.durable.queue, [item]);
 
+        let initial = model.revisions;
         let changes = model.apply(DriverEvent::Durable(DurableDelta::ItemFinished {
             stage: TerminalStage::Reservation,
             item_id: QueueItemId(1),
@@ -289,6 +315,9 @@ mod tests {
             model.snapshot.durable.queue,
             [queue_item(QueueItemState::Finished(ItemOutcome::Stopped))]
         );
+        assert_ne!(model.revisions.history, initial.history);
+        assert_ne!(model.revisions.statistics, initial.statistics);
+        assert_eq!(model.revisions.analysis, initial.analysis);
         let changes = model.apply(DriverEvent::HistoryChanged);
         assert!(changes.history && !changes.queue);
 
@@ -314,6 +343,11 @@ mod tests {
         )));
         assert!(changes.analysis);
         assert_eq!(model.analysis, analysis);
+
+        let reports = model.revisions;
+        assert_ne!(reports.analysis, 0);
+        assert_eq!(reports.history, 0);
+        assert_eq!(reports.statistics, 0);
 
         let tools = missing_tools();
         let changes = model.apply(DriverEvent::Ephemeral(EphemeralDelta::ToolsChanged(
@@ -356,6 +390,7 @@ mod tests {
             run_id,
         }));
         assert!(model.telemetry.is_empty());
+        assert_eq!(model.revisions, reports);
 
         let changes = model.apply(DriverEvent::AbnormalShutdown);
         assert_eq!(changes.notice, Some(ReadNotice::AbnormalShutdown));

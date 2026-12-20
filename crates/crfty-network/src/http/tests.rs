@@ -92,6 +92,8 @@ fn authenticate_and_bound_requests_before_dispatch() -> TestResult {
 
 fn committed_view() -> wire::Response {
     wire::Response::View(wire::QueueView {
+        namespace: "host".into(),
+        revisions: Default::default(),
         queue: crfty_core::queue_projection::queue_page(
             &crfty_core::DurableState::default(),
             &crfty_core::SessionState::Running,

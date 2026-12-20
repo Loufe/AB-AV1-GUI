@@ -101,7 +101,7 @@ impl Host {
         let worker_namespace = namespace.clone();
         let worker = thread::Builder::new()
             .name("crfty-server-view".to_owned())
-            .spawn(move || serve(connection, incoming, &stop, &worker_namespace))
+            .spawn(move || serve(connection, incoming, &stop, worker_namespace))
             .map_err(HostError::Start)?;
         Ok(Self {
             adds: files::Adds::default(),
@@ -254,9 +254,12 @@ fn serve(
     mut connection: EngineConnection,
     calls: mpsc::Receiver<Call>,
     stopping: &AtomicBool,
-    namespace: &str,
+    namespace: String,
 ) -> Result<(), HostError> {
-    let mut model = HostModel::default();
+    let mut model = HostModel {
+        namespace,
+        ..Default::default()
+    };
     while !stopping.load(Ordering::Relaxed) {
         model.pump(&mut connection);
         if model.health() == Health::Unavailable {
@@ -273,7 +276,7 @@ fn serve(
                             .analysis
                             .current
                             .as_ref()
-                            .map(|current| analysis::page(current, namespace, offset)),
+                            .map(|current| analysis::page(current, &model.namespace, offset)),
                     ),
                     Control::Session(command) => model.mutate(&mut connection, |_, commands| {
                         commands.submit_session(command)
@@ -315,6 +318,7 @@ fn serve(
 
 #[derive(Default)]
 struct HostModel {
+    namespace: String,
     read: ReadModel,
     subscribe: bool,
 }
@@ -466,6 +470,8 @@ impl HostModel {
 
     fn page(&self, offset: u64) -> QueueView {
         QueueView {
+            namespace: self.namespace.clone(),
+            revisions: self.read.revisions,
             queue: queue_page(
                 &self.read.snapshot.durable,
                 &self.read.session,

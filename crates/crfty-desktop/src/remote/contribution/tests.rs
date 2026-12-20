@@ -9,6 +9,8 @@ fn idle_reason_uses_known_server_queue_facts() {
     use crfty_core::queue_projection::{QueuePage, QueueRow, Tools};
 
     let mut page = QueueView {
+        namespace: "host".into(),
+        revisions: Default::default(),
         queue: QueuePage {
             offset: 0,
             total: 1,

@@ -1,3 +1,4 @@
+use crfty_engine::driver::read_model::ReportRevisions;
 use crfty_network::wire::{Request, Response, ServerSettings};
 use eframe::egui;
 use fastframe_ui::TableState;
@@ -45,6 +46,13 @@ impl Workspace {
         }
     }
 
+    pub(super) fn server_restarted(&mut self) {
+        self.invalidate();
+        self.history.restart();
+        self.statistics = None;
+        self.analysis.receive(None);
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.refresh = false;
         self.queue.selection.clear();
@@ -54,6 +62,24 @@ impl Workspace {
         self.history.invalidate();
         self.saved = None;
         self.draft = None;
+    }
+
+    // The queue poll follows the report read. A change between the two can
+    // invalidate even the reply we just received, including a pre-scrub name.
+    pub(super) fn observe(&mut self, previous: ReportRevisions, current: ReportRevisions) {
+        if previous.history != current.history {
+            self.history.restart();
+            self.refresh |= self.view == View::History;
+        }
+        if previous.statistics != current.statistics {
+            self.statistics = None;
+            self.refresh |= self.view == View::Statistics;
+        }
+        // A running scan already polls its page at the regular interval.
+        if previous.analysis != current.analysis && !self.analysis.busy() {
+            self.analysis.suspend();
+            self.refresh |= self.view == View::Analysis;
+        }
     }
 
     pub(super) fn receive(&mut self, request: Request, response: Response) {

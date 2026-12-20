@@ -27,7 +27,8 @@ impl StatisticsView {
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, model: &Model, actions: &mut Actions) {
-        if actions.can_control() && self.requested_revision != Some(model.history_revision) {
+        if actions.can_control() && self.requested_revision != Some(model.read.revisions.statistics)
+        {
             self.request(ui, model, actions);
         }
         if self.dashboard(ui, model.statistics.as_ref(), actions.can_control()) {
@@ -120,13 +121,13 @@ impl StatisticsView {
 
     fn request(&mut self, ui: &egui::Ui, model: &Model, actions: &mut Actions) {
         let utc_offset_minutes = jiff::ZonedDateTime::now().offset().seconds() / 60;
-        if actions.statistics_command(ui.ctx(), model.history_revision, move |sender| {
+        if actions.statistics_command(ui.ctx(), model.read.revisions.statistics, move |sender| {
             Ok(Completion::Statistics(Statistics {
                 native: sender.read_statistics(utc_offset_minutes)?,
                 imported: sender.read_imported_statistics(utc_offset_minutes)?,
             }))
         }) {
-            self.requested_revision = Some(model.history_revision);
+            self.requested_revision = Some(model.read.revisions.statistics);
         }
     }
 }

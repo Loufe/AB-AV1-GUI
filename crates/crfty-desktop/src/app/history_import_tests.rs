@@ -74,7 +74,7 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
     harness.step();
     assert!(!import_disabled(&harness));
 
-    let revision_before = harness.state().model.history_revision;
+    let revision_before = harness.state().model.read.revisions.statistics;
     let ctx = harness.ctx.clone();
     harness
         .state_mut()
@@ -85,7 +85,7 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
     wait_for(&mut harness, |harness| {
         harness.state().actions.files.is_none() && harness.query_by_label("2 records").is_some()
     })?;
-    assert!(harness.state().model.history_revision > revision_before);
+    assert!(harness.state().model.read.revisions.statistics > revision_before);
     let notices = &harness.state().model.notices;
     assert_eq!(notices.len(), 1);
     let notice = notices.back().ok_or("missing import notice")?;

@@ -301,8 +301,13 @@ impl Controller {
                 return;
             }
         };
+        let restarted = self.page.namespace != page.namespace;
+        if restarted {
+            self.browser = None;
+            self.workspace.server_restarted();
+        }
         if self.adding
-            && let Some(notice) = add_notice(page.add.as_ref())
+            && let Some(notice) = add_notice(page.add.as_ref().filter(|_| !restarted))
         {
             self.adding = false;
             self.notice = Some(notice);
@@ -313,7 +318,7 @@ impl Controller {
         if page.health != Health::Ready {
             self.browser = None;
             self.workspace.invalidate();
-        } else if self.disconnected.is_some() || self.page.health != Health::Ready {
+        } else if restarted || self.disconnected.is_some() || self.page.health != Health::Ready {
             self.workspace.refresh = self.workspace.view != View::Queue;
         } else if let Some(reply) = update.reply {
             match reply {
@@ -328,23 +333,8 @@ impl Controller {
                 }
             }
         }
-        // A run can settle between reading a report and fetching the queue.
-        // Re-read the visible report once when that later view observes it.
-        if page.health == Health::Ready
-            && matches!(
-                self.workspace.view,
-                View::History | View::Statistics | View::Analysis
-            )
-            && (self.page.queue.active.iter().any(|row| {
-                !page
-                    .queue
-                    .active
-                    .iter()
-                    .any(|next| next.row.id == row.row.id)
-            }) || self.page.queue.session != page.queue.session
-                || self.page.queue.rows != page.queue.rows)
-        {
-            self.workspace.refresh = true;
+        if !restarted {
+            self.workspace.observe(self.page.revisions, page.revisions);
         }
         if self.page.queue.offset != page.queue.offset
             || self

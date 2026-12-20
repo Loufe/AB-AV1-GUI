@@ -450,7 +450,7 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
     });
 
     desktop.poll(&context);
-    let revision = desktop.model.history_revision;
+    let revision = desktop.model.read.revisions.statistics;
     context
         .run_ui(egui::RawInput::default(), |ui| desktop.render(ui))
         .drop_without_applying_deltas();
@@ -460,7 +460,7 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
         .import_history(&export)
         .map_err(|error| format!("import fixture failed: {error:?}"))?;
     wait_until(|| {
-        desktop.poll_engine_events(&context) && desktop.model.history_revision != revision
+        desktop.poll_engine_events(&context) && desktop.model.read.revisions.statistics != revision
     })?;
     wait_until(|| {
         desktop
@@ -486,7 +486,7 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
     harness.get_by_label("Sizes recorded for 0 of 1");
 
     let desktop = harness.state_mut();
-    let revision = desktop.model.history_revision;
+    let revision = desktop.model.read.revisions.statistics;
     let failure = "Synthetic Statistics read failure";
     assert!(
         desktop
@@ -502,13 +502,13 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
         desktop.poll(&context);
         desktop.model.writable() && desktop.actions.control.is_none()
     })?;
-    assert_ne!(desktop.model.history_revision, revision);
+    assert_ne!(desktop.model.read.revisions.statistics, revision);
     assert!(!desktop.actions.feedback.contains_key(&View::Statistics));
     assert!(desktop.model.notices.is_empty());
 
     assert!(desktop.actions.statistics_command(
         &context,
-        desktop.model.history_revision,
+        desktop.model.read.revisions.statistics,
         move |_| Err(failure.to_owned())
     ));
     wait_until(|| {

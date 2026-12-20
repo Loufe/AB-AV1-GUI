@@ -204,7 +204,7 @@ fn large_nested_folder_keeps_keyboard_scope_and_virtual_rows_through_refresh()
             rows: updated_rows,
         },
     );
-    model.analysis_revision += 1;
+    model.read.revisions.analysis += 1;
     sample("128-row refresh while sorted by savings", 1, || {
         harness.step()
     });

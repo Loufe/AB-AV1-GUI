@@ -110,9 +110,9 @@ impl AnalysisView {
             can_control: model.writable() && actions.can_control(),
             scan_blocked: blocking.as_deref(),
         };
-        if self.revision != Some(model.analysis_revision) {
+        if self.revision != Some(model.read.revisions.analysis) {
             self.summary = summary::Summary::from_generation(current);
-            self.revision = Some(model.analysis_revision);
+            self.revision = Some(model.read.revisions.analysis);
             self.rebuild(Source::Local(current));
         }
         if let Some(command) = self.render(

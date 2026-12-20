@@ -89,6 +89,9 @@ pub enum Response {
 /// A queue page with the server connection and file-add status.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueView {
+    /// The same per-host namespace that scopes Analysis generations.
+    pub namespace: String,
+    pub revisions: crfty_engine::driver::read_model::ReportRevisions,
     #[serde(flatten)]
     pub queue: QueuePage,
     pub health: Health,

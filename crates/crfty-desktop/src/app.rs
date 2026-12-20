@@ -95,7 +95,7 @@ impl Lane {
                 .current
                 .as_ref()
                 .is_some_and(|current| current.id == generation),
-            Self::Statistics(revision) => model.history_revision == revision,
+            Self::Statistics(revision) => model.read.revisions.statistics == revision,
             _ => true,
         }
     }

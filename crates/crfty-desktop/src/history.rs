@@ -151,6 +151,10 @@ impl HistoryView {
     }
 }
 
+fn filter_id(ui: &egui::Ui) -> egui::Id {
+    ui.make_persistent_id("history-filter")
+}
+
 fn filters(
     ui: &mut egui::Ui,
     text: &mut String,
@@ -158,7 +162,7 @@ fn filters(
     status: &mut Option<HistoryOutcome>,
     sort_by: &mut Sort,
 ) -> bool {
-    let filter_id = ui.make_persistent_id("history-filter");
+    let filter_id = filter_id(ui);
     let previous_outcome = *status;
     let previous_sort = *sort_by;
     let mut search_changed = false;
@@ -212,10 +216,10 @@ fn filters(
 fn show_page(
     ui: &mut egui::Ui,
     state: &mut TableState,
-    scroll_to_start: &mut bool,
+    reset_scroll: &mut bool,
     entries: &[impl Record],
     actions: Option<&mut Actions>,
-) {
+) -> egui::Response {
     let columns = [
         Column::new("name", "Source").fill().min_width(130.0),
         Column::new("status", "Status").width(143.0),
@@ -225,7 +229,9 @@ fn show_page(
         Column::new("output", "Output").width(95.0).text_right(),
     ];
     let selected = state.selection.cursor();
-    if let Some(entry) = selected.and_then(|key| entries.iter().find(|entry| entry.seq() == key)) {
+    let selection =
+        selected.and_then(|key| entries.iter().enumerate().find(|(_, row)| row.seq() == key));
+    if let Some((_, entry)) = selection {
         crate::ui::inspector::show(ui, "history", 910., 6., |ui| {
             ui.horizontal(|ui| {
                 ui.strong(format!(
@@ -255,8 +261,11 @@ fn show_page(
         .id_salt("history-table")
         .accessibility_label("Conversion history")
         .max_height(ui.available_height());
-    if std::mem::take(scroll_to_start) {
-        table = table.scroll_to_row(0, Some(egui::Align::TOP));
+    if std::mem::take(reset_scroll) {
+        table = match selection {
+            Some((index, _)) => table.scroll_to_row(index, None),
+            None => table.scroll_to_row(0, Some(egui::Align::TOP)),
+        };
     }
     let response = table.show(ui, &mut Rows(entries));
     crate::ui::inspector::reveal_cursor(
@@ -269,6 +278,7 @@ fn show_page(
     if selected != state.selection.cursor() {
         ui.ctx().request_repaint();
     }
+    response.response
 }
 
 fn show_audio(ui: &mut egui::Ui, streams: &[crfty_core::AudioStreamMeta]) {

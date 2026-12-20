@@ -18,7 +18,8 @@ pub(crate) struct Results<R, C> {
     starts: Vec<(u64, C)>,
     pub(super) page: Option<Page<R, C>>,
     pub(super) table: TableState,
-    scroll_to_start: bool,
+    reset_scroll: bool,
+    content_id: Option<egui::Id>,
 }
 
 pub(super) struct Page<R, C> {
@@ -39,7 +40,8 @@ impl<R, C> Default for Results<R, C> {
             starts: Vec::new(),
             page: None,
             table: TableState::default(),
-            scroll_to_start: false,
+            reset_scroll: false,
+            content_id: None,
         }
     }
 }
@@ -91,12 +93,12 @@ impl<R: Record, C> Results<R, C> {
         }
         self.starts.clear();
         self.table.selection.clear();
-        self.scroll_to_start = true;
+        self.reset_scroll = true;
     }
 
-    pub(super) fn restart(&mut self) {
+    pub(crate) fn restart(&mut self) {
         self.starts.clear();
-        self.scroll_to_start = true;
+        self.reset_scroll = true;
         self.page = None;
     }
 
@@ -162,38 +164,55 @@ impl<R: Record, C> Results<R, C> {
             }
         }
         self.table.selection.clear();
-        self.scroll_to_start = true;
+        self.reset_scroll = true;
         self.page = None;
         true
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, actions: Option<&mut Actions>) {
-        let Some(page) = &self.page else {
-            ui.spinner();
-            ui.label("Reading History");
-            return;
+        // Keep keyboard focus on the loading label only while the table owns it.
+        // A user who moved to the filters during the read keeps that focus.
+        let previous = self
+            .content_id
+            .take()
+            .filter(|id| ui.memory(|m| m.has_focus(*id)));
+        let content = match &self.page {
+            None => {
+                ui.spinner();
+                ui.add(
+                    egui::Label::new("Reading History")
+                        .sense(egui::Sense::focusable_noninteractive()),
+                )
+            }
+            Some(page) if page.entries.is_empty() => {
+                let (headline, help) = if self.search.is_empty() && self.outcome.is_none() {
+                    (
+                        "No completed work yet",
+                        "Use the status filter to see failed, stopped or interrupted runs.",
+                    )
+                } else {
+                    (
+                        "No matching records",
+                        "Try another file name or reset the filters.",
+                    )
+                };
+                crate::ui::empty(ui, fastframe_ui::Icon::Clock, headline, help);
+                if previous.is_some() {
+                    ui.memory_mut(|m| m.request_focus(super::filter_id(ui)));
+                }
+                return;
+            }
+            Some(page) => show_page(
+                ui,
+                &mut self.table,
+                &mut self.reset_scroll,
+                &page.entries,
+                actions,
+            ),
         };
-        if page.entries.is_empty() {
-            let (headline, help) = if self.search.is_empty() && self.outcome.is_none() {
-                (
-                    "No completed work yet",
-                    "Use the status filter to see failed, stopped or interrupted runs.",
-                )
-            } else {
-                (
-                    "No matching records",
-                    "Try another file name or reset the filters.",
-                )
-            };
-            crate::ui::empty(ui, fastframe_ui::Icon::Clock, headline, help);
-            return;
+        if previous.is_some_and(|id| id != content.id) {
+            content.request_focus();
         }
-        show_page(
-            ui,
-            &mut self.table,
-            &mut self.scroll_to_start,
-            &page.entries,
-            actions,
-        );
+        self.content_id = Some(content.id);
     }
 }
