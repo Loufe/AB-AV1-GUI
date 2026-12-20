@@ -310,3 +310,53 @@ fn metric_upgrade_preserves_throttled_unqualified_search_attempts() -> Result<()
     assert!(store.pairs(None, 1)?.ids.is_empty());
     Ok(())
 }
+
+#[test]
+fn invalid_predecessor_rolls_back_before_publishing_a_new_version() -> Result<()> {
+    use crfty_engine::history_store::workload::Corpus;
+    use rusqlite::Connection;
+
+    let corpus = Corpus::load()?;
+    for damage in [
+        "DELETE FROM observations WHERE fact_tag='Translated'",
+        "UPDATE observations SET fact_native_run_id=X'0000000000000003' WHERE fact_tag='Native'",
+        "UPDATE history_children SET ordinal=1 WHERE list='fact_native_source_audio'",
+        "UPDATE history_meta SET recording_high_water=X'0000000000000000'",
+    ] {
+        let directory = tempfile::tempdir()?;
+        let mut store = HistoryStore::open(directory.path())?;
+        // A pathless import with no child rows can disappear without breaking
+        // a foreign key. Its missing sequence must still prevent the upgrade.
+        let first = corpus.translated(5)?;
+        store.record(
+            Observation::Translated(Box::new(first.observation)),
+            None,
+            false,
+        )?;
+        let (observation, paths) = corpus.native(1);
+        store.record(observation, paths, false)?;
+        Change::Metric.stage(store)?;
+
+        let path = directory.path().join("history.db");
+        let version =
+            |db: &Connection| db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0));
+        let db = Connection::open(&path)?;
+        let predecessor = version(&db)?;
+        assert_eq!(db.execute(damage, [])?, 1);
+        drop(db);
+
+        assert!(
+            upgrade::migrate(directory.path(), |_| {}).is_err(),
+            "{damage}"
+        );
+        let db = Connection::open(path)?;
+        assert_eq!(version(&db)?, predecessor);
+        let retained: i64 = db.query_row(
+            "SELECT COUNT(*) FROM observations INDEXED BY predecessor_key JOIN observation_paths ON owner=seq",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(retained, 1);
+    }
+    Ok(())
+}

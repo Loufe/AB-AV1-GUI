@@ -3,8 +3,17 @@
 
 use std::path::Path;
 
+use rusqlite::types::Value;
+
 use crate::{
-    history_store::{HistoryStore, database::Database, schema, store::DATABASE_FILE},
+    history_store::{
+        HistoryStore,
+        database::Database,
+        number,
+        query::MAX_PAGE_SIZE,
+        records, schema,
+        store::{DATABASE_FILE, metadata},
+    },
     lock::DataLock,
 };
 
@@ -106,7 +115,40 @@ fn check_references(database: &Database) -> Result<()> {
         &[],
         |row| Ok(row.get(0)?),
     )?;
-    assert_eq!(broken, 0);
+    if broken != 0 {
+        return Err("History upgrade left orphaned paths or child facts".into());
+    }
+    Ok(())
+}
+
+// Foreign keys cannot detect a gap in a child list or an identity that
+// disagrees with its facts. Use the application decoder before committing.
+fn validate_observations(database: &Database) -> Result<()> {
+    let limit = Value::Integer(i64::try_from(MAX_PAGE_SIZE)?);
+    let mut batch = records::read(
+        database,
+        "1 ORDER BY seq LIMIT ?",
+        std::slice::from_ref(&limit),
+    )?;
+    let mut last = 0_u64;
+    while !batch.is_empty() {
+        for (seq, _) in batch {
+            if last.checked_add(1) != Some(seq) {
+                return Err(
+                    "History recording sequences must start at one and have no gaps".into(),
+                );
+            }
+            last = seq;
+        }
+        batch = records::read(
+            database,
+            "seq > ? ORDER BY seq LIMIT ?",
+            &[Value::Blob(number::unsigned(last)), limit.clone()],
+        )?;
+    }
+    if last != metadata(database, "recording_high_water")? {
+        return Err("History recording high-water mark disagrees with observations".into());
+    }
     Ok(())
 }
 
@@ -141,6 +183,7 @@ pub fn migrate(directory: &Path, boundary: impl Fn(&str)) -> Result<()> {
         schema::HISTORY_SCHEMA_VERSION,
     ))?;
     check_references(database)?;
+    validate_observations(database)?;
     boundary("prepared");
     transaction.commit()?;
     boundary("after");
