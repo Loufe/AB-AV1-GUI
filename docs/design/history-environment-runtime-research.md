@@ -459,6 +459,8 @@ Both modes used the same SQLite schema with `journal_mode=WAL` and `synchronous=
 
 Collection time sums the enabled start and finish intervals. It includes reading and mapping counters, encoding compact JSON and handing off the payload. On Windows the timer includes field extraction from the existing Job query and excludes the query itself. Extra statement time includes copying and binding the payload, looking up the observation by identity and inserting one linked row. Transaction time spans the normal terminal batch through commit and includes that statement when enabled. Values are medians. The final column also gives the full range of paired differences.
 
+The [36 timing records](analyze-terminal-cost.csv) retain execution order. Pair zero is the warmup. Sum `begin_ns` and `finish_ns` on enabled runs to reproduce collection time. The disabled rows use zero for the absent payload, SQL and CPU fields. For each median, average the two middle values.
+
 | Runner | Payload (bytes) | Collection (µs) | Extra statement (µs) | Transaction control / enabled (ms) | Enabled minus control (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [Ubuntu 26.04](https://github.com/Loufe/AB-AV1-GUI/actions/runs/50592212755/job/156108415740) | 313 | 43.7 | 35.2 | 2.598 / 2.704 | +0.088 (−0.028 to +109.271) |

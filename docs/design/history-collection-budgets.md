@@ -50,7 +50,7 @@ The [project plan](../PLAN.md) caps search collection as a share of search time.
 
 **Measured.** A Windows Job accounting query took under a microsecond, Linux terminal usage arrives with the reap the supervisor already performs, and the claim-time system snapshot bundle read in about 65 µs.
 
-**Policy.** One millisecond per boundary, three orders of magnitude above the cited reads, so it never binds a selected boundary collector. Its content is the shape constraint: collection happens at the discrete lifecycle boundaries named above, never as a polling loop. Polling is where cost, missed short attempts, and misattribution live, and admitting a sampled collector means reopening this cap, not stretching it. The measured reads were warm-cache; the two orders of headroom under the cap are what absorb cold-cache behaviour, which no fixture has established.
+**Policy.** Allow one millisecond per boundary. Take one reading at the event. Polling can miss short attempts or attribute work to the wrong attempt and would require a new budget. The largest measured boundary in the [integrated Analyze experiment](history-environment-runtime-research.md#terminal-writes-during-analysis) took 79.6 µs. The [Windows remount experiment](history-environment-runtime-research.md#windows-launch-reads-after-a-remount) measures executable launch cost. Cold reads of the accounting data remain unmeasured.
 
 ### Basic Scan: nothing the scan is not already doing
 
