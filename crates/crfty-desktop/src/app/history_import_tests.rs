@@ -1,10 +1,7 @@
 use std::time::{Duration, Instant};
 
-use crfty_core::ExecutionSettings;
-use crfty_engine::{
-    coordinator::{EngineConfig, EngineRuntime, ToolsConfig},
-    tools::discovery::DiscoveryEnvironment,
-};
+use crfty_core::DISPLAY_PAGE_SIZE;
+use crfty_engine::{coordinator::EngineRuntime, history_store::workload};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -13,6 +10,74 @@ use egui_kittest::{
 use crate::history::import::import_file;
 
 use super::*;
+
+fn local_desktop(
+    directory: &Path,
+    view: View,
+) -> Result<Harness<'static, Desktop>, Box<dyn std::error::Error>> {
+    let engine = EngineRuntime::start(stream_tests::config(directory))?;
+    let mut desktop = stream_tests::desktop(engine);
+    desktop.view = view;
+    Ok(Harness::builder()
+        .with_size(egui::vec2(780.0, 520.0))
+        .build_ui_state(
+            |ui, desktop| {
+                desktop.poll(ui.ctx());
+                desktop.render(ui);
+            },
+            desktop,
+        ))
+}
+
+#[test]
+fn keyboard_can_browse_scrubbed_history_with_a_future_queue_snapshot()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    workload::seed_degraded_history(directory.path())?;
+    let mut harness = local_desktop(directory.path(), View::Queue)?;
+    wait_for(&mut harness, |harness| {
+        harness
+            .query_by_label_contains("Queue and conversion are unavailable.")
+            .is_some()
+    })?;
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num3);
+    let total = DISPLAY_PAGE_SIZE + 1;
+    let first_page = format!("1–{DISPLAY_PAGE_SIZE} of {total} records");
+    wait_for(&mut harness, |harness| {
+        harness.query_by_label(&first_page).is_some()
+    })?;
+    assert!(
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Import V2 History…")
+            .accesskit_node()
+            .is_disabled()
+    );
+    crate::ui::check_controls(&mut harness, &[&first_page, "Next page"]);
+
+    harness
+        .get_by_role_and_label(egui::Role::Button, "Next page")
+        .focus();
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Enter);
+    let last_page = format!("{total}–{total} of {total} records");
+    wait_for(&mut harness, |harness| {
+        harness.query_by_label(&last_page).is_some()
+    })?;
+    harness
+        .get_by_role_and_label(egui::Role::Table, "Conversion history")
+        .focus();
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Home);
+    wait_for(&mut harness, |harness| {
+        harness.query_by_label("Source path unavailable").is_some()
+    })?;
+    harness.get_by_label("Record 1  ·  Converted");
+    assert!(harness.query_by_label("Open source").is_none());
+    assert!(harness.query_by_label("Show source folder").is_none());
+    drop(harness);
+    workload::verify_degraded_history(directory.path())
+}
 
 #[test]
 fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_record()
@@ -34,23 +99,7 @@ fn history_import_updates_browse_and_statistics_and_scrub_refreshes_the_open_rec
             ]
         }"#,
     )?;
-    let engine = EngineRuntime::start(EngineConfig {
-        data_dir: directory.path().to_path_buf(),
-        config_path: directory.path().join("config.json"),
-        tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
-        execution: ExecutionSettings::default(),
-    })?;
-    let mut desktop = super::stream_tests::desktop(engine);
-    desktop.view = View::Statistics;
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(780.0, 520.0))
-        .build_ui_state(
-            |ui, desktop| {
-                desktop.poll(ui.ctx());
-                desktop.render(ui);
-            },
-            desktop,
-        );
+    let mut harness = local_desktop(directory.path(), View::Statistics)?;
     wait_for(&mut harness, |harness| {
         harness.state().model.writable() && harness.state().model.statistics.is_some()
     })?;
