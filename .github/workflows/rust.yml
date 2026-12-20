@@ -71,7 +71,7 @@ jobs:
       - name: Select stable Rust
         run: rustup default stable
       - name: Install dependency tools
-        run: cargo install --locked --version 0.20.2 cargo-deny
+        run: cargo install --locked --version 0.22.3 cargo-deny
       - name: Check dependency policy
         run: |
           cargo deny check bans licenses sources
