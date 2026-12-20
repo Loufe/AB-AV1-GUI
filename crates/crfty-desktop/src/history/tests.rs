@@ -39,6 +39,12 @@ fn start_engine(directory: &Path) -> Result<EngineRuntime, Box<dyn std::error::E
     })?)
 }
 
+/// Stays set from the moment a read starts until a mutation restarts the
+/// view, so a frame cannot miss a read that started and finished inside it.
+pub(crate) fn requested(view: &HistoryView) -> bool {
+    view.requested
+}
+
 fn filtered_view(outcome: Option<HistoryOutcome>) -> HistoryView {
     let mut view = HistoryView::default();
     view.results.outcome = outcome;
@@ -611,6 +617,115 @@ fn desktop_discards_a_pending_page_when_search_changes_and_refreshes_after_error
     harness.step();
     wait_for_rows(&mut harness, &[1])?;
     Ok(())
+}
+
+#[test]
+fn inactive_history_starts_no_read_until_shown_even_after_a_mutation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let mut store = HistoryStore::open(directory.path())?;
+    record(&mut store, 1, 1, None, ObservedOutcome::Stopped)?;
+    drop(store);
+    let engine = start_engine(directory.path())?;
+    let context = egui::Context::default();
+    let mut view = filtered_view(Some(HistoryOutcome::Stopped));
+    let idle = |view: &mut HistoryView, changed: bool| {
+        for frame in 0..5 {
+            view.poll(
+                &context,
+                Some(&engine.commands),
+                changed && frame == 0,
+                false,
+            );
+            assert!(!view.reading());
+            assert!(!view.requested);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(view.results.page().is_none());
+    };
+    let shown = |view: &mut HistoryView| -> Result<(), String> {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            view.poll(&context, Some(&engine.commands), false, true);
+            if let Some(error) = view.results.error() {
+                return Err(error.to_owned());
+            }
+            if view.results.page().is_some_and(|page| page.matched == 1) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err("History did not read its first page".to_owned())
+    };
+
+    idle(&mut view, false);
+    shown(&mut view)?;
+    assert!(!view.reading());
+
+    idle(&mut view, true);
+    shown(&mut view)?;
+    Ok(())
+}
+
+#[test]
+fn missing_dates_codecs_and_sizes_read_as_dashes_beside_sizes_with_units() {
+    use crate::ui::cell_text;
+
+    let mut undated = observation(1, 0, ObservedOutcome::Stopped);
+    if let Observation::Native(native) = &mut undated {
+        native.finished_at = None;
+    }
+    let mut view = HistoryView::default();
+    assert!(view.results.receive(
+        vec![
+            Entry {
+                seq: 2,
+                observation: observation(2, 400 * 86_400_000, remuxed(2_000)),
+                paths: None,
+            },
+            Entry {
+                seq: 1,
+                observation: undated,
+                paths: None,
+            },
+        ],
+        2,
+        1,
+        None,
+    ));
+    let mut actions = Actions::default();
+    let harness = Harness::builder()
+        .with_size(egui::vec2(900.0, 520.0))
+        .build_ui_state(
+            |ui, view: &mut HistoryView| view.show(ui, &mut actions, false),
+            view,
+        );
+    let undated = "Record 1 · Path unavailable, Stopped";
+    for column in ["Date", "Codec", "Input", "Output"] {
+        assert_eq!(
+            cell_text(&harness, undated, column).as_deref(),
+            Some(MISSING),
+            "{column}"
+        );
+    }
+    let remuxed = "Record 2 · Path unavailable, Remuxed";
+    assert_eq!(
+        cell_text(&harness, remuxed, "Codec").as_deref(),
+        Some(MISSING)
+    );
+    assert_eq!(
+        cell_text(&harness, remuxed, "Input").as_deref(),
+        Some("2.0 KB")
+    );
+    assert_eq!(
+        cell_text(&harness, remuxed, "Output").as_deref(),
+        Some("1.0 KB")
+    );
+    let dated = cell_text(&harness, remuxed, "Date").unwrap_or_default();
+    assert!(
+        dated.len() == 10 && dated.parse::<jiff::civil::Date>().is_ok(),
+        "{dated}"
+    );
 }
 
 #[test]

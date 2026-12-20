@@ -237,3 +237,26 @@ pub(crate) fn check_controls<T>(harness: &mut egui_kittest::Harness<'_, T>, labe
         }
     }
 }
+
+/// The text a screen reader finds in a table cell. Cells are labels laid out
+/// under the row and column header nodes rather than their children, so the
+/// cell is the label whose centre lies in both.
+#[cfg(test)]
+pub(crate) fn cell_text<T>(
+    harness: &egui_kittest::Harness<'_, T>,
+    row: &str,
+    column: &str,
+) -> Option<String> {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let row = harness.get_by_role_and_label(egui::Role::Row, row).rect();
+    let column = harness
+        .get_by_role_and_label(egui::Role::ColumnHeader, column)
+        .rect();
+    harness
+        .query_all_by_role(egui::Role::Label)
+        .find(|node| {
+            let centre = node.rect().center();
+            row.y_range().contains(centre.y) && column.x_range().contains(centre.x)
+        })
+        .and_then(|node| node.accesskit_node().value().map(|value| value.to_string()))
+}

@@ -732,6 +732,191 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
 }
 
 #[test]
+fn queue_rejection_behind_history_keeps_history_focus_and_queue_selection()
+-> Result<(), Box<dyn std::error::Error>> {
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let export = root.join("import.json");
+    std::fs::write(
+        &export,
+        r#"{"import_version":2,"records":[{"record_key":"0000000000000001","status":"converted"}]}"#,
+    )?;
+    let engine = EngineRuntime::start(config(root))?;
+    let commands = engine.commands.clone();
+    commands
+        .import_history(&export)
+        .map_err(|error| format!("import fixture failed: {error:?}"))?;
+    let mut harness = pending_queue(root, engine)?;
+    harness
+        .get_by_role_and_label(egui::Role::Row, "two.mkv, Analyze, Pending")
+        .click();
+    harness.run_steps(3);
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+    harness.run_steps(3);
+    harness.get_by_label("2 selected");
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num3);
+    wait_until(|| {
+        harness.step();
+        harness
+            .query_by_role_and_label(egui::Role::Table, "Conversion history")
+            .is_some()
+    })?;
+    harness
+        .get_by_role_and_label(egui::Role::Table, "Conversion history")
+        .focus();
+    harness.run_steps(3);
+    let history_focus = harness
+        .ctx
+        .memory(|memory| memory.focused())
+        .ok_or("missing History table focus")?;
+    assert!(
+        harness
+            .get_by_role_and_label(egui::Role::Table, "Conversion history")
+            .is_focused()
+    );
+
+    let context = harness.ctx.clone();
+    let (release, wait) = mpsc::channel();
+    assert!(harness.state_mut().actions.command(
+        &context,
+        View::Queue,
+        "submit stale reorder",
+        move |sender| {
+            wait.recv_timeout(TIMEOUT)
+                .map_err(|error| error.to_string())?;
+            accepted(sender.submit_queue(QueueCommand::ReorderPending {
+                pending_order: vec![QueueItemId(2), QueueItemId(3), QueueItemId(1)],
+            }))?;
+            Ok(Completion::Done)
+        },
+    ));
+    commands.submit_queue(QueueCommand::RemoveMany {
+        item_ids: vec![QueueItemId(2)],
+    })?;
+    wait_until(|| {
+        harness.step();
+        order(harness.state()) == [QueueItemId(1), QueueItemId(3)]
+    })?;
+    release.send(())?;
+    wait_until(|| {
+        harness.step();
+        harness
+            .state()
+            .actions
+            .feedback
+            .get(&View::Queue)
+            .is_some_and(|feedback| feedback.result.is_err())
+    })?;
+    harness.run_steps(3);
+    assert!(harness.state().view == View::History);
+    assert_eq!(
+        harness.ctx.memory(|memory| memory.focused()),
+        Some(history_focus)
+    );
+    assert!(
+        harness
+            .get_by_role_and_label(egui::Role::Table, "Conversion history")
+            .is_focused()
+    );
+    harness.get_by_label("A request failed in the Queue view.");
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
+    harness.run_steps(3);
+    let reason = harness
+        .state()
+        .actions
+        .feedback
+        .get(&View::Queue)
+        .and_then(|feedback| feedback.result.as_ref().err())
+        .ok_or("missing reorder rejection")?
+        .clone();
+    harness.get_by_label(&reason);
+    harness.get_by_label("1 selected");
+    harness.get_by_label("2 pending");
+    assert_eq!(
+        harness
+            .get_by_role_and_label(egui::Role::Row, "three.mkv, Analyze, Pending")
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    assert_eq!(
+        harness
+            .get_by_role_and_label(egui::Role::Row, "one.mkv, Analyze, Pending")
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::False)
+    );
+
+    harness
+        .get_by_role_and_label(egui::Role::Table, "Conversion queue")
+        .focus();
+    harness.run_steps(3);
+    harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowUp);
+    wait_until(|| {
+        harness.step();
+        order(harness.state()) == [QueueItemId(3), QueueItemId(1)]
+            && harness.state().actions.can_control()
+    })?;
+    Ok(())
+}
+
+#[test]
+fn history_reads_only_while_it_is_the_active_view() -> Result<(), Box<dyn std::error::Error>> {
+    use egui_kittest::kittest::Queryable;
+
+    let directory = tempfile::tempdir()?;
+    let export = directory.path().join("import.json");
+    std::fs::write(
+        &export,
+        r#"{"import_version":2,"records":[{"record_key":"0000000000000001","status":"converted"}]}"#,
+    )?;
+    let engine = EngineRuntime::start(config(directory.path()))?;
+    let commands = engine.commands.clone();
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 660.0))
+        .build_ui_state(
+            |ui, desktop: &mut Desktop| {
+                desktop.poll(ui.ctx());
+                desktop.render(ui);
+            },
+            desktop(engine),
+        );
+    wait_until(|| {
+        harness.step();
+        assert!(!crate::history::tests::requested(&harness.state().history));
+        harness.state().model.writable()
+    })?;
+    let revision = harness.state().model.read.revisions.history;
+    commands
+        .import_history(&export)
+        .map_err(|error| format!("import fixture failed: {error:?}"))?;
+    wait_until(|| {
+        harness.step();
+        assert!(!crate::history::tests::requested(&harness.state().history));
+        harness.state().model.read.revisions.history != revision
+    })?;
+    for _ in 0..5 {
+        harness.step();
+        assert!(!crate::history::tests::requested(&harness.state().history));
+    }
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num3);
+    harness.step();
+    assert!(harness.state().view == View::History);
+    wait_until(|| {
+        harness.step();
+        harness
+            .query_by_label("Record 1 · Path unavailable, Converted")
+            .is_some()
+    })?;
+    Ok(())
+}
+
+#[test]
 fn disconnected_command_and_event_channels_disable_submissions()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
