@@ -148,6 +148,7 @@ fn record_search(state: &mut AppState) -> Result<(), serde_json::Error> {
     assert_live_and_replay_agree(
         state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: ITEM,
             claim_id: CLAIM,
@@ -155,6 +156,7 @@ fn record_search(state: &mut AppState) -> Result<(), serde_json::Error> {
             result: result.clone(),
         }),
         DurableDelta::AnalysisRecorded {
+            other_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: ITEM,
             claim_id: CLAIM,

@@ -107,6 +107,7 @@ fn setup(outcome: &ItemOutcome, retained: bool) -> Result<Vec<DurableDelta>> {
     });
     if let Some(result) = analysis {
         deltas.push(DurableDelta::AnalysisRecorded {
+            other_probes: Default::default(),
             at: crfty_core::UnixMillis(20),
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),

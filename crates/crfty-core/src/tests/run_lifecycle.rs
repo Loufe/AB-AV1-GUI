@@ -475,6 +475,7 @@ fn assert_analysis_at_live_and_replay_boundaries(
     assert_live_and_replay_agree(
         state,
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id,
             claim_id,
@@ -482,6 +483,7 @@ fn assert_analysis_at_live_and_replay_boundaries(
             result: result.clone(),
         }),
         DurableDelta::AnalysisRecorded {
+            other_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id,
             claim_id,
@@ -651,6 +653,7 @@ fn worker_rejections_preserve_the_reason() {
     let _claimed = reserve_and_prepare(&mut state);
     let record = |run_id| {
         Command::Worker(WorkerCommand::RecordAnalysis {
+            worker_probes: Default::default(),
             at: crate::UnixMillis(20),
             item_id: QueueItemId(1),
             claim_id: ClaimId(1),

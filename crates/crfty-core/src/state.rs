@@ -437,6 +437,8 @@ pub enum DurableDelta {
         at: UnixMillis,
     },
     AnalysisRecorded {
+        /// Other probes that can still claim this content. Replay has no live leases.
+        other_probes: BTreeSet<String>,
         at: UnixMillis,
         item_id: QueueItemId,
         claim_id: ClaimId,
@@ -1029,14 +1031,18 @@ pub fn fold(state: &mut DurableState, delta: &DurableDelta) {
             }
         }
         DurableDelta::AnalysisRecorded {
-            at, run_id, result, ..
+            at,
+            run_id,
+            result,
+            other_probes,
+            ..
         } => {
             if let Some(run) = state.conversion_runs.get_mut(run_id) {
                 run.analysis = Some(result.as_ref().clone());
                 if let Some(content_key) = run.spec.content_key()
                     && let Some(record) = state.records.get_mut(content_key)
                 {
-                    record.record_analysis(result.as_ref().clone());
+                    record.record_analysis(result.as_ref().clone(), other_probes);
                     record.last_updated = *at;
                 }
             }

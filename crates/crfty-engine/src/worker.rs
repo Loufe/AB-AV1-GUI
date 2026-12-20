@@ -600,6 +600,19 @@ impl WorkerPool {
         self.lock().sessions.clear();
     }
 
+    pub(crate) fn probe_tokens(&self) -> BTreeSet<String> {
+        let mut registry = self.lock();
+        registry.expire();
+        // Busy workers and workers between offers can still take a later claim.
+        registry
+            .sessions
+            .values()
+            .filter(|worker| !worker.closing)
+            .filter_map(|worker| worker.capabilities.revisions.probe_token())
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub(crate) fn has_capacity(&self) -> bool {
         let mut registry = self.lock();
         registry.expire();
@@ -927,6 +940,7 @@ impl RemoteSlot {
         result.failed_attempts = failed_attempts;
         let recorded = Analysis::recorded(&result);
         let reply = binding.writer.submit_worker(WorkerCommand::RecordAnalysis {
+            worker_probes: self.pool.probe_tokens(),
             at: crate::clock::now_millis(),
             item_id: binding.item_id,
             claim_id: binding.step.claim,
@@ -981,6 +995,69 @@ mod tests {
     use crfty_core::{Crf, DecodeMode, ExecutionSettings, HardwareDecoder, RunId};
 
     use super::{Analysis, Offer, Operation};
+
+    #[test]
+    fn probe_tokens_follow_live_sessions_even_between_offers() -> Result<(), &'static str> {
+        use super::{Capabilities, Request, Response, Shutdown, WorkerPool};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let expired = Arc::new(AtomicBool::new(false));
+        let clock = Arc::clone(&expired);
+        let now = std::time::Instant::now();
+        let pool = WorkerPool::with_clock(move || {
+            if clock.load(Ordering::Relaxed) {
+                now + super::LEASE
+            } else {
+                now
+            }
+        });
+        let token = "a".repeat(32);
+        let register = |nonce| {
+            let request = Request::Register {
+                nonce: [nonce; 32],
+                capabilities: Capabilities {
+                    platform: crfty_core::WorkerPlatform {
+                        os: crfty_core::WorkerOs::Linux,
+                        architecture: crfty_core::WorkerArchitecture::X86_64,
+                    },
+                    revisions: crfty_core::ToolRevisions {
+                        ab_av1: format!("blake2b:{}", "a".repeat(128)),
+                        ffmpeg: format!("blake2b:{}", "b".repeat(128)),
+                        encoder: format!("probe:{token}"),
+                    },
+                    hardware_decoders: Default::default(),
+                },
+            };
+            match pool.handle(request) {
+                Response::Registered { session, .. } => Ok(session),
+                _ => Err("registration failed"),
+            }
+        };
+        let first = register(1)?;
+        assert_eq!(pool.probe_tokens(), [token.clone()].into());
+        assert!(
+            pool.handle(Request::Shutdown {
+                session: first,
+                action: Shutdown::Drain
+            }) == Response::Closed
+        );
+        assert!(pool.probe_tokens().is_empty());
+        let session = register(2)?;
+        assert!(
+            pool.handle(Request::Ready {
+                session,
+                after: None
+            }) == Response::Accepted
+        );
+        let _busy = pool.reserve().ok_or("reservation failed")?;
+        assert_eq!(pool.probe_tokens(), [token].into());
+        expired.store(true, Ordering::Relaxed);
+        assert!(pool.probe_tokens().is_empty());
+        Ok(())
+    }
 
     #[test]
     fn encode_requires_the_recorded_crf_and_an_eligible_decoder() {

@@ -235,6 +235,7 @@ pub(super) fn process_job(
         };
         let attempt = EncodeAttempt::from(&searched);
         commands.submit_worker(WorkerCommand::RecordAnalysis {
+            worker_probes: commands.workers.probe_tokens(),
             at: crate::clock::now_millis(),
             item_id: job.spec.item_id,
             claim_id: job.spec.claim_id,

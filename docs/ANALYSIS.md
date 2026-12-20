@@ -65,6 +65,8 @@ The status has four fields.
 
 The reducer projects status from current facts. It uses the same `compose_execution`, `decide_job`, and reusable analysis selection as a claim. Eligibility reads the metric and fallback floor from the configured execution even while the tools are unverified. A settled output row reports the source content's conversion together with the output file's own eligibility.
 
+A fresh probe of a shared or unrecognized encoder can leave a row historically `Analyzed` with no applicable prediction. A successful search on that content [prunes expired probe entries](adr/007-pin-decode-mode-in-analysis-identity.md#probe-lifetime). Completed runs retain their measurements.
+
 A stable observation updates the path binding and cached metadata. Each row uses its own observed metadata, even if another row has the same content key. A Basic Scan result therefore updates just the named row, after any durable write. Observations made while preparing a queue job leave the scan rows intact.
 
 A recorded analysis or finished job can change shared facts. Core then checks every row observing that content, including both keys of a settled output. A tool change, base execution change or hardware decode setting change affects every row. Core publishes changed statuses once each in discovery order, in batches of at most 128 rows. Only discovery introduces row IDs. Cancelled and failed generations retain their last published state.

@@ -49,6 +49,14 @@ A library name alone cannot identify the installed bytes. Even unchanged FFmpeg 
 
 These rules assume trusted native FFmpeg builds with ordinary linkage, stable tools and libraries for the lifetime of a probe, and honest workers. Use the real binaries. Native launchers, custom runtime loading, code injection and in-place tool changes during execution fall outside that contract. The probe cannot attest a running process or identify every system library. Restart the worker or start a new local session after changing tools.
 
+### Probe lifetime
+
+The local probe can serve both local slots until verification changes. A worker can claim again while its lease is live and it has yet to request shutdown, even while busy or between offers. When linkage is uncertain, each new probe gets a fresh token. Exact profile matching prevents it from using an earlier probe’s results, even before the cache releases them.
+
+Reclaim space when a successful search adds a result for the same content. Keep all profiles and targets for the reporting probe, the verified local probe and workers that can claim again. Keep bundled results across probes. A report accepted before lease expiry can reach the writer afterwards. Keeping that result until the next search preserves the historical Analysis level even when no probe can reuse it.
+
+The journal records which other probes with cached results still qualify. Replay can then check subsequent claims without a live worker registry. Pruning touches one content record and leaves run evidence, source holds, output recovery and History intact. The [retention measurements](../design/history-storage.md#probe-retention) show why a sweep at every disconnect or startup is unnecessary.
+
 ### Consequences
 
 * Good: Equivalent bundled tools and decoder settings share analyses across execution sites

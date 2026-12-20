@@ -358,14 +358,18 @@ fn verify(directory: &Path, groups: u32) -> Result<()> {
 
 const GROUPS: u32 = 10_000;
 
-// A fresh process excludes the allocator's high-water mark from fixture creation.
 fn restart(directory: &Path, groups: u32) -> Result<()> {
     if groups != GROUPS {
         return verify(directory, groups);
     }
+    fresh_process(directory, "terminal_retention")
+}
+
+// A fresh process excludes the allocator's high-water mark from fixture creation.
+fn fresh_process(directory: &Path, workload: &str) -> Result<()> {
     let directory = directory.canonicalize()?;
     let status = std::process::Command::new(std::env::current_exe()?)
-        .args(["--ignored", "terminal_retention", "--nocapture"])
+        .args(["--ignored", workload, "--nocapture"])
         .current_dir(&directory)
         .env("CRFTY_RETENTION_CHILD", directory)
         .status()?;
@@ -373,12 +377,17 @@ fn restart(directory: &Path, groups: u32) -> Result<()> {
     Ok(())
 }
 
-fn exercise(groups: u32) -> Result<()> {
-    let (directory, mut store) = history()?;
-    populate(&mut store, groups)?;
-    drop(store);
-    restart(directory.path(), groups)?;
-    let mut store = HistoryStore::open(directory.path())?;
+fn child_directory() -> Result<Option<PathBuf>> {
+    let Some(directory) = std::env::var_os("CRFTY_RETENTION_CHILD") else {
+        return Ok(None);
+    };
+    let directory = PathBuf::from(directory).canonicalize()?;
+    assert_eq!(std::env::current_dir()?.canonicalize()?, directory);
+    Ok(Some(directory))
+}
+
+fn compact(directory: &Path) -> Result<()> {
+    let mut store = HistoryStore::open(directory)?;
     let before = ready(&mut store)?;
     println!("log {}", before.delta_bytes);
     drop(before);
@@ -393,7 +402,15 @@ fn exercise(groups: u32) -> Result<()> {
             |row| Ok(row.get::<_, i64>(0)?)
         )?
     );
+    Ok(())
+}
+
+fn exercise(groups: u32) -> Result<()> {
+    let (directory, mut store) = history()?;
+    populate(&mut store, groups)?;
     drop(store);
+    restart(directory.path(), groups)?;
+    compact(directory.path())?;
     restart(directory.path(), groups)
 }
 
@@ -406,13 +423,11 @@ fn native_statistics_parity() -> Result<()> {
 #[test]
 #[ignore = "release workload with 50,000 terminal runs"]
 fn terminal_retention() -> Result<()> {
-    if let Some(directory) = std::env::var_os("CRFTY_RETENTION_CHILD") {
-        let directory = Path::new(&directory);
-        assert_eq!(
-            std::env::current_dir()?.canonicalize()?,
-            directory.canonicalize()?
-        );
-        return verify(directory, GROUPS);
+    if let Some(directory) = child_directory()? {
+        return verify(&directory, GROUPS);
     }
     exercise(GROUPS)
 }
+
+#[path = "retention_tests/probes.rs"]
+mod probes;
