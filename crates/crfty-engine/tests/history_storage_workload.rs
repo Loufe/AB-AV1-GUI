@@ -97,6 +97,7 @@ fn replay_workload(directory: &Path) -> Result<()> {
         let items: Vec<_> = (start..start + QUEUE_BATCH_SIZE)
             .map(|id| QueueItem {
                 id: QueueItemId(id),
+                last_run: None,
                 input: format!("synthetic/batch-{batch:03}/clip-{id:06}.mkv").into(),
                 parameters: crfty_core::JobParameters {
                     operation: Operation::Convert,

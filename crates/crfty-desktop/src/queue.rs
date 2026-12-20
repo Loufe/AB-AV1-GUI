@@ -318,17 +318,12 @@ impl QueueView {
     ) {
         ui.strong(item.input.display().to_string());
         let state = &model.read.snapshot.durable;
-        let run = state
-            .conversion_runs
-            .values()
-            .rev()
-            .find(|run| run.spec.item_id == item.id);
         if matches!(
             item.state,
             QueueItemState::Finished(
                 ItemOutcome::Analyzed | ItemOutcome::Converted(_) | ItemOutcome::Remuxed(_)
             )
-        ) && let Some(observation) = run.and_then(|run| state.observe_run(run.spec.run_id))
+        ) && let Some(observation) = item.last_run.and_then(|id| state.observe_run(id))
         {
             show_native_run_evidence(ui, &observation.outcome);
         }
@@ -349,7 +344,7 @@ impl QueueView {
         if let QueueItemState::Finished(ItemOutcome::Skipped { reason }) = &item.state {
             ui.label(terminal_skip_reason(reason));
         }
-        let output = run.and_then(|run| state.outputs.get(&run.spec.run_id));
+        let output = item.last_run.and_then(|id| state.outputs.get(&id));
         let retained = output.and_then(crfty_core::OutputTransaction::retained_path);
         if let Some(path) = retained {
             ui.label(format!("Retained output · {}", path.display()));
@@ -791,6 +786,7 @@ mod tests {
         model.read.snapshot.durable.queue = [1, 2, 3]
             .map(|id| QueueItem {
                 id: QueueItemId(id),
+                last_run: None,
                 input: PathBuf::from(format!("synthetic-{id}.mkv")),
                 parameters: crfty_core::JobParameters {
                     operation: Operation::Convert,
@@ -840,6 +836,7 @@ mod tests {
         model.read.snapshot.durable.queue = (1..=42)
             .map(|id| QueueItem {
                 id: QueueItemId(id),
+                last_run: None,
                 input: PathBuf::from(format!("synthetic-{id}.mkv")),
                 parameters: crfty_core::JobParameters {
                     operation: Operation::Analyze,
@@ -907,6 +904,7 @@ mod tests {
         let run_id = RunId(2);
         let item = QueueItem {
             id: QueueItemId(1),
+            last_run: Some(run_id),
             input: PathBuf::from("synthetic.mkv"),
             parameters: crfty_core::JobParameters {
                 operation: Operation::Convert,
@@ -1000,6 +998,7 @@ mod tests {
         .into_iter()
         .map(|(id, name, state)| QueueItem {
             id,
+            last_run: state.active_run_id(),
             input: name.into(),
             parameters: crfty_core::JobParameters {
                 operation: Operation::Convert,
@@ -1097,8 +1096,9 @@ mod tests {
     fn summary_counts_the_queue_in_one_pass_and_keeps_selection_in_queue_order() {
         use crfty_core::{ClaimId, FailureFacts, FailureKind, RunId};
 
-        let item = |id, operation, output_target, state| QueueItem {
+        let item = |id, operation, output_target, state: QueueItemState| QueueItem {
             id: QueueItemId(id),
+            last_run: state.active_run_id(),
             input: PathBuf::from(format!("synthetic-{id}.mkv")),
             parameters: crfty_core::JobParameters {
                 operation,

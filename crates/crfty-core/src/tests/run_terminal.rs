@@ -159,7 +159,9 @@ fn an_unreportable_terminal_rejects_without_mutating_live_or_replayed_state()
         phase: JobPhase::Encoding,
         duration: DurationMs(1_000),
     }]);
-    assert_live_and_replay_agree(&mut state, command, delta, true)
+    assert_live_and_replay_agree(&mut state, command, delta, true)?;
+    assert!(state.durable.journal_settled());
+    Ok(())
 }
 
 #[test]

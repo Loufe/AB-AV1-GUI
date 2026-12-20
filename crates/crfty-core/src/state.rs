@@ -54,6 +54,9 @@ impl QueueItemId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueItem {
     pub id: QueueItemId,
+    /// Latest prepared run. A retry keeps its output visible until a new
+    /// preparation supersedes it, even if a reservation is released.
+    pub last_run: Option<RunId>,
     pub input: PathBuf,
     pub parameters: JobParameters,
     pub state: QueueItemState,
@@ -493,6 +496,26 @@ pub(crate) fn runtime_pair_matches(claim_id: ClaimId, run_id: RunId) -> bool {
 }
 
 impl DurableState {
+    /// Whether discarding this journal would leave no work in flight and
+    /// lose no queue reference to a retained or conflicted output.
+    ///
+    /// Replay requires every unfinished run to have an active queue item
+    /// and every finished run to have settled its output. This bounds the
+    /// check to the queue even when the ledger spans years of finished runs.
+    #[must_use]
+    pub fn journal_settled(&self) -> bool {
+        self.remote_holds.is_empty()
+            && !self.has_active_item()
+            && self
+                .queue
+                .iter()
+                .filter_map(|item| self.outputs.get(&item.last_run?))
+                .all(|output| {
+                    matches!(output.state, crate::OutputState::Abandoned)
+                        || output.settled_identity().is_some()
+                })
+    }
+
     #[must_use]
     pub fn has_active_item(&self) -> bool {
         self.active_run_ids().next().is_some()
@@ -572,19 +595,31 @@ impl DurableState {
                 .queue
                 .iter()
                 .any(|item| item.id.0 == 0 || item.id.0 > self.queue_item_id_high_water)
-            || self.conversion_runs.values().any(|run| {
-                run.spec.item_id.0 == 0 || run.spec.item_id.0 > self.queue_item_id_high_water
-            })
         {
             return Err("queue item id high-water mark is invalid");
         }
-        let unique = self
+        let mut latest = self
             .queue
             .iter()
-            .map(|item| item.id)
-            .collect::<BTreeSet<_>>();
-        if unique.len() != self.queue.len() {
+            .map(|item| (item.id, None))
+            .collect::<HashMap<_, _>>();
+        if latest.len() != self.queue.len() {
             return Err("queue item ids are not unique");
+        }
+        for (id, run) in &self.conversion_runs {
+            if run.spec.item_id.0 == 0 || run.spec.item_id.0 > self.queue_item_id_high_water {
+                return Err("queue item id high-water mark is invalid");
+            }
+            if let Some(last) = latest.get_mut(&run.spec.item_id) {
+                *last = Some(*id);
+            }
+        }
+        if self
+            .queue
+            .iter()
+            .any(|item| latest.get(&item.id) != Some(&item.last_run))
+        {
+            return Err("queue item does not reference its latest prepared run");
         }
         let mark = self.runtime_id_high_water;
         let queued = self.queue.iter().filter_map(|item| match item.state {
@@ -1135,6 +1170,9 @@ fn unassigned(queue: &mut [QueueItem]) -> &mut [QueueItem] {
 
 fn set_item_state(queue: &mut [QueueItem], item_id: QueueItemId, item_state: QueueItemState) {
     if let Some(item) = queue.iter_mut().find(|item| item.id == item_id) {
+        if let QueueItemState::Claimed { run_id, .. } = item_state {
+            item.last_run = Some(run_id);
+        }
         item.state = item_state;
     }
 }

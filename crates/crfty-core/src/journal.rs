@@ -14,7 +14,7 @@ use crate::{
     },
 };
 
-pub const JOURNAL_SCHEMA_VERSION: u32 = 35;
+pub const JOURNAL_SCHEMA_VERSION: u32 = 36;
 
 /// Compaction fires at an idle writer barrier when the journal is both large
 /// in absolute terms and dominated by dead upserts. The floor keeps
@@ -398,7 +398,8 @@ fn validate_retained_queue(state: &DurableState) -> Result<(), &'static str> {
                     .conversion_runs
                     .get(&run_id)
                     .ok_or("snapshot claim has no run")?;
-                if !run.spec.matches_queue_item(item)
+                if item.last_run != Some(run_id)
+                    || !run.spec.matches_queue_item(item)
                     || run.spec.claim_id != claim_id
                     || !matches!(
                         (started, &run.stage),
