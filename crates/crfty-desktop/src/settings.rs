@@ -4,6 +4,7 @@ use crfty_core::{
     DefaultOutputMode, MediaTool, Settings, SettingsCommand, ToolAvailability, ToolVerification,
     VideoExtension,
 };
+use crfty_engine::driver::read_model::ReadHealth;
 use eframe::egui;
 
 use crate::{
@@ -102,7 +103,16 @@ impl SettingsView {
     }
 
     pub(crate) fn restore_locked_edits(&mut self, model: &Model) {
-        if !model.read.session.allows_execution_settings() {
+        if matches!(model.read.health, ReadHealth::Degraded(_)) {
+            self.tool_edit = None;
+            let settings = &model.read.snapshot.settings;
+            if self.draft != *settings {
+                self.draft = Settings {
+                    privacy: self.draft.privacy.clone(),
+                    ..settings.clone()
+                };
+            }
+        } else if !model.read.session.allows_execution_settings() {
             self.tool_edit = None;
             self.draft
                 .restore_execution_settings(&model.read.snapshot.settings);
@@ -136,11 +146,14 @@ impl SettingsView {
         self.sync_settings(model);
         self.restore_locked_edits(model);
         let writable = model.writable() && actions.can_control();
+        let privacy_writable = writable
+            || (matches!(model.read.health, ReadHealth::Degraded(_)) && actions.can_control());
         let execution_editable = model.read.session.allows_execution_settings();
         let settings = &model.read.snapshot.settings;
         if &self.draft != settings {
-            self.pending_changes(ui, actions, settings, writable);
+            self.pending_changes(ui, actions, model, privacy_writable);
         }
+        let opening_scrub = self.confirm_scrub.is_none();
         self.categories(ui, actions);
         egui::ScrollArea::vertical()
             .id_salt(("settings", self.category))
@@ -168,14 +181,14 @@ impl SettingsView {
                     self.tools(ui, model, actions, writable && execution_editable);
                 }
                 Category::Privacy => {
-                    ui.add_enabled_ui(writable, |ui| self.privacy(ui, actions));
+                    ui.add_enabled_ui(privacy_writable, |ui| self.privacy(ui, actions, writable));
                 }
                 Category::About => about(ui, actions),
             });
 
         if let Some(target) = self.confirm_scrub
             && target
-                .show_confirmation(ui, actions, writable)
+                .show_confirmation(ui, actions, privacy_writable, opening_scrub)
                 .should_close()
         {
             self.confirm_scrub = None;
@@ -204,7 +217,7 @@ impl SettingsView {
         &mut self,
         ui: &mut egui::Ui,
         actions: &mut Actions,
-        settings: &Settings,
+        model: &Model,
         writable: bool,
     ) {
         egui::Panel::bottom("settings-actions").show(ui, |ui| {
@@ -218,17 +231,21 @@ impl SettingsView {
                     ui,
                     writable && validation.is_ok(),
                     "Save settings",
-                    "Apply all edits across categories.",
+                    "Apply the pending changes.",
                 )
                 .clicked()
                 {
-                    let saved = self.draft.clone();
+                    let command = if model.writable() {
+                        SettingsCommand::SetPreferences {
+                            settings: self.draft.clone(),
+                        }
+                    } else {
+                        SettingsCommand::SetPrivacy {
+                            privacy: self.draft.privacy.clone(),
+                        }
+                    };
                     actions.command(ui.ctx(), View::Settings, "save settings", move |sender| {
-                        accepted(
-                            sender.submit_settings(SettingsCommand::SetPreferences {
-                                settings: saved,
-                            }),
-                        )?;
+                        accepted(sender.submit_settings(command))?;
                         Ok(Completion::Message("Settings saved".to_owned()))
                     });
                 }
@@ -240,7 +257,7 @@ impl SettingsView {
                 )
                 .clicked()
                 {
-                    self.draft.clone_from(settings);
+                    self.draft.clone_from(&model.read.snapshot.settings);
                 }
             });
         });
@@ -266,9 +283,11 @@ impl SettingsView {
         ui.separator();
     }
 
-    fn privacy(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+    fn privacy(&mut self, ui: &mut egui::Ui, actions: &mut Actions, folder_editable: bool) {
         let draft = &mut self.draft;
-        path_field(ui, actions, PathField::Logs, &mut draft.log_folder);
+        ui.add_enabled_ui(folder_editable, |ui| {
+            path_field(ui, actions, PathField::Logs, &mut draft.log_folder);
+        });
         privacy_controls(ui, &mut draft.privacy);
         ui.separator();
         setting(ui, "Existing logs", |ui, _| {
@@ -369,6 +388,7 @@ impl ScrubTarget {
         ui: &mut egui::Ui,
         actions: &mut Actions,
         writable: bool,
+        opening: bool,
     ) -> egui::ModalResponse<()> {
         let (title, detail, action) = match self {
             ScrubTarget::Logs => (
@@ -378,15 +398,20 @@ impl ScrubTarget {
             ),
             ScrubTarget::History => (
                 "Remove paths from existing History?",
-                "This removes source and output paths from History records and keeps the results. Paths can remain in queue data and backups.",
+                "This permanently removes source and output paths from History records and keeps the results. Paths in the queue, run records and backups remain unchanged.",
                 "Scrub History",
             ),
         };
         egui::Modal::new(egui::Id::unique("confirm-scrub")).show(ui.ctx(), |ui| {
+            ui.set_max_width(460.);
             ui.heading(title);
             ui.label(detail);
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
+                let cancel = ui.button("Cancel");
+                if opening {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() {
                     ui.close();
                 }
                 if ui
@@ -828,6 +853,27 @@ mod tests {
         assert!(view.tool_edit.is_none());
         assert_eq!(view.draft.output, model.read.snapshot.settings.output);
         assert!(view.draft.privacy.anonymize_history);
+    }
+
+    #[test]
+    fn degraded_settings_keep_only_privacy_edits() {
+        let mut model = Model::default();
+        let mut view = SettingsView::default();
+        view.sync_settings(&model);
+        view.draft.output.suffix = "_pending".to_owned();
+        view.draft.privacy.anonymize_logs = true;
+        view.tool_edit = Some(ToolEdit {
+            tool: MediaTool::Ffprobe,
+            path: Some("fixture-ffprobe".into()),
+            finished: true,
+        });
+        model.read.health = ReadHealth::Degraded("unavailable journal".to_owned());
+        view.choose_path(PathField::Logs, Some("fixture-logs".into()));
+        view.restore_locked_edits(&model);
+        let mut expected = model.read.snapshot.settings;
+        expected.privacy.anonymize_logs = true;
+        assert_eq!(view.draft, expected);
+        assert!(view.tool_edit.is_none());
     }
 
     #[test]
