@@ -70,7 +70,7 @@ First History paint under 100 ms at 50,000 records is decided in `docs/PLAN.md` 
 
 ## Storage is a cost these caps do not bind
 
-The original corpus kept about one in six attempt observations. Retaining every attempt would multiply the durable rows per search. The [terminal payload experiment](history-environment-runtime-research.md#terminal-payload-and-sqlite-write) measures one candidate payload. The freeze sets no storage threshold. Measure bytes per search on the representative workload once field selection fixes the observation shape and before shipping the collector.
+The original corpus kept about one in six attempt observations. Retaining every attempt would multiply the durable rows per search. The [terminal payload experiment](history-environment-runtime-research.md#terminal-payload-and-sqlite-write) models retry chains. The [integrated Analyze runs](history-environment-runtime-research.md#terminal-writes-during-analysis) measure a single successful attempt through the supervisor and SQLite commit on Ubuntu and Windows. The freeze sets no storage threshold. Measure bytes per search on the representative workload once field selection fixes the observation shape and before shipping the collector.
 
 ## The workload every tripwire assumes
 
