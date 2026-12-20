@@ -17,6 +17,8 @@ $emptyPath = Join-Path $Root "empty PATH"
 New-Item -ItemType Directory -Path $install, $data, $results, $emptyPath | Out-Null
 $sentinel = Join-Path $data "crfty.sentinel"
 $database = Join-Path $data "history.db"
+# Tesseract can join the ampersand to a neighbouring word under the journal banner.
+$privacyTabPattern = 'Privacy\s*&\s*data'
 
 $required = @(
     "README.md", "LICENSE", "tools/export_history_v3.py", "docs/HISTORY_IMPORT.md", "docs/REMOTE.md",
@@ -256,7 +258,7 @@ function Import-HistoryFile($Process, [string] $Path, [int] $Added, [int] $Dupli
 function Invoke-HistoryScrub($Process, [string] $Capture, [string] $CountPattern) {
     $window = Get-AppWindow $Process
     Send-AppKey $Process '^5' 'ctrl+5'
-    Click-DesktopText $window 'Privacy & data' $Capture
+    Click-DesktopText $window $privacyTabPattern $Capture
     Click-DesktopText $window 'Scrub existing History' $Capture
     $null = Wait-DesktopText $window 'Remove paths from existing History' $Capture
     # The dialog opens on Cancel. Tab moves to the destructive action.
@@ -296,7 +298,7 @@ function Complete-InteractiveWorkflow($Process, [string] $DataDirectory, $Tools)
     $null = Wait-DesktopText $window 'Checked when the queue starts' $capture
     Click-DesktopText $window 'Files & output' $capture
     Click-DesktopText $window 'Use hardware decoding when available' $capture
-    Click-DesktopText $window 'Privacy & data' $capture
+    Click-DesktopText $window $privacyTabPattern $capture
     Click-DesktopText $window 'Mask recognized file paths' $capture
     Click-DesktopText $window 'Omit file paths from new History entries' $capture
     Click-DesktopPrimary $window $capture
