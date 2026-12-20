@@ -2,7 +2,38 @@
 all-features = true
 
 [advisories]
-ignore = []
+unmaintained = "all"
+unsound = "all"
+
+# AccessKit's Linux AT-SPI bridge still requires the standalone zbus 5
+# crates folded into zbus 6. Remove with the AT-SPI migration:
+# https://github.com/odilia-app/atspi/pull/391
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0370"
+reason = "Linux accessibility still uses zvariant through zbus 5 and AT-SPI."
+expiry = "2027-03-20"
+allow = [
+    "accesskit_atspi_common@0.21.2",
+    "atspi-common@0.13.0",
+    "zbus@5.19.0",
+    "zbus-lockstep@0.5.2",
+    "zbus-lockstep-macros@0.5.2",
+    "zbus_macros@5.19.0",
+    "zbus_names@4.3.4",
+    "zbus_xml@5.2.1",
+]
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0371"
+reason = "The Linux AT-SPI stack uses the standalone zbus_names types."
+expiry = "2027-03-20"
+allow = ["atspi-common@0.13.0", "zbus@5.19.0", "zbus_macros@5.19.0", "zbus_xml@5.2.1"]
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0372"
+reason = "The pinned zvariant release requires its matching derive macros."
+expiry = "2027-03-20"
+allow = ["zvariant@5.15.1"]
 
 [licenses]
 allow = [
