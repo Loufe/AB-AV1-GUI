@@ -89,5 +89,6 @@ The main checkout stays on `main` and its files are never edited. It is used onl
 - Before any file modification, enter a git worktree on a `feature/*`, `fix/*`, or `refactor/*` branch. Canonical location: `.worktrees/<name>` at the repo root (`git worktree add .worktrees/<name> -b <type>/<name>`).
 - Claude Code's `WorktreeCreate` hook (`.claude/settings.json`) automates this; other agents, and any subagent that writes files, follow it manually.
 - After merging: push the target branch to origin, remove the worktree, and delete the branch. Don't leave finished worktrees, dead branches, or unpushed merges behind.
+- When removing a worktree, also delete its Cargo target directory if it lives outside the worktree (e.g. `target-<name>` under `$TMPDIR`), once no build is using it.
 
 Architecture decisions: living MADR records in `docs/adr/` (see its AGENTS.md; edit decisions in place and delete records that are no longer current). Current rewrite state, decided directions, and open questions: `docs/PLAN.md`.
