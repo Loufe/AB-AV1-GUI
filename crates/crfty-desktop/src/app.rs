@@ -22,9 +22,10 @@ use crate::{
     runtime::{Model, NoticeSeverity, Task, accepted, controller::Controller},
     settings::{PathField, SettingsView},
     statistics::StatisticsView,
+    ui::landing,
 };
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum View {
     #[default]
     Queue,
@@ -35,7 +36,7 @@ pub(crate) enum View {
 }
 
 impl View {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Queue => "Queue",
             Self::Analysis => "Analysis",
@@ -639,7 +640,7 @@ impl Desktop {
                     &mut self.actions,
                     self.model.writable() && self.model.read.session == SessionState::Idle,
                 ),
-                View::History => {}
+                View::History => landing::heading(ui, View::History, "History"),
                 View::Statistics => self.statistics.show(ui, &self.model, &mut self.actions),
                 View::Settings => self.settings.show(ui, &self.model, &mut self.actions),
             }
@@ -653,6 +654,9 @@ impl Desktop {
 
 #[cfg(test)]
 mod history_import_tests;
+
+#[cfg(test)]
+mod landing_tests;
 
 #[cfg(test)]
 mod notice_tests;

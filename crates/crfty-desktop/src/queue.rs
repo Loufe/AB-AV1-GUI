@@ -30,7 +30,7 @@ pub(crate) mod progress;
 mod replacements;
 pub(crate) mod rows;
 mod toolbar;
-use crate::ui::{palette, secondary, table};
+use crate::ui::{landing, palette, secondary, table};
 use toolbar::QueueCommandConfirmation;
 
 const MIN_TABLE_HEIGHT: f32 = 100.0;
@@ -218,6 +218,7 @@ impl QueueView {
                 },
             );
         self.table_id = Some(response.response.id);
+        landing::finish(ui, View::Queue, &response.response);
         crate::ui::inspector::reveal_cursor(
             ui,
             &response,

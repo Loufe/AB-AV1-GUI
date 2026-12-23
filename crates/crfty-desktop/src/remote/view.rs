@@ -15,7 +15,7 @@ use crate::{
         DRAIN_HINT, DRAIN_LABEL, DRAIN_STATUS, progress,
         rows::{self, Rows},
     },
-    ui::{Density, inspector, keys, palette, primary, secondary, section, table},
+    ui::{Density, inspector, keys, landing, palette, primary, secondary, table},
 };
 
 pub(crate) struct Window {
@@ -57,7 +57,7 @@ impl Window {
             egui::Panel::top("remote-navigation").show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong("Server");
-                    let key = chrome::navigation_shortcut(ui);
+                    let key = chrome::navigation_shortcut(ui, controller.workspace.view);
                     if let Some(view) =
                         chrome::navigation_buttons(ui, controller.workspace.view).or(key)
                     {
@@ -140,7 +140,9 @@ impl Window {
                     colors.warning,
                     "The server couldn’t load the queue. History, Statistics and privacy settings are available.",
                 );
-                if !super::available_when_degraded(controller.workspace.view) {
+                let view = controller.workspace.view;
+                if !super::available_when_degraded(view) {
+                    landing::heading(ui, view, view.label());
                     if secondary(
                         ui,
                         true,
@@ -229,8 +231,9 @@ fn queue(
         SessionState::ForceStopping => "Stopping",
     };
     ui.horizontal_wrapped(|ui| {
-        section(
+        landing::section(
             ui,
+            View::Queue,
             "Remote queue",
             &format!("{status} · {} pending · {} total", view.pending, view.total),
         );
@@ -342,6 +345,7 @@ fn queue(
             .max_height(ui.available_height())
             .show(ui, &mut Rows::Remote(view));
         controller.workspace.queue_id = Some(response.response.id);
+        landing::finish(ui, View::Queue, &response.response);
         if let Some(id) = controller.workspace.reveal
             && let Some(index) = view.rows.iter().position(|row| row.id == id)
         {

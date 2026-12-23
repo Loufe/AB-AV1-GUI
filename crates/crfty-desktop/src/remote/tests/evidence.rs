@@ -115,10 +115,6 @@ fn remux_is_identifiable_across_queue_analysis_and_history() -> Result<(), Strin
         harness.key_press_modifiers(egui::Modifiers::COMMAND, key);
         harness.run_steps(3);
         harness.get_by_role_and_label(egui::Role::Row, row);
-        harness
-            .get_by_role_and_label(egui::Role::Table, table)
-            .focus();
-        harness.run_steps(3);
         harness.key_press(egui::Key::Home);
         harness.run_steps(4);
         crate::ui::check_controls(&mut harness, &measurements);

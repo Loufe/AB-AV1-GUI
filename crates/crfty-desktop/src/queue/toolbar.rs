@@ -10,7 +10,7 @@ use super::{
 use crate::{
     app::Actions,
     runtime::Model,
-    ui::{palette, primary, secondary, section},
+    ui::{landing, palette, primary, secondary},
 };
 
 impl QueueView {
@@ -60,7 +60,7 @@ impl QueueView {
                 if summary.failed > 0 {
                     counts.push_str(&format!(" · {} failed", summary.failed));
                 }
-                section(ui, "Queue", &counts);
+                landing::section(ui, View::Queue, "Queue", &counts);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if idle {
                         let enabled = control && summary.actions.start.is_ok();
@@ -126,6 +126,8 @@ impl QueueView {
                     });
                 });
             });
+        } else {
+            landing::heading(ui, View::Queue, "Queue");
         }
         self.replacement_warning(ui, queue, summary.replacements);
         if let Some(reason) = blocker {

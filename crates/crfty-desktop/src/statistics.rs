@@ -4,10 +4,10 @@ use eframe::egui;
 use egui_plot::{Bar, BarChart, HoverPosition, Line, Plot};
 
 use crate::{
-    app::{Actions, Completion},
+    app::{Actions, Completion, View},
     display::{MISSING, bytes, codec, duration, outcome, outcome_color, signed_bytes},
     runtime::Model,
-    ui::{palette, tool},
+    ui::{landing, palette, tool},
 };
 
 #[derive(Default)]
@@ -47,7 +47,7 @@ impl StatisticsView {
         });
         let imported = statistics.and_then(|stats| stats.imported.as_deref());
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Statistics");
+            landing::heading(ui, View::Statistics, "Statistics");
             if imported.is_some() {
                 if native {
                     ui.selectable_value(&mut self.imported, false, "Native");

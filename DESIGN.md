@@ -27,6 +27,22 @@ Make the next action, its scope and its consequences clear. Keep frequent tasks 
 - Keep labels for first use, scope and destructive actions. Use `ui::tool` for familiar icons with accessible names and tooltips on hover and keyboard focus.
 - Use the same eligibility rules and command for buttons, menus and shortcuts. Keep essential information visible without hover.
 
+## Keyboard focus
+
+The shortcuts for changing views also move keyboard focus, in local and connected mode:
+
+| View | Focus target |
+| --- | --- |
+| Queue | **Conversion queue** table |
+| Analysis | **Analysis files** table |
+| History | **Conversion history** table |
+| Statistics | View heading |
+| Settings | View heading |
+
+- When a table has no rows, focus the view heading. If the user has not moved focus when the first rows arrive, move it to the table.
+- Give every view a heading, including when it is empty, loading or unavailable. Keep the heading out of the Tab order unless a shortcut left focus on it. Tab then continues to the first control in the view.
+- Keep the focus the user placed. The shortcut of the current view moves focus only when nothing has it. Dialogs and menus block these shortcuts. Navigation buttons and links do not move focus into the view.
+
 ## Files and results
 
 - The engine owns durable and runtime facts. Each view owns its presentation state. Keep selection actions near the table. Preserve row identity, selection and focus through filtering and live updates. Analysis and History share the filter and clear controls.

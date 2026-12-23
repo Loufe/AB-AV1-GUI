@@ -11,7 +11,7 @@ use crate::{
     app::{Actions, Completion, View, file_dialog},
     display::status,
     runtime::{Model, accepted},
-    ui::{palette, primary, secondary},
+    ui::{landing, palette, primary, secondary},
 };
 
 const TOOL_GUIDE: &str = "https://github.com/Loufe/AB-AV1-GUI/blob/rewrite/README.md#media-tools";
@@ -266,7 +266,7 @@ impl SettingsView {
     fn categories(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         let previous = self.category;
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Settings");
+            landing::heading(ui, View::Settings, "Settings");
             ui.separator();
             for (category, label) in [
                 (Category::Files, "Files & output"),

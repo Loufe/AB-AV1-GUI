@@ -7,8 +7,8 @@ use fastframe_ui::TableState;
 
 use super::{Record, Sort, filters, show_page};
 use crate::{
-    app::Actions,
-    ui::{pager, palette, secondary},
+    app::{Actions, View},
+    ui::{landing, pager, palette, secondary},
 };
 
 pub(crate) struct Results<R, C> {
@@ -153,7 +153,7 @@ impl<R: Record, C> Results<R, C> {
     ) -> bool {
         let (step, refresh) = ui
             .horizontal_wrapped(|ui| {
-                ui.heading("History");
+                landing::heading(ui, View::History, "History");
                 let step = self.page().and_then(|page| {
                     if page.offset == 0 && page.next.is_none() {
                         let noun = if page.matched == 1 {
@@ -247,13 +247,17 @@ impl<R: Record, C> Results<R, C> {
                 }
                 return;
             }
-            ReadState::Ready(page) => show_page(
-                ui,
-                &mut self.table,
-                &mut self.reset_scroll,
-                &page.entries,
-                actions,
-            ),
+            ReadState::Ready(page) => {
+                let table = show_page(
+                    ui,
+                    &mut self.table,
+                    &mut self.reset_scroll,
+                    &page.entries,
+                    actions,
+                );
+                landing::finish(ui, View::History, &table);
+                table
+            }
         };
         if previous.is_some_and(|id| id != content.id) {
             content.request_focus();

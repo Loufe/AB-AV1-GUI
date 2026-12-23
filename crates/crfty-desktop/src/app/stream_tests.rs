@@ -528,7 +528,7 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
     Ok(())
 }
 
-fn pending_queue(
+pub(super) fn pending_queue(
     root: &Path,
     engine: EngineRuntime,
 ) -> Result<egui_kittest::Harness<'static, Desktop>, Box<dyn std::error::Error>> {
@@ -764,10 +764,6 @@ fn queue_rejection_behind_history_keeps_history_focus_and_queue_selection()
             .query_by_role_and_label(egui::Role::Table, "Conversion history")
             .is_some()
     })?;
-    harness
-        .get_by_role_and_label(egui::Role::Table, "Conversion history")
-        .focus();
-    harness.run_steps(3);
     let history_focus = harness
         .ctx
         .memory(|memory| memory.focused())
@@ -851,16 +847,16 @@ fn queue_rejection_behind_history_keeps_history_focus_and_queue_selection()
         Some(egui::accesskit::Toggled::False)
     );
 
-    harness
-        .get_by_role_and_label(egui::Role::Table, "Conversion queue")
-        .focus();
-    harness.run_steps(3);
-    harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowUp);
-    wait_until(|| {
-        harness.step();
-        order(harness.state()) == [QueueItemId(3), QueueItemId(1)]
-            && harness.state().actions.can_control()
-    })?;
+    for (key, expected) in [
+        (egui::Key::ArrowUp, [QueueItemId(3), QueueItemId(1)]),
+        (egui::Key::ArrowDown, [QueueItemId(1), QueueItemId(3)]),
+    ] {
+        harness.key_press_modifiers(egui::Modifiers::ALT, key);
+        wait_until(|| {
+            harness.step();
+            order(harness.state()) == expected && harness.state().actions.can_control()
+        })?;
+    }
     Ok(())
 }
 

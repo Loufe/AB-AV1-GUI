@@ -8,7 +8,7 @@ use crate::{
     app::View,
     settings,
     statistics::StatisticsView,
-    ui::{palette, primary, secondary},
+    ui::{landing, palette, primary, secondary},
 };
 
 #[derive(Default)]
@@ -156,7 +156,7 @@ impl Workspace {
     ) -> Option<Request> {
         let mut request = None;
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Server settings");
+            landing::heading(ui, View::Settings, "Server settings");
             let dirty = self.saved != self.draft;
             if primary(
                 ui,
