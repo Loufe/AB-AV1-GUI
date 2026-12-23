@@ -38,7 +38,12 @@ impl Input {
         ResolutionBucket::from_dimensions(self.width, self.height)
     }
 
-    fn apply(&self, ratio: f64) -> f64 {
+    /// Whether either frame has less than twice the pixels of the other.
+    pub(super) fn shares_scale(&self, other: &Self) -> bool {
+        resolution_weight(self.pixels(), other.pixels()) > 0.0
+    }
+
+    pub(super) fn apply(&self, ratio: f64) -> f64 {
         self.basis as f64 * ratio + self.carried as f64
     }
 }

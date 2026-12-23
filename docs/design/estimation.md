@@ -69,7 +69,7 @@ The pre-search candidate withheld all four predictions because the training inte
 
 [Segment comparisons](history-content-evidence-research.md) found sevenfold and fourteenfold spreads in predicted sizes within individual works at the same codec, dimensions and frame rate. These spreads describe predictions. Measuring error requires settled outputs, and all segments from one work belong in the same partition.
 
-The [source roster](ugc-source-works.md) assigns 42 candidate works to holdout. No holdout outcomes entered the pilot. The combined group can lose only two works before falling below the 40-work minimum. Neither resolution alone reaches that minimum. Distinct creator labels and checksums cannot establish independence, and at least 30 qualifying works must have predictions from both methods.
+The [source roster](ugc-source-works.md) assigns 42 candidate works to holdout. The [corpus protocol](corpus-measurement.md) fixes how the training and validation works are measured and scored. No holdout outcomes entered the pilot. The combined group can lose only two works before falling below the 40-work minimum. Neither resolution alone reaches that minimum. Distinct creator labels and checksums cannot establish independence, and at least 30 qualifying works must have predictions from both methods.
 
 ### Collection costs
 
