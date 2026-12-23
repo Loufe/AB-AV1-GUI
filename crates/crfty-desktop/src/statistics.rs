@@ -1,5 +1,4 @@
-use crfty_core::StatisticsPayload;
-use crfty_core::queue_projection::Status;
+use crfty_core::{StatisticsPayload, queue_projection::Status, reduction_percent};
 use crfty_engine::history_store::Statistics;
 use eframe::egui;
 use egui_plot::{Bar, BarChart, HoverPosition, Line, Plot};
@@ -430,10 +429,6 @@ fn align_panels(
     b.end(right);
 }
 
-fn overall_reduction(input: u64, saved: i64) -> Option<f64> {
-    (input > 0).then(|| 100. * saved as f64 / input as f64)
-}
-
 fn summary(ui: &mut egui::Ui, data: &StatisticsPayload) {
     let p = palette(ui);
     let color = match data.total_reduction_bytes.cmp(&0) {
@@ -443,7 +438,7 @@ fn summary(ui: &mut egui::Ui, data: &StatisticsPayload) {
     };
     let (saved, sizes) = if data.sized_converted_files > 0 {
         let amount = signed_bytes(data.total_reduction_bytes);
-        let overall = overall_reduction(data.total_input_bytes, data.total_reduction_bytes);
+        let overall = reduction_percent(data.total_input_bytes, data.total_output_bytes);
         let value = match overall {
             Some(pct) => format!("{amount}  ({pct:.1}%)"),
             None => amount,
@@ -912,10 +907,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn overall_reduction_uses_total_input_and_preserves_growth() {
-        assert_eq!(overall_reduction(1000, 180), Some(18.));
-        assert_eq!(overall_reduction(1000, -50), Some(-5.));
-        assert_eq!(overall_reduction(0, 0), None);
+    fn net_savings_show_growth_and_omit_the_percentage_without_input_or_sizes()
+    -> Result<(), &'static str> {
+        for (sized, input, output, expected) in [
+            (1, 2_000_000_000, 3_000_000_000, "−1.00 GB  (-50.0%)"),
+            (1, 0, 1_000_000_000, "−1.00 GB"),
+            (0, 0, 0, MISSING),
+        ] {
+            let mut data = unsized_conversion()?;
+            data.sized_converted_files = sized;
+            data.total_input_bytes = input;
+            data.total_output_bytes = output;
+            data.total_reduction_bytes = input as i64 - output as i64;
+            let harness = Harness::builder()
+                .with_size(egui::vec2(780., 520.))
+                .build_ui(|ui| summary(ui, &data));
+            assert!(harness.query_all_by_label(expected).next().is_some());
+        }
+        Ok(())
     }
 
     #[test]

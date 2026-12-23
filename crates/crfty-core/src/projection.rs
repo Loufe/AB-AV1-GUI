@@ -285,10 +285,9 @@ impl StatisticsAccumulator {
             *entry = entry.saturating_add(reduction);
         }
 
-        if input == 0 {
+        let Some(percent) = crate::reduction_percent(input, output) else {
             return;
-        }
-        let percent = 100.0 * reduction as f64 / input as f64;
+        };
         self.reductions.push(percent);
         if percent < 0.0 {
             self.grew_count = self.grew_count.saturating_add(1);

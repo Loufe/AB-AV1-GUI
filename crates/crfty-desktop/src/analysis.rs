@@ -10,7 +10,7 @@ use row::Row;
 use crfty_core::{
     AnalysisActivity, AnalysisDirectoryFailure, AnalysisGeneration, AnalysisGenerationId,
     AnalysisRow, AnalysisRowEntry, AnalysisRowId, ApplicableLevel, ConversionSummary,
-    ReuseStanding, RowEligibility, display_file_name, queue_projection::Status,
+    ReuseStanding, RowEligibility, display_file_name, queue_projection::Status, reduction_percent,
 };
 #[cfg(test)]
 use crfty_core::{AnalysisFileScan, AnalysisRowStatus, AnalysisScanFailure, VideoMeta};
@@ -472,9 +472,7 @@ fn saved_bytes(row: Row<'_>) -> Option<i128> {
 }
 
 fn reduction(row: Row<'_>) -> Option<f64> {
-    let input = input_bytes(row)?;
-    let output = output_bytes(row)?;
-    (input > 0).then(|| 100.0 * (1.0 - output as f64 / input as f64))
+    reduction_percent(input_bytes(row)?, output_bytes(row)?)
 }
 
 fn directory_failure_description(failure: &AnalysisDirectoryFailure) -> &str {
