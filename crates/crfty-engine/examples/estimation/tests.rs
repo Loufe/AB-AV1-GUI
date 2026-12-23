@@ -1,5 +1,11 @@
 use super::*;
 
+impl<'a> ReplayPlan<'a> {
+    pub(super) fn replay(&self, outcomes: Vec<Outcome>) -> Result<Vec<Summary<'a>>, String> {
+        self.summaries(&self.join(outcomes)?)
+    }
+}
+
 pub(super) fn fixture() -> Result<(Benchmark, Vec<Outcome>), String> {
     let benchmark =
         serde_json::from_str(include_str!("fixtures/manifest.json")).map_err(|e| e.to_string())?;

@@ -5,9 +5,9 @@ use std::{ffi::OsString, fs, io::Write, path::Path};
 use blake2::{Blake2b, Digest, digest::consts::U32};
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::{ManifestFile, Split, Summary, Target, audit, history};
+use super::{ManifestFile, Split, Summary, Target, audit, history, neighbours};
 
-const USAGE: &str = "usage: estimation audit MANIFEST...\n       estimation validation|holdout MANIFEST [--expect-manifest DIGEST] (OUTCOMES | --history BINDINGS DIRECTORY)";
+const USAGE: &str = "usage: estimation audit MANIFEST...\n       estimation validation|holdout MANIFEST [--expect-manifest DIGEST] (OUTCOMES [--neighbours EVIDENCE] | --history BINDINGS DIRECTORY)";
 
 #[derive(Serialize)]
 struct ReplayReport<'a> {
@@ -18,6 +18,8 @@ struct ReplayReport<'a> {
     target: Target,
     partition: Split,
     scopes: Vec<Summary<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    neighbours: Option<neighbours::Report<'a>>,
 }
 
 impl ManifestFile {
@@ -29,9 +31,13 @@ impl ManifestFile {
     fn parse(bytes: &[u8]) -> Result<Self, String> {
         Ok(Self {
             benchmark: parse(bytes, "manifest")?,
-            digest: format!("{:x}", Blake2b::<U32>::digest(bytes)),
+            digest: fingerprint(bytes),
         })
     }
+}
+
+fn fingerprint(bytes: &[u8]) -> String {
+    format!("{:x}", Blake2b::<U32>::digest(bytes))
 }
 
 fn read(path: &Path, kind: &str) -> Result<Vec<u8>, String> {
@@ -78,6 +84,12 @@ pub(super) fn run(args: &[OsString], writer: impl Write) -> Result<(), String> {
         _ => rest,
     };
     let plan = benchmark.plan(partition)?;
+    let (sources, neighbours) = match sources {
+        [file, flag, evidence] if flag == "--neighbours" => {
+            (std::slice::from_ref(file), Some(Path::new(evidence)))
+        }
+        _ => (sources, None),
+    };
     let (evidence, outcomes) = match sources {
         [file] if file != "--history" && file != "--expect-manifest" => {
             ("prepared", load(Path::new(file), "outcomes")?)
@@ -88,7 +100,15 @@ pub(super) fn run(args: &[OsString], writer: impl Write) -> Result<(), String> {
         }
         _ => return Err(USAGE.into()),
     };
-    let scopes = plan.replay(outcomes)?;
+    let replay = plan.join(outcomes)?;
+    let scopes = plan.summaries(&replay)?;
+    let neighbours = neighbours
+        .map(|path| {
+            let bytes = read(path, "neighbour evidence")?;
+            let evidence = parse(&bytes, "neighbour evidence")?;
+            neighbours::compare(&plan, &replay, evidence, fingerprint(&bytes))
+        })
+        .transpose()?;
     report(
         writer,
         ReplayReport {
@@ -99,6 +119,7 @@ pub(super) fn run(args: &[OsString], writer: impl Write) -> Result<(), String> {
             target: benchmark.target,
             partition,
             scopes,
+            neighbours,
         },
     )
 }

@@ -78,7 +78,7 @@ Score each work once with equal weight. For size, the outcome is the settled fil
 
 All three new candidates share one rule. Eligible neighbours are earlier training works in the same execution group with a size label, the same codec and an oriented pixel count strictly between half and twice the target's. Candidates B and C also need matched windows. Require 22 eligible works and a complete target, otherwise return no prediction.
 
-Replace each coordinate with the share of eligible training values below it, counting ties as half. Sum the absolute differences over the coordinates. Take the 11 closest works, breaking ties by position. The prediction multiplies a base by the median ratio of those works.
+Replace each coordinate with the share of eligible training values below it, counting ties as half. Sum the absolute differences over the coordinates. Take the 11 closest works, with the earlier position first among equals. The prediction multiplies a base by the median ratio of those works. The smallest and largest of the 11 ratios bound its interval. If the target's ratio follows the same distribution, it falls between them with probability 10/12, close to the nominal 80% that the calibration gate checks.
 
 | Candidate | Coordinates | Base | Ratio |
 | --- | --- | --- | --- |
@@ -86,7 +86,7 @@ Replace each coordinate with the share of eligible training values below it, cou
 | B | Candidate A's coordinates, SI mean, MAFD mean | Raw projection | Settled file bytes to raw projection |
 | C | SI mean, MAFD mean | Source video bytes | Output video bytes to source video bytes |
 
-Candidate C adds carried bytes to the product. The constants 11 and 22 are fixed here without tuning. The 29 training works at 2160p leave room for only seven missing labels before the larger frame size loses its predictions. The [earlier comparison](ugc-search-comparison.md) already rejected one common correction for all works, so it is not scored again. The offline evaluator scores the reference, the ladder and the kernel candidate. Candidates A, B and C need a scorer, which must be committed before the validation outcomes are exported. The runner's records hold every input it needs.
+Candidate C adds carried bytes to the product. The constants 11 and 22 are fixed here without tuning. The 29 training works at 2160p leave room for only seven missing labels before the larger frame size loses its predictions. The [earlier comparison](ugc-search-comparison.md) already rejected one common correction for all works, so it is not scored again. The [scorer](../../crates/crfty-engine/examples/estimation/neighbours.rs) was committed before the first validation work was measured.
 
 Apply the improvement gate on validation.
 
@@ -102,7 +102,7 @@ Score the existing kernel candidate and the ladder with the [offline evaluator](
 
 ## Opening the holdout
 
-Open it once, and only if a candidate passed on validation. Before then, freeze the exclusions, commit the scorer and record the manifest digests. Check that enough holdout works remain. The gate needs 40 labelled works from 42, and a search that finds no suitable CRF supplies no size label. If the share of such searches in training and validation makes 40 unlikely, leave the holdout closed and report the validation result.
+Open it once, and only if a candidate passed on validation. Before then, freeze the exclusions and the scorer and record the manifest digests. Check that enough holdout works remain. The gate needs 40 labelled works from 42, and a search that finds no suitable CRF supplies no size label. If the share of such searches in training and validation makes 40 unlikely, leave the holdout closed and report the validation result.
 
 ## Run
 
@@ -116,6 +116,11 @@ tools/measure-corpus.sh run docs/design/ugc-source-works.csv "$run" \
 tools/measure-corpus.sh export "$run" "$evaluation"
 cargo run --locked -p crfty-engine --example estimation -- audit \
   "$evaluation"/{output_bytes,search_ms,encode_ms}-manifest.json
+cargo run --locked -p crfty-engine --example estimation -- validation \
+  "$evaluation"/output_bytes-{manifest,validation}.json \
+  --neighbours "$evaluation"/evidence-validation.json
 ```
+
+Under `neighbours`, the report holds the four comparisons for all works, without the pilot's four and per frame size. It also lists every prediction, so large misses stay visible beside the medians. Score the two time targets with their own files and no `--neighbours`.
 
 Killing the runner is safe at any point, and its tools stop with it. The runner needs free space for four times the next source plus 2 GB. `--only` restricts a rehearsal to listed works. `--contended` skips the quiet checks and marks every timing as disturbed. The export writes validation and holdout outcomes to separate files, so a validation replay never reads a holdout outcome.

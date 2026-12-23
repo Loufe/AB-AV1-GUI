@@ -86,7 +86,11 @@ wait_until_quiet() {
             'BEGIN { split(b, x); split(a, y); exit !((y[1] - x[1] + y[2] - x[2]) <= limit * n * (y[3] - x[3])) }'; then
             return
         fi
-        ((waited < QUIET_TIMEOUT)) || stop 4 "other processes kept the machine busy"
+        if ((waited >= QUIET_TIMEOUT)); then
+            # The machine is at fault, so this start must not count against the work.
+            sed -i '$d' "$run/starts"
+            stop 4 "other processes kept the machine busy"
+        fi
         ((waited == 0)) && say "waiting for the machine to become quiet"
         sleep 27; waited=$((waited + 30))
     done
@@ -446,6 +450,16 @@ export_records() {
                 "$run"/records/*.json > "$destination/$target-$partition.json" || exit 1
             [[ -s $destination/$target-$partition.json ]] || rm "$destination/$target-$partition.json"
         done
+    done
+    # Search trials and window content, kept apart from the pre-search manifests.
+    for partition in validation holdout; do
+        [[ -f $destination/output_bytes-$partition.json ]] || continue
+        jq -s --arg partition "$partition" 'sort_by(.position)
+            | map(select(.split == "train" or .split == $partition) | {id: "c\(.position)",
+                trial: (if .search.outcome == "completed" then .search.terminal
+                    | {crf, predicted_percent: .predicted_encode_percent} else null end),
+                window: (if .window.paired then .window | {si_mean, mafd_mean} else null end)})' \
+            "$run"/records/*.json > "$destination/evidence-$partition.json" || exit 1
     done
     jq -s 'group_by(.split) | map({(.[0].split): (group_by(.status) | map({(.[0].status): length}) | add)}) | add' "$run"/records/*.json
 }

@@ -77,6 +77,8 @@ Each measurement must refer to a distinct later observation of the same work. Th
 
 An optional `reference` on a prepared outcome carries either `{"size_bytes":697072}` or `{"foreground_encode_ms":240000}`. Use a positive paired prediction matching the declared target. The [video size pilot](design/estimation-size-pilot.md) replays public clips through this interface.
 
+For prepared `output_bytes`, append `--neighbours EVIDENCE` to score candidates that use finished search trials or window content. The evidence file holds one row for every training capture and every capture in the requested partition, such as `{"id":"c1","trial":{"crf":30.5,"predicted_percent":21.4},"window":{"si_mean":61.2,"mafd_mean":0.8}}`. Use `null` for a missing trial or an unmatched window. Each work needs exactly one capture per group. The [corpus protocol](design/corpus-measurement.md#predictions-and-scoring) defines the candidates.
+
 ## Replay native observations
 
 For a closed benchmark database, use the [History manifest](../crates/crfty-engine/examples/estimation/fixtures/history-manifest.json) and [bindings](../crates/crfty-engine/examples/estimation/fixtures/history-bindings.json) as templates. The example files describe the [synthetic conversion](../crates/crfty-core/tests/fixtures/observations/native/valid/converted_live_after_fallback_and_decode_retry.json) recorded first in an empty database. Revision strings in the fixtures stand in for verified builds. The [integration test](../crates/crfty-engine/examples/estimation/history/tests.rs) creates that database in a temporary directory.
@@ -100,7 +102,7 @@ The reader can reconstruct translated rows. Native replay excludes them from tra
 
 ## Interpret the report
 
-The JSON report separates executor and tool cohorts. It reports row counts and work-weighted coverage by ladder tier, includes the zero-coverage size baseline and scores the native kernel and ladder with the same inputs. Each represented work has equal weight within each error or calibration comparison. Coverage includes all labeled works. The paired bootstrap uses SplitMix64 and the reported seed. The gates describe the selected partition only. Validation results never qualify a model for release.
+The JSON report separates executor and tool cohorts. It reports row counts and work-weighted coverage for each ladder tier in use, includes the zero-coverage size baseline and scores the native kernel and ladder with the same inputs. Each represented work has equal weight within each error or calibration comparison. Coverage includes all labeled works. The paired bootstrap uses SplitMix64 and the reported seed. The gates describe the selected partition only. Validation results never qualify a model for release.
 
 The `excluded` counts describe unusable labels in the selected partition. Training exclusions contribute no rates and stay outside these counts. The `abstentions` counts explain why the kernel withheld a prediction for a labeled target. Those targets stay in the coverage denominator.
 

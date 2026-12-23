@@ -10,7 +10,8 @@ fn row(work: &str, candidate: Option<f64>, comparator: Option<f64>) -> Row {
             point,
             upper: point,
         }),
-        comparator: comparator.map(|point| (Tier::Global, point)),
+        comparator,
+        tier: comparator.map(|_| Tier::Global),
     }
 }
 
@@ -74,7 +75,8 @@ fn all_gates_pass_at_the_inclusive_support_and_coverage_cutoffs() -> Result<(), 
                 point: 110.0,
                 upper: 120.0,
             }),
-            comparator: (work < 30).then_some((Tier::Global, 150.0)),
+            comparator: (work < 30).then_some(150.0),
+            tier: None,
         })
         .collect();
     let report = score(&rows, 42)?;

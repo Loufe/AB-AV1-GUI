@@ -18,7 +18,9 @@ pub(super) struct Row {
     pub(super) measured: f64,
     pub(super) post_search: Option<f64>,
     pub(super) candidate: Option<Prediction>,
-    pub(super) comparator: Option<(Tier, f64)>,
+    pub(super) comparator: Option<f64>,
+    /// The ladder tier behind the comparator, when the ladder supplied it.
+    pub(super) tier: Option<Tier>,
 }
 
 pub(super) struct Prediction {
@@ -139,7 +141,7 @@ pub(super) fn score(rows: &[Row], seed: u64) -> Result<Report, String> {
         if let Some(point) = row.post_search {
             work.post_search.push(log_error(point, row.measured));
         }
-        if let Some((tier, _)) = row.comparator {
+        if let Some(tier) = row.tier {
             *work.tiers.entry(tier).or_default() += 1;
         }
         if let (Some(candidate), Some(comparator)) = (&candidate, comparator) {
@@ -207,6 +209,7 @@ pub(super) fn score(rows: &[Row], seed: u64) -> Result<Report, String> {
 
     let ladder_coverage = [Tier::CodecResolution, Tier::Codec, Tier::Global]
         .into_iter()
+        .filter(|tier| works.values().any(|work| work.tiers.contains_key(tier)))
         .map(|tier| {
             let coverage = mean_over_works(
                 works.values().map(|work| {
@@ -240,7 +243,7 @@ fn score_row(row: &Row) -> Result<(Option<Returned>, Option<f64>), &'static str>
     if !positive(row.measured) {
         return Err("measured value must be positive and finite");
     }
-    if row.comparator.is_some_and(|(_, point)| !positive(point)) {
+    if row.comparator.is_some_and(|point| !positive(point)) {
         return Err("comparator point must be positive and finite");
     }
     let candidate = row
@@ -268,8 +271,7 @@ fn score_row(row: &Row) -> Result<(Option<Returned>, Option<f64>), &'static str>
         .transpose()?;
     Ok((
         candidate,
-        row.comparator
-            .map(|(_, point)| log_error(point, row.measured)),
+        row.comparator.map(|point| log_error(point, row.measured)),
     ))
 }
 
