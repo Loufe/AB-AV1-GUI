@@ -46,16 +46,20 @@ impl Workspace {
         }
     }
 
+    /// Item and record numbers can match across server sessions, so no
+    /// selection carries over.
     pub(super) fn server_restarted(&mut self) {
         self.invalidate();
-        self.history.restart();
+        self.queue.selection.clear();
+        self.history.reset();
         self.statistics = None;
         self.analysis.receive(None);
     }
 
+    /// Selections outlast a failed exchange. Each view's next page decides
+    /// whether its selection survives. Pending intents are dropped.
     pub(super) fn invalidate(&mut self) {
         self.refresh = false;
-        self.queue.selection.clear();
         self.reveal = None;
         self.confirm_clear = false;
         self.analysis.suspend();

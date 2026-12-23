@@ -374,13 +374,12 @@ impl Controller {
         if !restarted {
             self.workspace.observe(self.page.revisions, page.revisions);
         }
-        if self.page.queue.offset != page.queue.offset
-            || self
-                .workspace
-                .queue
-                .selection
-                .cursor()
-                .is_some_and(|id| !page.queue.rows.iter().any(|row| row.id == id))
+        if self
+            .workspace
+            .queue
+            .selection
+            .cursor()
+            .is_some_and(|id| !page.queue.rows.iter().any(|row| row.id == id))
         {
             self.workspace.queue.selection.clear();
         }

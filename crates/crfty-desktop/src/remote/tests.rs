@@ -1,12 +1,13 @@
 mod evidence;
 #[cfg(target_os = "linux")]
 mod lifecycle;
+mod reconnect;
 
 use super::*;
 use crate::ui::Density;
 use crfty_core::{
-    AnalysisIntent, AnalysisRowId, AnalysisSelection, DurableState, ItemOutcome, LocatedTool,
-    LocatedTools, Operation, OutputTarget, OverwriteDecision, QueueItem, QueueItemId,
+    AnalysisIntent, AnalysisRowId, AnalysisSelection, DISPLAY_PAGE_SIZE, DurableState, ItemOutcome,
+    LocatedTool, LocatedTools, Operation, OutputTarget, OverwriteDecision, QueueItem, QueueItemId,
     QueueItemState, SessionState, SkipKind, ToolAvailability, ToolSource, ToolVerification,
     queue_projection::{RowActions, Status, queue_page},
 };
@@ -701,7 +702,11 @@ fn disconnect_requires_fresh_server_state_and_drops_expired_actions() -> Result<
         },
     };
     assert!(client.allows(&old));
+    let remove = Request::Edit(QueueEdit::Remove { id: 12 });
+    assert!(client.allows(&remove));
     client.workspace.queue.selection.set([12]);
+    client.workspace.reveal = Some(12);
+    client.workspace.confirm_clear = true;
     client.accept(Update {
         page: Err(RequestError::Unavailable),
         reply: Some((
@@ -711,10 +716,15 @@ fn disconnect_requires_fresh_server_state_and_drops_expired_actions() -> Result<
         notice: None,
     });
     assert!(!client.allows(&old));
-    assert!(client.workspace.queue.selection.is_empty());
+    assert!(!client.allows(&remove));
+    assert_eq!(client.workspace.queue.selection.cursor(), Some(12));
+    assert!(client.workspace.reveal.is_none());
+    assert!(!client.workspace.confirm_clear);
     client.accept(exchange(Request::View { offset: 0 }, 0, |_| {
         Ok(Response::View(page()))
     }));
+    assert!(client.allows(&remove));
+    assert_eq!(client.workspace.queue.selection.cursor(), Some(12));
     assert!(client.workspace.refresh);
     assert_eq!(client.workspace.query(0), Request::Analysis { offset: 0 });
     assert!(!client.allows(&old));
@@ -845,43 +855,59 @@ fn history_reconnect_fetches_a_fresh_page_and_never_replays_a_queue_edit() -> Re
     Ok(())
 }
 
-#[test]
-fn reconnect_applies_each_view_contract_to_selections_made_across_one_window() -> Result<(), String>
-{
-    use crfty_core::{DISPLAY_PAGE_SIZE, ObservedOutcome};
+fn history_page(first: u64, revision: u64) -> crfty_network::wire::HistoryPage {
     use crfty_network::wire::{HistoryEntry, HistoryPage};
-
-    let history = |first: u64, revision: u64| HistoryPage {
+    HistoryPage {
         entries: (first..first + DISPLAY_PAGE_SIZE)
             .map(|seq| HistoryEntry {
                 seq,
                 name: Some(format!("clip-{seq}.mkv")),
-                observation: crate::history::tests::observation(seq, seq, ObservedOutcome::Stopped),
+                observation: crate::history::tests::observation(
+                    seq,
+                    seq,
+                    crfty_core::ObservedOutcome::Stopped,
+                ),
             })
             .collect(),
         matched: 2 * DISPLAY_PAGE_SIZE,
         revision,
         next: (first == 1).then(|| format!("next-{revision}")),
-    };
-    // The harness renders without polling, so this stands in for the poll that
-    // consumes a pending refresh and answers the current view's query.
-    let respond = |harness: &mut Harness<'_, Window>, response: Response| {
-        let controller = &mut harness.state_mut().controller;
-        let query = controller.workspace.query(controller.page.queue.offset);
-        let requested = std::mem::take(&mut controller.workspace.refresh);
-        controller.accept(Update {
-            page: Ok(page()),
-            reply: Some((query.clone(), response)),
-            notice: None,
-        });
-        harness.run_steps(3);
-        (requested, query)
-    };
-    let focused = |harness: &Harness<'_, Window>, table: &str| {
-        harness
-            .get_by_role_and_label(egui::Role::Table, table)
-            .is_focused()
-    };
+    }
+}
+
+/// The harness renders without polling, so this stands in for the poll that
+/// consumes a pending refresh and answers the current view's query.
+fn respond(harness: &mut Harness<'_, Window>, response: Response) -> (bool, Request) {
+    let controller = &mut harness.state_mut().controller;
+    let query = controller.workspace.query(controller.page.queue.offset);
+    let requested = std::mem::take(&mut controller.workspace.refresh);
+    let page = controller.page.clone();
+    controller.accept(Update {
+        page: Ok(page),
+        reply: Some((query.clone(), response)),
+        notice: None,
+    });
+    harness.run_steps(3);
+    (requested, query)
+}
+
+fn focused(harness: &Harness<'_, Window>, table: &str) -> bool {
+    harness
+        .get_by_role_and_label(egui::Role::Table, table)
+        .is_focused()
+}
+
+fn selected(harness: &Harness<'_, Window>, row: &str) -> bool {
+    harness
+        .get_by_role_and_label(egui::Role::Row, row)
+        .accesskit_node()
+        .toggled()
+        == Some(egui::accesskit::Toggled::True)
+}
+
+#[test]
+fn reconnect_applies_each_view_contract_to_selections_made_across_one_window() -> Result<(), String>
+{
     let scan = Request::BasicScan {
         generation: "host-1".into(),
         selection: AnalysisSelection::Selected {
@@ -937,7 +963,7 @@ fn reconnect_applies_each_view_contract_to_selections_made_across_one_window() -
 
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num3);
     harness.run_steps(3);
-    let (requested, query) = respond(&mut harness, Response::History(history(1, 1)));
+    let (requested, query) = respond(&mut harness, Response::History(history_page(1, 1)));
     assert!(requested);
     assert!(matches!(query, Request::History { cursor: None, .. }));
     harness
@@ -945,7 +971,7 @@ fn reconnect_applies_each_view_contract_to_selections_made_across_one_window() -
         .click();
     harness.run_steps(3);
     let second = DISPLAY_PAGE_SIZE + 1;
-    let (requested, query) = respond(&mut harness, Response::History(history(second, 1)));
+    let (requested, query) = respond(&mut harness, Response::History(history_page(second, 1)));
     assert!(requested);
     assert!(matches!(&query, Request::History { cursor: Some(cursor), .. } if cursor == "next-1"));
     let last_range = format!(
@@ -960,7 +986,9 @@ fn reconnect_applies_each_view_contract_to_selections_made_across_one_window() -
     harness.run_steps(3);
     harness.key_press(egui::Key::ArrowDown);
     harness.run_steps(3);
+    let last_record = format!("clip-{second}.mkv, Stopped");
     assert!(focused(&harness, "Conversion history"));
+    assert!(selected(&harness, &last_record));
 
     harness
         .state_mut()
@@ -969,6 +997,7 @@ fn reconnect_applies_each_view_contract_to_selections_made_across_one_window() -
     harness.run_steps(3);
     assert!(focused(&harness, "Conversion history"));
     harness.get_by_label(&last_range);
+    assert!(selected(&harness, &last_record));
     for label in ["Previous page", "Next page"] {
         assert!(
             harness
@@ -978,15 +1007,8 @@ fn reconnect_applies_each_view_contract_to_selections_made_across_one_window() -
         );
     }
     assert!(!harness.state().controller.allows(&scan));
-    assert!(
-        harness
-            .state()
-            .controller
-            .workspace
-            .queue
-            .selection
-            .is_empty()
-    );
+    let remove = Request::Edit(QueueEdit::Remove { id: 12 });
+    assert!(!harness.state().controller.allows(&remove));
 
     harness
         .state_mut()
@@ -995,7 +1017,7 @@ fn reconnect_applies_each_view_contract_to_selections_made_across_one_window() -
             Ok(Response::View(page()))
         }));
     harness.run_steps(3);
-    let (requested, query) = respond(&mut harness, Response::History(history(1, 2)));
+    let (requested, query) = respond(&mut harness, Response::History(history_page(1, 2)));
     assert!(requested);
     assert!(matches!(query, Request::History { cursor: None, .. }));
     harness.get_by_label(&format!(
@@ -1003,6 +1025,7 @@ fn reconnect_applies_each_view_contract_to_selections_made_across_one_window() -
         2 * DISPLAY_PAGE_SIZE
     ));
     assert!(focused(&harness, "Conversion history"));
+    assert!(harness.query_by_label("Close details").is_none());
 
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num2);
     harness.run_steps(3);
@@ -1029,14 +1052,17 @@ fn reconnect_applies_each_view_contract_to_selections_made_across_one_window() -
 
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
     harness.run_steps(3);
-    assert_eq!(
-        harness
-            .get_by_role_and_label(egui::Role::Row, "Episode 01.mkv, Analyze, Pending")
+    let (requested, query) = respond(&mut harness, Response::View(page()));
+    assert!(requested);
+    assert_eq!(query, Request::View { offset: 0 });
+    assert!(selected(&harness, "Episode 01.mkv, Analyze, Pending"));
+    assert!(harness.state().controller.allows(&remove));
+    assert!(
+        !harness
+            .get_by_label("Remove selected")
             .accesskit_node()
-            .toggled(),
-        Some(egui::accesskit::Toggled::False)
+            .is_disabled()
     );
-    assert!(harness.query_by_label("Remove selected").is_none());
     Ok(())
 }
 

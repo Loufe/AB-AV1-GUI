@@ -35,6 +35,10 @@ impl History {
         self.results.restart();
     }
 
+    pub(super) fn reset(&mut self) {
+        self.results.reset();
+    }
+
     pub(super) fn query(&self) -> Request {
         let (order, direction) = self.results.sort.order();
         Request::History {

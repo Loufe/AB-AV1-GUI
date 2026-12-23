@@ -365,15 +365,17 @@ fn cancel_selected(ui: &mut egui::Ui, controller: &Controller, ready: bool) -> O
     let cancel = Request::CancelRun {
         run_id: active.run_id,
     };
+    let enabled = ready && controller.allows(&cancel);
     let mut confirmed = false;
     ui.push_id(active.run_id, |ui| {
-        ui.add_enabled_ui(ready && controller.allows(&cancel), |ui| {
+        ui.add_enabled_ui(enabled, |ui| {
             ui.menu_button("Cancel this file…", |ui| {
                 ui.label(format!(
                     "Stop {}? Other jobs will continue.",
                     active.row.name
                 ));
-                if secondary(ui, true, "Stop this file", "Cancel only this run").clicked() {
+                // An open menu does not inherit the disabled state of its button.
+                if secondary(ui, enabled, "Stop this file", "Cancel only this run").clicked() {
                     confirmed = true;
                     ui.close();
                 }
