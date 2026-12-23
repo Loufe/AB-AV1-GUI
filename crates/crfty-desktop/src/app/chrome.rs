@@ -6,7 +6,7 @@ use crfty_engine::driver::read_model::ReadHealth;
 use super::{Desktop, SessionState, View};
 use crate::{
     display, queue,
-    ui::{Density, keys, palette, theme},
+    ui::{Density, keys, landing, palette, theme},
 };
 
 const NAV: [(View, KeyboardShortcut); 5] = [
@@ -26,7 +26,7 @@ impl Desktop {
     }
 
     pub(super) fn chrome(&mut self, ui: &mut Ui, summary: &queue::QueueSummary) {
-        if let Some(view) = navigation_shortcut(ui) {
+        if let Some(view) = navigation_shortcut(ui, self.view) {
             self.navigate(ui.ctx(), view);
         }
         if keys::pressed(ui, keys::HELP) {
@@ -210,9 +210,15 @@ impl Desktop {
     }
 }
 
-pub(crate) fn navigation_shortcut(ui: &Ui) -> Option<View> {
-    NAV.into_iter()
-        .find_map(|(view, shortcut)| keys::pressed(ui, shortcut).then_some(view))
+/// The shortcut of the current view keeps the focus the user placed there.
+pub(crate) fn navigation_shortcut(ui: &Ui, current: View) -> Option<View> {
+    let (view, _) = NAV
+        .into_iter()
+        .find(|(_, shortcut)| keys::pressed(ui, *shortcut))?;
+    if view != current || ui.memory(|memory| memory.focused().is_none()) {
+        landing::begin(ui, view);
+    }
+    Some(view)
 }
 
 pub(crate) fn navigation_buttons(ui: &mut Ui, current: View) -> Option<View> {

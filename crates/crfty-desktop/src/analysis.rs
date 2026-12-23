@@ -18,13 +18,13 @@ use eframe::egui;
 use fastframe_ui::{Column, Table, TableCell, TableDelegate, TableState};
 
 use crate::{
-    app::Actions,
+    app::{Actions, View},
     display::{
         MISSING, codec, opt_bytes, outcome, outcome_color, show_measurements, show_prediction,
         show_video_facts, signed_bytes, skip_kind, status,
     },
     runtime::Model,
-    ui::{Palette, palette, section, table},
+    ui::{Palette, landing, palette, table},
 };
 
 #[derive(Default)]
@@ -128,7 +128,7 @@ impl AnalysisView {
     }
 
     pub(crate) fn empty(ui: &mut egui::Ui, choose: impl FnOnce(&mut egui::Ui)) {
-        ui.heading("Analysis");
+        landing::heading(ui, View::Analysis, "Analysis");
         crate::ui::empty(
             ui,
             fastframe_ui::Icon::Search,
@@ -207,7 +207,7 @@ impl AnalysisView {
         };
         let changed = ui
             .horizontal_wrapped(|ui| {
-                section(ui, "Analysis", &subtitle);
+                landing::section(ui, View::Analysis, "Analysis", &subtitle);
                 order::controls(
                     ui,
                     filter_id,
@@ -313,6 +313,7 @@ impl AnalysisView {
                 },
             );
         self.table_id = Some(table.response.id);
+        landing::finish(ui, View::Analysis, &table.response);
         crate::ui::inspector::reveal_cursor(
             ui,
             &table,
@@ -683,7 +684,7 @@ impl TableDelegate for Rows<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{collections::BTreeMap, sync::mpsc};
 
     use crfty_core::{AnalysisDelta, AnalysisDisplayText, AnalysisSnapshot, EphemeralDelta};
@@ -692,7 +693,7 @@ mod tests {
 
     use super::*;
 
-    pub(super) fn file(id: u64, name: &str) -> AnalysisRow {
+    pub(crate) fn file(id: u64, name: &str) -> AnalysisRow {
         let display = |text: &str| AnalysisDisplayText {
             text: text.to_owned(),
             lossy: false,
