@@ -48,7 +48,7 @@ pub(crate) fn local_queue_actions(
     let directory = tempfile::tempdir()?;
     let mut desktop = desktop(EngineRuntime::start(config(directory.path()))?);
     let context = egui::Context::default();
-    wait_until(|| {
+    wait_until("a writable Queue that accepts commands", || {
         desktop.poll(&context);
         desktop.model.writable() && desktop.actions.can_control()
     })?;
@@ -82,14 +82,16 @@ pub(crate) fn local_queue_actions(
     Ok((actions, enabled(&harness, "Clear completed")))
 }
 
-fn wait_until(mut step: impl FnMut() -> bool) -> Result<(), &'static str> {
+fn wait_until(expected: &str, mut step: impl FnMut() -> bool) -> Result<(), String> {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         if step() {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err("Desktop did not reach the expected state");
+            return Err(format!(
+                "Desktop did not reach the expected state: {expected}"
+            ));
         }
         thread::sleep(Duration::from_millis(1));
     }
@@ -139,7 +141,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
         Operation::Convert,
         AnalysisIntent::ReuseIfFresh,
     )?;
-    wait_until(|| {
+    wait_until("the first queued item and its completed discovery", || {
         desktop.poll_engine_events(&context)
             && desktop.model.writable()
             && desktop.model.read.snapshot.durable.queue.len() == 1
@@ -175,8 +177,9 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
         },
     );
 
-    // Queue addition and the one-batch discovery's reset, rows and completion.
-    for _ in 0..4 {
+    // Queue addition and the discovery's reset, root row, file row and completion.
+    // An uncounted wake would end the overflow wait before the buffer overflows.
+    for _ in 0..5 {
         wakes.recv_timeout(TIMEOUT)?;
     }
     for _ in 0..PUBLIC_EVENT_CHANNEL_CAPACITY {
@@ -225,9 +228,11 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
     );
     assert!(scoped_ready.recv_timeout(TIMEOUT)?);
 
+    // Later commits cannot wake the desktop once the overflow has ended its stream.
+    assert_eq!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty));
     assert!(!desktop.poll_engine_events(&context));
     assert!(desktop.model.writable());
-    wait_until(|| {
+    wait_until("the file action settled while events are stalled", || {
         desktop
             .actions
             .settle(&context, &mut desktop.settings, &mut desktop.model, false);
@@ -244,14 +249,14 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
         Some("Added 1 to the queue")
     );
 
-    wait_until(|| {
+    wait_until("reconnecting after the event buffer overflowed", || {
         desktop.poll_engine_events(&context);
         matches!(desktop.model.read.health, ReadHealth::Reconnecting)
     })?;
     assert_eq!(order(&desktop), [QueueItemId(1)]);
     assert!(!desktop.actions.can_use_files());
     assert!(!desktop.model.history_browse_changed);
-    wait_until(|| {
+    wait_until("a fresh snapshot with both queued items", || {
         desktop.poll_engine_events(&context)
             && desktop.model.writable()
             && desktop.model.read.snapshot.durable.queue.len() == 2
@@ -273,7 +278,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
         Some(fresh_generation),
     );
     assert!(desktop.model.history_browse_changed);
-    wait_until(|| {
+    wait_until("the replaced Analysis command settled", || {
         desktop
             .actions
             .settle(&context, &mut desktop.settings, &mut desktop.model, true);
@@ -312,7 +317,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
     );
     committed.recv_timeout(TIMEOUT)?;
     let revision = desktop.model.queue_revision;
-    wait_until(|| {
+    wait_until("the third queued item", || {
         desktop.poll(&context);
         desktop.model.read.snapshot.durable.queue.len() == 3
     })?;
@@ -320,7 +325,7 @@ fn stalled_desktop_recovers_committed_state_while_direct_results_keep_arriving()
     assert!(desktop.actions.files.is_some());
     assert_eq!(order(&desktop), committed_order);
     release.send(())?;
-    wait_until(|| {
+    wait_until("the file action settled after its commit", || {
         desktop.poll(&context);
         desktop.actions.files.is_none()
     })?;
@@ -459,10 +464,10 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
     commands
         .import_history(&export)
         .map_err(|error| format!("import fixture failed: {error:?}"))?;
-    wait_until(|| {
+    wait_until("Statistics invalidated by the import", || {
         desktop.poll_engine_events(&context) && desktop.model.read.revisions.statistics != revision
     })?;
-    wait_until(|| {
+    wait_until("the outdated Statistics request settled", || {
         desktop
             .actions
             .settle(&context, &mut desktop.settings, &mut desktop.model, true);
@@ -479,7 +484,7 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
             },
             desktop,
         );
-    wait_until(|| {
+    wait_until("imported History shown in Statistics", || {
         harness.step();
         harness.query_by_label("Imported V2 History").is_some()
     })?;
@@ -498,7 +503,7 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
     desktop.poll(&context);
     assert!(desktop.actions.control.is_some());
     assert!(desktop.model.statistics.is_some());
-    wait_until(|| {
+    wait_until("reconnected with the Statistics request settled", || {
         desktop.poll(&context);
         desktop.model.writable() && desktop.actions.control.is_none()
     })?;
@@ -511,7 +516,7 @@ fn statistics_refresh_discards_a_reply_from_before_a_committed_import()
         desktop.model.read.revisions.statistics,
         move |_| Err(failure.to_owned())
     ));
-    wait_until(|| {
+    wait_until("the failed Statistics request settled", || {
         desktop.poll(&context);
         desktop.actions.control.is_none()
     })?;
@@ -551,7 +556,7 @@ pub(super) fn pending_queue(
             },
             desktop(engine),
         );
-    wait_until(|| {
+    wait_until("three pending items in a writable Queue", || {
         harness.step();
         order(harness.state()).len() == 3 && harness.state().model.writable()
     })?;
@@ -579,7 +584,7 @@ fn start_shortcut_cannot_confirm_queue_removal() -> Result<(), Box<dyn std::erro
     assert!(harness.get_by_label("Clear queue").is_focused());
     assert_eq!(order(harness.state()), original);
     harness.key_press(egui::Key::Enter);
-    wait_until(|| {
+    wait_until("an empty Queue after confirming the removal", || {
         harness.step();
         order(harness.state()).is_empty()
     })?;
@@ -642,7 +647,7 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
     let drop = drag_block(&mut harness);
     let revision = harness.state().model.queue_revision;
     harness.state_mut().actions.controller.disconnect_events()?;
-    wait_until(|| {
+    wait_until("reconnected with a new Queue revision", || {
         harness.step();
         harness.state().model.writable() && harness.state().model.queue_revision != revision
     })?;
@@ -658,7 +663,7 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
 
     let drop = drag_block(&mut harness);
     release_at(&harness, drop);
-    wait_until(|| {
+    wait_until("the dragged items moved to the front", || {
         harness.step();
         order(harness.state()) == [QueueItemId(2), QueueItemId(3), QueueItemId(1)]
             && harness.state().actions.can_control()
@@ -667,7 +672,7 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
     harness.get_by_label("2 selected");
 
     harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
-    wait_until(|| {
+    wait_until("the keyboard reorder back to the original order", || {
         harness.step();
         order(harness.state()) == [QueueItemId(1), QueueItemId(2), QueueItemId(3)]
             && harness.state().actions.can_control()
@@ -691,12 +696,12 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
     commands.submit_queue(QueueCommand::RemoveMany {
         item_ids: vec![QueueItemId(2)],
     })?;
-    wait_until(|| {
+    wait_until("the second item removed", || {
         harness.step();
         order(harness.state()) == [QueueItemId(1), QueueItemId(3)]
     })?;
     release.send(())?;
-    wait_until(|| {
+    wait_until("the stale reorder rejected", || {
         harness.step();
         harness
             .state()
@@ -721,7 +726,7 @@ fn queue_rejection_preserves_committed_order_and_remaining_keyboard_selection()
     let move_up = harness.get_by_role_and_label(egui::Role::Button, "Move up");
     assert!(!move_up.accesskit_node().is_disabled());
     harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowUp);
-    wait_until(|| {
+    wait_until("the third item moved to the front", || {
         harness.step();
         order(harness.state()) == [QueueItemId(3), QueueItemId(1)]
             && harness.state().actions.can_control()
@@ -758,7 +763,7 @@ fn queue_rejection_behind_history_keeps_history_focus_and_queue_selection()
     harness.get_by_label("2 selected");
 
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num3);
-    wait_until(|| {
+    wait_until("the History table", || {
         harness.step();
         harness
             .query_by_role_and_label(egui::Role::Table, "Conversion history")
@@ -792,12 +797,12 @@ fn queue_rejection_behind_history_keeps_history_focus_and_queue_selection()
     commands.submit_queue(QueueCommand::RemoveMany {
         item_ids: vec![QueueItemId(2)],
     })?;
-    wait_until(|| {
+    wait_until("the second item removed", || {
         harness.step();
         order(harness.state()) == [QueueItemId(1), QueueItemId(3)]
     })?;
     release.send(())?;
-    wait_until(|| {
+    wait_until("the stale reorder rejected", || {
         harness.step();
         harness
             .state()
@@ -852,7 +857,7 @@ fn queue_rejection_behind_history_keeps_history_focus_and_queue_selection()
         (egui::Key::ArrowDown, [QueueItemId(1), QueueItemId(3)]),
     ] {
         harness.key_press_modifiers(egui::Modifiers::ALT, key);
-        wait_until(|| {
+        wait_until("the selected item moved by the keyboard", || {
             harness.step();
             order(harness.state()) == expected && harness.state().actions.can_control()
         })?;
@@ -881,7 +886,7 @@ fn history_reads_only_while_it_is_the_active_view() -> Result<(), Box<dyn std::e
             },
             desktop(engine),
         );
-    wait_until(|| {
+    wait_until("a writable desktop outside History", || {
         harness.step();
         assert!(!crate::history::tests::requested(&harness.state().history));
         harness.state().model.writable()
@@ -890,7 +895,7 @@ fn history_reads_only_while_it_is_the_active_view() -> Result<(), Box<dyn std::e
     commands
         .import_history(&export)
         .map_err(|error| format!("import fixture failed: {error:?}"))?;
-    wait_until(|| {
+    wait_until("History invalidated by the import", || {
         harness.step();
         assert!(!crate::history::tests::requested(&harness.state().history));
         harness.state().model.read.revisions.history != revision
@@ -903,7 +908,7 @@ fn history_reads_only_while_it_is_the_active_view() -> Result<(), Box<dyn std::e
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num3);
     harness.step();
     assert!(harness.state().view == View::History);
-    wait_until(|| {
+    wait_until("the imported record in History", || {
         harness.step();
         harness
             .query_by_label("Record 1 · Path unavailable, Converted")
@@ -945,14 +950,18 @@ fn closing_prompts_for_an_owned_session_and_leaves_a_borrowed_session_running()
     let context = egui::Context::default();
     let mut window = Desktop::default();
     window.actions.controller = Controller::attach(connection, None);
-    wait_until(|| window.poll_engine_events(&context) && window.model.writable())?;
+    wait_until("a writable borrowed window", || {
+        window.poll_engine_events(&context) && window.model.writable()
+    })?;
     let media = file(directory.path(), "before.mkv")?;
     host.queue_add_paths(
         vec![media],
         Operation::Convert,
         AnalysisIntent::ReuseIfFresh,
     )?;
-    wait_until(|| window.poll_engine_events(&context) && order(&window) == [QueueItemId(1)])?;
+    wait_until("the first item in the borrowed window", || {
+        window.poll_engine_events(&context) && order(&window) == [QueueItemId(1)]
+    })?;
     window.model.read.session = SessionState::Running;
     let mut input = egui::RawInput::default();
     input
@@ -978,7 +987,7 @@ fn closing_prompts_for_an_owned_session_and_leaves_a_borrowed_session_running()
     assert_eq!(added.added, 1);
     owner.shutdown()?;
     let mut reopened = desktop(EngineRuntime::start(config)?);
-    wait_until(|| {
+    wait_until("both items after reopening", || {
         reopened.poll_engine_events(&context)
             && order(&reopened) == [QueueItemId(1), QueueItemId(2)]
     })?;
