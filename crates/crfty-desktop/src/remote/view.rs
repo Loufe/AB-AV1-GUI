@@ -65,7 +65,7 @@ impl Window {
                         ui.ctx().request_repaint();
                     }
                     chrome::theme_button(ui);
-                    if controller.requests.busy() {
+                    if controller.blocked() {
                         ui.spinner();
                     }
                 });
@@ -97,7 +97,7 @@ impl Window {
                     ui.colored_label(colors.warning, format!("Disconnected · {message}"));
                     if secondary(
                         ui,
-                        !controller.requests.busy(),
+                        !controller.blocked(),
                         "Reconnect",
                         "Refresh the queue without resending commands",
                     )
@@ -125,8 +125,8 @@ impl Window {
                     controller.notice = None;
                 }
             }
+            let busy = controller.blocked();
             if let Some(browser) = &mut controller.browser {
-                let busy = controller.requests.busy();
                 if secondary(ui, !busy, "Cancel", "Return to the previous view").clicked() {
                     controller.browser = None;
                 } else if let Some(request) = ui.add_enabled_ui(!busy, |ui| browser.show(ui)).inner

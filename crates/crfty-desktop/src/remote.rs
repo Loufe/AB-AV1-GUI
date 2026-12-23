@@ -31,11 +31,19 @@ const DECLINED: &str =
     "The server declined this action. Refresh the view and check your selection.";
 const UNCONFIRMED: &str =
     "The server did not confirm the action. Check the refreshed view before trying again.";
+const UNSENT: &str =
+    "The server view changed before the action was sent. Check it before trying again.";
 
 pub(crate) struct Controller {
     client: Arc<Client>,
     page: QueueView,
     requests: Requests,
+    /// The outstanding request is a routine poll. Controls stay usable so a
+    /// click that overlaps it is not lost.
+    polling: bool,
+    /// An action chosen during a routine poll. It is sent only if the
+    /// refreshed page still allows it.
+    waiting: Option<Request>,
     /// The server accepted an add whose outcome no view has reported yet.
     adding: bool,
     workspace: Workspace,
@@ -77,6 +85,18 @@ fn read_page(reply: Result<Response, RequestError>) -> Result<QueueView, Request
     }
 }
 
+fn reads(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::View { .. }
+            | Request::Browse { .. }
+            | Request::History { .. }
+            | Request::Analysis { .. }
+            | Request::Settings
+            | Request::Statistics { .. }
+    )
+}
+
 fn exchange(
     request: Request,
     current_offset: u64,
@@ -89,16 +109,7 @@ fn exchange(
     } else {
         let response = match send(request.clone()) {
             Ok(response) => response,
-            Err(error)
-                if matches!(
-                    request,
-                    Request::Browse { .. }
-                        | Request::History { .. }
-                        | Request::Analysis { .. }
-                        | Request::Settings
-                        | Request::Statistics { .. }
-                ) =>
-            {
+            Err(error) if reads(&request) => {
                 return Update {
                     page: Err(error),
                     reply: None,
@@ -210,6 +221,8 @@ impl Controller {
             client,
             page,
             requests,
+            polling: false,
+            waiting: None,
             adding: false,
             workspace: Workspace::default(),
             browser: None,
@@ -219,8 +232,12 @@ impl Controller {
         })
     }
 
+    fn blocked(&self) -> bool {
+        self.requests.busy() && (!self.polling || self.waiting.is_some())
+    }
+
     fn available(&self) -> bool {
-        self.disconnected.is_none() && !self.requests.busy() && !self.workspace.refresh
+        self.disconnected.is_none() && !self.blocked() && !self.workspace.refresh
     }
 
     fn can_query(&self, view: View) -> bool {
@@ -234,7 +251,7 @@ impl Controller {
     }
 
     fn allows(&self, request: &Request) -> bool {
-        if self.requests.busy() {
+        if self.blocked() {
             return false;
         }
         let ready = self.disconnected.is_none() && self.page.health == Health::Ready;
@@ -306,14 +323,28 @@ impl Controller {
         ) {
             self.notice = None;
         }
+        if self.requests.busy() {
+            self.waiting = Some(request);
+            return;
+        }
+        self.polling = false;
         if let Err(message) = self.requests.submit(ctx, request, self.page.queue.offset) {
             self.failed(message, false);
+        }
+    }
+
+    fn abandon(&mut self, request: &Request) {
+        if !reads(request) {
+            self.notice = Some(Notice::Warning(UNSENT.into()));
         }
     }
 
     fn failed(&mut self, message: String, retry: bool) {
         if self.disconnected.as_ref() != Some(&message) {
             tracing::warn!(error = %message, "Controller connection interrupted");
+        }
+        if let Some(request) = self.waiting.take() {
+            self.abandon(&request);
         }
         self.browser = None;
         self.workspace.invalidate();
@@ -351,6 +382,10 @@ impl Controller {
         // A degraded host can serve reports for the lifetime of this connection.
         // Reset cursors on the transition, never on each subsequent queue poll.
         if restarted || self.disconnected.is_some() || page.health != self.page.health {
+            // Item numbers can match across server sessions.
+            if let Some(request) = self.waiting.take() {
+                self.abandon(&request);
+            }
             self.browser = None;
             if restarted {
                 self.workspace.server_restarted();
@@ -411,6 +446,13 @@ impl Controller {
                 Ok(update) => self.accept(update),
                 Err(message) => self.failed(message, false),
             }
+            if let Some(request) = self.waiting.take() {
+                if self.allows(&request) {
+                    self.submit(ctx, request);
+                    return;
+                }
+                self.abandon(&request);
+            }
         }
         let Some(deadline) = self.refresh_at else {
             return;
@@ -437,6 +479,8 @@ impl Controller {
                 }
             };
             self.submit(ctx, request);
+            // An automatic reconnect is not routine. It confirms the page.
+            self.polling = self.disconnected.is_none();
         } else {
             ctx.request_repaint_after(delay);
         }
