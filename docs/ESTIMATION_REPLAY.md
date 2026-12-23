@@ -54,7 +54,7 @@ cargo run --locked -p crfty-engine --example estimation -- audit \
 
 The fixtures share one training work and two validation keys from a single work. The second group lacks the holdout input, so the audit reports one missing key and no holdout matches. These pairs describe input coverage across environments. The scoring overlap compares methods within one group.
 
-For a measured corpus, use the following procedure.
+For a measured corpus, use the following procedure. The [corpus protocol](design/corpus-measurement.md) applies it to the public roster.
 
 1. Freeze the work mapping before measuring outcomes. Include static, moving and grainy footage at 1080p and 4K. Keep related renditions together. Verify whole-file checksums independently on each executor before assigning the same key. The [History content key](adr/019-key-durable-facts-by-sampled-content-identity.md) samples large files. Preserve missing inputs as `null`.
 2. Record the intended profile and [independently verified execution groups](design/history-environment-runtime-research.md) for each target. To isolate a tool change, repeat the same material on one executor. To isolate an executor change, hold the tool group fixed. Changing both tests only the combined effect.
