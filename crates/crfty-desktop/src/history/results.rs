@@ -109,6 +109,8 @@ impl<R: Record, C> Results<R, C> {
         {
             self.table.selection.clear();
         }
+        // A page that replaces an unconfirmed one can cover another range.
+        self.reset_scroll |= self.page().is_some_and(|page| !page.confirmed);
         self.state = ReadState::Ready(Page {
             entries,
             matched,
@@ -120,15 +122,20 @@ impl<R: Record, C> Results<R, C> {
         true
     }
 
-    /// A disconnected controller can still show the last received range.
-    /// Its cursors cannot be submitted to a new server session.
+    /// A disconnected controller can still show the last received range and
+    /// its selection. The next page starts from the beginning and decides
+    /// whether the selected record survives.
     pub(crate) fn invalidate(&mut self) {
         if let ReadState::Ready(page) = &mut self.state {
             page.confirmed = false;
         }
         self.starts.clear();
+    }
+
+    /// Another query or server session cannot confirm the selected record.
+    pub(crate) fn reset(&mut self) {
         self.table.selection.clear();
-        self.reset_scroll = true;
+        self.restart();
     }
 
     pub(crate) fn restart(&mut self) {
@@ -181,8 +188,7 @@ impl<R: Record, C> Results<R, C> {
             &mut self.sort,
         ) || refresh
         {
-            self.table.selection.clear();
-            self.restart();
+            self.reset();
             return true;
         }
         let Some(step) = step else { return false };

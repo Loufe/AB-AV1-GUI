@@ -56,6 +56,10 @@ Use the same Analysis table, inspector, selection counts and action menus in bot
 | Act on History | Offer V2 import and file actions when the required paths are available. | Show display names only. Keep import and operating system actions on the host. |
 | Change settings | Edit local paths, tools, output and privacy preferences. Confirm data scrubbing separately. | Edit server scan extensions, hardware decoding, background analysis and privacy. Configure library roots and tools on the host. |
 
+After a dropped exchange, keep each view's selection and last received page visible. Disable every action on them until the server confirms that view's page. A selection survives if its row is on the confirmed page. Queue matches the item ID and History the record number. Analysis keeps its selection for the same generation and page. History restarts at the first page, so a record selected on a later page clears unless the first page lists it. A change in server health follows the same rule. A failed exchange always closes the server browser and drops the clear-completed confirmation and any pending jump to a job.
+
+Each server start creates a new host namespace, so a restart is a changed namespace. Clear every selection, cursor, received reply and page, even when IDs and revisions match.
+
 Use one pair of accessible **Previous page** and **Next page** controls with the displayed range for History, the server browser, connected Queue and connected Analysis. History tracks cursor positions across both modes. A filter, sort or revision change restarts paging so a continuation cannot mix two sets of results.
 
 ## Verification
