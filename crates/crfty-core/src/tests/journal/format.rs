@@ -11,8 +11,8 @@ use crate::{
 use serde::Deserialize;
 use serde_json::Value;
 
-const DELTAS: &str = include_str!("../../../tests/fixtures/journal/v36-deltas.jsonl");
-const SNAPSHOT: &str = include_str!("../../../tests/fixtures/journal/v36-snapshot.json");
+const DELTAS: &str = include_str!("../../../tests/fixtures/journal/v37-deltas.jsonl");
+const SNAPSHOT: &str = include_str!("../../../tests/fixtures/journal/v37-snapshot.json");
 
 // The match makes a new variant a compile error until it has a pattern.
 // Comparing sets then requires a real fixture record for each pattern.
@@ -30,7 +30,7 @@ fn every_delta_replays_and_preserves_its_fields() -> Result<(), Box<dyn std::err
     use DurableDelta::*;
     use OutputDelta::*;
 
-    assert_eq!(JOURNAL_SCHEMA_VERSION, 36);
+    assert_eq!(JOURNAL_SCHEMA_VERSION, 37);
     let mut replay = JournalReplay::empty();
     let mut deltas = Vec::new();
     for line in DELTAS.lines() {

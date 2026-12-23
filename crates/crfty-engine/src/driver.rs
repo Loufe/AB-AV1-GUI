@@ -1724,6 +1724,7 @@ mod tests {
                 )),
                 at: UnixMillis(123),
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
                 final_telemetry: None,
             }),
         ]
@@ -1849,7 +1850,6 @@ mod tests {
                 &entry.observation,
                 Observation::Native(native) if native.outcome == ObservedOutcome::Failed {
                     kind: FailureKind::Internal,
-                    unqualified_search: None,
                 }
             ));
             assert!(!serde_json::to_string(&entry.observation)?.contains("synthetic.mkv"));
@@ -2119,6 +2119,7 @@ mod tests {
                 )),
                 at: UnixMillis(1_000),
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
                 final_telemetry: Some(Telemetry {
                     run_id: RunId(2),
                     sequence: 7,

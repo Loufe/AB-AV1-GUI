@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 use rusqlite::types::Value;
 use serde_json::{Map, Value as Json};
 
-use crfty_core::Observation;
+use crfty_core::{Observation, RunTrials};
 
 use super::{Result, StoreError, number};
 
@@ -137,9 +137,7 @@ static OBSERVATION: LazyLock<Shape> = LazyLock::new(|| {
                     "AdapterPanicked": object!("cleanup_failed": Shape::Bool), "OutputPrepare": Shape::Unit,
                     "OutputPromote": Shape::Unit, "OutputConflict": Shape::Unit,
                     "SourceConflict": object!("assessment": source_assessment()), "Internal": Shape::Unit
-                ), "unqualified_search": optional(object!(
-                    "metric": metric(), "decode": decode(), "attempts": Shape::List("attempt", &ATTEMPT)
-                ))),
+                )),
                 "Stopped": Shape::Unit, "Incomplete": Shape::Unit
             ),
             "started_at": optional(Shape::Number), "finished_at": optional(Shape::Number)
@@ -157,6 +155,24 @@ static OBSERVATION: LazyLock<Shape> = LazyLock::new(|| {
         )
     )
 });
+
+/// Search evidence lives in its own tables. The observation row holds only this
+/// summary, so a missing attempt is detectable and no page decodes a trial.
+static SEARCHES: LazyLock<Shape> =
+    LazyLock::new(|| optional(object!("metric": metric(), "attempts": Shape::Number)));
+
+static SEARCH_ATTEMPT: LazyLock<Shape> = LazyLock::new(|| {
+    object!(
+        "target": Shape::Number, "decode": decode(),
+        "trials": Shape::List("trial", &TRIAL),
+        "terminal": variants!("Selected": object!("trial": optional(Shape::Number)),
+            "NoSuitableCrf": Shape::Unit, "NoTerminal": Shape::Unit)
+    )
+});
+
+static TRIAL: LazyLock<Shape> = LazyLock::new(|| optional(measurement()));
+
+const ATTEMPT_TRIALS: &str = "attempt_trials";
 
 pub(super) struct Packed {
     pub(super) facts: Facts,
@@ -191,6 +207,110 @@ pub(super) fn unpack(facts: &Facts, mut children: Children) -> Result<Observatio
         ));
     }
     Ok(observation)
+}
+
+pub(super) struct PackedTrials {
+    pub(super) summary: Facts,
+    pub(super) attempts: Vec<PackedAttempt>,
+}
+
+pub(super) struct PackedAttempt {
+    pub(super) facts: Facts,
+    pub(super) trials: Vec<Facts>,
+}
+
+pub(super) fn pack_trials(searched: Option<&RunTrials>) -> Result<PackedTrials> {
+    let mut packed = PackedTrials {
+        summary: Facts::new(),
+        attempts: Vec::new(),
+    };
+    let summary = searched.map(|searched| {
+        serde_json::json!({"metric": searched.metric, "attempts": searched.attempts.len()})
+    });
+    SEARCHES.write(
+        "searches",
+        &summary.unwrap_or_default(),
+        &mut packed.summary,
+        &mut Children::new(),
+    )?;
+    let Some(searched) = searched else {
+        return Ok(packed);
+    };
+    searched
+        .validate()
+        .map_err(|error| StoreError::context("invalid search evidence", error))?;
+    for attempt in &searched.attempts {
+        let json = serde_json::to_value(attempt)
+            .map_err(|error| StoreError::context("map search attempt", error))?;
+        let mut facts = Facts::new();
+        let mut children = Children::new();
+        SEARCH_ATTEMPT.write("attempt", &json, &mut facts, &mut children)?;
+        packed.attempts.push(PackedAttempt {
+            facts,
+            trials: children.remove(ATTEMPT_TRIALS).unwrap_or_default(),
+        });
+    }
+    Ok(packed)
+}
+
+pub(super) fn unpack_trials(packed: PackedTrials) -> Result<Option<RunTrials>> {
+    let mut json = SEARCHES.read("searches", &packed.summary, &mut Children::new())?;
+    let expected = json.get("attempts").and_then(Json::as_u64).unwrap_or(0);
+    let attempts = packed
+        .attempts
+        .into_iter()
+        .map(|attempt| {
+            let mut children = Children::from([(ATTEMPT_TRIALS.to_owned(), attempt.trials)]);
+            SEARCH_ATTEMPT.read("attempt", &attempt.facts, &mut children)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if expected != attempts.len() as u64 {
+        return Err(StoreError(
+            "search attempt count disagrees with stored evidence".to_owned(),
+        ));
+    }
+    let Some(summary) = json.as_object_mut() else {
+        return Ok(None);
+    };
+    summary.insert("attempts".to_owned(), Json::Array(attempts));
+    let searched: RunTrials = serde_json::from_value(json)
+        .map_err(|error| StoreError::context("decode search evidence", error))?;
+    searched
+        .validate()
+        .map_err(|error| StoreError::context("invalid stored search evidence", error))?;
+    Ok(Some(searched))
+}
+
+/// The tables whose columns the search shapes define.
+#[derive(Clone, Copy)]
+pub(super) enum SearchTable {
+    Summary,
+    Attempts,
+    Trials,
+}
+
+impl SearchTable {
+    fn shape(self) -> (&'static Shape, &'static str) {
+        match self {
+            Self::Summary => (&SEARCHES, "searches"),
+            Self::Attempts => (&SEARCH_ATTEMPT, "attempt"),
+            Self::Trials => (&TRIAL, "trial"),
+        }
+    }
+
+    pub(super) fn columns(self) -> BTreeMap<String, &'static str> {
+        let (shape, name) = self.shape();
+        let mut columns = BTreeMap::new();
+        shape.columns(name, &mut columns);
+        columns
+    }
+
+    pub(super) fn checks(self) -> String {
+        let (shape, name) = self.shape();
+        let mut checks = Vec::new();
+        shape.checks(name, "1", &mut checks);
+        checks.join(",")
+    }
 }
 
 pub(super) fn columns(child: bool) -> BTreeMap<String, &'static str> {

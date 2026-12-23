@@ -57,6 +57,7 @@ fn durable_analysis_is_selected_for_the_same_content_and_profile() {
             )),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
@@ -254,6 +255,7 @@ fn refresh_intent_forces_a_new_search_over_a_qualifying_cached_analysis() {
             outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
@@ -405,6 +407,7 @@ fn software_fallback_analysis_is_permitted_under_a_hardware_spec() {
             outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );

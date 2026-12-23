@@ -4,14 +4,18 @@
 
 use std::fmt;
 
-use crfty_core::{AnalysisProfile, QualityMetric, WorkerArchitecture, WorkerOs, WorkerPlatform};
+use crfty_core::{
+    AnalysisProfile, QualityMetric, SearchMeasurement, WorkerArchitecture, WorkerOs, WorkerPlatform,
+};
 
 use super::{Capabilities, Operation, Outcome};
 use crate::{
     ab_av1::{
-        AbAv1Runtime, EncodeTelemetry, JobFailure, JobTerminal, SearchOutcome, SearchTelemetry,
-        StartJobError,
-        attempt::{EncodeAttempt, MediaRun, RunWorkspace, SearchAttempt, SettledSearch},
+        AbAv1Runtime, EncodeTelemetry, JobFailure, JobTerminal, SearchOutcome, SearchReport,
+        SearchTelemetry, StartJobError,
+        attempt::{
+            EncodeAttempt, MediaRun, RunWorkspace, SearchAttempt, SettledSearch, completed_trials,
+        },
     },
     job::{Cancellation, JobHandle, WaitError},
     tools::{
@@ -19,6 +23,23 @@ use crate::{
         probe::{ProbeOutcome, probe_capabilities},
     },
 };
+
+/// What a settled attempt has to report. Only a search completes trials, and
+/// it reports them whatever its outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    pub outcome: Outcome,
+    pub trials: Vec<Option<SearchMeasurement>>,
+}
+
+impl From<Outcome> for Settled {
+    fn from(outcome: Outcome) -> Self {
+        Self {
+            outcome,
+            trials: Vec::new(),
+        }
+    }
+}
 
 /// The latest progress of the attempt a worker is executing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,9 +132,9 @@ pub fn execute(
     profile: &AnalysisProfile,
     cancel: &Cancellation,
     mut progress: impl FnMut(AttemptProgress<'_>),
-) -> Result<Outcome, AttemptError> {
+) -> Result<Settled, AttemptError> {
     if cancel.is_cancelled() {
-        return Ok(Outcome::Cancelled);
+        return Ok(Outcome::Cancelled.into());
     }
     let media = MediaRun::isolated(runtime, tools, workspace);
     match operation {
@@ -123,16 +144,22 @@ pub fn execute(
                 target,
                 profile,
             });
-            settle(
+            let mut trials = Vec::new();
+            let outcome = settle(
                 job,
                 cancel,
                 |update| progress(AttemptProgress::Search(update)),
+                |report: SearchReport| {
+                    trials = completed_trials(&report.trials, profile.metric, None);
+                    report.terminal
+                },
                 |settled| searched(settled, profile.metric),
-            )
+            )?;
+            Ok(Settled { outcome, trials })
         }
         Operation::Encode { crf } => {
             if crf.0 > crate::ab_av1::MAX_CRF * crfty_core::CRF_FIXED_SCALE {
-                return Ok(Outcome::Failed);
+                return Ok(Outcome::Failed.into());
             }
             let job = media.encode(
                 workspace.candidate(),
@@ -146,6 +173,7 @@ pub fn execute(
                 job,
                 cancel,
                 |update| progress(AttemptProgress::Encode(update)),
+                |terminal| terminal,
                 |settled| match settled {
                     Ok(()) => match workspace.candidate().symlink_metadata() {
                         Ok(info) if info.is_file() && info.len() > 0 => {
@@ -162,6 +190,7 @@ pub fn execute(
                     }
                 },
             )
+            .map(Settled::from)
         }
     }
 }
@@ -173,7 +202,7 @@ fn searched(settled: Result<SearchOutcome, JobFailure>, metric: QualityMetric) -
         SettledSearch::Measured(measurement) if measurement.predicted_size > 0 => {
             Outcome::Searched(measurement)
         }
-        SettledSearch::NoMatch(last) => Outcome::NoMatch { last: Some(last) },
+        SettledSearch::NoMatch(_) => Outcome::NoMatch,
         SettledSearch::Measured(_) | SettledSearch::Invalid(_) => {
             tracing::warn!("worker search returned an invalid measurement");
             Outcome::InvalidMeasurement
@@ -186,10 +215,11 @@ fn searched(settled: Result<SearchOutcome, JobFailure>, metric: QualityMetric) -
 }
 
 /// An error withholds the report: the job's processes may not have settled.
-fn settle<T: Send + 'static, P: Clone + PartialEq + Send + 'static>(
-    job: Result<JobHandle<JobTerminal<T>, P>, StartJobError>,
+fn settle<R: Send + 'static, T, P: Clone + PartialEq + Send + 'static>(
+    job: Result<JobHandle<R, P>, StartJobError>,
     cancel: &Cancellation,
     mut progress: impl FnMut(&P),
+    terminal: impl FnOnce(R) -> JobTerminal<T>,
     settled: impl FnOnce(Result<T, JobFailure>) -> Outcome,
 ) -> Result<Outcome, AttemptError> {
     let job = match job {
@@ -212,7 +242,7 @@ fn settle<T: Send + 'static, P: Clone + PartialEq + Send + 'static>(
     {
         progress(update);
     }
-    match report.terminal {
+    match terminal(report.terminal) {
         JobTerminal::Panicked { .. } => Err(AttemptError::SupervisorPanicked),
         JobTerminal::Failed(failure) if failure.kind.cleanup_failed() => {
             Err(AttemptError::CleanupFailed)
@@ -256,6 +286,7 @@ mod tests {
                     Ok(handle),
                     &source.token(),
                     |_: &()| {},
+                    |terminal| terminal,
                     |_| Outcome::Failed
                 )
                 .is_err()
@@ -270,6 +301,7 @@ mod tests {
                 Ok(handle),
                 &source.token(),
                 |_: &()| {},
+                |terminal| terminal,
                 |_| Outcome::Failed
             )
             .is_err()
@@ -314,6 +346,7 @@ mod tests {
             Ok(handle),
             &source.token(),
             |update| seen.push(*update),
+            |terminal| terminal,
             |_| Outcome::Encoded { bytes: 1 },
         )?;
         assert_eq!(outcome, Outcome::Encoded { bytes: 1 });

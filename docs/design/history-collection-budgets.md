@@ -46,7 +46,7 @@ The [project plan](../PLAN.md) caps search collection as a share of search time.
 
 **Measured.** On hosted Windows, the first [separate FFmpeg preset probe](history-environment-runtime-research.md#compatibility-oracle-and-storage) took 6.95% of the combined time for three synthetic searches. File-cache residency was unknown. This invocation alone exceeded the aggregate allowance, so initial History collection omits it.
 
-**Read from source.** Retaining the sample and attempt facts ab-av1 already streams to the adapter adds no process and no pass, so its stage cost is negligible by construction; its cost is storage, covered below.
+**Read from source.** Retaining the trial facts ab-av1 already streams to the adapter adds no process and no pass, so its stage cost is negligible by construction; its cost is storage, covered below.
 
 ### Lifecycle boundaries: 1 ms, no sampling
 
@@ -72,7 +72,7 @@ First History paint under 100 ms at 50,000 records is decided in `docs/PLAN.md` 
 
 ## Storage is a cost these caps do not bind
 
-The original corpus kept about one in six attempt observations. Retaining every attempt would multiply the durable rows per search. The [terminal payload experiment](history-environment-runtime-research.md#terminal-payload-and-sqlite-write) models retry chains. The [integrated Analyze runs](history-environment-runtime-research.md#terminal-writes-during-analysis) measure a single successful attempt through the supervisor and SQLite commit on Ubuntu and Windows. The freeze sets no storage threshold. Measure bytes per search on the representative workload once field selection fixes the observation shape and before shipping the collector.
+An analysis keeps about one in six of the trials that produced it. History keeps them all as [search trials](../HISTORY.md#search-trials), at a [measured cost](history-storage-workload.md#search-trial-storage) of about 424 bytes per attempt with no added page or Statistics read time. The [terminal payload experiment](history-environment-runtime-research.md#terminal-payload-and-sqlite-write) models retry chains. The [integrated Analyze runs](history-environment-runtime-research.md#terminal-writes-during-analysis) measure a single successful attempt through the supervisor and SQLite commit on Ubuntu and Windows. The freeze sets no storage threshold. Measure the bytes that any further collector adds per search on the representative workload before shipping it.
 
 ## The workload every tripwire assumes
 

@@ -5,11 +5,28 @@ pub mod upgrade;
 use std::{error::Error, path::PathBuf, time::Duration};
 
 use crfty_core::{
-    AnalysisAttempt, ContentKey, DurationMs, EncodeMeasurement, ImportCandidate, NativeObservation,
-    Observation, ObservationPaths, ObservedOutcome, QualityScore, QualityTarget, RecordKey,
-    RemuxMeasurement, RunId, SearchEvidence, SourceFacts, TranslatedObservation, TranslatedOutcome,
-    UnixMillis, VideoCodec,
+    AnalysisAttempt, AttemptTerminal, AttemptTrials, ContentKey, Crf, DecodeMode, DurationMs,
+    EncodeMeasurement, ImportCandidate, NativeObservation, Observation, ObservationPaths,
+    ObservedOutcome, QualityMetric, QualityScore, QualityTarget, RecordKey, RemuxMeasurement,
+    RunId, RunTrials, SearchEvidence, SearchMeasurement, SourceFacts, TranslatedObservation,
+    TranslatedOutcome, UnixMillis, VideoCodec,
 };
+
+/// Completed trials per search attempt. The mean, 4.75, is that of the 20
+/// searches with 95 trials in the content-evidence corpus.
+const TRIAL_COUNTS: [u32; 8] = [4, 2, 6, 5, 3, 9, 4, 5];
+
+const STOPPED_TRIAL: SearchMeasurement = SearchMeasurement {
+    crf: Crf(31_250),
+    score: QualityScore(9_440),
+    predicted_size: 4_200_000,
+    predicted_percent_basis_points: 4_100,
+    predicted_duration_ms: 95_000,
+    background_cores: None,
+    from_cache: false,
+};
+
+type Conclude = fn(&[Option<SearchMeasurement>]) -> AttemptTerminal;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -152,7 +169,8 @@ impl Corpus {
         })
     }
 
-    pub fn native(&self, index: u64) -> (Observation, Option<ObservationPaths>) {
+    /// One native recording: the observation, its paths and its searches.
+    pub fn native(&self, index: u64) -> (Observation, Option<ObservationPaths>, Option<RunTrials>) {
         let [
             converted,
             analyzed,
@@ -250,7 +268,8 @@ impl Corpus {
             output: has_output
                 .then(|| synthetic_path(index).with_file_name(format!("encoded-{index:05}.mkv"))),
         });
-        (Observation::Native(Box::new(record)), paths)
+        let trials = searches(&record, index);
+        (Observation::Native(Box::new(record)), paths, trials)
     }
 
     pub fn translated(&self, index: u64) -> Result<ImportCandidate> {
@@ -296,6 +315,93 @@ fn vary_search(search: &mut SearchEvidence, index: u64, input: u64) {
             last_measurement: Some(measurement),
         })
         .collect();
+}
+
+/// The trials behind each search the observation reports, ending with the one
+/// it kept. A stopped run was interrupted in its first attempt.
+fn searches(record: &NativeObservation, index: u64) -> Option<RunTrials> {
+    let attempt = |position: usize, attempt: &AnalysisAttempt, decode, conclude: Conclude| {
+        let count = TRIAL_COUNTS
+            .iter()
+            .cycle()
+            .nth((index as usize + position) % TRIAL_COUNTS.len())
+            .copied()
+            .unwrap_or(1);
+        let trials: Vec<_> = (0..count)
+            .rev()
+            .map(|remaining| {
+                attempt.last_measurement.map(|last| SearchMeasurement {
+                    crf: Crf(last.crf.0 + remaining * 1_250),
+                    score: QualityScore(last.score.0.saturating_sub(remaining as u16 * 85)),
+                    predicted_size: last.predicted_size / u64::from(remaining + 1),
+                    ..last
+                })
+            })
+            .collect();
+        AttemptTrials {
+            target: attempt.target,
+            decode,
+            terminal: conclude(&trials),
+            trials,
+        }
+    };
+    let unsuitable: Conclude = |_| AttemptTerminal::NoSuitableCrf;
+    match &record.outcome {
+        ObservedOutcome::Analyzed { search } | ObservedOutcome::Converted { search, .. } => {
+            search.duration?;
+            let analysis = &search.analysis;
+            let decode = analysis.profile.decode_mode;
+            let mut attempts: Vec<_> = analysis
+                .failed_attempts
+                .iter()
+                .enumerate()
+                .map(|(position, failed)| attempt(position, failed, decode, unsuitable))
+                .collect();
+            attempts.push(attempt(
+                attempts.len(),
+                &AnalysisAttempt {
+                    target: analysis.successful_target,
+                    last_measurement: Some(analysis.measurement),
+                },
+                decode,
+                |trials| match trials.last() {
+                    Some(Some(last)) => AttemptTerminal::selecting(trials, last),
+                    _ => AttemptTerminal::NoTerminal,
+                },
+            ));
+            Some(RunTrials {
+                metric: analysis.profile.metric,
+                attempts,
+            })
+        }
+        ObservedOutcome::NotWorthwhile {
+            metric, attempts, ..
+        } => Some(RunTrials {
+            metric: *metric,
+            attempts: attempts
+                .iter()
+                .enumerate()
+                .map(|(position, failed)| {
+                    attempt(position, failed, DecodeMode::Software, unsuitable)
+                })
+                .collect(),
+        }),
+        ObservedOutcome::Stopped => Some(RunTrials {
+            metric: QualityMetric::Vmaf,
+            attempts: vec![attempt(
+                0,
+                &AnalysisAttempt {
+                    target: QualityTarget(95),
+                    last_measurement: Some(STOPPED_TRIAL),
+                },
+                DecodeMode::Software,
+                |_| AttemptTerminal::NoTerminal,
+            )],
+        }),
+        ObservedOutcome::Remuxed { .. }
+        | ObservedOutcome::Failed { .. }
+        | ObservedOutcome::Incomplete => None,
+    }
 }
 
 fn instant(index: u64) -> UnixMillis {

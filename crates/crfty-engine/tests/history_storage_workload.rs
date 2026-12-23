@@ -178,9 +178,9 @@ fn workload() -> Result<()> {
     report_durability_settings(&store)?;
     let mut expected_pairs = 0;
     store.seed_workload((0..NATIVE).map(|index| {
-        let (observation, paths) = corpus.native(index);
-        expected_pairs += usize::from(observation.prediction_pair().is_some());
-        (observation, paths)
+        let recorded = corpus.native(index);
+        expected_pairs += usize::from(recorded.0.prediction_pair().is_some());
+        recorded
     }))?;
     assert_eq!(expected_pairs, 19_250);
     drop(store);
@@ -335,10 +335,10 @@ fn workload() -> Result<()> {
     let mut scrub = Vec::new();
     for directory in populated {
         let mut store = HistoryStore::open(directory.path())?;
-        let (observation, paths) = corpus.native(NATIVE);
+        let (observation, paths, trials) = corpus.native(NATIVE);
         let id = observation.id();
         measure(&mut record, || {
-            Ok(store.record(observation, paths, false)?)
+            Ok(store.record_searched(observation, paths, trials, false)?)
         })?;
         assert!(store.detail(&id)?.is_some());
         assert!(
@@ -362,6 +362,98 @@ fn workload() -> Result<()> {
 #[ignore = "representative History storage workload"]
 fn rusqlite_workload() -> Result<()> {
     workload()
+}
+
+/// Two stores hold the same observations. Only one holds their trials, so the
+/// difference in size and read time is what recording trials costs.
+#[test]
+#[ignore = "compares two populated 50,000-observation stores"]
+fn search_trials_cost() -> Result<()> {
+    let corpus = Corpus::load()?;
+    let mut searches = 0_u64;
+    let mut trials = 0_u64;
+    let mut stores = Vec::new();
+    for recorded in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let mut store = HistoryStore::open(directory.path())?;
+        store.seed_workload((0..NATIVE).map(|index| {
+            let (observation, paths, searched) = corpus.native(index);
+            let searched = searched.filter(|_| recorded);
+            for attempt in searched.iter().flat_map(|searched| &searched.attempts) {
+                searches += 1;
+                trials += attempt.trials.len() as u64;
+            }
+            (observation, paths, searched)
+        }))?;
+        let batch = (0..TRANSLATED)
+            .map(|index| corpus.translated(index))
+            .collect::<Result<_>>()?;
+        assert_eq!(import(&mut store, batch)?.inserted as u64, TRANSLATED);
+        drop(store);
+        report_sizes(
+            directory.path(),
+            if recorded {
+                "With trials"
+            } else {
+                "Without trials"
+            },
+        )?;
+        let engine = EngineRuntime::start(EngineConfig {
+            data_dir: directory.path().to_path_buf(),
+            config_path: directory.path().join("config.json"),
+            tools: ToolsConfig::Discover(DiscoveryEnvironment::default()),
+            execution: ExecutionSettings::default(),
+        })?;
+        stores.push((directory, engine));
+    }
+    let [(without, _), (with, _)] = stores.as_slice() else {
+        return Err("expected both stores".into());
+    };
+    let size = |directory: &TempDir| fs::metadata(directory.path().join("history.db"));
+    let added = size(with)?.len() - size(without)?.len();
+    println!(
+        "{trials} trials in {searches} searches add {added} bytes: {} per search, {} per trial",
+        added / searches,
+        added / trials
+    );
+
+    // Alternate the stores so that drift in the host affects both alike.
+    for limit in [1, 50, 200] {
+        let mut samples = [Vec::new(), Vec::new()];
+        for _ in 0..READ_TRIALS {
+            for ((_, engine), samples) in stores.iter().zip(&mut samples) {
+                let page = measure(samples, || {
+                    Ok(engine.history_reader().browse(PageRequest {
+                        limit,
+                        ..page_request()
+                    })?)
+                })?;
+                assert_eq!(page.entries.len(), limit);
+            }
+        }
+        for (label, samples) in ["without", "with"].into_iter().zip(samples) {
+            report(&format!("Page of {limit} {label} trials"), samples);
+        }
+    }
+    let mut samples = [Vec::new(), Vec::new()];
+    for _ in 0..READ_TRIALS {
+        for ((_, engine), samples) in stores.iter().zip(&mut samples) {
+            measure(samples, || Ok(engine.commands.read_statistics(0)?))?;
+        }
+    }
+    for (label, samples) in ["without", "with"].into_iter().zip(samples) {
+        report(&format!("Statistics {label} trials"), samples);
+    }
+    let directories: Vec<_> = stores.into_iter().map(|(directory, _)| directory).collect();
+    let mut store = HistoryStore::open(directories.last().ok_or("missing store")?.path())?;
+    let (searched, expected) = (12_345..NATIVE)
+        .map(|index| corpus.native(index))
+        .find_map(|(observation, _, trials)| Some((observation.id(), trials?)))
+        .ok_or("no run holds trials")?;
+    repeated("One run's trials", READ_TRIALS, || {
+        assert_eq!(store.trials(&searched)?.as_ref(), Some(&expected));
+        Ok(())
+    })
 }
 
 #[test]
@@ -409,6 +501,8 @@ fn populated_upgrade_workload() -> Result<()> {
         for table in [
             "observations",
             "history_children",
+            "search_attempts",
+            "search_trials",
             "observation_paths",
             "history_meta",
         ] {

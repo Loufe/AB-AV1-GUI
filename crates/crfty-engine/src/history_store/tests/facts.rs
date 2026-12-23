@@ -78,5 +78,6 @@ pub(crate) fn stopped_for(item_id: QueueItemId, claim_id: ClaimId, run_id: RunId
         outcome: ItemOutcome::Stopped,
         at: UnixMillis(123),
         phase_spans: Vec::new(),
+        searches: Vec::new(),
     }
 }

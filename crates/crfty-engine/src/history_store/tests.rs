@@ -178,13 +178,7 @@ fn failure_prose_stays_operational_through_history_path_recording_scrub_and_rest
             let Observation::Native(native) = &entry.observation else {
                 return Err("expected native failure".into());
             };
-            assert_eq!(
-                native.outcome,
-                crfty_core::ObservedOutcome::Failed {
-                    kind,
-                    unqualified_search: None
-                }
-            );
+            assert_eq!(native.outcome, crfty_core::ObservedOutcome::Failed { kind });
             let encoded = serde_json::to_string(&entry.observation)?;
             assert!(!encoded.contains(path));
             assert!(!encoded.contains("message"));

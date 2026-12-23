@@ -43,6 +43,9 @@ const WORKER_PATH: &str = "/worker/v1";
 const JSON: &str = "application/json";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_REQUEST_BYTES: usize = 4096;
+/// A worker's search report lists every trial it completed. The longest valid
+/// list, with every number at its widest, serializes to about 52 KiB.
+const MAX_WORKER_REQUEST_BYTES: usize = 64 * 1024;
 /// JSON escapes a control character as six bytes.
 const MAX_ESCAPED_CHAR_BYTES: usize = 6;
 /// Covers every History request field except the search text.
@@ -150,7 +153,7 @@ impl Client {
         request: &impl serde::Serialize,
     ) -> Result<T, RequestError> {
         let payload = serde_json::to_vec(request).map_err(|_| RequestError::Incompatible)?;
-        if payload.len() > MAX_REQUEST_BYTES {
+        if payload.len() > request_limit(path) {
             return Err(RequestError::TooLarge);
         }
         let message = Request::post(path)
@@ -165,6 +168,14 @@ impl Client {
             .await
             .map_err(|_| RequestError::Unavailable)?
         })
+    }
+}
+
+fn request_limit(path: &str) -> usize {
+    if path == WORKER_PATH {
+        MAX_WORKER_REQUEST_BYTES
+    } else {
+        MAX_REQUEST_BYTES
     }
 }
 
@@ -461,7 +472,7 @@ async fn decode<T: serde::de::DeserializeOwned>(
     {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
-    let bytes = Limited::new(request.into_body(), MAX_REQUEST_BYTES)
+    let bytes = Limited::new(request.into_body(), request_limit(path))
         .collect()
         .await
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?

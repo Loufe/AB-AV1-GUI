@@ -28,6 +28,7 @@ pub mod queue_projection;
 mod reducer;
 mod resources;
 mod search_ladder;
+mod search_trials;
 mod settings;
 mod skip;
 mod state;
@@ -60,9 +61,7 @@ pub use display_page::{AnalysisFilePage, display_page_offset};
 pub use execution::{
     ExecutionUnavailable, VerifiedToolFacts, compose_execution, decoder_candidates,
 };
-pub use failure::{
-    DIAGNOSTIC_TAIL_MAX_BYTES, DiagnosticTail, FailureFacts, FailureKind, UnqualifiedSearch,
-};
+pub use failure::{DIAGNOSTIC_TAIL_MAX_BYTES, DiagnosticTail, FailureFacts, FailureKind};
 pub use history_browse::{HistoryBrowseFacts, HistoryOutcome};
 pub use job::{
     AnalysisAttempt, AnalysisIntent, AnalysisProfile, AnalysisResult, ClaimedJob, Crf, DecodeMode,
@@ -116,6 +115,9 @@ pub use reducer::{
 };
 pub use resources::{ResourceFacts, ResourceIdentity};
 pub use search_ladder::SearchLadder;
+pub use search_trials::{
+    AttemptTerminal, AttemptTrials, MAX_SEARCH_TRIALS, RunTrials, validate_trials,
+};
 pub use settings::{
     DefaultOutputMode, PrivacySettings, Settings, ToolPathSettings, VideoExtension,
 };

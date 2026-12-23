@@ -8,10 +8,11 @@ use std::{
 
 use blake2::{Blake2b512, Digest};
 use crfty_core::{
-    AnalysisAttempt, Crf, DEFAULT_VMAF_TARGET, DecodeMode, ExecutionSlotId, FailureFacts,
-    FailureKind, HardwareDecoder, JobPhase, JobProgress, MIN_VMAF_FALLBACK_TARGET, Observation,
-    ObservationId, ObservedOutcome, OutputDelta, QualityScore, QualityTarget, SearchMeasurement,
-    VMAF_FALLBACK_STEP, WorkerArchitecture, WorkerOs, WorkerPlatform,
+    AnalysisAttempt, AttemptTerminal, AttemptTrials, Crf, DEFAULT_VMAF_TARGET, DecodeMode,
+    ExecutionSlotId, FailureFacts, FailureKind, HardwareDecoder, JobPhase, JobProgress,
+    MIN_VMAF_FALLBACK_TARGET, Observation, ObservationId, ObservedOutcome, OutputDelta,
+    QualityScore, QualityTarget, SearchMeasurement, VMAF_FALLBACK_STEP, WorkerArchitecture,
+    WorkerOs, WorkerPlatform,
 };
 use crfty_engine::worker::{
     Capabilities, Operation as WorkerOperation, Outcome, Report, Request, Response, Session,
@@ -21,10 +22,13 @@ use crfty_engine::{
     ab_av1::{AbAv1Runtime, Scratch},
     history_store::HistoryStore,
     tools::MediaTools,
-    worker::executor,
+    worker::executor::{self, Settled},
 };
 
 use super::*;
+
+#[path = "search_trials.rs"]
+mod search_trials;
 
 struct Peer {
     pool: WorkerPool,
@@ -77,13 +81,15 @@ impl Peer {
         })
     }
 
-    fn report(&self, step: Step, outcome: Outcome) -> Response {
+    fn report(&self, step: Step, settled: impl Into<Settled>) -> Response {
+        let Settled { outcome, trials } = settled.into();
         self.pool.handle(Request::Report {
             session: self.session,
             report: Report {
                 step,
                 elapsed_ms: 42,
                 outcome,
+                trials,
             },
         })
     }
@@ -330,7 +336,7 @@ fn draining_worker_finishes_its_unpolled_file_and_settles_the_candidate_once() -
     else {
         return Err("worker did not retain its search".into());
     };
-    let outcome = executor::execute(
+    let settled = executor::execute(
         &worker,
         &tools,
         &workspace,
@@ -339,8 +345,8 @@ fn draining_worker_finishes_its_unpolled_file_and_settles_the_candidate_once() -
         &cancellation,
         |_| {},
     )?;
-    assert!(matches!(outcome, Outcome::Searched(_)));
-    assert!(peer.report(search, outcome) == Response::Accepted);
+    assert!(matches!(settled.outcome, Outcome::Searched(_)));
+    assert!(peer.report(search, settled) == Response::Accepted);
     let step = peer.step(job.run_id, false)?;
     assert_eq!(
         (step.run, step.slot, step.number),
@@ -361,7 +367,7 @@ fn draining_worker_finishes_its_unpolled_file_and_settles_the_candidate_once() -
         &cancellation,
         |_| {},
     )?;
-    assert_eq!(outcome, Outcome::Encoded { bytes: 4096 });
+    assert_eq!(outcome, Outcome::Encoded { bytes: 4096 }.into());
     let expected = fs::read(workspace.candidate())?;
     trace.until("journaled stage", |event| {
         matches!(event,
@@ -893,6 +899,7 @@ fn remote_quality_ladder_restarts_in_software_and_records_not_worthwhile() -> Te
         );
     let mut previous: Option<Step> = None;
     let mut software_attempts = Vec::new();
+    let mut searches = Vec::new();
     for (target, decode_mode) in expected {
         let (step, operation, profile) = peer.attempt(job.run_id)?;
         let target = QualityTarget(target);
@@ -903,7 +910,7 @@ fn remote_quality_ladder_restarts_in_software_and_records_not_worthwhile() -> Te
             assert_eq!(step.number, earlier.number + 1);
             assert!(peer.pool.open_input(peer.session, earlier).is_err());
         }
-        let outcome = executor::execute(
+        let settled = executor::execute(
             &runtime,
             &tools,
             &workspace,
@@ -912,38 +919,39 @@ fn remote_quality_ladder_restarts_in_software_and_records_not_worthwhile() -> Te
             &cancellation,
             |_| {},
         )?;
-        match (decode_mode, outcome) {
-            (
-                DecodeMode::Hardware(_),
-                Outcome::NoMatch {
-                    last: Some(measurement),
-                },
-            ) if target == DEFAULT_VMAF_TARGET => {
-                assert_eq!(measurement.score, QualityScore(8_000));
+        let last = settled.trials.last().copied().flatten();
+        let terminal = match (decode_mode, settled.outcome) {
+            (DecodeMode::Hardware(_), Outcome::NoMatch) if target == DEFAULT_VMAF_TARGET => {
+                assert_eq!(last.map(|last| last.score), Some(QualityScore(8_000)));
+                AttemptTerminal::NoSuitableCrf
             }
-            (DecodeMode::Hardware(_), Outcome::Failed) if target != DEFAULT_VMAF_TARGET => {}
-            (
-                DecodeMode::Software,
-                Outcome::NoMatch {
-                    last: Some(measurement),
-                },
-            ) => {
+            (DecodeMode::Hardware(_), Outcome::Failed) if target != DEFAULT_VMAF_TARGET => {
+                AttemptTerminal::NoTerminal
+            }
+            (DecodeMode::Software, Outcome::NoMatch) => {
                 assert_eq!(
-                    measurement.score,
-                    QualityScore(u16::from(target.0 - 1) * 100)
+                    last.map(|last| last.score),
+                    Some(QualityScore(u16::from(target.0 - 1) * 100))
                 );
                 software_attempts.push(AnalysisAttempt {
                     target,
-                    last_measurement: Some(measurement),
+                    last_measurement: last,
                 });
+                AttemptTerminal::NoSuitableCrf
             }
             _ => {
                 return Err(
-                    format!("unexpected remote search outcome at {target:?}: {outcome:?}").into(),
+                    format!("unexpected remote search outcome at {target:?}: {settled:?}").into(),
                 );
             }
-        }
-        assert!(peer.report(step, outcome) == Response::Accepted);
+        };
+        searches.push(AttemptTrials {
+            target,
+            decode: decode_mode,
+            trials: settled.trials.clone(),
+            terminal,
+        });
+        assert!(peer.report(step, settled) == Response::Accepted);
         previous = Some(step);
     }
     let ItemOutcome::NotWorthwhile { attempts } = trace.finished(job.run_id)? else {
@@ -973,6 +981,10 @@ fn remote_quality_ladder_restarts_in_software_and_records_not_worthwhile() -> Te
         attempts: recorded,
         ..
     } if fallback == job.execution.fallback && recorded == attempts));
+    let recorded = store
+        .trials(&ObservationId::Native(job.run_id))?
+        .ok_or("the remote run left no trials")?;
+    assert_eq!(recorded.attempts, searches);
     Ok(())
 }
 

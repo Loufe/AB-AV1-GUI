@@ -317,6 +317,7 @@ mod tests {
             outcome: ItemOutcome::Stopped,
             at: UnixMillis(1000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
         }));
         assert!(changes.queue && !changes.history && !changes.statistics());
         assert_eq!(

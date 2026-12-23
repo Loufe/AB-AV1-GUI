@@ -4,8 +4,8 @@
 use std::{ops::ControlFlow, thread, time::Duration};
 
 use crfty_core::{
-    ClaimedJob, Crf, DecodeMode, FailureFacts, FailureKind, ItemOutcome, JobPhase, JobProgress,
-    SearchLadder, Telemetry,
+    AttemptTerminal, ClaimedJob, Crf, DecodeMode, FailureFacts, FailureKind, ItemOutcome, JobPhase,
+    JobProgress, SearchLadder, Telemetry,
 };
 
 use crate::{
@@ -14,14 +14,14 @@ use crate::{
     media::ExpectedAv1,
     output::OutputManager,
     tools::MediaTools,
-    worker::{Outcome, RemoteSlot, Source},
+    worker::{Outcome, RemoteSlot, Report, Source},
 };
 
 use super::{
     dispatch::DispatchFailure,
     job::SuccessfulJob,
     output_flow::{OutputRun, resolve_output_destination},
-    session::{PhaseTracker, publish_phase, terminal},
+    session::{RunTracker, publish_phase, terminal},
     source::{SearchBoundary, assess_source, search_source_failure, source_failure},
     supervision::RunScope,
 };
@@ -37,7 +37,7 @@ pub(super) fn process_remote(
     job: &ClaimedJob,
     owner: &mut RemoteSlot,
 ) -> Result<(), DispatchFailure> {
-    let mut tracker = PhaseTracker::new();
+    let mut tracker = RunTracker::new();
     let mut remote = RemoteRun {
         commands,
         job,
@@ -123,20 +123,20 @@ struct RemoteRun<'a> {
 }
 
 impl RemoteRun<'_> {
-    fn phase(&self, tracker: &mut PhaseTracker, phase: JobPhase) {
+    fn phase(&self, tracker: &mut RunTracker, phase: JobPhase) {
         publish_phase(self.commands, self.run.id(), tracker, phase);
     }
 
     fn search(
         &mut self,
-        tracker: &mut PhaseTracker,
+        tracker: &mut RunTracker,
     ) -> Result<ControlFlow<ItemOutcome, (Crf, DecodeMode)>, DispatchFailure> {
         let mut ladder = SearchLadder::new(&self.job.spec.execution);
         loop {
             if let Some(failure) =
                 search_source_failure(&self.commands.libraries, self.job, SearchBoundary::Before)
             {
-                return Ok(ControlFlow::Break(ladder.source_conflict(failure)));
+                return Ok(ControlFlow::Break(ItemOutcome::Failed(failure)));
             }
             let target = ladder.target();
             if let Err(reason) = self
@@ -148,8 +148,10 @@ impl RemoteRun<'_> {
                 ));
             }
             super::session::publish_search_started(self.commands, self.run.id(), tracker, target);
-            let (outcome, _) = match self.wait_report(tracker) {
-                Ok(report) => report,
+            let Report {
+                outcome, trials, ..
+            } = match self.wait_report(tracker) {
+                Ok((report, _)) => report,
                 Err(reason) => {
                     return Ok(ControlFlow::Break(
                         self.failure(FailureKind::SearchRun, reason),
@@ -159,18 +161,24 @@ impl RemoteRun<'_> {
             // A worker whose tool panicked or left cleanup unsettled abandons
             // the step without reporting, so every report but cancellation
             // settled its attempt.
-            if outcome != Outcome::Cancelled
-                && let Some(failure) =
-                    search_source_failure(&self.commands.libraries, self.job, SearchBoundary::After)
-            {
-                let last = match outcome {
-                    Outcome::Searched(measurement) => Some(measurement),
-                    Outcome::NoMatch { last } => last,
-                    _ => None,
-                };
-                return Ok(ControlFlow::Break(
-                    ladder.source_conflict_after(failure, last),
-                ));
+            let source = if outcome == Outcome::Cancelled {
+                None
+            } else {
+                search_source_failure(&self.commands.libraries, self.job, SearchBoundary::After)
+            };
+            let last = trials.last().copied().flatten();
+            let terminal = match &outcome {
+                _ if source.is_some() => AttemptTerminal::NoTerminal,
+                Outcome::Searched(measurement) => AttemptTerminal::selecting(&trials, measurement),
+                Outcome::NoMatch => AttemptTerminal::NoSuitableCrf,
+                Outcome::InvalidMeasurement
+                | Outcome::Failed
+                | Outcome::Cancelled
+                | Outcome::Encoded { .. } => AttemptTerminal::NoTerminal,
+            };
+            tracker.searched(ladder.attempt(trials, terminal));
+            if let Some(failure) = source {
+                return Ok(ControlFlow::Break(ItemOutcome::Failed(failure)));
             }
             ladder = match outcome {
                 Outcome::Searched(measurement) => {
@@ -181,7 +189,7 @@ impl RemoteRun<'_> {
                         selected.profile.decode_mode,
                     )));
                 }
-                Outcome::NoMatch { last } => match ladder.no_match(last) {
+                Outcome::NoMatch => match ladder.no_match(last) {
                     Ok(next) => next,
                     Err(outcome) => return Ok(ControlFlow::Break(outcome)),
                 },
@@ -230,7 +238,10 @@ impl RemoteRun<'_> {
                 break self.failure(FailureKind::EncodeStart, reason);
             }
             self.phase(output.tracker(), JobPhase::Encoding);
-            match self.wait_report(output.tracker()) {
+            match self
+                .wait_report(output.tracker())
+                .map(|(report, received)| (report.outcome, received))
+            {
                 Ok((Outcome::Encoded { .. }, _)) => {
                     let candidate =
                         self.owner
@@ -270,7 +281,7 @@ impl RemoteRun<'_> {
         output.abandoned(outcome)
     }
 
-    fn wait_report(&mut self, tracker: &mut PhaseTracker) -> Result<(Outcome, bool), &'static str> {
+    fn wait_report(&mut self, tracker: &mut RunTracker) -> Result<(Report, bool), &'static str> {
         let mut previous = None;
         loop {
             let progress = self.owner.upload_progress();
@@ -292,7 +303,7 @@ impl RemoteRun<'_> {
                 previous = Some(progress);
             }
             if let Some(report) = self.owner.take_report()? {
-                return Ok((report.outcome, previous.is_some()));
+                return Ok((report, previous.is_some()));
             }
             thread::sleep(WORKER_REPORT_POLL);
         }
@@ -324,7 +335,7 @@ impl RemoteRun<'_> {
 
     fn finish(
         &mut self,
-        tracker: &mut PhaseTracker,
+        tracker: &mut RunTracker,
         outcome: ItemOutcome,
     ) -> Result<(), DispatchFailure> {
         self.settle_source()?;

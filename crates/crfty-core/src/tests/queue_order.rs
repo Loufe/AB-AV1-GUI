@@ -48,6 +48,7 @@ fn reorder_fixture() -> AppState {
             outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
@@ -201,6 +202,7 @@ fn reorder_of_the_only_pending_item_above_active_is_a_no_op() {
             outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );

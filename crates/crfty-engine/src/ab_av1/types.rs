@@ -53,6 +53,25 @@ pub struct SearchOutcome {
     pub from_cache: bool,
 }
 
+/// How a search job settled. The trials it completed survive every terminal,
+/// so a cancelled or failed search still reports what it measured.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchReport {
+    pub terminal: JobTerminal<SearchOutcome>,
+    /// In completion order.
+    pub trials: Vec<SearchOutcome>,
+}
+
+impl From<JobTerminal<SearchOutcome>> for SearchReport {
+    /// A search that settled before its tool ran.
+    fn from(terminal: JobTerminal<SearchOutcome>) -> Self {
+        Self {
+            terminal,
+            trials: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessFailureKind {
     Unavailable,

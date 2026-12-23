@@ -371,10 +371,11 @@ impl CandidateUpload {
             step: self.attempt.step,
             elapsed_ms: 0,
             outcome: Outcome::Encoded { bytes },
+            trials: Vec::new(),
         };
         self.attempt
             .report
-            .set(report)
+            .set(report.clone())
             .map_err(|_| unauthorized())?;
         *state = UploadState::Received {
             progress,

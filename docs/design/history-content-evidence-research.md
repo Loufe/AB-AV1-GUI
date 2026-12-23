@@ -4,7 +4,7 @@ Status: living research note; not an accepted design or implementation specifica
 
 ## Purpose and boundary
 
-This note records what the completed measurement passes established about two candidate sources of History evidence. The first is the per-sample and per-attempt facts that ab-av1 produces during a quality search and then discards. The second is content-complexity features that inexpensive FFmpeg collectors can compute before encoding.
+This note records what the completed measurement passes established about two candidate sources of History evidence. The first is the per-sample and per-trial facts that ab-av1 produces during a quality search. The second is content-complexity features that inexpensive FFmpeg collectors can compute before encoding.
 
 It does not select fields, choose between typed content columns and versioned feature payloads, or authorize any collector to run in production.
 
@@ -18,7 +18,7 @@ The legacy measurement harness lives outside this repository. The multi-window f
 - **read from source**: established by reading pinned dependency or first-party code rather than by measurement.
 - **unverified**: carried from earlier investigation or from reasoning, not reproduced by this run, and not admissible in a contract.
 
-## What the pinned adapter already receives and discards
+## What the pinned adapter receives
 
 **Read from source and verified on the pinned tools.** The VMAF-mode protocol has three message types. The fixture was FFmpeg's 320×180 `testsrc2` at 24 fps for 6 s, encoded to H.264 with x264 preset ultrafast and CRF 12. Searches used SVT-AV1 preset 11 with `lp=2`, VMAF target 90 without VMAF resizing, three requested 1 s samples, and `--cache false`. Protocol semantics come from the [ab-av1 0.11.7 NDJSON specification](https://github.com/alexheretic/ab-av1/blob/v0.11.7/stdout-format-json.md) and [ADR-003](../adr/003-invoke-the-official-ab-av1-cli.md).
 
@@ -31,7 +31,7 @@ The legacy measurement harness lives outside this repository. The multi-window f
 
 Upstream also exposes a mean XPSNR field when requested. CRFty selects VMAF. Predicted bytes and seconds are search projections, and the cache flag does not report per-window cache hits. Sample indices, selected frame ranges, per-window scores and byte counts, per-window encode timings, and trial start times are absent from NDJSON. Human stderr remains diagnostic. [Upstream sample aggregation](https://github.com/alexheretic/ab-av1/blob/v0.11.7/src/command/sample_encode.rs#L415-L425)
 
-The adapter receives every completed trial and keeps only the last row for live progress and structured no-suitable-CRF fallback, plus the selected success result. Phase spans and outcomes reach History through terminal reports. A typed ladder can be gathered by the search adapter from the existing stream and ordered by run, quality-target fallback index, and trial index. The terminal result selects a trial without adding a second trial row. Admission continues to depend on the producing phase and source assessment. [Adapter protocol](../../crates/crfty-engine/src/ab_av1/protocol.rs), [History](../HISTORY.md)
+The adapter keeps every completed trial. History stores them as [search trials](../HISTORY.md#search-trials), ordered by run, attempt and trial. The terminal result selects a trial without adding a second trial row. [Adapter protocol](../../crates/crfty-engine/src/ab_av1/protocol.rs), [History](../HISTORY.md)
 
 ### Joining a content window to a search
 
@@ -149,11 +149,11 @@ That spread is the headroom a content signal would have to capture. It exists in
 
 ## Attempt ladders
 
-**Measured.** Ninety-five attempts were produced across the twenty searches: eighty-five by the seventeen successful searches and ten by the three failures. Seventeen, one per successful search, correspond to the `Done` update that V3 retains today. The other seventy-eight, including every attempt of the three failed searches and their 275.6 s of paid search time, are the observations the adapter drops.
+**Measured.** Ninety-five attempts were produced across the twenty searches: eighty-five by the seventeen successful searches and ten by the three failures. Seventeen, one per successful search, correspond to the selected result that an analysis retains. The other seventy-eight, including every attempt of the three failed searches and their 275.6 s of paid search time, are kept only as [search trials](../HISTORY.md#search-trials).
 
-**Measured.** Each discarded attempt is a paid-for CRF-to-VMAF observation on known content at a known preset. The searches spent between 47.9 s and 1,561 s producing them, and V3 keeps roughly one in six of what it bought. Per-attempt ladders for every fixture live in the harness results.
+**Measured.** Each attempt is a paid-for CRF-to-VMAF observation on known content at a known preset. The searches spent between 47.9 s and 1,561 s producing them, and an analysis alone keeps roughly one in six of what they bought. Per-attempt ladders for every fixture live in the harness results.
 
-**Measured.** Ladders from the first pass show the interpolation model overshooting badly enough to spend an attempt far from the target CRF. The bbb1080_s450 search jumped to CRF 70 and measured VMAF 77.43 against a target of 95, then walked back through 57.75, 58.25, and 58.75. The bbb1080_s30 search jumped down to CRF 18 and measured VMAF 97.86 at a predicted encode percent of 203, meaning a predicted output twice the size of its input. Retained attempt observations are exactly the data a better prior would be fitted on.
+**Measured.** Ladders from the first pass show the interpolation model overshooting badly enough to spend an attempt far from the target CRF. The bbb1080_s450 search jumped to CRF 70 and measured VMAF 77.43 against a target of 95, then walked back through 57.75, 58.25, and 58.75. The bbb1080_s30 search jumped down to CRF 18 and measured VMAF 97.86 at a predicted encode percent of 203, meaning a predicted output twice the size of its input. Search trials are exactly the data a better prior would be fitted on.
 
 **Measured.** Log lines are a worse source than the structured stream for the same run. On the four fixtures of the first pass, parsing ab-av1's stderr recovered boundaries for only 16 of 19 attempts and no per-sample score lines, while structured output carried every attempt. This supports consuming structured CLI messages rather than adding a log parser.
 
@@ -371,7 +371,7 @@ The [hosted comparison](public-window-cost.md#hosted-default-windows) reproduced
 
 | Evidence | Owning stage and budget | Selection |
 | --- | --- | --- |
-| Completed search trials and typed terminal outcome | Existing quality-search adapter stream, no extra process or read | Available to retain. Carry the search profile, metric, selected tools, source assessment, target and trial order, cache flag, and exact reported projections. Distinguish a missing terminal from a typed no-suitable-CRF outcome. Leave unavailable per-window fields absent. |
+| Completed search trials and typed terminal outcome | Existing quality-search adapter stream, no extra process or read | Retained as [search trials](../HISTORY.md#search-trials) beside the observation, which carries the tools and source. No estimator reads them. |
 | Fixed-scale SI and MAFD | Opt-in benchmark on requested Analyze or search work. All extra collectors combined must fit the [5% aggregate search budget](history-collection-budgets.md#quality-search-5-percent-aggregate). | SI is the preferred spatial candidate. MAFD is the preferred motion candidate. Neither is qualified for automatic collection or estimator use. |
 | TI, blur, block, and entropy | Opt-in comparator passes under the same search budget | TI overlaps aggregate MAFD on these fixtures. Blur and block describe specific artifacts. Entropy is sensitive to the resampling graph, and histogram-difference entropy can move independently of motion. Keep these as ablation comparators. |
 | Scene cuts, grain, and crop | Opt-in comparators under the same search budget | Scene-change score shifted with rendition. Bit-plane noise responds to both synthetic grain and natural detail. Crop detection depends on the input framing and filter policy. Their independent contribution to prediction remains unknown. |

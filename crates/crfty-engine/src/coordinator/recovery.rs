@@ -139,6 +139,7 @@ pub(super) fn recover_interrupted(
                 outcome,
                 at: now_millis(),
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
                 final_telemetry: None,
             }));
         }

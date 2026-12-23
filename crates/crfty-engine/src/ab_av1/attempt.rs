@@ -10,14 +10,14 @@ use std::{
 };
 
 use crfty_core::{
-    AnalysisProfile, AnalysisResult, CRF_FIXED_SCALE, Crf, DecodeMode, PERCENT_BASIS_POINTS_SCALE,
-    QualityMetric, QualityScore, QualityTarget, SearchMeasurement, VMAF_SCORE_FIXED_SCALE,
-    VideoExtension,
+    AnalysisProfile, AnalysisResult, CRF_FIXED_SCALE, Crf, DecodeMode, MAX_SEARCH_TRIALS,
+    PERCENT_BASIS_POINTS_SCALE, QualityMetric, QualityScore, QualityTarget, SearchMeasurement,
+    VMAF_SCORE_FIXED_SCALE, VideoExtension,
 };
 
 use super::{
     AbAv1Runtime, EncodeRequest, EncodeTelemetry, JobFailure, JobFailureKind, JobTerminal,
-    SearchOutcome, SearchRequest, SearchTelemetry, StartJobError,
+    SearchOutcome, SearchReport, SearchRequest, SearchTelemetry, StartJobError,
 };
 use crate::{job::JobHandle, tools::MediaTools};
 
@@ -142,7 +142,7 @@ impl<'a> MediaRun<'a> {
     pub fn search(
         &self,
         attempt: SearchAttempt<'_>,
-    ) -> Result<JobHandle<JobTerminal<SearchOutcome>, SearchTelemetry>, StartJobError> {
+    ) -> Result<JobHandle<SearchReport, SearchTelemetry>, StartJobError> {
         let SearchAttempt {
             profile,
             target,
@@ -238,6 +238,33 @@ impl SettledSearch {
     }
 }
 
+/// The trials one settled search completed, in order. A value no measurement
+/// can hold leaves a marked gap, so recording trials can neither fail a search
+/// nor shift the order of the others.
+pub(crate) fn completed_trials(
+    trials: &[SearchOutcome],
+    metric: QualityMetric,
+    background_cores: Option<std::num::NonZeroU16>,
+) -> Vec<Option<SearchMeasurement>> {
+    if trials.len() > MAX_SEARCH_TRIALS {
+        tracing::warn!(
+            completed = trials.len(),
+            "search completed more trials than its CRF range allows; keeping the first {MAX_SEARCH_TRIALS}"
+        );
+    }
+    trials
+        .iter()
+        .take(MAX_SEARCH_TRIALS)
+        .map(|trial| match measurement(trial, metric, background_cores) {
+            Ok(measurement) => Some(measurement),
+            Err(error) => {
+                tracing::warn!("could not record a completed search trial: {error}");
+                None
+            }
+        })
+        .collect()
+}
+
 /// The protocol has already rejected non-finite and out-of-range values; what
 /// remains is whether the percentage fits its fixed-point field.
 fn measurement(
@@ -310,6 +337,25 @@ mod tests {
         ));
         let failure = JobFailure::new("tool failed");
         assert_eq!(settle(Err(failure.clone())), SettledSearch::Failed(failure));
+    }
+
+    #[test]
+    fn an_unrecordable_trial_keeps_its_place_and_a_long_list_is_cut() {
+        let recorded = |percents: &[f64]| {
+            let trials: Vec<_> = percents.iter().copied().map(outcome).collect();
+            completed_trials(&trials, QualityMetric::Vmaf, None)
+                .into_iter()
+                .map(|trial| trial.map(|trial| trial.predicted_percent_basis_points))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            recorded(&[60.0, f64::from(u32::MAX), 41.25]),
+            [Some(6_000), None, Some(4_125)]
+        );
+        assert_eq!(
+            recorded(&vec![50.0; MAX_SEARCH_TRIALS + 1]).len(),
+            MAX_SEARCH_TRIALS
+        );
     }
 
     #[test]

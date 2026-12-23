@@ -124,6 +124,7 @@ fn fold_finished(state: &mut crate::DurableState, run: u64, outcome: ItemOutcome
             outcome,
             at: UnixMillis(at),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
         },
     );
 }
@@ -287,6 +288,7 @@ fn latest_decisive_run_wins_the_verdict() {
             },
             at: UnixMillis(9_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
         },
     );
     let verdict = state
@@ -590,6 +592,7 @@ fn finished_verdict_absorbs_the_measured_summary() {
                     duration: DurationMs(5_000),
                 },
             ],
+            searches: Vec::new(),
         },
     );
     let verdict = state
@@ -634,6 +637,7 @@ fn finished_verdict_absorbs_the_measured_summary() {
             }),
             at: UnixMillis(5_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
         },
     );
     let verdict = remuxed

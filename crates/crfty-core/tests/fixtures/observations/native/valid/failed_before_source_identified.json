@@ -10,8 +10,7 @@
   },
   "outcome": {
     "Failed": {
-      "kind": { "AdapterPanicked": { "cleanup_failed": false } },
-      "unqualified_search": null
+      "kind": { "AdapterPanicked": { "cleanup_failed": false } }
     }
   },
   "started_at": null,

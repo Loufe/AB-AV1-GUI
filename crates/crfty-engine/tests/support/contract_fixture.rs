@@ -959,8 +959,8 @@ fn protect_input(config: EngineConfig) -> Result<(), Box<dyn Error>> {
 
 fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Error>> {
     use crfty_core::{
-        Crf, DurableDelta, FailureKind, JobProgress, OutputDelta, QualityScore, QualityTarget,
-        RetainedLocation, SearchTrial, SourceAssessment,
+        AttemptTerminal, Crf, DurableDelta, FailureKind, JobProgress, OutputDelta, QualityScore,
+        QualityTarget, RetainedLocation, SearchTrial, SourceAssessment,
     };
     use crfty_engine::driver::DriverEvent;
 
@@ -1127,7 +1127,10 @@ fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Er
                     analysis_records += 1;
                 }
                 DriverEvent::Durable(DurableDelta::ItemFinished {
-                    run_id, outcome, ..
+                    run_id,
+                    outcome,
+                    searches,
+                    ..
                 }) => {
                     let Some(changed_size) = mutation else {
                         return Err(format!("{name} finished before mutation: {outcome:?}").into());
@@ -1151,31 +1154,33 @@ fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Er
                         assert_eq!(preparations, 1, "retry must use the prepared job");
                         assert!(!input.with_extension("software").exists());
                     }
-                    match (search_case, facts.unqualified_search) {
-                        (true, Some(search)) => {
-                            let [first, fallback] = search.attempts.as_slice() else {
-                                return Err("expected two unqualified search attempts".into());
-                            };
-                            if first.target != DEFAULT_VMAF_TARGET
-                                || fallback.target != fallback_target
-                                || first.last_measurement.is_none()
-                                || fallback.last_measurement.is_none()
-                            {
-                                return Err("unqualified search lost its measured attempts".into());
-                            }
-                            assert_eq!(
-                                facts.message,
-                                "The source's file size changed during quality search. Stopped before encoding. Retry once the file is stable."
-                            );
-                            assert!(facts.diagnostic.as_str().contains(&format!(
-                                "File size: {previous_size} bytes → {changed_size} bytes"
-                            )));
-                            interrupted_search = Some((run_id, search));
-                        }
-                        (false, None) => {}
-                        _ => {
-                            return Err("unqualified evidence was assigned to the wrong run".into());
-                        }
+                    if search_case {
+                        assert_eq!(
+                            facts.message,
+                            "The source's file size changed during quality search. Stopped before encoding. Retry once the file is stable."
+                        );
+                        assert!(facts.diagnostic.as_str().contains(&format!(
+                            "File size: {previous_size} bytes → {changed_size} bytes"
+                        )));
+                        let recorded: Vec<_> = searches
+                            .iter()
+                            .map(|attempt| (attempt.target, attempt.trials.len(), attempt.terminal))
+                            .collect();
+                        assert_eq!(
+                            recorded,
+                            [
+                                (DEFAULT_VMAF_TARGET, 1, AttemptTerminal::NoSuitableCrf),
+                                (fallback_target, 1, AttemptTerminal::NoTerminal),
+                            ]
+                        );
+                        interrupted_search = Some((run_id, searches));
+                    } else if expected_analyses == 0 {
+                        assert_eq!(searches, [], "a remux performs no search");
+                    } else {
+                        assert!(matches!(
+                            searches.last().map(|attempt| attempt.terminal),
+                            Some(AttemptTerminal::Selected { trial: Some(0) })
+                        ));
                     }
                     break (run_id, changed_size);
                 }
@@ -1203,6 +1208,12 @@ fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Er
     }
     owner.shutdown()?;
 
+    let (search_run, evidence) = interrupted_search.ok_or("missing interrupted search")?;
+    let recorded = crfty_engine::history_store::HistoryStore::open(&config.data_dir)?
+        .trials(&crfty_core::ObservationId::Native(search_run))?
+        .ok_or("the interrupted search left no trials in History")?;
+    assert_eq!(recorded.attempts, evidence);
+
     let restarted = EngineRuntime::start(config)?;
     let DriverEvent::Snapshot(snapshot) = restarted.events.recv()? else {
         return Err("missing recovered snapshot".into());
@@ -1217,7 +1228,6 @@ fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Er
     if compacted.corruption.is_some() {
         return Err("compacted output records are invalid".into());
     }
-    let (search_run, evidence) = interrupted_search.ok_or("missing interrupted search")?;
     for state in [&snapshot.durable, &compacted.state] {
         let run = state
             .conversion_runs
@@ -1226,11 +1236,11 @@ fn run_source_continuity_contract(config: EngineConfig) -> Result<(), Box<dyn Er
         let Some(ItemOutcome::Failed(facts)) = run.outcome() else {
             return Err("search conflict did not survive replay".into());
         };
-        if facts.unqualified_search.as_deref() != Some(evidence.as_ref())
+        if !matches!(facts.kind, FailureKind::SourceConflict { .. })
             || run.analysis.is_some()
             || state.outputs.contains_key(&search_run)
         {
-            return Err("replay changed rejected search evidence or qualified it".into());
+            return Err("replay qualified a rejected search".into());
         }
     }
     for (run_id, has_analysis, location, changed_size) in retained_runs {
@@ -1610,7 +1620,7 @@ fn cancel_search_and_reuse(
     )?;
     job.cancel();
     let report = job.wait()?;
-    if report.terminal != JobTerminal::Cancelled {
+    if report.terminal.terminal != JobTerminal::Cancelled {
         return Err(format!(
             "search cancel returned the wrong terminal: {:?}",
             report.terminal
@@ -1628,7 +1638,7 @@ fn successful_search(
     let report = runtime
         .start_search(tools.clone(), search_request(input, 90.0))?
         .wait()?;
-    match report.terminal {
+    match report.terminal.terminal {
         JobTerminal::Completed(outcome) if outcome.vmaf == 95.0 => {}
         terminal => {
             return Err(format!("search did not complete with typed data: {terminal:?}").into());
@@ -1848,6 +1858,15 @@ fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
         Search::ExhaustRemoteLadder if hardware && target < f32::from(DEFAULT_VMAF_TARGET.0) => {
             return Err("fixture hardware decoder failure at the fallback target".into());
         }
+        Search::Ladder => return search_ladder(target, hardware),
+        Search::HangAfterTrials => {
+            interrupted_trials()?;
+            return hang_with_heartbeat(&input.with_extension("heartbeat"));
+        }
+        Search::FailAfterTrials => {
+            interrupted_trials()?;
+            return Err("fixture tool failure after two trials".into());
+        }
         Search::CleanupFailure => return reject_with_locked_workspace(&arguments, input),
         Search::SourceChangesOnFallback if retry_search_for_source_change => {
             wait::file(&input.with_extension("start-trial"), Duration::from_secs(5))?;
@@ -1901,7 +1920,7 @@ fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
     } else {
         95.0
     };
-    let outcome = serde_json::json!({"type":"sample-encode-done", "crf":34.25, "vmaf":vmaf, "from_cache":false, "predicted_encode_size":4096, "predicted_encode_percent":50.0, "predicted_encode_seconds":5.0});
+    let outcome = search_message("sample-encode-done", 34.25, vmaf, 50.0);
     println!("{outcome}");
     io::stdout().flush()?;
     if matches!(search, Search::ProbeDuring | Search::ReadDuring) {
@@ -1932,6 +1951,46 @@ fn fake_ab_av1() -> Result<(), Box<dyn Error>> {
     if search == Search::Disagree {
         return Err("nonzero after success JSON".into());
     }
+    Ok(())
+}
+
+fn search_message(kind: &str, crf: f32, vmaf: f32, percent: f64) -> serde_json::Value {
+    serde_json::json!({"type":kind, "crf":crf, "vmaf":vmaf, "from_cache":false, "predicted_encode_size":4096, "predicted_encode_percent":percent, "predicted_encode_seconds":5.0})
+}
+
+fn complete_trials(trials: &[(f32, f32, f64)]) -> io::Result<()> {
+    for &(crf, vmaf, percent) in trials {
+        println!(
+            "{}",
+            search_message("sample-encode-done", crf, vmaf, percent)
+        );
+    }
+    io::stdout().flush()
+}
+
+fn interrupted_trials() -> io::Result<()> {
+    complete_trials(&[(37.5, 91.0, 40.0), (30.0, 94.0, 50.0)])
+}
+
+/// The successful search reports a percentage no measurement can hold before
+/// the trial it selects, and one more trial after it.
+fn search_ladder(target: f32, hardware: bool) -> Result<(), Box<dyn Error>> {
+    if hardware {
+        interrupted_trials()?;
+        return Err("fixture hardware decoder failure after two trials".into());
+    }
+    if target >= f32::from(DEFAULT_VMAF_TARGET.0) {
+        complete_trials(&[(37.5, 91.0, 40.0), (26.0, 94.5, 85.0)])?;
+        println!("{{\"type\":\"crf-search-error\",\"message\":\"no good crf\"}}");
+        return Err("no good CRF".into());
+    }
+    complete_trials(&[
+        (37.5, 91.0, 40.0),
+        (22.0, 95.5, 1e9),
+        (30.0, 94.25, 50.0),
+        (33.0, 93.5, 45.0),
+    ])?;
+    println!("{}", search_message("crf-search-done", 30.0, 94.25, 50.0));
     Ok(())
 }
 
@@ -1967,8 +2026,10 @@ fn reject_with_locked_workspace(
         input.with_extension("locked"),
         locked.as_os_str().as_encoded_bytes(),
     )?;
-    let outcome = serde_json::json!({"type":"sample-encode-done", "crf":34.25, "vmaf":80.0, "from_cache":false, "predicted_encode_size":4096, "predicted_encode_percent":50.0, "predicted_encode_seconds":5.0});
-    println!("{outcome}");
+    println!(
+        "{}",
+        search_message("sample-encode-done", 34.25, 80.0, 50.0)
+    );
     println!("{{\"type\":\"crf-search-error\",\"message\":\"Failed to find a suitable crf\"}}");
     Err("no good CRF".into())
 }
@@ -2130,20 +2191,21 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
         job.cancel();
     }
     let report = job.wait()?;
+    let terminal = &report.terminal.terminal;
     let expected = if blocked {
-        matches!(report.terminal, JobTerminal::Cancelled)
+        matches!(terminal, JobTerminal::Cancelled)
     } else if search == Search::Reject {
         matches!(
-            report.terminal,
+            terminal,
             JobTerminal::Failed(crfty_engine::ab_av1::JobFailure {
                 kind: crfty_engine::ab_av1::JobFailureKind::NoGoodCrf { .. },
                 ..
             })
         )
     } else if matches!(search, Search::Noisy | Search::Orphan | Search::Relay) {
-        matches!(report.terminal, JobTerminal::Completed(_))
+        matches!(terminal, JobTerminal::Completed(_))
     } else {
-        matches!(report.terminal, JobTerminal::Failed(_))
+        matches!(terminal, JobTerminal::Failed(_))
     };
     if !expected {
         return Err(format!("wrong {mode:?} terminal: {:?}", report.terminal).into());
@@ -2162,7 +2224,7 @@ fn run_cli_case(mut arguments: impl Iterator<Item = OsString>) -> Result<(), Box
         let report = runtime
             .start_search(tools, search_request(&next, 90.0))?
             .wait()?;
-        if !matches!(report.terminal, JobTerminal::Completed(_)) {
+        if !matches!(report.terminal.terminal, JobTerminal::Completed(_)) {
             return Err(format!("search after cancellation: {:?}", report.terminal).into());
         }
     }
@@ -2240,7 +2302,7 @@ fn worker_attempt(config: EngineConfig) -> Result<(), Box<dyn Error>> {
         source.cancel();
         let report = running.join().map_err(|_| "attempt panicked")??;
         ready?;
-        assert_eq!(report, Outcome::Cancelled);
+        assert_eq!(report, Outcome::Cancelled.into());
         Ok(())
     })?;
     let stopped = fs::read(&heartbeat)?;
@@ -2258,7 +2320,7 @@ fn worker_attempt(config: EngineConfig) -> Result<(), Box<dyn Error>> {
             &source.token(),
             |_| {},
         )?,
-        Outcome::Cancelled
+        Outcome::Cancelled.into()
     );
     assert!(!workspace.candidate().exists());
     workspace.close()?;
@@ -2278,9 +2340,9 @@ fn worker_attempt(config: EngineConfig) -> Result<(), Box<dyn Error>> {
             |_| {},
         )
     };
-    assert_eq!(encode(70_001)?, Outcome::Failed);
+    assert_eq!(encode(70_001)?, Outcome::Failed.into());
     assert!(!workspace.candidate().exists());
-    assert_eq!(encode(70_000)?, Outcome::Encoded { bytes: 4096 });
+    assert_eq!(encode(70_000)?, Outcome::Encoded { bytes: 4096 }.into());
     workspace.close()?;
     runtime.shutdown()?;
     Ok(())

@@ -18,24 +18,7 @@
   },
   "outcome": {
     "Failed": {
-      "kind": { "SourceConflict": { "assessment": "PropertiesChanged" } },
-      "unqualified_search": {
-        "metric": "Vmaf",
-        "decode": "Software",
-        "attempts": [
-          {
-            "target": 95,
-            "last_measurement": {
-              "crf": 24000,
-              "score": 9512,
-              "predicted_size": 3100000,
-              "predicted_percent_basis_points": 3875,
-              "predicted_duration_ms": 240000,
-              "from_cache": false
-            }
-          }
-        ]
-      }
+      "kind": { "SourceConflict": { "assessment": "PropertiesChanged" } }
     }
   },
   "started_at": 1758153600000,

@@ -83,7 +83,7 @@ Selection for a requested target T works as follows.
 - A result whose successful target is below T qualifies only when it came from an identical ladder: the same requested target, fallback floor, and fallback step. That result is what re-running the request would produce, so reusing it is not a quality regression. Otherwise a lower result never satisfies a higher request.
 - Every candidate is revalidated against the claim before it is used, and a selected result that fails validation rejects the claim rather than silently downgrading it.
 
-A `FallbackRange` groups the requested target, floor and step. The defaults are 95, 90 and 1. Construction and decoding reject an inverted range or a zero step. The profile metric sets the ceiling. A search that finds no qualifying CRF steps down until the next target would fall below the floor. Each miss records the target and last measurement. An exhausted ladder produces `NotWorthwhile` with the attempts in order. A hardware failure restarts the ladder in software at the original target and discards hardware attempts.
+A `FallbackRange` groups the requested target, floor and step. The defaults are 95, 90 and 1. Construction and decoding reject an inverted range or a zero step. The profile metric sets the ceiling. A search that finds no qualifying CRF steps down until the next target would fall below the floor. Each miss records the target and last measurement. An exhausted ladder produces `NotWorthwhile` with the attempts in order. A hardware failure restarts the ladder in software at the original target and drops the hardware attempts from the result.
 
 ## Hardware decode
 
@@ -93,7 +93,7 @@ The decode mode that a search actually ran with is part of the analysis identity
 
 Hardware failure retries once with software, in both phases, without rewriting the requested `JobSpec`.
 
-- Search: any failure other than "no good CRF" under a hardware profile restarts the whole VMAF ladder with the software profile, discarding the attempts measured under hardware so the recorded result is honest about the profile it ran with.
+- Search: any failure other than "no good CRF" under a hardware profile restarts the whole VMAF ladder with the software profile. The recorded result omits the attempts measured under hardware, so it is honest about the profile it ran with. The run's [search trials](HISTORY.md#search-trials) keep them with their decode mode.
 - Encode: after the failed hardware worker settles, the output ledger records which staging file can be discarded and the fresh path for the software retry. The engine rechecks ownership before removal. If ownership has changed, it reports a conflict and preserves the file.
 
 `permitted_profiles` is the gate that admits the divergence: a run may durably record under its prepared profile, plus that profile's software variant when the prepared profile decodes in hardware. A software-prepared run has no wider ladder. Which decode mode ran is preserved in the run's terminal evidence.

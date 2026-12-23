@@ -3,11 +3,11 @@
 //! boundaries accept exactly the same transitions.
 
 use crate::{
-    AnalysisResult, ClaimId, ConversionRun, DurableDelta, DurableState, ItemOutcome, JobAction,
-    JobSpec, MeasuredSizes, MediaObservation, NativeObservation, NativeRecording, PhaseSpan,
-    QueueItemId, QueueItemState, RunId, TerminalStage, UnixMillis, fold,
+    AnalysisResult, AttemptTrials, ClaimId, ConversionRun, DurableDelta, DurableState, ItemOutcome,
+    JobAction, JobSpec, MeasuredSizes, MediaObservation, NativeObservation, NativeRecording,
+    PhaseSpan, QueueItemId, QueueItemState, RunId, RunTrials, TerminalStage, UnixMillis, fold,
     media::validate_media_size, observation::checked_terminal_observation,
-    output::validate_output_delta,
+    output::validate_output_delta, search_trials::validate_run_searches,
 };
 
 /// Applies one durable transition in place after all checks pass. A terminal
@@ -18,12 +18,13 @@ pub fn apply_durable_transition(
     capture_paths: bool,
 ) -> Result<Option<NativeRecording>, &'static str> {
     let observation = fold_checked(state, delta)?;
-    Ok(observation.and_then(|observation| {
+    Ok(observation.and_then(|(observation, trials)| {
         let run = state.conversion_runs.get(&observation.run_id)?;
         Some(NativeRecording::from_terminal(
             state,
             run,
             observation,
+            trials,
             capture_paths,
         ))
     }))
@@ -39,7 +40,7 @@ pub(crate) fn fold_durable_transition(
 fn fold_checked(
     state: &mut DurableState,
     delta: &DurableDelta,
-) -> Result<Option<NativeObservation>, &'static str> {
+) -> Result<Option<(NativeObservation, Option<RunTrials>)>, &'static str> {
     validate_durable_delta(state, delta)?;
     let observation = match delta {
         DurableDelta::ItemFinished {
@@ -48,8 +49,9 @@ fn fold_checked(
             outcome,
             at,
             phase_spans,
+            searches,
             ..
-        } => finished_observation(state, *run_id, outcome, *at, phase_spans)?,
+        } => finished_observation(state, *run_id, outcome, *at, phase_spans, searches)?,
         _ => None,
     };
     fold(state, delta);
@@ -63,14 +65,17 @@ fn finished_observation(
     outcome: &ItemOutcome,
     at: UnixMillis,
     phase_spans: &[PhaseSpan],
-) -> Result<Option<NativeObservation>, &'static str> {
+    searches: &[AttemptTrials],
+) -> Result<Option<(NativeObservation, Option<RunTrials>)>, &'static str> {
     let run = state
         .conversion_runs
         .get(&run_id)
         .ok_or("terminal transition references a missing run")?;
+    let trials = validate_run_searches(run, outcome, searches)?;
     let mut finished = run.clone();
     finished.finish(outcome, at, phase_spans);
-    checked_terminal_observation(state, &finished)
+    let observation = checked_terminal_observation(state, &finished)?;
+    Ok(observation.map(|observation| (observation, trials)))
 }
 
 fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<(), &'static str> {
@@ -191,12 +196,16 @@ fn validate_durable_delta(state: &DurableState, delta: &DurableDelta) -> Result<
             run_id,
             outcome,
             phase_spans,
+            searches,
             ..
         } => match stage {
             TerminalStage::Reservation => {
                 validate_reservation(state, *item_id, *claim_id, *run_id)?;
                 if !phase_spans.is_empty() {
                     return Err("reservation terminal cannot have phase spans");
+                }
+                if !searches.is_empty() {
+                    return Err("reservation terminal cannot have search trials");
                 }
                 validate_reservation_outcome(outcome)?;
             }
@@ -367,12 +376,7 @@ pub(crate) fn validate_terminal_evidence(
             if facts.kind.is_reservation_only() {
                 return Err("a reservation failure cannot finish a prepared run");
             }
-            facts.validate()?;
-            if facts.unqualified_search.is_some() && (run.analysis.is_some() || output.is_some()) {
-                return Err(
-                    "unqualified search cannot follow a qualified search or started output",
-                );
-            }
+            facts.kind.validate()?;
             if matches!(facts.kind, crate::FailureKind::OutputConflict)
                 && !output.is_some_and(|transaction| {
                     matches!(transaction.state, crate::OutputState::Conflict { .. })
@@ -515,7 +519,7 @@ fn validate_reservation_outcome(outcome: &ItemOutcome) -> Result<(), &'static st
             if facts.kind != crate::FailureKind::Internal && !facts.kind.is_reservation_only() {
                 return Err("reservation failure requires preparation failure facts");
             }
-            facts.validate()
+            facts.kind.validate()
         }
         _ => Err("reservation terminal requires stop or preparation failure"),
     }

@@ -40,7 +40,7 @@ use crate::{
 use super::dispatch::DispatchFailure;
 use super::job::SuccessfulJob;
 use super::output_path::resolve_output;
-use super::session::{PhaseTracker, map_progress, publish_phase, terminal};
+use super::session::{RunTracker, map_progress, publish_phase, terminal};
 use super::source::{assess_source, source_failure};
 
 pub(super) type MediaOutputManager = OutputManager<MediaArtifactInspector>;
@@ -122,7 +122,7 @@ impl From<ItemOutcome> for Abandonment {
 pub(super) struct OutputRun<'a> {
     commands: &'a CommandSender,
     job: &'a ClaimedJob,
-    tracker: &'a mut PhaseTracker,
+    tracker: &'a mut RunTracker,
     manager: MediaOutputManager,
     transaction: OutputTransaction,
 }
@@ -131,7 +131,7 @@ impl<'a> OutputRun<'a> {
     pub(super) fn begin(
         commands: &'a CommandSender,
         job: &'a ClaimedJob,
-        tracker: &'a mut PhaseTracker,
+        tracker: &'a mut RunTracker,
         manager: MediaOutputManager,
         destination: OutputDestination,
     ) -> Result<ControlFlow<ItemOutcome, Self>, DispatchFailure> {
@@ -227,7 +227,7 @@ impl OutputRun<'_> {
         &self.transaction
     }
 
-    pub(super) fn tracker(&mut self) -> &mut PhaseTracker {
+    pub(super) fn tracker(&mut self) -> &mut RunTracker {
         self.tracker
     }
 

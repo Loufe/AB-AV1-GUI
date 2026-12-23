@@ -85,10 +85,13 @@ fn read_children(database: &Database, owners: &[Value]) -> Result<BTreeMap<u64, 
 
 // The shape spans every outcome. Walk SQLite's names once per row to avoid
 // a linear name lookup for each leaf and only retain the active variant.
-fn facts(row: &Row<'_>) -> Result<Facts> {
+pub(super) fn facts(row: &Row<'_>) -> Result<Facts> {
     let mut facts = Facts::new();
     for (index, name) in row.as_ref().column_names().enumerate() {
-        if matches!(name, "seq" | "identity" | "owner" | "list" | "ordinal") {
+        if matches!(
+            name,
+            "seq" | "identity" | "owner" | "list" | "attempt" | "ordinal"
+        ) {
             continue;
         }
         match row.get(index)? {

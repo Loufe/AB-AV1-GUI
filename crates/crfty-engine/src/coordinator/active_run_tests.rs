@@ -163,6 +163,7 @@ fn finish(commands: &CommandSender, job: &JobSpec) -> TestResult<()> {
         outcome: ItemOutcome::Incomplete,
         at: UnixMillis(2000),
         phase_spans: Vec::new(),
+        searches: Vec::new(),
         final_telemetry: None,
     })?;
     Ok(())
@@ -285,7 +286,7 @@ fn rejected_terminal_stops_dispatch_and_restart_recovers_only_unfinished_work() 
     let duplicate = session::terminal(
         commands,
         &crfty_core::ClaimedJob { spec: b.clone() },
-        &mut session::PhaseTracker::new(),
+        &mut session::RunTracker::new(),
         ItemOutcome::Incomplete,
         None,
     );

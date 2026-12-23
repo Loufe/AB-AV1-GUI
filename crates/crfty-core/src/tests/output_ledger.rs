@@ -201,6 +201,7 @@ fn journal_tracks_a_conflict_until_removal_or_a_new_preparation()
             outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
             at: UnixMillis(3_000),
             phase_spans: vec![],
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );

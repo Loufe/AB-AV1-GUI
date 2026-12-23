@@ -624,6 +624,7 @@ mod tests {
                 outcome: ItemOutcome::Incomplete,
                 at: UnixMillis(2000),
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
             },
         );
         let page = queue_page(&durable, &session, &tools, &telemetry, now, 0);

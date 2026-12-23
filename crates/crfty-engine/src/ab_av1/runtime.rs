@@ -9,7 +9,7 @@ use std::{
 use super::{
     operation,
     types::{
-        EncodeRequest, EncodeTelemetry, JobTerminal, RuntimeStartError, SearchOutcome,
+        EncodeRequest, EncodeTelemetry, JobTerminal, RuntimeStartError, SearchReport,
         SearchRequest, SearchTelemetry, ShutdownError, StartJobError,
     },
 };
@@ -68,7 +68,7 @@ impl AbAv1Runtime {
         &self,
         tools: MediaTools,
         request: SearchRequest,
-    ) -> Result<JobHandle<JobTerminal<SearchOutcome>, SearchTelemetry>, StartJobError> {
+    ) -> Result<JobHandle<SearchReport, SearchTelemetry>, StartJobError> {
         validate_search_request(&request)?;
         self.start_job(tools, move |tools, token, progress| {
             operation::run_search(tools, request, token, progress)
@@ -120,8 +120,8 @@ impl AbAv1Runtime {
     fn start_job<T: Send + 'static, P: Clone + Send + 'static>(
         &self,
         tools: MediaTools,
-        operation: impl FnOnce(MediaTools, Cancellation, Progress<P>) -> JobTerminal<T> + Send + 'static,
-    ) -> Result<JobHandle<JobTerminal<T>, P>, StartJobError> {
+        operation: impl FnOnce(MediaTools, Cancellation, Progress<P>) -> T + Send + 'static,
+    ) -> Result<JobHandle<T, P>, StartJobError> {
         let sender = self.sender.as_ref().ok_or(StartJobError::ShuttingDown)?;
         validate_tool("ab-av1", &tools.ab_av1)?;
         validate_tool("ffmpeg", &tools.ffmpeg)?;

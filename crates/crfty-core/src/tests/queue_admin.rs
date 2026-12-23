@@ -431,6 +431,7 @@ fn retry_flows_through_the_next_reservation_and_replays() {
             outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
@@ -818,6 +819,7 @@ fn replay_rejects_retries_of_pending_and_edits_of_finished_items() {
                 outcome: ItemOutcome::Stopped,
                 at: UnixMillis(1_000),
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
             },
         ],
     )
@@ -911,6 +913,7 @@ fn incomplete_is_retained_and_retry_preserves_its_previous_run() {
             outcome: ItemOutcome::Stopped,
             at: UnixMillis(2000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
@@ -924,6 +927,7 @@ fn incomplete_is_retained_and_retry_preserves_its_previous_run() {
             outcome: ItemOutcome::Incomplete,
             at: UnixMillis(2000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );

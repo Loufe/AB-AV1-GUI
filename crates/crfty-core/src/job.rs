@@ -622,6 +622,18 @@ pub enum JobAction {
 }
 
 impl JobAction {
+    /// Whether a run of this action pays for its own quality search.
+    pub(crate) const fn searches(&self) -> bool {
+        matches!(
+            self,
+            Self::Analyze {
+                selected_analysis: None
+            } | Self::Encode {
+                selected_analysis: None
+            }
+        )
+    }
+
     pub(crate) fn is_fresh_analysis(&self) -> bool {
         matches!(
             self,

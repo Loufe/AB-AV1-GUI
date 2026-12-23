@@ -93,6 +93,7 @@ fn refresh_cannot_reassign_a_busy_slot_or_an_active_video() {
                 outcome: ItemOutcome::Incomplete,
                 at: UnixMillis(2_000),
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
                 final_telemetry: Some(Telemetry {
                     run_id: telemetry_run,
                     sequence: 1,
@@ -117,6 +118,7 @@ fn stopped(item_id: QueueItemId, claim_id: ClaimId, run_id: RunId) -> Command {
         outcome: ItemOutcome::Stopped,
         at: UnixMillis(2_000),
         phase_spans: Vec::new(),
+        searches: Vec::new(),
         final_telemetry: None,
     })
 }
@@ -849,6 +851,7 @@ fn remote_ownership_survives_removal_readd_and_aliases_until_operator_confirmati
             outcome: ItemOutcome::Incomplete,
             at: UnixMillis(2_000),
             phase_spans: vec![],
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );

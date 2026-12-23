@@ -38,6 +38,7 @@ fn terminal(outcome: ItemOutcome) -> DurableDelta {
             phase: JobPhase::Encoding,
             duration: ENCODE_DURATION,
         }],
+        searches: Vec::new(),
     }
 }
 
@@ -489,6 +490,7 @@ fn skips_survive_compaction_without_observations_or_revision_changes() -> Result
             outcome: outcome.clone(),
             at: UnixMillis(50),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
         });
         store.append_operations(&preparation, true)?;
         assert_eq!(store::metadata(&store.database, "skipped_runs")?, 1);

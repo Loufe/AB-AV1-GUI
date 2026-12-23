@@ -334,7 +334,7 @@ fn measure_estimation_horizon() -> Result<(), Box<dyn Error>> {
         .map(|index| {
             let position = index % 10;
             let block = index / 10;
-            let (observation, paths) = if position < 7 {
+            let (observation, paths, trials) = if position < 7 {
                 corpus.native(block * 7 + position)
             } else {
                 let record = corpus.translated(block * 3 + position - 7)?;
@@ -342,9 +342,13 @@ fn measure_estimation_horizon() -> Result<(), Box<dyn Error>> {
                     source,
                     output: None,
                 });
-                (Observation::Translated(Box::new(record.observation)), paths)
+                (
+                    Observation::Translated(Box::new(record.observation)),
+                    paths,
+                    None,
+                )
             };
-            Ok((observation, paths))
+            Ok((observation, paths, trials))
         })
         .collect::<Result<_, Box<dyn Error>>>()?;
     store.seed_workload(records)?;

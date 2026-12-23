@@ -6,7 +6,7 @@ use std::{
 
 use crfty_core::{
     HistoryBrowseFacts, ImportCandidate, ImportRejection, ImportReport, Observation, ObservationId,
-    ObservationPaths, plan_import,
+    ObservationPaths, RunTrials, plan_import,
 };
 
 use crate::lock::DataLock;
@@ -18,7 +18,7 @@ use super::{
     mapping::{self, Facts},
     number,
     query::{MAX_PAGE_SIZE, OutcomeClass, SqlQuery, outcome_text},
-    records, schema,
+    records, schema, trials,
 };
 
 /// The store owns its connection and the exclusive data-directory lock.
@@ -187,9 +187,26 @@ impl HistoryStore {
         paths: Option<ObservationPaths>,
         abort: bool,
     ) -> Result<()> {
+        self.record_searched(observation, paths, None, abort)
+    }
+
+    #[cfg(any(test, feature = "contract-test-fixture"))]
+    pub fn record_searched(
+        &mut self,
+        observation: Observation,
+        paths: Option<ObservationPaths>,
+        trials: Option<RunTrials>,
+        abort: bool,
+    ) -> Result<()> {
         let packed = mapping::pack(&observation)?;
         let transaction = self.database.transaction(true)?;
-        insert(transaction.database, &observation, paths.as_ref(), packed)?;
+        insert(
+            transaction.database,
+            &observation,
+            paths.as_ref(),
+            trials.as_ref(),
+            packed,
+        )?;
         advance_revision(transaction.database)?;
         if !abort {
             transaction.commit()?;
@@ -200,12 +217,18 @@ impl HistoryStore {
     #[cfg(feature = "contract-test-fixture")]
     pub fn seed_workload(
         &mut self,
-        records: impl IntoIterator<Item = (Observation, Option<ObservationPaths>)>,
+        records: impl IntoIterator<Item = (Observation, Option<ObservationPaths>, Option<RunTrials>)>,
     ) -> Result<()> {
         let transaction = self.database.transaction(true)?;
-        for (observation, paths) in records {
+        for (observation, paths, trials) in records {
             let packed = mapping::pack(&observation)?;
-            insert(transaction.database, &observation, paths.as_ref(), packed)?;
+            insert(
+                transaction.database,
+                &observation,
+                paths.as_ref(),
+                trials.as_ref(),
+                packed,
+            )?;
             advance_revision(transaction.database)?;
         }
         transaction.commit()
@@ -262,7 +285,13 @@ impl HistoryStore {
                     source,
                     output: None,
                 });
-            insert(transaction.database, &observation, paths.as_ref(), packed)?;
+            insert(
+                transaction.database,
+                &observation,
+                paths.as_ref(),
+                None,
+                packed,
+            )?;
         }
         if plan.report.inserted > 0 {
             advance_revision(transaction.database)?;
@@ -291,6 +320,20 @@ impl HistoryStore {
         let entry = entries(transaction.database, std::slice::from_ref(id))?.remove(id);
         transaction.commit()?;
         Ok(entry)
+    }
+
+    /// The quality searches this run performed. They are evidence for research
+    /// and diagnostics: pages, Statistics and estimates read observations,
+    /// which cannot carry a trial.
+    pub fn trials(&mut self, id: &ObservationId) -> Result<Option<RunTrials>> {
+        let transaction = self.database.transaction(false)?;
+        let trials = trials::read(
+            transaction.database,
+            "identity=?",
+            &Value::Text(identity(id)?),
+        )?;
+        transaction.commit()?;
+        Ok(trials)
     }
 
     pub fn page(
@@ -341,13 +384,16 @@ pub(super) fn insert(
     database: &Database,
     observation: &Observation,
     paths: Option<&ObservationPaths>,
+    trials: Option<&RunTrials>,
     packed: mapping::Packed,
 ) -> Result<()> {
     let seq = metadata(database, "recording_high_water")?
         .checked_add(1)
         .ok_or_else(|| StoreError("History recording sequence exhausted".to_owned()))?;
     let keys = HistoryBrowseFacts::of(observation);
+    let trials = mapping::pack_trials(trials)?;
     let mut facts = packed.facts;
+    facts.extend(trials.summary);
     facts.extend([
         ("seq".to_owned(), Value::Blob(number::unsigned(seq))),
         (
@@ -394,6 +440,7 @@ pub(super) fn insert(
             insert_facts(database, "history_children", &entry)?;
         }
     }
+    trials::insert(database, seq, trials.attempts)?;
     if let Some(paths) = paths {
         let source = paths.source.to_string_lossy();
         let file = source
@@ -421,7 +468,7 @@ pub(super) fn insert(
     Ok(())
 }
 
-fn insert_facts(database: &Database, table: &str, facts: &Facts) -> Result<()> {
+pub(super) fn insert_facts(database: &Database, table: &str, facts: &Facts) -> Result<()> {
     let columns = facts
         .keys()
         .map(String::as_str)
@@ -575,7 +622,7 @@ fn unsigned(value: Option<u64>) -> Value {
     value.map_or(Value::Null, |value| Value::Blob(number::unsigned(value)))
 }
 
-fn identity(id: &ObservationId) -> Result<String> {
+pub(super) fn identity(id: &ObservationId) -> Result<String> {
     serde_json::to_string(id).map_err(|error| StoreError::context("encode History identity", error))
 }
 

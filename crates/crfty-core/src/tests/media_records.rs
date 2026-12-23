@@ -99,6 +99,7 @@ fn media_record_and_analysis_checkpoint_replay_as_one_state() {
             )),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
