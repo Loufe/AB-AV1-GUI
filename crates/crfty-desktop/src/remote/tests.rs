@@ -2,6 +2,7 @@ mod evidence;
 mod landing;
 #[cfg(target_os = "linux")]
 mod lifecycle;
+mod polling;
 mod reconnect;
 
 use super::*;
@@ -90,6 +91,8 @@ fn controller() -> Result<Controller, String> {
         client,
         page: page(),
         requests,
+        polling: false,
+        waiting: None,
         adding: false,
         workspace: Workspace::default(),
         browser: None,
