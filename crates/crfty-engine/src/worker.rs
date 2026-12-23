@@ -16,8 +16,8 @@ use std::{
 
 use crfty_core::{
     AnalysisAttempt, AnalysisProfile, AnalysisResult, CRF_FIXED_SCALE, ClaimId, Crf, DecodeMode,
-    ExecutionSettings, ExecutionSlotId, HardwareDecoder, MediaObservation, Preparation,
-    PrepareCommand, QualityTarget, QueueItemId, ReservedJob, RunId, SearchMeasurement,
+    ExecutionSettings, ExecutionSlotId, HardwareDecoder, MAX_SEARCH_TRIALS, MediaObservation,
+    Preparation, PrepareCommand, QualityTarget, QueueItemId, ReservedJob, RunId, SearchMeasurement,
     ToolRevisions, WorkerCommand,
 };
 use serde::{Deserialize, Serialize};
@@ -84,18 +84,21 @@ pub enum Operation {
 pub enum Outcome {
     Searched(SearchMeasurement),
     Encoded { bytes: u64 },
-    NoMatch { last: Option<SearchMeasurement> },
+    NoMatch,
     InvalidMeasurement,
     Failed,
     Cancelled,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
     pub step: Step,
     pub elapsed_ms: u64,
     pub outcome: Outcome,
+    /// Every trial a search completed, whatever its outcome, as described by
+    /// [`crfty_core::AttemptTrials::trials`]. Empty for an encode.
+    pub trials: Vec<Option<SearchMeasurement>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,19 +209,30 @@ impl Attempt {
         }
     }
 
-    fn accepts(&self, report: Report) -> bool {
+    fn accepts(&self, report: &Report) -> bool {
         self.step == report.step
+            && self.valid_trials(&report.trials)
             && match (self.work.operation(), report.outcome) {
                 (Operation::Search { .. }, Outcome::Searched(measurement)) => {
                     measurement.predicted_size > 0 && self.valid_measurement(measurement)
                 }
-                (Operation::Search { .. }, Outcome::NoMatch { last }) => {
-                    last.is_none_or(|measurement| self.valid_measurement(measurement))
-                }
-                (Operation::Search { .. }, Outcome::InvalidMeasurement) => true,
+                (Operation::Search { .. }, Outcome::NoMatch | Outcome::InvalidMeasurement) => true,
                 (_, Outcome::Failed | Outcome::Cancelled) => true,
                 _ => false,
             }
+    }
+
+    fn valid_trials(&self, trials: &[Option<SearchMeasurement>]) -> bool {
+        match self.work {
+            Work::Encode { .. } => trials.is_empty(),
+            Work::Search { .. } => {
+                trials.len() <= MAX_SEARCH_TRIALS
+                    && trials
+                        .iter()
+                        .flatten()
+                        .all(|trial| self.valid_measurement(*trial))
+            }
+        }
     }
 
     fn valid_measurement(&self, measurement: SearchMeasurement) -> bool {
@@ -339,15 +353,15 @@ impl Worker {
 
     fn exchange(&mut self, request: Request) -> Response {
         if let Request::Report { report, .. } = request {
-            if self.last == Some(report) {
+            if self.last.as_ref() == Some(&report) {
                 return Response::Accepted;
             }
             let Some(active) = &self.active else {
                 return Response::Rejected;
             };
-            if !active.accepts(report)
+            if !active.accepts(&report)
                 || (active.revoked_at.get().is_some() && report.outcome != Outcome::Cancelled)
-                || active.report.set(report).is_err()
+                || active.report.set(report.clone()).is_err()
             {
                 return Response::Rejected;
             }
@@ -366,7 +380,7 @@ impl Worker {
                 return Response::Accepted;
             }
             if let Reservation::Bound { run, .. } = self.reservation
-                && let Some(report) = self.last
+                && let Some(report) = &self.last
                 && report.step.run == run
             {
                 return Response::Waiting {
@@ -479,7 +493,8 @@ impl Registry {
                     worker.expires = now + LEASE;
                     return Some(Response::Accepted);
                 }
-                if !worker.settled() || worker.last.map(|report| report.step.run) != after {
+                if !worker.settled() || worker.last.as_ref().map(|report| report.step.run) != after
+                {
                     return None;
                 }
                 worker.offer = Offer::Open { after };
@@ -881,7 +896,7 @@ impl RemoteSlot {
         if attempt.upload().is_some_and(Upload::writing) {
             return Ok(None);
         }
-        let Some(&report) = attempt.report.get() else {
+        let Some(report) = attempt.report.get().cloned() else {
             return connected.then_some(None).ok_or("worker expired");
         };
         if let (Operation::Search { target }, Outcome::Searched(measurement)) =

@@ -1,16 +1,19 @@
 use super::{
-    super::{WORKER_PATH, decode, encode, error_response, worker::retry_request},
+    super::{
+        MAX_WORKER_REQUEST_BYTES, WORKER_PATH, decode, encode, error_response,
+        worker::retry_request,
+    },
     CLIENT_DEADLINE, Stream, TestResult, listen, local_server, runtime,
 };
 use crate::{Client, Profile, RequestError, WorkerError, wire};
 use crfty_core::{
     AnalysisAttempt, AnalysisIntent, ClaimedJob, ContentKey, Crf, DecodeMode, DestructiveIdentity,
     FailureFacts, FailureKind, FileSystemId, FileTimeNs, HardwareDecoder, ItemOutcome, LocatedTool,
-    LocatedTools, MediaContainer, MediaObservation, Operation as QueueOperation, OutputTarget,
-    OverwriteDecision, PathBinding, PathHash, Preparation, QualityScore, QualityTarget,
-    QueueAddRequest, QueueCommand, SessionCommand, SystemCommand, TimestampReliability,
-    ToolAvailability, ToolRevisions, ToolSource, ToolVerification, UnixMillis, VideoCodec,
-    VideoMeta, WorkerCommand,
+    LocatedTools, MAX_SEARCH_TRIALS, MediaContainer, MediaObservation, Operation as QueueOperation,
+    OutputTarget, OverwriteDecision, PathBinding, PathHash, Preparation, QualityScore,
+    QualityTarget, QueueAddRequest, QueueCommand, SearchMeasurement, SessionCommand, SystemCommand,
+    TimestampReliability, ToolAvailability, ToolRevisions, ToolSource, ToolVerification,
+    UnixMillis, VMAF_SCORE_FIXED_SCALE, VideoCodec, VideoMeta, WorkerCommand,
 };
 use crfty_engine::{
     driver::{CommandError, DriverHandle},
@@ -315,9 +318,15 @@ fn stopping_closes_admission_before_revoking_an_unpolled_attempt() -> TestResult
         step,
         elapsed_ms: 0,
         outcome: Outcome::Cancelled,
+        trials: Vec::new(),
     };
-    assert!(pool.handle(Request::Report { session, report }) == Response::Accepted);
-    assert_eq!(owner.take_report()?, Some(report));
+    assert!(
+        pool.handle(Request::Report {
+            session,
+            report: report.clone()
+        }) == Response::Accepted
+    );
+    assert_eq!(owner.take_report()?, Some(report.clone()));
     assert!(pool.handle(Request::Poll { session }) != Response::Closed);
     owner.settle()?;
     assert!(pool.handle(Request::Poll { session }) == Response::Closed);
@@ -448,15 +457,42 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
         r#"{"view":{"offset":0}}"#,
     )?;
     assert!(call(Request::Poll { session })? == assignment);
+    let widest = SearchMeasurement {
+        crf: Crf(70_000),
+        score: QualityScore(100 * VMAF_SCORE_FIXED_SCALE),
+        predicted_size: u64::MAX,
+        predicted_percent_basis_points: u32::MAX,
+        predicted_duration_ms: u64::MAX,
+        background_cores: None,
+        from_cache: false,
+    };
     let report = Report {
         step,
-        outcome: Outcome::NoMatch { last: None },
-        elapsed_ms: 30,
+        outcome: Outcome::NoMatch,
+        elapsed_ms: u64::MAX,
+        trials: vec![Some(widest); MAX_SEARCH_TRIALS],
     };
+    let mut oversized = report.clone();
+    oversized.trials.push(None);
+    assert!(
+        call(Request::Report {
+            session,
+            report: oversized
+        })? == Response::Rejected
+    );
+    assert!(
+        post(
+            port,
+            "/worker/v1",
+            &worker,
+            &" ".repeat(MAX_WORKER_REQUEST_BYTES + 1)
+        )?
+        .starts_with("HTTP/1.1 413")
+    );
     assert!(
         call(Request::Report {
             session: other,
-            report
+            report: report.clone()
         })? == Response::Rejected
     );
     assert!(
@@ -464,7 +500,7 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
             session,
             report: Report {
                 outcome: Outcome::Encoded { bytes: 10 },
-                ..report
+                ..report.clone()
             }
         })? == Response::Rejected
     );
@@ -488,23 +524,33 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
                 session,
                 report: Report {
                     step: stale,
-                    ..report
+                    ..report.clone()
                 }
             })? == Response::Rejected
         );
     }
-    assert!(call(Request::Report { session, report })? == Response::Accepted);
-    assert_eq!(owner.take_report()?, Some(report));
+    assert!(
+        call(Request::Report {
+            session,
+            report: report.clone()
+        })? == Response::Accepted
+    );
+    assert_eq!(owner.take_report()?, Some(report.clone()));
     let retry = owner.authorize_search(QualityTarget(94), DecodeMode::Software)?;
     assert_ne!(retry, step);
-    assert!(call(Request::Report { session, report })? == Response::Accepted);
+    assert!(
+        call(Request::Report {
+            session,
+            report: report.clone()
+        })? == Response::Accepted
+    );
     assert!(owner.take_report()?.is_none());
     assert!(
         call(Request::Report {
             session,
             report: Report {
                 elapsed_ms: 1,
-                ..report
+                ..report.clone()
             }
         })? == Response::Rejected
     );
@@ -519,22 +565,22 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
             session,
             report: Report {
                 step: retry,
-                ..report
+                ..report.clone()
             }
         })? == Response::Rejected
     );
     let cancelled = Report {
         step: retry,
         outcome: Outcome::Cancelled,
-        ..report
+        ..report.clone()
     };
     assert!(
         call(Request::Report {
             session,
-            report: cancelled
+            report: cancelled.clone()
         })? == Response::Accepted
     );
-    assert_eq!(owner.take_report()?, Some(cancelled));
+    assert_eq!(owner.take_report()?, Some(cancelled.clone()));
     assert!(
         owner
             .authorize_search(QualityTarget(94), DecodeMode::Software)
@@ -554,7 +600,7 @@ fn loopback_worker_can_only_report_the_authorized_step_once() -> TestResult {
     assert!(
         call(Request::Report {
             session,
-            report: cancelled
+            report: cancelled.clone()
         })? == Response::Rejected
     );
     stop.store(true, Ordering::Relaxed);
@@ -572,6 +618,7 @@ fn interrupt(driver: DriverHandle, claim: &ClaimedJob) -> TestResult {
         outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::EncodeStart, "interrupted")),
         at: UnixMillis(2_000_000_000_000),
         phase_spans: Vec::new(),
+        searches: Vec::new(),
         final_telemetry: None,
     })?;
     driver.shutdown()?;
@@ -615,19 +662,20 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
     let software = DecodeMode::Software;
     let first = Report {
         step: owner.authorize_search(QualityTarget(95), software)?,
-        outcome: Outcome::NoMatch { last: None },
+        outcome: Outcome::NoMatch,
         elapsed_ms: 100,
+        trials: Vec::new(),
     };
     assert!(
         pool.handle(Request::Report {
             session,
-            report: first
+            report: first.clone()
         }) == Response::Accepted
     );
     assert_eq!(owner.take_report()?, Some(first));
     let success = Report {
         step: owner.authorize_search(QualityTarget(94), software)?,
-        outcome: Outcome::Searched(crfty_core::SearchMeasurement {
+        outcome: Outcome::Searched(SearchMeasurement {
             crf,
             score: QualityScore(9_540),
             predicted_size: 6_000,
@@ -637,21 +685,22 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
             from_cache: true,
         }),
         elapsed_ms: 100,
+        trials: Vec::new(),
     };
     assert!(
         pool.handle(Request::Report {
             session,
-            report: success
+            report: success.clone()
         }) == Response::Accepted
     );
     seconds.store(lease_seconds, Ordering::Relaxed);
     assert!(
         pool.handle(Request::Report {
             session,
-            report: success
+            report: success.clone()
         }) == Response::Rejected
     );
-    assert_eq!(owner.take_report()?, Some(success));
+    assert_eq!(owner.take_report()?, Some(success.clone()));
     let failed = AnalysisAttempt {
         target: QualityTarget(95),
         last_measurement: None,
@@ -711,10 +760,15 @@ fn settled_search_survives_expiry_and_restart_only_for_the_measured_profile() ->
             assert!(selected.is_none());
             let report = Report {
                 step: owner.authorize_search(QualityTarget(95), software)?,
-                ..success
+                ..success.clone()
             };
-            assert!(pool.handle(Request::Report { session, report }) == Response::Accepted);
-            assert_eq!(owner.take_report()?, Some(report));
+            assert!(
+                pool.handle(Request::Report {
+                    session,
+                    report: report.clone()
+                }) == Response::Accepted
+            );
+            assert_eq!(owner.take_report()?, Some(report.clone()));
             assert!(owner.authorize_search(QualityTarget(95), software).is_err());
         }
         owner.settle()?;

@@ -40,6 +40,7 @@ The decided guardrail is first paint under 100 milliseconds at 50,000 records. S
 | Sources | 70 percent of content keys observed once; the rest observed 2 to 20 times |
 | Audio | One Advanced Audio Coding (AAC) stream per native source, with bitrate absent for every third content key. Translated conversions carry two streams. |
 | Attempts | 1 to 11 per not-worthwhile observation; 0 to 5 failed fallback attempts per search |
+| Trials | 2 to 9 per attempt, with a mean of 4.75, for analyzed, converted, not-worthwhile and stopped observations. A reused analysis holds none |
 | Paths | 95 percent of native and 80 percent of translated observations hold a path row; converted and remuxed native rows also hold an output path |
 | Absent facts | 10 percent of translated rows lack an update instant; 30 percent lack sizes or quality |
 
@@ -86,6 +87,31 @@ Both candidates completed the 50,000-record workload in release builds on Debian
 
 Reads used 21 trials per operation and writes used three. These runs used an earlier record shape in which search, encode, and remux evidence also carried a nullable assessment column, and 40 percent of native searches left it empty. End-to-end first paint, Windows packaging, and migration rehearsals remain acceptance checks.
 
+## Search trial storage
+
+This measurement builds two 50,000-record stores from the same corpus. Only one stores its [search trials](../HISTORY.md#search-trials). The mean of 4.75 trials per attempt follows the [measured searches](history-content-evidence-research.md#attempt-ladders), which completed 95 trials over 20 attempts.
+
+| Store | Closed database |
+| --- | ---: |
+| Without trials | 89,997,312 bytes |
+| With 420,805 trials in 89,594 attempts | 128,028,672 bytes |
+
+Trials add 38,031,360 bytes, or 424 bytes per attempt and 90 bytes per trial. These figures include the attempt rows and page overhead. A library of 1,000 files searched once at one target would add about 0.4 MB.
+
+| Read | Without trials, median / p95 | With trials, median / p95 |
+| --- | ---: | ---: |
+| First page of 1 record with details | 10.7 / 11.2 ms | 10.7 / 11.1 ms |
+| First page of 50 records with details | 12.1 / 12.3 ms | 12.1 / 12.2 ms |
+| First page of 200 records with details | 15.9 / 16.3 ms | 15.9 / 16.1 ms |
+| Statistics | 402.6 / 410.7 ms | 403.8 / 409.5 ms |
+| Trials of one run | | 0.16 / 0.18 ms |
+
+Page and Statistics reads never query the trial tables, and the results show no added cost. The release build ran on Debian 13 with four available CPUs on a Ryzen 5 5600X, a tmpfs temporary directory and the file cache intact. Each read used 21 trials that alternated between the stores. Terminal write time with trials and cold reads remain unmeasured.
+
+```bash
+cargo test -p crfty-engine --release --locked --features contract-test-fixture --test history_storage_workload search_trials_cost -- --ignored --nocapture
+```
+
 ## Candidate mappings
 
 Both mappings hold identical facts and pass the same scenarios. Neither uses an opaque payload column. Enumerations map to text discriminants, fallback attempts are ordered child rows, and path rows are a child table in both.
@@ -109,13 +135,13 @@ M1 is selected by this analysis and M2 is rejected without measurement. M1 enfor
 The [test fixture](../../crates/crfty-engine/src/history_store/workload/upgrade.rs) creates two synthetic predecessor schemas by omitting columns from populated observations. Each rehearsal rebuilds the table with the production constraints and indexes. One transaction copies the facts, checks child and path references and sets the schema version. Before commit, the [production decoder](../../crates/crfty-engine/src/history_store/records.rs) reads the rebuilt observations in bounded batches. A mismatched identity, a gap in a child list or recording sequence, or an incorrect recording high-water mark rolls back the rebuild. The application accepts neither synthetic version.
 
 - The throttling rehearsal starts with runs that predate deliberate throttling. It sets the flag to false for native observations and leaves it absent for imports.
-- The metric rehearsal restores VMAF on native analysis profiles, conversion searches, unsuccessful fallback ranges and unqualified searches. Imported observations retain their V2 origin and units. The enclosing record names the metric once, as required by ADR-022.
+- The metric rehearsal restores VMAF on native analysis profiles, conversion searches, unsuccessful fallback ranges and search trials. Imported observations retain their V2 origin and units. The enclosing record names the metric once, as required by ADR-022.
 
-The [scenario runner](../../crates/crfty-engine/tests/history_storage.rs) repeats every scenario for each change. It carries cursors across upgrades and compares decoded observations, pages and prediction pairs with the fixture expectations. A separate test checks a throttled search interrupted by a source conflict.
+The [scenario runner](../../crates/crfty-engine/tests/history_storage.rs) repeats every scenario for each change. It carries cursors across upgrades and compares decoded observations, pages and prediction pairs with the fixture expectations. A separate test checks the trials of a throttled search interrupted by a source conflict.
 
 The [crash test](../../crates/crfty-engine/tests/history_storage_crash.rs) aborts a child before the transaction, after dropping the old table, just before commit and just after commit. The first three cases require a complete predecessor that can retry. The last case must open directly. Both paths retry the original imports and continue a file-name cursor from a named observation into scrubbed records. The test checks their order, facts and remaining paths and the next recording sequence. It then reserves another job, commits it and reopens the store. The new claim and run IDs must follow those of a released reservation that left no observation.
 
-The [volume test](../../crates/crfty-engine/tests/history_storage_workload.rs) compares all rows in both directions for observations, child facts, paths and metadata. It reuses a cursor from the original 50,000-record store. Run the smaller checks and the volume test separately.
+The [volume test](../../crates/crfty-engine/tests/history_storage_workload.rs) compares all rows in both directions for observations, child facts, search attempts and trials, paths and metadata. It reuses a cursor from the original 50,000-record store. Run the smaller checks and the volume test separately.
 
 ```bash
 cargo test --locked -p crfty-engine --features contract-test-fixture --test history_storage --test history_storage_crash

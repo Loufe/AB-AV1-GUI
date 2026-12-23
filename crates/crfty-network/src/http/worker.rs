@@ -19,7 +19,8 @@ use crfty_engine::{
     },
     worker::{
         Capabilities, Operation, Outcome, Report, Request, Response, Session, Settlement, Shutdown,
-        Step, executor,
+        Step,
+        executor::{self, Settled},
     },
 };
 
@@ -217,7 +218,7 @@ impl Worker {
                 ready = false;
             }
             let response = retry_request(&self.client, &Request::Poll { session })?;
-            let (step, mut outcome, started) = match response {
+            let (step, mut settled, started) = match response {
                 Response::Idle => {
                     if current.take().is_some() {
                         close(&mut workspace)?;
@@ -245,7 +246,7 @@ impl Worker {
                     current = Some(step.run);
                     self.lifecycle.assigned(step.run);
                     self.lifecycle.phase(WorkerPhase::Settling);
-                    (step, Outcome::Cancelled, Instant::now())
+                    (step, Outcome::Cancelled.into(), Instant::now())
                 }
                 Response::Attempt {
                     step,
@@ -266,12 +267,12 @@ impl Worker {
                         operation,
                         profile,
                     };
-                    let outcome = self.run(&assignment, &mut workspace, &mut shutdown)?;
-                    (step, outcome, started)
+                    let settled = self.run(&assignment, &mut workspace, &mut shutdown)?;
+                    (step, settled, started)
                 }
                 _ => return Err(WorkerError::AuthorizationLost),
             };
-            if matches!(outcome, Outcome::Encoded { .. }) {
+            if matches!(settled.outcome, Outcome::Encoded { .. }) {
                 // The upload itself delivers the encode result. Never replay it
                 // or release scratch based on a transport receipt alone.
                 let settlement = self.await_settlement(step, &mut shutdown)?;
@@ -281,17 +282,24 @@ impl Worker {
                     close(&mut workspace)?;
                     continue;
                 }
-                outcome = Outcome::Cancelled;
+                settled.outcome = Outcome::Cancelled;
             }
             let mut report = Report {
                 step,
-                outcome,
+                outcome: settled.outcome,
+                trials: settled.trials,
                 elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
             };
             if self.sync_shutdown(&mut shutdown)? {
                 return Err(WorkerError::AuthorizationLost);
             }
-            let response = retry_request(&self.client, &Request::Report { session, report })?;
+            let response = retry_request(
+                &self.client,
+                &Request::Report {
+                    session,
+                    report: report.clone(),
+                },
+            )?;
             if response != Response::Accepted {
                 // Stop can race a completed search. Only acknowledge cancellation
                 // after its process has settled and the coordinator requests it.
@@ -301,8 +309,13 @@ impl Worker {
                     return Err(WorkerError::AuthorizationLost);
                 }
                 report.outcome = Outcome::Cancelled;
-                if retry_request(&self.client, &Request::Report { session, report })?
-                    != Response::Accepted
+                if retry_request(
+                    &self.client,
+                    &Request::Report {
+                        session,
+                        report: report.clone(),
+                    },
+                )? != Response::Accepted
                 {
                     return Err(WorkerError::AuthorizationLost);
                 }
@@ -374,7 +387,7 @@ impl Worker {
         assignment: &Assignment,
         workspace: &mut Option<RunWorkspace>,
         shutdown: &mut Option<Shutdown>,
-    ) -> Result<Outcome, WorkerError> {
+    ) -> Result<Settled, WorkerError> {
         let cancel = CancellationSource::new();
         thread::scope(|scope| {
             let (done, wait) = mpsc::channel::<()>();
@@ -417,17 +430,14 @@ impl Worker {
                     last = sent;
                 }
             }
-            let result = task.join().map_err(|_| WorkerError::TaskPanicked)??;
+            let mut settled = task.join().map_err(|_| WorkerError::TaskPanicked)??;
             if let Some(error) = control_failure {
                 return Err(error);
             }
-            Ok(
-                if cancel.is_cancelled() && !matches!(result, Outcome::Encoded { .. }) {
-                    Outcome::Cancelled
-                } else {
-                    result
-                },
-            )
+            if cancel.is_cancelled() && !matches!(settled.outcome, Outcome::Encoded { .. }) {
+                settled.outcome = Outcome::Cancelled;
+            }
+            Ok(settled)
         })
     }
 
@@ -468,10 +478,10 @@ impl Worker {
         assignment: &Assignment,
         workspace: &mut Option<RunWorkspace>,
         cancel: &Cancellation,
-    ) -> Result<Outcome, WorkerError> {
+    ) -> Result<Settled, WorkerError> {
         let step = assignment.step;
         if cancel.is_cancelled() || self.lifecycle.stop.is_cancelled() {
-            return Ok(Outcome::Cancelled);
+            return Ok(Outcome::Cancelled.into());
         }
         if workspace.is_none() {
             let transfer = self.lifecycle.transfer(WorkerPhase::Downloading);
@@ -489,19 +499,19 @@ impl Worker {
                     if !cancel.is_cancelled() && !self.lifecycle.stop.is_cancelled() {
                         self.lifecycle.failure(&error.to_string());
                     }
-                    return Ok(Outcome::Failed);
+                    return Ok(Outcome::Failed.into());
                 }
             }
         }
         let input = workspace.as_mut().ok_or(WorkerError::ScratchUnavailable)?;
         if !self.authorized(assignment, cancel)? {
-            return Ok(Outcome::Cancelled);
+            return Ok(Outcome::Cancelled.into());
         }
         self.lifecycle.phase(match assignment.operation {
             Operation::Search { .. } => WorkerPhase::Searching,
             Operation::Encode { .. } => WorkerPhase::Encoding,
         });
-        let outcome = executor::execute(
+        let settled = executor::execute(
             &self.runtime,
             &self.tools,
             input,
@@ -511,13 +521,16 @@ impl Worker {
             |progress| self.lifecycle.media(progress),
         )
         .map_err(WorkerError::Attempt)?;
-        if matches!(outcome, Outcome::Failed | Outcome::InvalidMeasurement) {
+        if matches!(
+            settled.outcome,
+            Outcome::Failed | Outcome::InvalidMeasurement
+        ) {
             self.lifecycle
                 .failure("Worker media attempt failed. Check the tools and retry.");
         }
-        if let Outcome::Encoded { bytes } = outcome {
+        if let Outcome::Encoded { bytes } = settled.outcome {
             if !self.authorized(assignment, cancel)? {
-                return Ok(Outcome::Cancelled);
+                return Ok(Outcome::Cancelled.into());
             }
             input.retain_candidate().map_err(|error| {
                 tracing::warn!(kind = ?error.kind(), "Could not retain worker candidate");
@@ -539,7 +552,7 @@ impl Worker {
                 }
             }
         }
-        Ok(outcome)
+        Ok(settled)
     }
 }
 

@@ -143,7 +143,9 @@ fn verify_ab_av1(tools: &MediaTools, cancellation: &Cancellation) -> StepResult 
         Progress::new(),
         Some(STEP_TIMEOUT),
         Some(30.0),
-    ) {
+    )
+    .terminal
+    {
         JobTerminal::Completed(_) => StepResult::Passed(Vec::new()),
         JobTerminal::Cancelled => StepResult::Cancelled,
         JobTerminal::Failed(failure) => StepResult::Failed(match failure.kind {

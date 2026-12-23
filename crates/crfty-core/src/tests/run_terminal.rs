@@ -6,12 +6,12 @@ use crate::test_support::{
 };
 use crate::transition::validate_terminal_evidence;
 use crate::{
-    AppState, ClaimId, Command, ConflictKind, DecodeMode, DurableDelta, DurationMs,
-    EncodeCompletion, FailureFacts, FailureKind, ItemOutcome, JobAction, JobPhase, JournalEnvelope,
-    JournalSequence, MediaContainer, OutputDelta, OutputState, PhaseSpan, Preparation,
-    PrepareCommand, QualityTarget, QueueItemId, RemuxCompletion, Replacement, RunId, SuccessReply,
-    TerminalSkipReason, UnixMillis, VideoCodec, WorkerCommand, encode_record, encode_snapshot,
-    replay,
+    AppState, AttemptTerminal, AttemptTrials, ClaimId, Command, ConflictKind, DecodeMode,
+    DurableDelta, DurationMs, EncodeCompletion, FailureFacts, FailureKind, ItemOutcome, JobAction,
+    JobPhase, JournalEnvelope, JournalSequence, MediaContainer, OutputDelta, OutputState,
+    PhaseSpan, Preparation, PrepareCommand, QualityMetric, QualityTarget, QueueItemId,
+    RemuxCompletion, Replacement, RunId, RunTrials, SuccessReply, TerminalSkipReason, UnixMillis,
+    VideoCodec, WorkerCommand, apply_durable_transition, encode_record, encode_snapshot, replay,
 };
 
 #[test]
@@ -35,6 +35,7 @@ fn terminal_is_rejected_until_output_ledger_is_settled() {
             outcome: ItemOutcome::Stopped,
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
@@ -52,6 +53,7 @@ fn converted_requires_a_successfully_committed_output() {
             outcome: ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
@@ -89,6 +91,7 @@ fn converted_requires_a_successfully_committed_output() {
             outcome: ItemOutcome::Converted(EncodeCompletion::RecoveredAtStartup),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
@@ -136,6 +139,7 @@ fn an_unreportable_terminal_rejects_without_mutating_live_or_replayed_state()
                 outcome: outcome.clone(),
                 at: UnixMillis(2_000),
                 phase_spans: phase_spans.clone(),
+                searches: Vec::new(),
                 final_telemetry: None,
             }),
             DurableDelta::ItemFinished {
@@ -146,6 +150,7 @@ fn an_unreportable_terminal_rejects_without_mutating_live_or_replayed_state()
                 outcome: outcome.clone(),
                 at: UnixMillis(2_000),
                 phase_spans,
+                searches: Vec::new(),
             },
         )
     };
@@ -502,6 +507,7 @@ fn claimed_policy_skip_requires_the_prepared_reason_in_live_and_replayed_state()
                 outcome: outcome.clone(),
                 at: UnixMillis(1_000),
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
                 final_telemetry: None,
             }),
             DurableDelta::ItemFinished {
@@ -512,6 +518,7 @@ fn claimed_policy_skip_requires_the_prepared_reason_in_live_and_replayed_state()
                 outcome,
                 at: UnixMillis(1_000),
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
             },
             accepted,
         )?;
@@ -542,6 +549,7 @@ fn snapshot_revalidates_terminal_evidence_and_the_derived_verdict()
             },
             at: UnixMillis(10),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
@@ -614,6 +622,7 @@ fn interrupted_terminals_reject_output_evidence_and_replay_rejects_unsettled_fai
         outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture failure")),
         at: UnixMillis(2000),
         phase_spans: Vec::new(),
+        searches: Vec::new(),
     };
     let record = encode_record(&JournalEnvelope {
         sequence: JournalSequence(1),
@@ -623,4 +632,49 @@ fn interrupted_terminals_reject_output_evidence_and_replay_rejects_unsettled_fai
     let restored = replay(&[snapshot, record].concat());
     assert!(restored.corruption.is_some());
     assert_eq!(restored.state, unfinished);
+}
+
+#[test]
+fn search_trials_reach_history_beside_the_observation_and_never_inside_live_state() {
+    let state = active_state();
+    let measurement = verified_analysis().measurement;
+    let searched = AttemptTrials {
+        target: QualityTarget(95),
+        decode: DecodeMode::Software,
+        trials: vec![None, Some(measurement)],
+        terminal: AttemptTerminal::Selected { trial: Some(1) },
+    };
+    let finish = |searches: Vec<AttemptTrials>| {
+        let mut state = state.durable.clone();
+        let recording = apply_durable_transition(
+            &mut state,
+            &DurableDelta::ItemFinished {
+                stage: crate::TerminalStage::Prepared,
+                item_id: QueueItemId(1),
+                claim_id: ClaimId(1),
+                run_id: RunId(2),
+                outcome: ItemOutcome::Stopped,
+                at: UnixMillis(1_000),
+                phase_spans: Vec::new(),
+                searches,
+            },
+            false,
+        );
+        match recording {
+            Ok(Some(recording)) => (state, recording),
+            other => panic!("terminal produced no recording: {other:?}"),
+        }
+    };
+    let (without_state, without) = finish(Vec::new());
+    let (with_state, with) = finish(vec![searched.clone()]);
+    assert_eq!(with_state, without_state);
+    assert_eq!(with.observation, without.observation);
+    assert_eq!(without.trials, None);
+    assert_eq!(
+        with.trials,
+        Some(RunTrials {
+            metric: QualityMetric::Vmaf,
+            attempts: vec![searched],
+        })
+    );
 }

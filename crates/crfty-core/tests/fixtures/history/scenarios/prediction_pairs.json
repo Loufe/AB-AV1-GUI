@@ -349,8 +349,7 @@
           },
           "outcome": {
             "Failed": {
-              "kind": "EncodeRun",
-              "unqualified_search": null
+              "kind": "EncodeRun"
             }
           },
           "started_at": null,
@@ -385,8 +384,7 @@
                 "SourceConflict": {
                   "assessment": "PropertiesChanged"
                 }
-              },
-              "unqualified_search": null
+              }
             }
           },
           "started_at": null,

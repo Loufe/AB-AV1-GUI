@@ -13,6 +13,7 @@ use crate::{
         query::MAX_PAGE_SIZE,
         records, schema,
         store::{DATABASE_FILE, metadata},
+        trials,
     },
     lock::DataLock,
 };
@@ -53,8 +54,8 @@ impl Change {
                     "CASE WHEN fact_native_outcome_tag='NotWorthwhile' THEN 'Vmaf' END",
                 ),
                 (
-                    "fact_native_outcome_failed_unqualified_search_metric_tag",
-                    "CASE WHEN fact_native_outcome_failed_unqualified_search_present=1 THEN 'Vmaf' END",
+                    "searches_metric_tag",
+                    "CASE WHEN searches_present=1 THEN 'Vmaf' END",
                 ),
             ],
         }
@@ -116,7 +117,7 @@ fn check_references(database: &Database) -> Result<()> {
         |row| Ok(row.get(0)?),
     )?;
     if broken != 0 {
-        return Err("History upgrade left orphaned paths or child facts".into());
+        return Err("History upgrade left orphaned paths, child facts or search trials".into());
     }
     Ok(())
 }
@@ -139,6 +140,7 @@ fn validate_observations(database: &Database) -> Result<()> {
                 );
             }
             last = seq;
+            trials::read(database, "seq=?", &Value::Blob(number::unsigned(seq)))?;
         }
         batch = records::read(
             database,

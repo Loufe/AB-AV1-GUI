@@ -456,6 +456,9 @@ pub enum DurableDelta {
         outcome: ItemOutcome,
         at: UnixMillis,
         phase_spans: Vec<PhaseSpan>,
+        /// Every quality search this run performed, in order. History keeps
+        /// it beside the observation; the fold leaves it out of live state.
+        searches: Vec<crate::AttemptTrials>,
     },
     Output(OutputDelta),
 }

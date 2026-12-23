@@ -47,6 +47,7 @@ fn reducer_enforces_session_claim_and_terminal_ordering() {
             outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: Some(Telemetry {
                 run_id: RunId(2),
                 sequence: 20,
@@ -135,6 +136,7 @@ fn a_run_finished_before_its_process_started_has_no_start_instant() {
             outcome: outcome.clone(),
             at: UnixMillis(2_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
@@ -172,6 +174,7 @@ fn run_facts_fold_start_finish_instants_and_phase_spans() {
             outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
             at: UnixMillis(2_000),
             phase_spans: spans.clone(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );
@@ -233,6 +236,7 @@ fn checked_transitions_preserve_prepared_facts_across_clock_changes()
             outcome: ItemOutcome::Incomplete,
             at: UnixMillis(100),
             phase_spans: spans.clone(),
+            searches: Vec::new(),
         },
         DurableDelta::MediaObserved {
             observation: Box::new(later),
@@ -378,6 +382,7 @@ fn checked_transitions_exclude_skips_and_reservation_only_terminals()
         )),
         at: UnixMillis(100),
         phase_spans: Vec::new(),
+        searches: Vec::new(),
     };
     let mut reservation = app.durable.clone();
     assert!(crate::apply_durable_transition(&mut reservation, &terminal, true)?.is_none());
@@ -393,6 +398,7 @@ fn checked_transitions_exclude_skips_and_reservation_only_terminals()
         },
         at: UnixMillis(100),
         phase_spans: Vec::new(),
+        searches: Vec::new(),
     };
     assert!(crate::apply_durable_transition(&mut app.durable, &terminal, true)?.is_none());
     assert!(observations(&app.durable).is_empty());
@@ -677,6 +683,7 @@ fn worker_rejections_preserve_the_reason() {
             outcome: ItemOutcome::Analyzed,
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );

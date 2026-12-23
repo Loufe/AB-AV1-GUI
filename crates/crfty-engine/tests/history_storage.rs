@@ -4,14 +4,18 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
     fs,
+    num::NonZeroU16,
     path::Path,
 };
 
 use crfty_core::{
-    ImportCandidate, ImportReport, NativeObservation, Observation, ObservationId, ObservationPaths,
+    AttemptTerminal, AttemptTrials, Crf, DecodeMode, HardwareDecoder, ImportCandidate,
+    ImportReport, NativeObservation, Observation, ObservationId, ObservationPaths, QualityMetric,
+    QualityScore, QualityTarget, RunTrials, SearchMeasurement,
 };
 use crfty_engine::history_store::{
     Cursor, Direction, HistoryStore, ImportError, Order, OutcomeClass, PageRequest,
+    read_estimation_snapshot,
     workload::upgrade::{self, Change},
 };
 use serde::Deserialize;
@@ -291,7 +295,7 @@ fn data_lock_precedes_database_access() -> Result<()> {
 }
 
 #[test]
-fn metric_upgrade_preserves_throttled_unqualified_search_attempts() -> Result<()> {
+fn metric_upgrade_preserves_the_trials_of_a_throttled_interrupted_search() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let mut store = HistoryStore::open(directory.path())?;
     let mut failed: NativeObservation = serde_json::from_str(include_str!(
@@ -299,7 +303,8 @@ fn metric_upgrade_preserves_throttled_unqualified_search_attempts() -> Result<()
     ))?;
     failed.throttled = true;
     let observation = Observation::Native(Box::new(failed));
-    store.record(observation.clone(), None, false)?;
+    let trials = interrupted_search(NonZeroU16::new(2));
+    store.record_searched(observation.clone(), None, Some(trials.clone()), false)?;
     Change::Metric.stage(store)?;
     upgrade::migrate(directory.path(), |_| {})?;
     let mut store = HistoryStore::open(directory.path())?;
@@ -307,7 +312,120 @@ fn metric_upgrade_preserves_throttled_unqualified_search_attempts() -> Result<()
         .detail(&observation.id())?
         .ok_or("lost failed search")?;
     assert_eq!(entry.observation, observation);
+    assert_eq!(store.trials(&observation.id())?, Some(trials));
     assert!(store.pairs(None, 1)?.ids.is_empty());
+    Ok(())
+}
+
+/// A hardware attempt, then a software attempt that ended without a terminal
+/// after one trial that no measurement can hold.
+fn interrupted_search(background_cores: Option<NonZeroU16>) -> RunTrials {
+    let trial = |crf| {
+        Some(SearchMeasurement {
+            crf: Crf(crf),
+            score: QualityScore(9_350),
+            predicted_size: 400_000,
+            predicted_percent_basis_points: 4_000,
+            predicted_duration_ms: 90_000,
+            background_cores,
+            from_cache: crf == 30_000,
+        })
+    };
+    let attempt = |decode, trials, terminal| AttemptTrials {
+        target: QualityTarget(95),
+        decode,
+        trials,
+        terminal,
+    };
+    RunTrials {
+        metric: QualityMetric::Vmaf,
+        attempts: vec![
+            attempt(
+                DecodeMode::Hardware(HardwareDecoder::HevcCuvid),
+                vec![trial(37_500), trial(30_000)],
+                AttemptTerminal::NoSuitableCrf,
+            ),
+            attempt(
+                DecodeMode::Software,
+                vec![trial(37_500), None, trial(33_000)],
+                AttemptTerminal::NoTerminal,
+            ),
+        ],
+    }
+}
+
+#[test]
+fn trials_survive_restart_and_scrubbing_and_stay_out_of_every_other_read() -> Result<()> {
+    use crfty_engine::history_store::workload::Corpus;
+
+    let corpus = Corpus::load()?;
+    let plain = tempfile::tempdir()?;
+    let searched = tempfile::tempdir()?;
+    let mut expected = Vec::new();
+    for (directory, keep) in [(&plain, false), (&searched, true)] {
+        let mut store = HistoryStore::open(directory.path())?;
+        for index in 0..60 {
+            let (observation, paths, trials) = corpus.native(index);
+            if keep {
+                expected.push((observation.id(), trials.clone()));
+            }
+            store.record_searched(observation, paths, trials.filter(|_| keep), false)?;
+        }
+    }
+    assert!(expected.iter().any(|(_, trials)| trials.is_none()));
+    assert!(expected.iter().any(|(_, trials)| trials.is_some()));
+
+    let sequences: BTreeSet<_> = (1..=60).collect();
+    for scrub in [false, true] {
+        let mut store = HistoryStore::open(searched.path())?;
+        let mut plain_store = HistoryStore::open(plain.path())?;
+        if scrub {
+            assert_eq!(store.scrub()?, plain_store.scrub()?);
+        }
+        for (id, trials) in &expected {
+            assert_eq!(store.trials(id)?, *trials);
+            assert_eq!(plain_store.trials(id)?, None);
+            assert_eq!(store.detail(id)?, plain_store.detail(id)?);
+        }
+        assert_eq!(store.pairs(None, 60)?.ids, plain_store.pairs(None, 60)?.ids);
+        drop((store, plain_store));
+        assert_eq!(
+            read_estimation_snapshot(searched.path(), &sequences)?,
+            read_estimation_snapshot(plain.path(), &sequences)?
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn damaged_search_evidence_is_an_error_rather_than_a_shorter_search() -> Result<()> {
+    use rusqlite::Connection;
+
+    for damage in [
+        "DELETE FROM search_trials WHERE attempt=1 AND ordinal=2",
+        "UPDATE search_trials SET ordinal=9 WHERE attempt=0 AND ordinal=0",
+        "UPDATE observations SET searches_present=0,searches_metric_tag=NULL,searches_attempts=NULL",
+        "UPDATE search_trials SET trial_score=X'FFFFFFFFFFFFFFFF' WHERE attempt=0 AND ordinal=0",
+        "UPDATE observations SET searches_attempts=X'0000000000000003'",
+    ] {
+        let directory = tempfile::tempdir()?;
+        let failed: NativeObservation = serde_json::from_str(include_str!(
+            "../../crfty-core/tests/fixtures/observations/native/valid/failed_source_changed_during_search.json"
+        ))?;
+        let observation = Observation::Native(Box::new(failed));
+        HistoryStore::open(directory.path())?.record_searched(
+            observation.clone(),
+            None,
+            Some(interrupted_search(None)),
+            false,
+        )?;
+        let db = Connection::open(directory.path().join("history.db"))?;
+        assert_eq!(db.execute(damage, [])?, 1, "{damage}");
+        drop(db);
+        let mut store = HistoryStore::open(directory.path())?;
+        assert!(store.trials(&observation.id()).is_err(), "{damage}");
+        assert!(store.detail(&observation.id())?.is_some());
+    }
     Ok(())
 }
 
@@ -322,6 +440,7 @@ fn invalid_predecessor_rolls_back_before_publishing_a_new_version() -> Result<()
         "UPDATE observations SET fact_native_run_id=X'0000000000000003' WHERE fact_tag='Native'",
         "UPDATE history_children SET ordinal=1 WHERE list='fact_native_source_audio'",
         "UPDATE history_meta SET recording_high_water=X'0000000000000000'",
+        "UPDATE search_attempts SET attempt_trials_count=X'0000000000000000' WHERE ordinal=0",
     ] {
         let directory = tempfile::tempdir()?;
         let mut store = HistoryStore::open(directory.path())?;
@@ -333,8 +452,8 @@ fn invalid_predecessor_rolls_back_before_publishing_a_new_version() -> Result<()
             None,
             false,
         )?;
-        let (observation, paths) = corpus.native(1);
-        store.record(observation, paths, false)?;
+        let (observation, paths, trials) = corpus.native(1);
+        store.record_searched(observation, paths, trials, false)?;
         Change::Metric.stage(store)?;
 
         let path = directory.path().join("history.db");

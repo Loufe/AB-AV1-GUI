@@ -5,12 +5,12 @@ use std::time::Instant;
 
 use super::{
     output_flow::OutputRun,
-    session::{JobServices, PhaseTracker, publish_phase},
+    session::{JobServices, RunTracker, publish_phase},
     telemetry::{encode_rate_sample, output_position, search_trial},
 };
 use crate::{
     ab_av1::{
-        EncodeTelemetry, JobTerminal, SearchOutcome,
+        EncodeTelemetry, JobTerminal, SearchReport,
         attempt::{EncodeAttempt, SearchAttempt},
     },
     job::{JobHandle, JobReport},
@@ -50,8 +50,8 @@ impl JobServices<'_> {
     pub(super) fn search_attempt(
         self,
         attempt: SearchAttempt<'_>,
-        tracker: &mut PhaseTracker,
-    ) -> Result<JobTerminal<SearchOutcome>, FailureFacts> {
+        tracker: &mut RunTracker,
+    ) -> Result<SearchReport, FailureFacts> {
         let target = attempt.target;
         let started_at =
             super::session::publish_search_started(self.commands, self.run.id(), tracker, target);
@@ -76,7 +76,7 @@ impl JobServices<'_> {
     pub(super) fn monitor<T: Send + 'static, P: Clone + PartialEq + Send + 'static>(
         self,
         handle: JobHandle<T, P>,
-        tracker: &mut PhaseTracker,
+        tracker: &mut RunTracker,
         (phase, total_work): (JobPhase, Option<f64>),
         map: impl Fn(&P) -> (JobProgress, Option<RateSample>),
     ) -> Result<JobReport<T, P>, String> {

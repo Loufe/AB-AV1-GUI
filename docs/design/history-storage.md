@@ -21,7 +21,7 @@ The release requirement favours a separate relational History format; it does no
 
 ## Commit and identity
 
-A terminal transaction writes the operational batch, observation and ordered child evidence, optional path row, sequence, and revision. The writer allocates gap-free sequences within that transaction. Aborted recording consumes nothing; duplicate-only import changes neither sequence nor revision. Failed durable writes retain the driver's stop-and-recover behaviour and publish no durable event.
+A terminal transaction writes the operational batch, observation and ordered child evidence, search trials, optional path row, sequence, and revision. The writer allocates gap-free sequences within that transaction. Aborted recording consumes nothing; duplicate-only import changes neither sequence nor revision. Failed durable writes retain the driver's stop-and-recover behaviour and publish no durable event.
 
 Runtime IDs must never be reused. Their high-water mark must survive independently of serialized operational snapshots and advance atomically with a reservation. Reservation-only runs allocate IDs without producing History observations. Each operational batch also records the next operational sequence in SQL metadata. At startup, replay must match both values. The sequence catches a missing suffix of otherwise valid operations even when that suffix contains no new runtime allocation. History recording sequence is independent of both operation sequence and runtime IDs.
 
@@ -47,11 +47,19 @@ The reader restores the requested order from the identifier list. Missing paths 
 
 Each connection caches prepared statements by SQL text. Fixed fields use named, typed SQLite accessors. The decoder walks the names in the result metadata to associate the wide observation and child fields with their values. Column order carries no meaning. Core validates operational journal rows during replay.
 
+### Search trial tables
+
+[Search trials](../HISTORY.md#search-trials) use two tables keyed by the observation's recording sequence. `search_attempts` holds one row per attempt, and `search_trials` holds one row per trial. The observation row holds only the metric and the number of attempts, and each attempt row holds its number of trials. A read therefore detects a missing row.
+
+The page, Statistics, estimation and import readers never query these tables. The [workload measurements](history-storage-workload.md#search-trial-storage) compare read times with and without trials.
+
+The operational log also carries a run's trials in its terminal record until compaction. Replay validates them again and does not add them to live state, so a snapshot holds none.
+
 ## Versions and degraded reads
 
-The SQL schema version and serialized operational payload version are separate. From 3.0.0 onward, retained History migrations preserve identities, immutable facts, recording sequences, revision, prepared skip count and scrubbed-path absence. SQL schema 12 stores the prepared skip count in `history_meta.skipped_runs` as an eight-byte unsigned integer in big-endian order. The database tracks the next operational sequence independently. Journal schema 36 records which other probes to retain with each search result. Each queue item keeps its latest prepared run through retries and released reservations. The journal records each reservation’s pending position so a release restores queue priority. It preserves the requested job parameters and overwrite decision through reservation and preparation. Earlier pre-release schemas require a fresh data directory. The engine checks the schema before configuring write-ahead logging and initializes version zero only when the database has an empty schema.
+The SQL schema version and serialized operational payload version are separate. From 3.0.0 onward, retained History migrations preserve identities, immutable facts, recording sequences, revision, prepared skip count and scrubbed-path absence. SQL schema 13 stores the prepared skip count in `history_meta.skipped_runs` as an eight-byte unsigned integer in big-endian order. The database tracks the next operational sequence independently. Journal schema 37 records which other probes to retain with each search result and delivers a run's search trials with its terminal. Each queue item keeps its latest prepared run through retries and released reservations. The journal records each reservation’s pending position so a release restores queue priority. It preserves the requested job parameters and overwrite decision through reservation and preparation. Earlier pre-release schemas require a fresh data directory. The engine checks the schema before configuring write-ahead logging and initializes version zero only when the database has an empty schema.
 
-The [journal format checks](../../crates/crfty-core/src/tests/journal/format.rs) pin the writer and reader to a [stream of synthetic transitions](../../crates/crfty-core/tests/fixtures/journal/v36-deltas.jsonl) and a [snapshot](../../crates/crfty-core/tests/fixtures/journal/v36-snapshot.json) of the same queue partway through the stream. The checks cover every durable and output delta variant. They compare JSON values, including the difference between a missing field and a null value. Replay from the snapshot must reach the same state and sequence as replay from the beginning. When a serialized shape changes, bump the journal version and replace the fixtures together.
+The [journal format checks](../../crates/crfty-core/src/tests/journal/format.rs) pin the writer and reader to a [stream of synthetic transitions](../../crates/crfty-core/tests/fixtures/journal/v37-deltas.jsonl) and a [snapshot](../../crates/crfty-core/tests/fixtures/journal/v37-snapshot.json) of the same queue partway through the stream. The checks cover every durable and output delta variant. They compare JSON values, including the difference between a missing field and a null value. Replay from the snapshot must reach the same state and sequence as replay from the beginning. When a serialized shape changes, bump the journal version and replace the fixtures together.
 
 Every batch commits `history_meta.journal_version` and `journal_settled` alongside both counters. The journal remains unsettled while any item is reserved, claimed or running, a remote hold remains, or a queue item points to a retained or conflicted output. Pending queue entries alone do not prevent settlement.
 
@@ -91,7 +99,7 @@ Process aborts before and after COMMIT exercise application atomicity and restar
 
 ## Completed runs and native Statistics
 
-Keep the full operational ledger under journal schema 36. Compaction shortens replay but preserves the same live state. Deleting a run when its History row commits would break snapshot validation and could release a source still in use. Keep the [SQLite scan](#statistics-measurements) off the driver so other commands can proceed during a read.
+Keep the full operational ledger under journal schema 37. Compaction shortens replay but preserves the same live state. Deleting a run when its History row commits would break snapshot validation and could release a source still in use. Keep the [SQLite scan](#statistics-measurements) off the driver so other commands can proceed during a read.
 
 ### Retention decision
 

@@ -190,6 +190,7 @@ impl HistoryStore {
                     transaction.database,
                     &observation,
                     recording.paths.as_ref(),
+                    recording.trials.as_ref(),
                     packed,
                 )?;
                 inserted = true;

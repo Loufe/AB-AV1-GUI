@@ -1,8 +1,8 @@
 use std::sync::mpsc::RecvTimeoutError;
 
 use crfty_core::{
-    AnalysisIntent, DurableState, JobSpec, OverwriteDecision, PolicySkipReason, QueueAddSummary,
-    QueueItemId, QueueItemState, ReservedJob, RunId, TerminalSkipReason, fold,
+    AnalysisIntent, DurableState, HardwareDecoder, JobSpec, OverwriteDecision, PolicySkipReason,
+    QueueAddSummary, QueueItemId, QueueItemState, ReservedJob, RunId, TerminalSkipReason, fold,
 };
 use crfty_engine::coordinator::{EngineOptions, LocalSlots, SleepPolicy};
 
@@ -399,15 +399,22 @@ impl Trace {
     }
 
     fn start_with(directory: &Path, options: EngineOptions) -> TestResult<Self> {
+        Self::start_decoding(directory, options, [])
+    }
+
+    fn start_decoding(
+        directory: &Path,
+        options: EngineOptions,
+        decoders: impl IntoIterator<Item = HardwareDecoder>,
+    ) -> TestResult<Self> {
         let ffprobe = support::install_contract_tool(directory, "ffprobe")?;
         let ffmpeg = support::install_contract_tool(directory, "ffmpeg")?;
-        let engine = EngineRuntime::start_with_options(
-            support::probe_config(directory, ffmpeg, ffprobe, "probe-test"),
-            None,
-            SleepPolicy::Allow,
-            options,
-            || {},
-        )?;
+        let mut config = support::probe_config(directory, ffmpeg, ffprobe, "probe-test");
+        if let ToolsConfig::Fixed(tools) = &mut config.tools {
+            tools.hardware_decoders.extend(decoders);
+        }
+        let engine =
+            EngineRuntime::start_with_options(config, None, SleepPolicy::Allow, options, || {})?;
         let DriverEvent::Snapshot(snapshot) = engine.events.recv_timeout(EVENT_TIMEOUT)? else {
             return Err("missing startup snapshot".into());
         };

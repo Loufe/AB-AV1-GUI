@@ -46,6 +46,11 @@ pub enum Search {
     Pass,
     RejectHardware,
     ExhaustRemoteLadder,
+    /// Fails under hardware decode part-way, misses the default target in
+    /// software, then selects at the next target.
+    Ladder,
+    HangAfterTrials,
+    FailAfterTrials,
     CleanupFailure,
     SourceChangesOnFallback,
     Hang,

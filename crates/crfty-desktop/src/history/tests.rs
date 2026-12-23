@@ -297,6 +297,7 @@ fn desktop_pages_tied_rows_and_hides_actions_for_pathless_details()
         outcome: ItemOutcome::Stopped,
         at: UnixMillis(2),
         phase_spans: Vec::new(),
+        searches: Vec::new(),
     }))?;
     let mut model = crate::runtime::Model::default();
     model.drain_events(&events, &harness.ctx);

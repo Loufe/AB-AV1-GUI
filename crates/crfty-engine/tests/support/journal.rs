@@ -158,5 +158,6 @@ pub fn terminal(
         at: UnixMillis(2_000),
         final_telemetry,
         phase_spans: Vec::new(),
+        searches: Vec::new(),
     })
 }

@@ -60,9 +60,9 @@ impl ResultFields {
 #[derive(Default)]
 pub(super) struct SearchProtocol {
     pending: Vec<u8>,
-    pub last: Option<SearchOutcome>,
+    /// Every completed trial, in the order ab-av1 reported them.
+    pub trials: Vec<SearchOutcome>,
     pub terminal: Option<Result<SearchOutcome, JobFailure>>,
-    pub trials: usize,
 }
 
 impl SearchProtocol {
@@ -94,15 +94,13 @@ impl SearchProtocol {
             .map_err(|error| format!("invalid ab-av1 JSON message: {error}"))?;
         self.pending.clear();
         match message {
-            Message::Trial(fields) => {
-                self.last = Some(fields.outcome()?);
-                self.trials = self.trials.saturating_add(1);
-            }
+            Message::Trial(fields) => self.trials.push(fields.outcome()?),
             Message::Done(fields) => self.terminal = Some(Ok(fields.outcome()?)),
             Message::NoGoodCrf {} => {
                 let last = self
-                    .last
-                    .clone()
+                    .trials
+                    .last()
+                    .cloned()
                     .ok_or("ab-av1 reported no suitable CRF before any attempt")?;
                 self.terminal = Some(Err(JobFailure::no_good_crf(last)));
             }
@@ -127,12 +125,12 @@ mod tests {
         let done = String::from_utf8_lossy(TRIAL).replace("sample-encode-done", "crf-search-done");
         protocol.push(done.as_bytes())?;
         protocol.finish()?;
-        assert_eq!(protocol.trials, 1);
         let outcome = protocol
             .terminal
             .clone()
             .ok_or("missing terminal")?
             .map_err(|e| e.message)?;
+        assert_eq!(protocol.trials, std::slice::from_ref(&outcome));
         assert_eq!(outcome.crf, 34.25);
         assert_eq!(outcome.predicted_duration.as_millis(), 1500);
         assert!(protocol.push(b"{}\n").is_err());

@@ -15,5 +15,6 @@ pub use runtime::AbAv1Runtime;
 pub use runtime::FaultInjection;
 pub use types::{
     EncodeRequest, EncodeTelemetry, JobFailure, JobFailureKind, JobTerminal, ProcessFailureKind,
-    RuntimeStartError, SearchOutcome, SearchRequest, SearchTelemetry, ShutdownError, StartJobError,
+    RuntimeStartError, SearchOutcome, SearchReport, SearchRequest, SearchTelemetry, ShutdownError,
+    StartJobError,
 };

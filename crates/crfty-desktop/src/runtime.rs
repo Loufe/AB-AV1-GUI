@@ -426,6 +426,7 @@ mod tests {
             outcome: ItemOutcome::Analyzed,
             at: UnixMillis(1),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
         }))?;
         sender.send(DriverEvent::Ephemeral(EphemeralDelta::Analysis(
             AnalysisDelta::RowsUpserted {

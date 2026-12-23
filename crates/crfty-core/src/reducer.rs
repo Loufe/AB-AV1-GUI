@@ -275,6 +275,7 @@ pub enum WorkerCommand {
         outcome: ItemOutcome,
         at: UnixMillis,
         phase_spans: Vec<PhaseSpan>,
+        searches: Vec<crate::AttemptTrials>,
         final_telemetry: Option<Telemetry>,
     },
     StartFailed,
@@ -1646,6 +1647,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 outcome,
                 at,
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
             });
             applied
                 .ephemeral
@@ -1693,6 +1695,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
             outcome,
             at,
             phase_spans,
+            searches,
             final_telemetry,
         } => {
             let stage = if matches!(outcome, ItemOutcome::Stopped)
@@ -1729,6 +1732,7 @@ fn apply_worker(state: &AppState, command: WorkerCommand) -> Result<Applied, Rej
                 outcome,
                 at,
                 phase_spans,
+                searches,
             });
             Ok(applied)
         }

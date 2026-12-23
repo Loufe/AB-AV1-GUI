@@ -38,7 +38,7 @@ use crate::{
     DurationMs, EncodeCompletion, FailureKind, FinishedRun, ItemOutcome, JobPhase, MetricScore,
     Operation, PhaseSpan, QualityMetric, QualityTarget, RemuxCompletion, RunId, SearchMeasurement,
     ToolRevisions, TranslatedId, TranslatedObservation, TranslatedOutcome, TranslatedQuality,
-    TranslatedSource, UnixMillis, UnqualifiedSearch, VideoCodec, VideoMeta,
+    TranslatedSource, UnixMillis, VideoCodec, VideoMeta,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +131,8 @@ impl SourceFacts {
 pub struct NativeRecording {
     pub observation: NativeObservation,
     pub paths: Option<ObservationPaths>,
+    /// Absent when the run performed no search or the report was lost.
+    pub trials: Option<crate::RunTrials>,
 }
 
 /// What the run concluded, carrying only the evidence that outcome can
@@ -164,7 +166,6 @@ pub enum ObservedOutcome {
         /// Detailed operational errors may contain commands, paths, or other
         /// identifying prose. Immutable History retains only the closed kind.
         kind: FailureKind,
-        unqualified_search: Option<Box<UnqualifiedSearch>>,
     },
     Stopped,
     Incomplete,
@@ -518,13 +519,10 @@ impl NativeObservation {
                 }
                 Ok(())
             }
-            ObservedOutcome::Failed { kind, .. } if kind.is_reservation_only() => {
+            ObservedOutcome::Failed { kind } if kind.is_reservation_only() => {
                 Err("a reservation failure cannot produce a run observation")
             }
-            ObservedOutcome::Failed {
-                kind,
-                unqualified_search,
-            } => kind.validate_search(unqualified_search.as_deref()),
+            ObservedOutcome::Failed { kind } => kind.validate(),
             ObservedOutcome::Remuxed { .. }
             | ObservedOutcome::Stopped
             | ObservedOutcome::Incomplete => Ok(()),
@@ -802,10 +800,12 @@ impl NativeRecording {
         state: &DurableState,
         run: &ConversionRun,
         observation: NativeObservation,
+        trials: Option<crate::RunTrials>,
         capture_paths: bool,
     ) -> Self {
         Self {
             observation,
+            trials,
             paths: capture_paths.then(|| ObservationPaths {
                 source: run.spec.input.clone(),
                 output: state
@@ -904,10 +904,7 @@ fn observe(state: &DurableState, run: &ConversionRun) -> Option<NativeObservatio
             fallback: run.spec.execution.fallback,
             attempts: attempts.clone(),
         },
-        ItemOutcome::Failed(facts) => ObservedOutcome::Failed {
-            kind: facts.kind,
-            unqualified_search: facts.unqualified_search.clone(),
-        },
+        ItemOutcome::Failed(facts) => ObservedOutcome::Failed { kind: facts.kind },
         ItemOutcome::Stopped => ObservedOutcome::Stopped,
         ItemOutcome::Incomplete => ObservedOutcome::Incomplete,
     };
@@ -1144,7 +1141,6 @@ mod tests {
             *failed,
             &ObservedOutcome::Failed {
                 kind: FailureKind::EncodeRun,
-                unqualified_search: None,
             }
         );
         assert_eq!(*stopped, &ObservedOutcome::Stopped);
@@ -1172,13 +1168,7 @@ mod tests {
             let outcome = ItemOutcome::Failed(facts);
             let state = state_with(vec![run(1, "a", outcome.clone())]);
             let observation = only(&state);
-            assert_eq!(
-                observation.outcome,
-                ObservedOutcome::Failed {
-                    kind,
-                    unqualified_search: None
-                }
-            );
+            assert_eq!(observation.outcome, ObservedOutcome::Failed { kind });
             let encoded = serde_json::to_string(&observation)?;
             assert!(!encoded.contains(path));
             assert!(!encoded.contains("message"));
@@ -1308,6 +1298,7 @@ mod tests {
                 outcome: recovered,
                 at: FINISHED,
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
             },
         );
         let state = AppState {
@@ -1423,6 +1414,7 @@ mod tests {
                 } else {
                     Vec::new()
                 },
+                searches: Vec::new(),
             },
         );
     }

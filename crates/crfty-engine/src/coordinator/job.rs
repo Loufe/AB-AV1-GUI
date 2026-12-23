@@ -4,14 +4,14 @@
 use std::ops::ControlFlow;
 
 use crfty_core::{
-    AnalysisResult, ClaimedJob, DecodeMode, DestructiveIdentity, FailureFacts, FailureKind,
-    ItemOutcome, JobPhase, OutputTransaction, SearchLadder,
+    AnalysisResult, AttemptTerminal, ClaimedJob, DecodeMode, DestructiveIdentity, FailureFacts,
+    FailureKind, ItemOutcome, JobPhase, OutputTransaction, SearchLadder,
 };
 
 use crate::{
     ab_av1::{
         JobFailure, JobTerminal,
-        attempt::{EncodeAttempt, SearchAttempt, SettledSearch},
+        attempt::{EncodeAttempt, SearchAttempt, SettledSearch, completed_trials},
     },
     job::JobReport,
     media::ExpectedAv1,
@@ -22,7 +22,7 @@ use crate::{
 
 use super::dispatch::DispatchFailure;
 use super::output_flow::{Abandonment, OutputRun};
-use super::session::{JobServices, PhaseTracker};
+use super::session::{JobServices, RunTracker};
 use super::source::{SearchBoundary, assess_source, search_source_failure, source_failure};
 use super::telemetry::{output_position, remux_progress};
 
@@ -240,66 +240,57 @@ pub(super) fn run_remux(
 pub(super) fn search_with_fallback(
     services: JobServices<'_>,
     job: &ClaimedJob,
-    tracker: &mut PhaseTracker,
+    tracker: &mut RunTracker,
 ) -> Result<AnalysisResult, ItemOutcome> {
     let mut ladder = SearchLadder::new(&job.spec.execution);
     loop {
         if let Some(failure) =
             search_source_failure(&services.commands.libraries, job, SearchBoundary::Before)
         {
-            return Err(ladder.source_conflict(failure));
+            return Err(ItemOutcome::Failed(failure));
         }
         let attempt = SearchAttempt {
             background_cores: job.spec.background_cores,
             target: ladder.target(),
             profile: ladder.profile(),
         };
-        let settled = match services
+        let report = services
             .search_attempt(attempt, tracker)
-            .map_err(ItemOutcome::Failed)?
-        {
-            JobTerminal::Completed(outcome) => Ok(outcome),
+            .map_err(ItemOutcome::Failed)?;
+        let metric = ladder.profile().metric;
+        let trials = completed_trials(&report.trials, metric, job.spec.background_cores);
+        let settled = match report.terminal {
+            JobTerminal::Completed(outcome) => Ok(Ok(outcome)),
             // Residue from an unsettled process tree or workspace must not
             // be raced by another search, so cleanup failure ends both
             // ladders with the primary failure still in its message.
             JobTerminal::Failed(failure) if failure.kind.cleanup_failed() => {
-                return Err(search_failed(failure));
+                Err(search_failed(failure))
             }
-            JobTerminal::Failed(failure) => Err(failure),
-            JobTerminal::Cancelled => return Err(ItemOutcome::Stopped),
-            JobTerminal::Panicked { cleanup_failure } => {
-                let facts = FailureFacts::new(
-                    FailureKind::AdapterPanicked {
-                        cleanup_failed: cleanup_failure.is_some(),
-                    },
-                    "analysis adapter panicked",
-                );
-                let facts = match cleanup_failure {
-                    Some(cleanup) => facts.with_diagnostic(scrub_tail(
-                        &cleanup,
-                        &[(job.spec.input.as_path(), Placeholder::Input)],
-                    )),
-                    None => facts,
-                };
-                return Err(ItemOutcome::Failed(facts));
+            JobTerminal::Failed(failure) => Ok(Err(failure)),
+            JobTerminal::Cancelled => Err(ItemOutcome::Stopped),
+            JobTerminal::Panicked { cleanup_failure } => Err(search_panicked(cleanup_failure, job)),
+        };
+        let settled = match settled {
+            Ok(settled) => SettledSearch::new(settled, metric, job.spec.background_cores),
+            Err(outcome) => {
+                tracker.searched(ladder.attempt(trials, AttemptTerminal::NoTerminal));
+                return Err(outcome);
             }
         };
-        let settled =
-            SettledSearch::new(settled, ladder.profile().metric, job.spec.background_cores);
-        if let Some(failure) =
-            search_source_failure(&services.commands.libraries, job, SearchBoundary::After)
-        {
-            let last = match &settled {
-                SettledSearch::Measured(measurement) | SettledSearch::NoMatch(measurement) => {
-                    Some(*measurement)
-                }
-                SettledSearch::Invalid(error) => {
-                    tracing::warn!("could not retain unqualified search measurement: {error}");
-                    None
-                }
-                SettledSearch::Failed(_) => None,
-            };
-            return Err(ladder.source_conflict_after(failure, last));
+        let source =
+            search_source_failure(&services.commands.libraries, job, SearchBoundary::After);
+        let terminal = match &settled {
+            _ if source.is_some() => AttemptTerminal::NoTerminal,
+            SettledSearch::Measured(measurement) => {
+                AttemptTerminal::selecting(&trials, measurement)
+            }
+            SettledSearch::NoMatch(_) => AttemptTerminal::NoSuitableCrf,
+            SettledSearch::Invalid(_) | SettledSearch::Failed(_) => AttemptTerminal::NoTerminal,
+        };
+        tracker.searched(ladder.attempt(trials, terminal));
+        if let Some(failure) = source {
+            return Err(ItemOutcome::Failed(failure));
         }
         ladder = match settled {
             SettledSearch::Measured(measurement) => return Ok(ladder.select(measurement)),
@@ -322,6 +313,22 @@ pub(super) fn search_with_fallback(
             }
         };
     }
+}
+
+fn search_panicked(cleanup_failure: Option<String>, job: &ClaimedJob) -> ItemOutcome {
+    let facts = FailureFacts::new(
+        FailureKind::AdapterPanicked {
+            cleanup_failed: cleanup_failure.is_some(),
+        },
+        "analysis adapter panicked",
+    );
+    ItemOutcome::Failed(match cleanup_failure {
+        Some(cleanup) => facts.with_diagnostic(scrub_tail(
+            &cleanup,
+            &[(job.spec.input.as_path(), Placeholder::Input)],
+        )),
+        None => facts,
+    })
 }
 
 fn search_failed(failure: JobFailure) -> ItemOutcome {

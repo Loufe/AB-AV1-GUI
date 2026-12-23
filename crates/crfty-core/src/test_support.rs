@@ -631,6 +631,7 @@ pub(crate) fn fail_active_run(state: &mut AppState) {
             )),
             at: UnixMillis(2_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );

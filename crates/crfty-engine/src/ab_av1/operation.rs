@@ -1,8 +1,8 @@
 #[cfg(feature = "contract-test-fixture")]
 use super::FaultInjection;
 use super::{
-    EncodeRequest, EncodeTelemetry, JobFailure, JobTerminal, SearchOutcome, SearchRequest,
-    SearchTelemetry, protocol::SearchProtocol, tool_path,
+    EncodeRequest, EncodeTelemetry, JobFailure, JobTerminal, SearchOutcome, SearchReport,
+    SearchRequest, SearchTelemetry, protocol::SearchProtocol, tool_path,
 };
 use super::{JobFailureKind, ProcessFailureKind};
 use crate::{
@@ -24,7 +24,7 @@ pub(crate) fn run_search(
     request: SearchRequest,
     cancellation: Cancellation,
     telemetry: Progress<SearchTelemetry>,
-) -> JobTerminal<SearchOutcome> {
+) -> SearchReport {
     run_search_limited(tools, request, cancellation, telemetry, None, None)
 }
 
@@ -35,9 +35,9 @@ pub(crate) fn run_search_limited(
     telemetry: Progress<SearchTelemetry>,
     timeout: Option<Duration>,
     fixed_crf: Option<f32>,
-) -> JobTerminal<SearchOutcome> {
+) -> SearchReport {
     if cancellation.is_cancelled() {
-        return JobTerminal::Cancelled;
+        return JobTerminal::Cancelled.into();
     }
     let temporary = match tempfile::Builder::new()
         .prefix("crfty-search-")
@@ -47,12 +47,14 @@ pub(crate) fn run_search_limited(
         Err(error) => {
             return JobTerminal::Failed(JobFailure::new(format!(
                 "cannot create search workspace: {error}"
-            )));
+            )))
+            .into();
         }
     };
     let mut command = search_command(&tools, &request, temporary.path());
     if let Err(error) = tool_path::configure(&mut command, &tools, temporary.path()) {
-        return close_search_workspace(temporary, JobTerminal::Failed(JobFailure::new(error)));
+        return close_search_workspace(temporary, JobTerminal::Failed(JobFailure::new(error)))
+            .into();
     }
     if let Some(crf) = fixed_crf {
         command
@@ -72,9 +74,9 @@ pub(crate) fn run_search_limited(
         redactions,
         &mut |bytes| {
             protocol.push(bytes)?;
-            if let Some(last) = &protocol.last {
+            if let Some(last) = protocol.trials.last() {
                 telemetry.publish(SearchTelemetry {
-                    completed_trials: protocol.trials,
+                    completed_trials: protocol.trials.len(),
                     last: last.clone(),
                 });
             }
@@ -103,7 +105,10 @@ pub(crate) fn run_search_limited(
         _ => process_failure(&report),
     };
     let terminal = diagnostic(terminal, &report);
-    close_search_workspace(temporary, terminal)
+    SearchReport {
+        terminal: close_search_workspace(temporary, terminal),
+        trials: protocol.trials,
+    }
 }
 
 fn close_search_workspace(

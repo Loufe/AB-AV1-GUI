@@ -18,7 +18,7 @@ The labels below mean:
 ## Conclusions
 
 1. Execution identity is a more immediate estimator gap than exotic hardware telemetry. The [offline evaluator](../ESTIMATION_REPLAY.md) separates targets, profiles, executor groups and tool groups before applying the codec and resolution ladder. A claimed job alone cannot establish the effective settings or tool builds. Mixing materially different settings and tool behaviour should be measured before adding temperature, clock, or device inventory.
-2. Runtime evidence must bind to the actual process attempt. A phase total is not enough: both search and encode can retry from hardware decode to software decode, and the current `PhaseTracker` intentionally merges re-entry into the same phase. Attaching CPU, memory, or I/O to `PhaseSpan` would therefore misattribute failed work to the successful attempt.
+2. Runtime evidence must bind to the actual process attempt. A phase total is not enough: both search and encode can retry from hardware decode to software decode, and the current `RunTracker` intentionally merges re-entry into the same phase. Attaching CPU, memory, or I/O to `PhaseSpan` would therefore misattribute failed work to the successful attempt.
 3. Keep both attempt cost and end-to-end user-wait cost. A clean successful attempt is useful for throughput modeling; the full run envelope, including retries and cleanup, is the truthful observation for queue-time prediction.
 4. Preserve requested and independently verified effective execution settings. All tested SVT-AV1 revisions mapped presets 12 and 13 to effective preset 11. SVT's public API has no effective configuration getter through FFmpeg. Exclude runs with unverified settings from setting-sensitive comparisons. The [separate preset probe](#compatibility-oracle-and-storage) failed the cost and evidence requirements for initial History collection.
 5. Keep human-readable FFmpeg/SVT output as a synthetic test oracle. The official ab-av1 JSON and FFmpeg progress protocols remain the application contracts. `-benchmark` is a useful fixture oracle, but its timing excludes FFmpeg startup/teardown, startup failures can emit memory without timing, V3 hard-kill cancellation emits nothing, and its memory meaning differs by platform.
@@ -43,10 +43,10 @@ The test-only `EstimationModel` reduces eligible history to phase-time per secon
 
 Two existing fallback paths make attempt identity necessary:
 
-- A non-quality hardware search failure restarts the full VMAF ladder in software and discards the hardware ladder's recorded quality attempts.
+- A non-quality hardware search failure restarts the full VMAF ladder in software. The analysis omits the hardware ladder's attempts, and the run's [search trials](../HISTORY.md#search-trials) keep them.
 - A hardware encode failure recreates staging and retries once in software; terminal completion evidence records only the successful decoder.
 
-`PhaseTracker` correctly preserves total user-wait time by merging repeated Analyzing or Encoding entries. It cannot also serve as an attempt ledger.
+`RunTracker` correctly preserves total user-wait time by merging repeated Analyzing or Encoding entries. Its phase spans cannot also serve as an attempt ledger.
 
 ## Evidence layers and availability
 

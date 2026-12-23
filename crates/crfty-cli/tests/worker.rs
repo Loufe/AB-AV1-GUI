@@ -382,7 +382,7 @@ fn headless_search_retry_encode_and_expiry() -> Result<()> {
                 assert_eq!(report.step, step);
                 assert_eq!(step.run, RunId(1));
                 match (step.number, report.outcome) {
-                    (1, Outcome::NoMatch { .. }) => {
+                    (1, Outcome::NoMatch) => {
                         // Lose the first reply. The retry must carry the exact
                         // settled report, including the original elapsed time.
                         let Some(original) = retry.take() else {

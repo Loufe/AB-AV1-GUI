@@ -10,7 +10,7 @@ The engine writes native terminal observations alongside operational state in SQ
 
 The first media observation sets both timestamps on the content record. A metadata change, a recorded analysis or a decisive verdict updates the last timestamp. A path-only rebind, a cache hit and an unsuccessful terminal without new evidence leave both timestamps alone. Compaction preserves both wall-clock readings in event order even if the clock moves backward. Run durations use a monotonic clock.
 
-The existing ffprobe call reads audio streams in source order. Each stream can carry a codec, channels, sample rate, bitrate and language code. The prepared job freezes those facts for its History observation. Later scans cannot rewrite them. Titles and arbitrary tags stay out of History. The database stores audio and search attempts as ordered child rows and checks their counts on read.
+The existing ffprobe call reads audio streams in source order. Each stream can carry a codec, channels, sample rate, bitrate and language code. The prepared job freezes those facts for its History observation. Later scans cannot rewrite them. Titles and arbitrary tags stay out of History. The database stores audio, search attempts and search trials as ordered child rows and checks their counts on read.
 
 A not-worthwhile verdict retains the smallest predicted output among the available last measurements of its fallback attempts. No measurement means no prediction. The run retains all attempts. Neither a prediction nor an audio bitrate establishes measured video bytes.
 
@@ -44,18 +44,32 @@ Each outcome carries only the evidence it can honestly hold. Everything below is
 | Converted | Search evidence and encode evidence; a live encode carries both sizes and its decode mode | Encode duration, recovered sizes, output content key |
 | Remuxed | Remux evidence; a live remux carries both sizes | Recovered sizes, output content key |
 | Not worthwhile | Requested target, floor, step and at least one fallback attempt | Search duration and each attempt's last measurement |
-| Failed | Typed failure kind, including whether panic cleanup failed | Unqualified search attempts after a source conflict |
+| Failed | Typed failure kind, including whether panic cleanup failed | |
 | Stopped, Incomplete | Nothing beyond the run facts | |
 
 Every native observation carries its operation, the toolchain revisions of its execution profile, and whether the application deliberately throttled the run. A remote assignment also records its slot number, operating system and processor architecture. These facts survive path scrubbing. The slot number identifies a registration within one server lifetime and cannot identify a machine across restarts. When the source was identified, it also carries the source's content key and media facts. Start and finish instants are optional, and an unknown instant stays unknown rather than being filled in from another clock.
 
-`ObservedOutcome::Failed` retains a typed failure kind and any unqualified search attempts. Free-form messages and process diagnostics remain in the operational failure. History can scrub the separate path rows without rewriting observations.
+`ObservedOutcome::Failed` retains a typed failure kind. Free-form messages and process diagnostics remain in the operational failure. History can scrub the separate path rows without rewriting observations.
 
 Preparation freezes the source key and media facts together on the run. Later scans and content-record updates cannot change them. Start and finish instants preserve wall-clock readings exactly, including a finish reading earlier than the start after a clock adjustment. Elapsed durations come from monotonic phase measurements, never subtraction of those instants.
 
-Three different things are called attempts, and the contract keeps them apart. Quality-target fallback attempts belong to one run's search: the analysis lists the targets that failed, and a not-worthwhile outcome lists every attempt. The hardware-to-software decode retry belongs to the encode: the live measurement records the decode mode the encode actually ran with, which the search profile may not match. A queue retry mints a new run and therefore a new native observation; lineage is derived from the content key and run order and never stored.
+Three different things are called attempts, and the contract keeps them apart. Quality-target fallback attempts belong to one run's search. The analysis lists the targets that failed under the decode mode it kept, and a not-worthwhile outcome lists every such attempt. The [search trials](#search-trials) also hold the attempts a software restart superseded. The hardware-to-software decode retry belongs to the encode: the live measurement records the decode mode the encode actually ran with, which the search profile may not match. A queue retry mints a new run and therefore a new native observation; lineage is derived from the content key and run order and never stored.
 
 A file's standing is the latest decisive native observation for its content, where converted, remuxed, and not-worthwhile outcomes decide and the others do not. Standing is computed on request and never written back. Aggregates that count files dedupe decisive observations by content key, because one file may honestly hold several conversions after its source changed.
+
+### Search trials
+
+A run that performs a quality search keeps every trial the search completed, whatever the run's outcome. `crfty_core::RunTrials` names the quality metric once and lists the search attempts in the order they ran. Each attempt holds its quality target, the decode mode it ran with, its trials in completion order and a terminal. A trial holds the CRF, score, predicted size, percentage and duration, and the cache flag that ab-av1 reported. It also holds the logical CPU cap of a throttled search. ab-av1 reports no facts about individual sample windows, so none are stored.
+
+| Terminal | Meaning |
+| --- | --- |
+| `Selected` | ab-av1 chose a CRF. The terminal gives the position of the trial it repeats, and no position if it repeats none |
+| `NoSuitableCrf` | The search ran to its end and no trial met the target |
+| `NoTerminal` | The attempt was cancelled, its tool failed or its source changed. Its trials say nothing about whether a suitable CRF exists |
+
+Attempts under hardware decode stay ahead of the software attempts that replaced them. A run that reuses an analysis performed no search and holds no trials. Neither does a run that ended before its first attempt settled, or one lost to a crash. If ab-av1 reports a trial whose values do not fit a measurement, an empty entry keeps its place. Recording a trial never changes the result of a search.
+
+Trials belong to the run and are stored beside its observation. An observation, an analysis and a verdict cannot hold one. Pages, Statistics and estimates read observations, so a trial cannot reach a pre-search estimate. `HistoryStore::trials` is the only read. A scrub leaves trials in place, because they hold no path.
 
 ### Eligibility is decided once
 
@@ -111,7 +125,7 @@ The History revision increases once for each commit that changes what a query ca
 
 ### Atomic terminal recording
 
-A run's terminal transition and its observation, path row, sequence, and revision form one durable commit. Every reportable terminal transition has exactly one native observation committed with it, and no native observation exists without one, across any restart. Core validates and folds each durable batch in delta order, capturing each observation and its separate path row immediately after its terminal transition. Later deltas cannot change the captured facts. The driver persists the operational batch and those History facts together in SQLite (ADR-004). A process-abort test exercises the production driver before and after commit. Recovery records reportable terminals through the same driver. Scans, skips, and reservation-only failures produce no observation.
+A run's terminal transition and its observation, search trials, path row, sequence, and revision form one durable commit. Every reportable terminal transition has exactly one native observation committed with it, and no native observation exists without one, across any restart. Core validates and folds each durable batch in delta order, capturing each observation and its separate path row immediately after its terminal transition. Later deltas cannot change the captured facts. The driver persists the operational batch and those History facts together in SQLite (ADR-004). A process-abort test exercises the production driver before and after commit. Recovery records reportable terminals through the same driver. Scans, skips, and reservation-only failures produce no observation.
 
 ### Translated observations
 

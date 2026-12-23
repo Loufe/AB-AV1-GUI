@@ -605,6 +605,7 @@ fn a_recorded_analysis_refreshes_all_copies_in_discovery_order() {
             outcome: ItemOutcome::Analyzed,
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );

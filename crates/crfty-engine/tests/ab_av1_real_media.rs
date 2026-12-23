@@ -69,9 +69,10 @@ fn real_isolated_attempts_reuse_one_input_and_clean_only_their_workspace()
             profile: &profile,
         })?
         .wait()?;
-    let JobTerminal::Completed(search) = report.terminal else {
+    let JobTerminal::Completed(search) = report.terminal.terminal else {
         return Err(format!("isolated search failed: {:?}", report.terminal).into());
     };
+    assert!(report.terminal.trials.contains(&search));
     let attempt = EncodeAttempt {
         crf: crfty_core::Crf((search.crf * crfty_core::CRF_FIXED_SCALE as f32).round() as u32),
         preset: profile.preset,
@@ -149,7 +150,10 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
         1
     );
     job.cancel();
-    assert_eq!(job.expect_report().terminal, JobTerminal::Cancelled);
+    assert_eq!(
+        job.expect_report().terminal.terminal,
+        JobTerminal::Cancelled
+    );
     assert_eq!(
         fs::read_dir(scratch.path())
             .expect("settled scratch")
@@ -170,7 +174,7 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
     thread::sleep(Duration::from_millis(200));
     cancelled_search.cancel();
     assert_eq!(
-        cancelled_search.expect_report().terminal,
+        cancelled_search.expect_report().terminal.terminal,
         JobTerminal::Cancelled
     );
 
@@ -178,7 +182,7 @@ fn real_search_encode_cancel_panic_and_reuse() -> support::TestResult {
         .start_search(tools.clone(), search_request(&short, 80.0))
         .expect("start real search")
         .expect_report();
-    let crf = match search.terminal {
+    let crf = match search.terminal.terminal {
         JobTerminal::Completed(outcome) => {
             assert!(outcome.vmaf >= 80.0);
             outcome.crf
@@ -393,14 +397,14 @@ fn real_coordinator_remuxes_av1_mp4_without_reencoding() -> support::TestResult 
 }
 
 trait ExpectReport<T, P> {
-    fn expect_report(self) -> crfty_engine::job::JobReport<JobTerminal<T>, P>;
+    fn expect_report(self) -> crfty_engine::job::JobReport<T, P>;
 }
 
 impl<T: Send + 'static, P: Clone + Send + 'static> ExpectReport<T, P>
-    for crfty_engine::job::JobHandle<JobTerminal<T>, P>
+    for crfty_engine::job::JobHandle<T, P>
 {
     #[expect(clippy::expect_used, reason = "fixture setup")]
-    fn expect_report(mut self) -> crfty_engine::job::JobReport<JobTerminal<T>, P> {
+    fn expect_report(mut self) -> crfty_engine::job::JobReport<T, P> {
         self.recv_report(Duration::from_secs(60))
             .expect("receive adapter report")
             .expect("adapter report deadline")

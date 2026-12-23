@@ -12,6 +12,7 @@ mod statistics;
 mod store;
 #[cfg(test)]
 mod tests;
+mod trials;
 #[cfg(feature = "contract-test-fixture")]
 pub mod workload;
 

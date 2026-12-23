@@ -456,6 +456,7 @@ fn replay_rejects_invalid_queue_output_targets_before_folding() {
                 outcome: ItemOutcome::Stopped,
                 at: UnixMillis(1_000),
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
             },
         ],
     )

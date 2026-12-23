@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{AnalysisAttempt, DecodeMode, QualityMetric, SourceAssessment};
+use crate::SourceAssessment;
 
 /// Durable byte bound for diagnostic tails, enforced at construction and deserialization.
 pub const DIAGNOSTIC_TAIL_MAX_BYTES: usize = 4096;
@@ -78,51 +78,13 @@ impl FailureKind {
         matches!(self, Self::LibraryAccess | Self::RemoteUnsettled { .. })
     }
 
-    pub(crate) fn validate_search(
-        self,
-        unqualified_search: Option<&UnqualifiedSearch>,
-    ) -> Result<(), &'static str> {
+    pub(crate) fn validate(self) -> Result<(), &'static str> {
         match self {
             Self::SourceConflict {
                 assessment: SourceAssessment::Matched,
-            } => {
-                return Err("source-conflict failure requires a failed assessment");
-            }
-            Self::SourceConflict { .. } => {}
-            _ if unqualified_search.is_some() => {
-                return Err("unqualified search requires a source conflict");
-            }
-            _ => {}
+            } => Err("source-conflict failure requires a failed assessment"),
+            _ => Ok(()),
         }
-        unqualified_search.map_or(Ok(()), UnqualifiedSearch::validate)
-    }
-}
-
-/// Attempt evidence from a search interval that failed source assessment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UnqualifiedSearch {
-    pub metric: QualityMetric,
-    pub decode: DecodeMode,
-    pub attempts: Vec<AnalysisAttempt>,
-}
-
-impl UnqualifiedSearch {
-    fn validate(&self) -> Result<(), &'static str> {
-        if self.attempts.is_empty()
-            || !self
-                .attempts
-                .is_sorted_by(|earlier, later| earlier.target > later.target)
-        {
-            return Err("unqualified search requires descending attempt targets");
-        }
-        for attempt in &self.attempts {
-            self.metric.validate_target(attempt.target)?;
-            if let Some(measurement) = &attempt.last_measurement {
-                measurement.validate(self.metric)?;
-            }
-        }
-        Ok(())
     }
 }
 
@@ -133,7 +95,6 @@ pub struct FailureFacts {
     pub kind: FailureKind,
     pub message: String,
     pub diagnostic: DiagnosticTail,
-    pub unqualified_search: Option<Box<UnqualifiedSearch>>,
 }
 
 impl FailureFacts {
@@ -143,13 +104,7 @@ impl FailureFacts {
             kind,
             message: message.into(),
             diagnostic: DiagnosticTail::empty(),
-            unqualified_search: None,
         }
-    }
-
-    pub(crate) fn validate(&self) -> Result<(), &'static str> {
-        self.kind
-            .validate_search(self.unqualified_search.as_deref())
     }
 
     #[must_use]
@@ -162,30 +117,6 @@ impl FailureFacts {
 #[cfg(test)]
 mod tests {
     use super::{DIAGNOSTIC_TAIL_MAX_BYTES, DiagnosticTail};
-
-    #[test]
-    fn unqualified_attempts_must_descend_strictly() {
-        let valid = |targets: &[u8]| {
-            super::UnqualifiedSearch {
-                metric: crate::QualityMetric::Vmaf,
-                decode: crate::DecodeMode::Software,
-                attempts: targets
-                    .iter()
-                    .map(|&target| crate::AnalysisAttempt {
-                        target: crate::QualityTarget(target),
-                        last_measurement: None,
-                    })
-                    .collect(),
-            }
-            .validate()
-            .is_ok()
-        };
-        assert!(valid(&[95]));
-        assert!(valid(&[95, 94, 93]));
-        assert!(!valid(&[]));
-        assert!(!valid(&[95, 94, 94]));
-        assert!(!valid(&[95, 93, 94]));
-    }
 
     #[test]
     fn truncation_keeps_the_tail_within_the_bound() {

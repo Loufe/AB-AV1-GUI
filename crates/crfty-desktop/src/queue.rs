@@ -1059,6 +1059,7 @@ mod tests {
             outcome: ItemOutcome::Incomplete,
             at: crfty_core::UnixMillis(2000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
         }))?;
         harness.run_steps(3);
         assert_eq!(harness.state().0.table.selection.cursor(), Some(a.0));

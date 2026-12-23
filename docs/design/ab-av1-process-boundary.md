@@ -12,7 +12,7 @@ Windows searches the application and system directories before inherited PATH. C
 
 ## Protocol and evidence
 
-Quality search consumes `sample-encode-done`, `crf-search-done`, and `crf-search-error` NDJSON messages. Every line has a byte limit, values must be finite and valid, and terminal JSON must agree with exit status. A failed search retains its last completed trial for the quality-target ladder. Human stderr remains a bounded, scrubbed diagnostic rather than a parsed control protocol.
+Quality search consumes `sample-encode-done`, `crf-search-done`, and `crf-search-error` NDJSON messages. Every line has a byte limit, values must be finite and valid, and terminal JSON must agree with exit status. The adapter keeps every completed trial in order, whether the search succeeds, fails or is cancelled. The last trial of a failed search is the evidence for its quality target. Human stderr remains a bounded, scrubbed diagnostic rather than a parsed control protocol.
 
 The coordinator announces each quality target at attempt start. The Queue uses the monotonic search clock and shows the count and last result of completed trials for that target. A fallback clears the previous target's trial display while the search clock continues. The pinned CLI provides completed trials, and progress between those messages is indeterminate. Encoding uses FFmpeg's machine progress protocol, validates its terminal marker, and retains the existing throughput and output-position telemetry.
 

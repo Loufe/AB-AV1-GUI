@@ -123,6 +123,7 @@ fn terminal_and_abandonment_emit_the_updated_aggregates() {
                 phase: JobPhase::Encoding,
                 duration: DurationMs(1_500),
             }],
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );

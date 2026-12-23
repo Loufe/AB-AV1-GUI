@@ -620,7 +620,6 @@ mod tests {
         for outcome in [
             crate::ObservedOutcome::Failed {
                 kind: crate::FailureKind::EncodeRun,
-                unqualified_search: None,
             },
             crate::ObservedOutcome::Stopped,
             crate::ObservedOutcome::Incomplete,

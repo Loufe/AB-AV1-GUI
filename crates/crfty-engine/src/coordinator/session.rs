@@ -8,9 +8,9 @@ use std::{
 };
 
 use crfty_core::{
-    ClaimedJob, DurationMs, ItemOutcome, JobAction, JobPhase, JobProgress, LocatedTools, PhaseSpan,
-    RunId, SessionFinish, SystemCommand, Telemetry, TerminalSkipReason, ToolVerification,
-    WorkerCommand,
+    AttemptTrials, ClaimedJob, DurationMs, ItemOutcome, JobAction, JobPhase, JobProgress,
+    LocatedTools, PhaseSpan, RunId, SessionFinish, SystemCommand, Telemetry, TerminalSkipReason,
+    ToolVerification, WorkerCommand,
 };
 
 use crate::{
@@ -47,20 +47,23 @@ pub(super) struct JobServices<'a> {
     pub(super) input_duration_ms: Option<u64>,
 }
 
-/// Per-job telemetry sequencing plus monotonic phase-span accumulation. The
-/// spans ride the lossless terminal command; telemetry stays the lossy path.
-pub(super) struct PhaseTracker {
+/// Per-job telemetry sequencing plus the evidence a run accumulates: its
+/// monotonic phase spans and its settled searches. The evidence rides the
+/// lossless terminal command; telemetry stays the lossy path.
+pub(super) struct RunTracker {
     sequence: u64,
     current: Option<(JobPhase, Instant)>,
     spans: Vec<PhaseSpan>,
+    searches: Vec<AttemptTrials>,
 }
 
-impl PhaseTracker {
+impl RunTracker {
     pub(super) fn new() -> Self {
         Self {
             sequence: 0,
             current: None,
             spans: Vec::new(),
+            searches: Vec::new(),
         }
     }
 
@@ -82,6 +85,11 @@ impl PhaseTracker {
         let entered = Instant::now();
         self.current = Some((phase, entered));
         entered
+    }
+
+    /// Keeps a settled search attempt whatever later becomes of the run.
+    pub(super) fn searched(&mut self, attempt: AttemptTrials) {
+        self.searches.push(attempt);
     }
 
     fn close_current(&mut self) {
@@ -166,7 +174,7 @@ pub(super) fn process_job(
     input: &std::path::Path,
     input_duration_ms: Option<u64>,
 ) -> Result<(), DispatchFailure> {
-    let mut tracker = PhaseTracker::new();
+    let mut tracker = RunTracker::new();
     let scratch = std::env::temp_dir();
     let services = JobServices {
         commands,
@@ -271,7 +279,7 @@ pub(super) fn process_job(
 pub(super) fn terminal(
     commands: &CommandSender,
     job: &ClaimedJob,
-    tracker: &mut PhaseTracker,
+    tracker: &mut RunTracker,
     outcome: ItemOutcome,
     final_telemetry: Option<Telemetry>,
 ) -> Result<(), DispatchFailure> {
@@ -282,6 +290,7 @@ pub(super) fn terminal(
         outcome,
         at: now_millis(),
         phase_spans: tracker.finish(),
+        searches: std::mem::take(&mut tracker.searches),
         final_telemetry,
     })?;
     Ok(())
@@ -292,7 +301,7 @@ pub(super) fn terminal(
 /// terminal record never carries one.
 pub(super) fn map_progress(
     run_id: RunId,
-    tracker: &mut PhaseTracker,
+    tracker: &mut RunTracker,
     phase: JobPhase,
     progress: Option<JobProgress>,
 ) -> Option<Telemetry> {
@@ -309,7 +318,7 @@ pub(super) fn map_progress(
 pub(super) fn publish_search_started(
     commands: &CommandSender,
     run_id: RunId,
-    tracker: &mut PhaseTracker,
+    tracker: &mut RunTracker,
     target: crfty_core::QualityTarget,
 ) -> Instant {
     let started_at = tracker.enter(JobPhase::Analyzing);
@@ -331,7 +340,7 @@ pub(super) fn publish_search_started(
 pub(super) fn publish_phase(
     commands: &CommandSender,
     run_id: RunId,
-    tracker: &mut PhaseTracker,
+    tracker: &mut RunTracker,
     phase: JobPhase,
 ) {
     tracker.enter(phase);

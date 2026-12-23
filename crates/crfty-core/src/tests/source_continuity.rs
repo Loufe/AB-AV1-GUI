@@ -12,7 +12,7 @@ use crate::{
     MediaObservation, Observation, ObservedOutcome, OutputDelta, OutputRecoveryAction, OutputState,
     OutputTarget, OutputTransaction, Preparation, QueueItemId, QueueItemState, RemuxCompletion,
     Replacement, RetainedArtifact, RetainedLocation, RunId, SourceAssessment, SuccessReply,
-    UnixMillis, UnqualifiedSearch, VideoCodec, WorkerCommand, observations, recover_output,
+    UnixMillis, VideoCodec, WorkerCommand, observations, recover_output,
 };
 
 const ITEM: QueueItemId = QueueItemId(1);
@@ -195,6 +195,7 @@ fn terminal(
             outcome: outcome.clone(),
             at,
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
         DurableDelta::ItemFinished {
@@ -205,6 +206,7 @@ fn terminal(
             outcome,
             at,
             phase_spans: Vec::new(),
+            searches: Vec::new(),
         },
         accepted,
     )
@@ -263,18 +265,13 @@ fn only_a_matched_search_publishes_analysis_or_a_not_worthwhile_verdict()
             .filter(|(_, assessment)| *assessment != SourceAssessment::Matched)
         {
             let mut changed = prepared.clone();
-            let mut failure = source_failure(assessment);
-            failure.unqualified_search = Some(Box::new(UnqualifiedSearch {
-                metric: result.profile.metric,
-                decode: result.profile.decode_mode,
-                attempts: attempts.clone(),
-            }));
+            let failure = source_failure(assessment);
             terminal(&mut changed, ItemOutcome::Failed(failure.clone()), true)?;
             assert!(changed.durable.journal_settled());
             assert_reusable(&changed, None);
             assert_eq!(verdict(&changed), None);
             assert!(matches!(observations(&changed.durable).as_slice(), [native]
-                if native.outcome == ObservedOutcome::Failed { kind: failure.kind, unqualified_search: failure.unqualified_search }));
+                if native.outcome == ObservedOutcome::Failed { kind: failure.kind }));
         }
     }
     Ok(())

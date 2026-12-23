@@ -61,6 +61,7 @@ fn new_reservation_cannot_reuse_a_prepared_run_identity() {
             outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
             at: UnixMillis(1_000),
             phase_spans: Vec::new(),
+            searches: Vec::new(),
             final_telemetry: None,
         }),
     );

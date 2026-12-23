@@ -727,6 +727,7 @@ fn telemetry_pressure_coalesces_and_terminal_value_wins() {
                 outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
                 at: UnixMillis(1_000),
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
                 final_telemetry: Some(Telemetry {
                     run_id: RunId(2),
                     sequence: terminal_sequence,
@@ -789,6 +790,7 @@ fn terminal_publishes_final_telemetry_and_clear_before_item_finished() {
                 outcome: ItemOutcome::Failed(FailureFacts::new(FailureKind::Internal, "fixture")),
                 at: UnixMillis(1_000),
                 phase_spans: Vec::new(),
+                searches: Vec::new(),
                 final_telemetry: Some(Telemetry {
                     run_id: RunId(2),
                     sequence: final_sequence,
