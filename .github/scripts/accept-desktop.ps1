@@ -383,7 +383,8 @@ try {
     $window = Get-AppWindow $app
     Send-AppKey $app '^4' 'ctrl+4'
     $statistics = Join-Path $results "imported-statistics.png"
-    $null = Wait-DesktopText $window 'Imported V2 History' $statistics
+    # Tesseract can drop the V beside the underline of the focused heading.
+    $null = Wait-DesktopText $window 'Imported V?2 History' $statistics
     $null = Wait-DesktopText $window 'Sizes recorded for 1 of 1' $statistics
     Invoke-HistoryScrub $app (Join-Path $results "history-scrub.png") '1'
     Close-App $app
