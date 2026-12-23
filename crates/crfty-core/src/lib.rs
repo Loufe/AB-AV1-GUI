@@ -85,7 +85,7 @@ pub use observation::{
     MeasuredSizes, NativeObservation, NativeRecording, Observation, ObservationId,
     ObservationPaths, ObservedOutcome, OutputKind, PredictionPair, RateSample, ReductionFact,
     RemoteExecution, RemuxEvidence, RemuxMeasurement, RunTotals, SearchEvidence, SourceAssessment,
-    SourceFacts, StatisticsFact, observations, standing,
+    SourceFacts, StatisticsFact, observations, reduction_percent, standing,
 };
 pub use output::recovery::{
     FileSystemFacts, OutputRecoveryAction, RecoveryConflict, recover_output,

@@ -243,6 +243,15 @@ impl MeasuredSizes {
     }
 }
 
+/// Share of the input removed, negative when the output grew. A zero-size
+/// input has no percentage. Takes plain sizes because views also apply it to
+/// totals and predictions, which are not measurements of one output.
+#[must_use]
+pub fn reduction_percent(input: u64, output: u64) -> Option<f64> {
+    let reduction = MeasuredSizes { input, output }.reduction_bytes();
+    (input > 0).then(|| 100.0 * reduction as f64 / input as f64)
+}
+
 /// How the source compared with the prepared baseline across a phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceAssessment {
@@ -1044,6 +1053,21 @@ mod tests {
         let mut found = observations(state);
         assert_eq!(found.len(), 1, "exactly one observation");
         found.pop().expect("length checked")
+    }
+
+    #[test]
+    fn reduction_percent_is_signed_and_absent_without_input() {
+        for (input, output, expected) in [
+            (400, 100, Some(75.0)),
+            (400, 400, Some(0.0)),
+            (400, 0, Some(100.0)),
+            (200, 300, Some(-50.0)),
+            (u64::MAX, 0, Some(100.0)),
+            (0, 20, None),
+            (0, 0, None),
+        ] {
+            assert_eq!(crate::reduction_percent(input, output), expected);
+        }
     }
 
     #[test]
