@@ -17,6 +17,8 @@ The labels below mean:
 
 ## Conclusions
 
+History collects no environment or runtime facts beyond those it already records. No consumer needs them, and the [held-out study](estimation.md#size-prediction) that would have shown their value was dropped. The Linux and Windows accounting candidates also need changes in upstream libraries. The findings below remain for a future proposal with a named consumer.
+
 1. Execution identity is a more immediate estimator gap than exotic hardware telemetry. The [offline evaluator](../ESTIMATION_REPLAY.md) separates targets, profiles, executor groups and tool groups before applying the codec and resolution ladder. A claimed job alone cannot establish the effective settings or tool builds. Mixing materially different settings and tool behaviour should be measured before adding temperature, clock, or device inventory.
 2. Runtime evidence must bind to the actual process attempt. A phase total is not enough: both search and encode can retry from hardware decode to software decode, and the current `RunTracker` intentionally merges re-entry into the same phase. Attaching CPU, memory, or I/O to `PhaseSpan` would therefore misattribute failed work to the successful attempt.
 3. Keep both attempt cost and end-to-end user-wait cost. A clean successful attempt is useful for throughput modeling; the full run envelope, including retries and cleanup, is the truthful observation for queue-time prediction.

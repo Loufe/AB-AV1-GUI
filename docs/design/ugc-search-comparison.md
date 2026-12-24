@@ -27,3 +27,24 @@ The [size pilot](ugc-size-pilot.md) yielded 14 successful searches and 28 distin
 | Median absolute | 0.1692 | 0.4616 | 0.4616 | 0.4449 | 0.4616 |
 
 The unmodified search had the smallest absolute error on three works. Each correction reduced the largest miss, on the lecture, and turned the other three overestimates into larger underestimates. Selecting neighbours by MAFD reduced median absolute error by about 4% relative to using all five eligible works. SI alone and the joint selection left that median unchanged. All four corrections performed worse than raw search on the median. Keep the raw projection and leave automatic window collection off. This pilot evaluates one correction rule on short validation clips. It does not establish the predictive value of these features for other rules or full-length sources.
+
+## Projection at the application profile
+
+The pilot's ten training works were also searched and encoded from the untouched publisher files with preset 6, VMAF 95 and an 80% size ceiling. The search used one 6,667 ms window per file. Positive errors are overestimates.
+
+| Training work | CRF | Projected bytes | Settled bytes | Signed log error |
+| --- | ---: | ---: | ---: | ---: |
+| LyricVideo 1d75 | 57.5 | 352,678 | 352,589 | +0.0003 |
+| Vlog 255c | 57.0 | 3,486,406 | 3,468,257 | +0.0052 |
+| Sports 4201 | 44.5 | 7,562,818 | 7,518,953 | +0.0058 |
+| Sports 6b28 | 44.25 | 4,053,540 | 4,011,208 | +0.0105 |
+| Animation 5dd8 | 58.5 | 295,612 | 278,918 | +0.0581 |
+| Lecture 1709 | 53.25 | 225,649 | 211,589 | +0.0643 |
+| HowTo 7f18 | 39.0 | 688,929 | 795,070 | −0.1433 |
+| Gaming 673d | 60.0 | 1,114,173 | 1,615,883 | −0.3718 |
+| CoverSong 1963 | 42.5 | 207,207 | 361,570 | −0.5567 |
+| Gaming 348d | 64.0 | 489,134 | 961,874 | −0.6762 |
+
+The median absolute error was 0.0581, or about 6%. Three projections fell 31–49% below the settled size, because one window can miss heavier scenes. These works were chosen for small downloads and cannot establish an error rate.
+
+Short files hide this error at the default 20 s window. In ab-av1 0.11.7, samples that cover at least 85% of the input [turn the search into a full pass](https://github.com/alexheretic/ab-av1/blob/v0.11.7/src/command/sample_encode.rs#L159-L180), so the projection is the length of the finished encode. A comparison on short clips needs a shorter window.

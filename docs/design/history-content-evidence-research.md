@@ -369,6 +369,8 @@ The [hosted comparison](public-window-cost.md#hosted-default-windows) reproduced
 
 ## Evidence selection and qualification
 
+History retains completed search trials and selects no content collector. In the [validation pilot](ugc-search-comparison.md), correcting ab-av1's projection with SI or MAFD raised its median error. The [held-out study](estimation.md#size-prediction) that could have reversed this result was dropped because its cost outweighed the likely gain. Reopen the question only if real use shows that the projection's misses mislead users. The table records what a future proposal would start from.
+
 | Evidence | Owning stage and budget | Selection |
 | --- | --- | --- |
 | Completed search trials and typed terminal outcome | Existing quality-search adapter stream, no extra process or read | Retained as [search trials](../HISTORY.md#search-trials) beside the observation, which carries the tools and source. No estimator reads them. |

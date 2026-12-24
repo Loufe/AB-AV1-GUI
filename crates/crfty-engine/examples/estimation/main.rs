@@ -6,7 +6,6 @@ mod cli;
 mod history;
 mod manifest;
 mod model;
-mod neighbours;
 mod score;
 mod weights;
 
@@ -83,7 +82,6 @@ enum Reason {
 struct Training<'a> {
     capture: &'a Capture,
     numerator: u64,
-    outcome: Measurement,
 }
 
 struct Measurement {
@@ -99,30 +97,6 @@ struct ReplayPlan<'a> {
 struct Replay<'a> {
     training: BTreeMap<u64, Training<'a>>,
     targets: Vec<(&'a Capture, Result<Measurement, Reason>)>,
-}
-
-impl<'a> Training<'a> {
-    fn sample(&self) -> Option<Sample<'a>> {
-        Some(Sample {
-            key: &self.capture.key,
-            input: self.capture.input.as_ref()?,
-            measured: self.numerator,
-        })
-    }
-}
-
-impl<'a> Replay<'a> {
-    /// Labeled training rows the target could have learned from, newest first.
-    fn peers(
-        &self,
-        manifest: &'a Manifest,
-        target: &'a Capture,
-    ) -> impl Iterator<Item = &Training<'a>> {
-        manifest
-            .horizon(target)
-            .filter_map(|observation| self.training.get(&observation.sequence))
-            .filter(|row| row.capture.cohort() == target.cohort())
-    }
 }
 
 #[derive(Default)]
@@ -284,21 +258,16 @@ impl<'a> ReplayPlan<'a> {
             };
             self.benchmark
                 .check_sequence(capture, sequence, &mut used)?;
-            let outcome = Measurement {
-                value: measured,
-                reference,
-            };
             if group == Split::Train {
-                training.insert(
-                    sequence,
-                    Training {
-                        capture,
-                        numerator,
-                        outcome,
-                    },
-                );
+                training.insert(sequence, Training { capture, numerator });
             } else {
-                targets.push((capture, Ok(outcome)));
+                targets.push((
+                    capture,
+                    Ok(Measurement {
+                        value: measured,
+                        reference,
+                    }),
+                ));
             }
         }
         if !labels.is_empty() {
@@ -307,24 +276,34 @@ impl<'a> ReplayPlan<'a> {
         Ok(Replay { training, targets })
     }
 
-    fn summaries(&self, replay: &Replay<'a>) -> Result<Vec<Summary<'a>>, String> {
+    fn replay(&self, outcomes: Vec<Outcome>) -> Result<Vec<Summary<'a>>, String> {
+        let Replay { training, targets } = self.join(outcomes)?;
         // A cohort with no labels must still appear with failing support.
         let mut scopes = BTreeMap::<_, Scope>::new();
         for capture in &self.benchmark.manifest.captures {
             scopes.entry(capture.cohort()).or_default();
         }
-        for (capture, label) in &replay.targets {
+        for (capture, label) in targets {
             let scope = scopes.entry(capture.cohort()).or_default();
             let measured = match label {
                 Ok(value) => value,
                 Err(reason) => {
-                    *scope.excluded.entry(*reason).or_default() += 1;
+                    *scope.excluded.entry(reason).or_default() += 1;
                     continue;
                 }
             };
-            let samples = replay
-                .peers(&self.benchmark.manifest, capture)
-                .filter_map(Training::sample);
+            let samples = self.benchmark.manifest.horizon(capture).filter_map(|obs| {
+                let row = training.get(&obs.sequence)?;
+                let peer = row.capture;
+                if peer.cohort() != capture.cohort() {
+                    return None;
+                }
+                Some(Sample {
+                    key: &peer.key,
+                    input: peer.input.as_ref()?,
+                    measured: row.numerator,
+                })
+            });
             let (candidate, ladder) = capture
                 .input
                 .as_ref()
@@ -349,8 +328,7 @@ impl<'a> ReplayPlan<'a> {
                     point,
                     upper,
                 }),
-                comparator: ladder.map(|(_, point)| point),
-                tier: ladder.map(|(tier, _)| tier),
+                comparator: ladder,
             });
         }
         scopes

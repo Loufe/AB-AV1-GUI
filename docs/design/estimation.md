@@ -69,7 +69,9 @@ The pre-search candidate withheld all four predictions because the training inte
 
 [Segment comparisons](history-content-evidence-research.md) found sevenfold and fourteenfold spreads in predicted sizes within individual works at the same codec, dimensions and frame rate. These spreads describe predictions. Measuring error requires settled outputs, and all segments from one work belong in the same partition.
 
-The [source roster](ugc-source-works.md) assigns 42 candidate works to holdout. The [corpus protocol](corpus-measurement.md) fixes how the training and validation works are measured and scored. No holdout outcomes entered the pilot. The combined group can lose only two works before falling below the 40-work minimum. Neither resolution alone reaches that minimum. Distinct creator labels and checksums cannot establish independence, and at least 30 qualifying works must have predictions from both methods.
+At the application's own profile, the raw projection had a [median error of about 6%](ugc-search-comparison.md#projection-at-the-application-profile) on ten training works, with three misses of 31–49%.
+
+A held-out study on the [public roster](ugc-source-works.md) was planned and then dropped. It needed searches and full encodes of about 200 works to test corrections that the pilot already found worse than the raw projection. The app keeps ab-av1's projection unchanged, collects no content features and shows no historical estimate before a search. No holdout outcomes were opened. A historical estimate can still qualify from native History recorded in real use, replayed through the [offline evaluator](../ESTIMATION_REPLAY.md#replay-native-observations) under the same gates.
 
 ### Collection costs
 
