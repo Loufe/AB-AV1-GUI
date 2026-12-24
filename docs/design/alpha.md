@@ -36,6 +36,6 @@ Filesystem work and History queries leave the interface responsive. Command fail
 
 ## Completion beyond alpha
 
-V3 retains historical size and time estimation, approved environment and content collectors, Statistics over first-class observations, V2 History import, History scrubbing, background analysis, final Analysis presentation, and supervision consolidation. Alpha work includes focused correctness tests; it does not wait for broad cleanup or the complete later acceptance suites.
+V3 retains historical size and time estimation, Statistics over first-class observations, V2 History import, History scrubbing, background analysis, final Analysis presentation, and supervision consolidation. Alpha work includes focused correctness tests; it does not wait for broad cleanup or the complete later acceptance suites.
 
 Portable export and pooled research remain post-3.0.

@@ -6,7 +6,7 @@ Living state of the V3 rewrite. Decisions get an ADR; long-form design goes in `
 
 The branch has the official ab-av1 CLI adapter, job coordinator, SQLite-backed queue and restart recovery, queue commands, and the native desktop interface. Queue, History, Statistics, and Settings have production views over the current model. Analysis has a production flat table connecting streaming discovery, bounded Basic Scan, deterministic selected and bulk queue actions, and applicable search predictions (`docs/ANALYSIS.md`). Queue additions and reservations allocate durable identities, startup releases unprepared work, and prepared interruptions have distinct outcomes. CRFty's own media inspection and capability probes are bounded and cancellable; ab-av1's internal probes stop with the outer CLI process (`docs/AB_AV1_PROBES.md`). Process containment uses the maintained `process-wrap` dependency, with failed-spawn and application-exit contracts (`docs/PROCESS_CONTAINMENT.md`). Search and output use the prepared source baseline. The ledger preserves verified output on source conflict and exposes its location in Queue. Source conflicts can retain unqualified search attempts in History. Compacted snapshots revalidate terminal evidence and derived verdicts.
 
-The delivery target is the runnable alpha defined in [the alpha delivery scope](design/alpha.md). It combines a usable Analysis-to-Queue workflow with durable terminal observations, History browsing, and clean Windows and Linux installation. Native terminal observations commit with operational state, and the desktop browses them through bounded SQLite queries. Clean setup and installed workflow tests take priority. Historical estimation, and richer collectors remain V3 work beyond alpha.
+The delivery target is the runnable alpha defined in [the alpha delivery scope](design/alpha.md). It combines a usable Analysis-to-Queue workflow with durable terminal observations, History browsing, and clean Windows and Linux installation. Native terminal observations commit with operational state, and the desktop browses them through bounded SQLite queries. Clean setup and installed workflow tests take priority. Historical estimation remains V3 work beyond alpha.
 
 ## Decided
 
@@ -29,7 +29,8 @@ The delivery target is the runnable alpha defined in [the alpha delivery scope](
 - Shared job cancellation, completion, and worker ownership: ADR-018 and the [supervision contract](SUPERVISION.md)
 - Each media operation owned through the process supervisor, with the official CLI in its own process: ADR-021
 - Every V2 statistic survives as a V3 consumer, with richer evidence where collection allows; the consumer matrix and field dispositions are frozen (`docs/design/history-consumer-matrix.md`)
-- [History collection budgets](design/history-collection-budgets.md) apply during development. All search collectors together must cost less than 5 percent of the search time on the benchmark corpus. Collection is event-driven, with no periodic resource sampling or independent media or network I/O. Scan and startup collection add no process or file read. Initial History collection excludes the [extra preset probe](design/history-environment-runtime-research.md#compatibility-oracle-and-storage).
+- [History collection budgets](design/history-collection-budgets.md) apply during development. All search collectors together must cost less than 5 percent of the search time on the benchmark corpus. Collection is event-driven, with no periodic resource sampling or independent media or network I/O. Scan and startup collection add no process or file read. History excludes the [extra preset probe](design/history-environment-runtime-research.md#compatibility-oracle-and-storage).
+- No [content](design/history-content-evidence-research.md#evidence-selection-and-qualification) or [environment](design/history-environment-runtime-research.md#conclusions) collectors. The app keeps ab-av1's size projection unchanged after a search.
 - Durable quality evidence names its metric once per record, VMAF the sole initial variant; the metric joins the analysis identity and aggregates never blend metrics: ADR-022
 - Content records retain observation and update times. History keeps per-stream audio metadata. A not-worthwhile verdict retains the smallest predicted output when available (`docs/design/history-consumer-matrix.md`)
 - History browsing guardrail: first paint under 100 ms at 50,000 records, a regression tripwire rather than an engine-forcing constraint
@@ -41,6 +42,6 @@ The delivery target is the runnable alpha defined in [the alpha delivery scope](
 ## Open questions
 
 - Which evidence can establish a safe repair of a damaged SQLite generation under the [repair boundary](design/history-storage.md#repair-boundary)?
-- Which execution cohorts and video-stream measurements qualify for estimates on a held-out corpus under the [evaluation protocol](design/estimation.md#evaluation-protocol)?
+- Which execution cohorts and video-stream measurements in native History qualify for estimates under the [evaluation protocol](design/estimation.md#evaluation-protocol)?
 
 Issue conventions: AGENTS.md "GitHub issues". Milestone: `v3.0`.
